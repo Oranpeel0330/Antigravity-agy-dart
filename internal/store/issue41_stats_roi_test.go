@@ -12,17 +12,11 @@ func TestIssue41StatsAndROICapHistoricalReadEventsOnly(t *testing.T) {
 	sess := identity.SessionID("sess-i41-hist")
 
 	events := []Event{
-		// Inflated historical read_file interception -> capped at 46080.
 		{SessionID: sess, Kind: "interception", Tool: "read_file", Key: "read_size_guard", Bytes: 200000, SandboxBytes: 200000, ReturnedBytes: 500},
-		// Inflated historical view_file dedup -> capped at 46080.
 		{SessionID: sess, Kind: "dedup", Tool: "view_file", Key: "read_dedup", Bytes: 120000, SandboxBytes: 120000, ReturnedBytes: 120},
-		// Legacy diff_read key -> capped at 46080 and counted in diff_read bucket.
 		{SessionID: sess, Kind: "dedup", Tool: "read_file", Key: "diff_read", Bytes: 80000, SandboxBytes: 80000, ReturnedBytes: 300},
-		// New modified_diff key under cap -> exact bytes, counted in diff_read bucket.
 		{SessionID: sess, Kind: "dedup", Tool: "read_file", Key: "modified_diff", Bytes: 10000, SandboxBytes: 10000, ReturnedBytes: 200},
-		// dedup_bypass with non-zero bytes -> excluded from totals and read_dedup savings, counted as bypass.
 		{SessionID: sess, Kind: "dedup", Tool: "read_file", Key: "dedup_bypass", Bytes: 99999, SandboxBytes: 99999, ReturnedBytes: 0},
-		// Non-read tool -> NOT capped at 46080.
 		{SessionID: sess, Kind: "cli_filter", Tool: "run_command", Key: "go_test", Bytes: 200000, SandboxBytes: 200000, ReturnedBytes: 500},
 	}
 	for _, ev := range events {
@@ -137,8 +131,6 @@ func TestIssue41NetROIEmptyDatabaseZeroSafe(t *testing.T) {
 
 func TestIssue41NetROIHighZeroTriggerRecommendsLazy(t *testing.T) {
 	db := openTestDB(t)
-	// 20 tracked sessions: 6 in conv_turn_seq, 6 in watchdog_lease, 6 in session_workspace, 2 active in events.
-	// Also insert empty/default entries and duplicate keys to verify deduplication & filtering.
 	insertMeta := func(k, v string) {
 		t.Helper()
 		if _, err := db.Q.qe.Exec(`INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`, k, v); err != nil {
@@ -151,32 +143,27 @@ func TestIssue41NetROIHighZeroTriggerRecommendsLazy(t *testing.T) {
 		insertMeta("watchdog_lease:z-lease-"+id, `{"conversationId":"z-lease-`+id+`","phase":"IDLE"}`)
 		insertMeta("session_workspace:z-ws-"+id, `{"cwd":"/tmp/ws","active":true}`)
 	}
-	// Duplicate key for an already-tracked session & excluded default/empty entries.
 	insertMeta("session_workspace:z-turn-a", `{"cwd":"/tmp/ws"}`)
 	insertMeta("conv_turn_seq:default", `{"v":1,"ts":1000}`)
 	insertMeta("watchdog_lease:", `{"phase":"IDLE"}`)
-	// Active session 1: small saving (1000 bytes = 250 tokens, below break-even 1127).
 	if _, err := db.RecordEvent(Event{
 		SessionID: "act-1", Kind: "cli_filter", Tool: "run_command",
 		Bytes: 1200, SandboxBytes: 1200, ReturnedBytes: 200,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Active session 2: inflated read_file capped at 46080 (saved 45580 bytes = 11395 tokens, above break-even).
 	if _, err := db.RecordEvent(Event{
 		SessionID: "act-2", Kind: "interception", Tool: "read_file",
 		Bytes: 200000, SandboxBytes: 200000, ReturnedBytes: 500,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// dedup_bypass on zero-trigger session should NOT count as active saving.
 	if _, err := db.RecordEvent(Event{
 		SessionID: "z-turn-a", Kind: "dedup", Tool: "read_file", Key: "dedup_bypass",
 		Bytes: 50000, SandboxBytes: 50000, ReturnedBytes: 0,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// default event should be excluded from aggregate.
 	if _, err := db.RecordEvent(Event{
 		SessionID: "default", Kind: "cli_filter", Tool: "run_command",
 		Bytes: 90000, SandboxBytes: 90000, ReturnedBytes: 0,
@@ -190,7 +177,7 @@ func TestIssue41NetROIHighZeroTriggerRecommendsLazy(t *testing.T) {
 	}
 	const (
 		wantSavedBytes = 1000 + (DefaultCutoffBytes - 500)
-		wantSavedTok   = 11645 // round(46580 / 4.0)
+		wantSavedTok   = 11645
 		wantTax        = 20 * DefaultStandingTaxTokens
 		wantNet        = wantSavedTok - wantTax
 	)
@@ -215,7 +202,6 @@ func TestIssue41NetROIHighZeroTriggerRecommendsLazy(t *testing.T) {
 		t.Fatalf("unexpected recommendation: %q", rep.Recommendation)
 	}
 
-	// Single-session check for meta-only session -> tracked=1, active=0, fast-eager (since <5).
 	single, err := db.NetROI("z-ws-a", 0, 300)
 	if err != nil {
 		t.Fatalf("NetROI(z-ws-a): %v", err)

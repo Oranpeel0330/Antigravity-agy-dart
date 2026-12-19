@@ -126,7 +126,6 @@ func TestAuditCacheCoexistenceWarningsAndDedup(t *testing.T) {
 		t.Fatalf("unexpected remaining warnings: %+v", repNoTokless.CoexistenceWarnings)
 	}
 
-	// Distinct ConfigDir merges with HOME/.gemini/config/plugins without losing either.
 	customCfg := filepath.Join(home, "alt-config")
 	writeAuditPluginFixture(t, filepath.Join(customCfg, "plugins"), "tokless", map[string]string{
 		"plugin.json": `{"name":"tokless"}`,

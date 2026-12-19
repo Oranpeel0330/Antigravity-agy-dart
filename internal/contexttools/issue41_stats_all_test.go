@@ -124,7 +124,7 @@ func TestIssue41CtxStatsRejectsResetOnAllAndLifetime(t *testing.T) {
 }
 
 func TestIssue41CtxStatsNetROIStandardAndUIMode(t *testing.T) {
-	const maxWireBytes = 9011 // 8.8 KiB strict MCP inline budget
+	const maxWireBytes = 9011
 	h := newTestHarness(t, mcp.Compact, nil)
 	db, err := h.deps.openStore()
 	if err != nil {
@@ -149,7 +149,6 @@ func TestIssue41CtxStatsNetROIStandardAndUIMode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Standard JSON mode
 	pcStd := startPipeServer(t, h, "9.9.9-test")
 	parsed, _, rawText := pcStd.callTool("ctx_stats", map[string]any{
 		"cwd":       h.wsDir,
@@ -177,7 +176,6 @@ func TestIssue41CtxStatsNetROIStandardAndUIMode(t *testing.T) {
 		t.Fatalf("report missing Net ROI summary: %q", report)
 	}
 
-	// UI mode
 	pcUI := startPipeServer(t, h, "9.9.9-test")
 	pcUI.call("initialize", map[string]any{
 		"protocolVersion": "2025-03-26",

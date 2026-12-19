@@ -1,6 +1,9 @@
 package hooks
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,7 +24,7 @@ func TestIssue41ReadSizeGuardCapsEventButKeepsGhostFileSize(t *testing.T) {
 	}
 	dbPath := filepath.Join(tmp, "context.db")
 	bigFile := filepath.Join(ws, "big.go")
-	content := strings.Repeat("func f() { return }\n", 5000) // 100,000 bytes
+	content := strings.Repeat("func f() { return }\n", 5000)
 	if err := os.WriteFile(bigFile, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +102,7 @@ func TestIssue41ReadDedupRangeSliceCJKAndBypass(t *testing.T) {
 	dbPath := filepath.Join(tmp, "context.db")
 	target := filepath.Join(ws, "notes.txt")
 	line1 := "header line\n"
-	line2 := "你好，世界！\n" // 6 CJK/punct UTF-8 chars (18B) + '\n' = 19 bytes
+	line2 := "你好，世界！\n"
 	line3 := "第二行測試資料\n"
 	pad := strings.Repeat("padding line for large file test\n", 1600)
 	if err := os.WriteFile(target, []byte(line1+line2+line3+pad), 0o644); err != nil {
@@ -131,19 +134,16 @@ func TestIssue41ReadDedupRangeSliceCJKAndBypass(t *testing.T) {
 		},
 	}
 
-	// 1st read: allowed and recorded.
 	c1, o1, e1 := runHookJSON(t, PreToolUse, call, env)
 	m1 := assertSingleJSONLineZeroStderr(t, c1, o1, e1)
 	if m1["decision"] != "allow" {
 		t.Fatalf("1st read expected allow, got %v", m1)
 	}
-	// 2nd read: blocked as duplicate, arms bypass.
 	c2, o2, e2 := runHookJSON(t, PreToolUse, call, env)
 	m2 := assertSingleJSONLineZeroStderr(t, c2, o2, e2)
 	if m2["decision"] != "deny" {
 		t.Fatalf("2nd read expected deny (read_dedup), got %v", m2)
 	}
-	// 3rd read: bypass fires and is allowed.
 	c3, o3, e3 := runHookJSON(t, PreToolUse, call, env)
 	m3 := assertSingleJSONLineZeroStderr(t, c3, o3, e3)
 	if m3["decision"] != "allow" {
@@ -205,7 +205,7 @@ func TestIssue41ReadDedupLargeRangeCapsAt46080(t *testing.T) {
 	}
 	dbPath := filepath.Join(tmp, "context.db")
 	target := filepath.Join(ws, "huge.txt")
-	content := strings.Repeat("012345678901234567890123456789\n", 3200) // ~99,200 bytes
+	content := strings.Repeat("012345678901234567890123456789\n", 3200)
 	if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestIssue41ReadDedupLargeRangeCapsAt46080(t *testing.T) {
 			"args": map[string]any{
 				"Path":      target,
 				"StartLine": 1,
-				"EndLine":   2500, // ~77,500 bytes (> 46080)
+				"EndLine":   2500,
 			},
 		},
 	}
@@ -265,7 +265,7 @@ func TestIssue41DiffReadRecordsModifiedDiffKeyAndCapsBytes(t *testing.T) {
 	}
 	dbPath := filepath.Join(tmp, "context.db")
 	target := filepath.Join(ws, "source.go")
-	base := strings.Repeat("var x = 1\n", 6000) // 60,000 bytes (> 46080, < 512KB snapshot cap)
+	base := strings.Repeat("var x = 1\n", 6000)
 	if err := os.WriteFile(target, []byte(base), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -334,5 +334,200 @@ func TestIssue41DiffReadRecordsModifiedDiffKeyAndCapsBytes(t *testing.T) {
 	}
 	if roi.Features["diff_read"].Calls != 1 {
 		t.Fatalf("expected diff_read Calls=1, got %+v", roi.Features["diff_read"])
+	}
+}
+
+func TestSessionStartNonCodeWorkspaceNoOpAndSignals(t *testing.T) {
+	noteNames := []string{
+		"chapter-01.md", "chapter-02.md", "chapter-03.md", "chapter-04.md", "chapter-05.md",
+		"chapter-06.md", "chapter-07.md", "chapter-08.md", "chapter-09.md", "chapter-10.md",
+		"notes-a.txt", "notes-b.txt", "notes-c.txt", "outline.md", "README.md",
+	}
+	populateNotes := func(t *testing.T, dir string) {
+		t.Helper()
+		for _, name := range noteNames {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("prose\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	runStart := func(t *testing.T, ws, dbPath, convID string) map[string]any {
+		t.Helper()
+		env := config.MapEnv{
+			Vars: map[string]string{
+				"AGY_DART_DB_PATH":            dbPath,
+				"AGY_DART_STABLE_PREFIX_ONLY": "1",
+			},
+			HomeDir: t.TempDir(),
+			CwdDir:  ws,
+		}
+		code, out, errStr := runHookJSON(t, SessionStart, map[string]any{
+			"conversationId": convID,
+			"cwd":            ws,
+		}, env)
+		return assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	}
+
+	t.Run("pure_writing_dir_noop_and_records_workspace", func(t *testing.T) {
+		ws := t.TempDir()
+		populateNotes(t, ws)
+		dbPath := filepath.Join(t.TempDir(), "context.db")
+		m := runStart(t, ws, dbPath, "conv-notes")
+		if len(m) != 0 {
+			raw, _ := json.Marshal(m)
+			t.Fatalf("expected {} (0B injection) for pure writing dir, got %dB: %s", len(raw), raw)
+		}
+		db, err := store.Open(pathutil.Abs(dbPath), store.MustExist, store.HookProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		sw, ok, err := store.GetMeta(db.Q, store.KeySessionWorkspace(identity.ConvID("conv-notes")))
+		if err != nil || !ok || !sw.IsActive() {
+			t.Fatalf("expected active SessionWorkspace recorded, got ok=%v sw=%+v err=%v", ok, sw, err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name     string
+		setup    func(t *testing.T, ws string)
+		wantText string
+	}{
+		{
+			name: "go_file_restores_snapshot",
+			setup: func(t *testing.T, ws string) {
+				if err := os.WriteFile(filepath.Join(ws, "main.go"), []byte("package main\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantText: "[agy-dart startup snapshot]",
+		},
+		{
+			name: "git_pointer_file_restores_snapshot",
+			setup: func(t *testing.T, ws string) {
+				if err := os.WriteFile(filepath.Join(ws, ".git"), []byte("gitdir: /nowhere\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantText: "[agy-dart startup snapshot]",
+		},
+		{
+			name: "oversized_rule_restores_warning",
+			setup: func(t *testing.T, ws string) {
+				if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), bytes.Repeat([]byte("r"), 24001), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantText: "Rule size warning: AGENTS.md (24001B",
+		},
+		{
+			name: "code_subdir_restores_snapshot",
+			setup: func(t *testing.T, ws string) {
+				if err := os.MkdirAll(filepath.Join(ws, "src"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantText: "[agy-dart startup snapshot]",
+		},
+		{
+			name: "makefile_restores_snapshot",
+			setup: func(t *testing.T, ws string) {
+				if err := os.WriteFile(filepath.Join(ws, "Makefile"), []byte("all:\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantText: "[agy-dart startup snapshot]",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := t.TempDir()
+			populateNotes(t, ws)
+			tc.setup(t, ws)
+			dbPath := filepath.Join(t.TempDir(), "context.db")
+			m := runStart(t, ws, dbPath, "conv-"+tc.name)
+			steps, _ := m["injectSteps"].([]any)
+			if len(steps) != 1 {
+				t.Fatalf("expected 1 injectStep, got %v", m)
+			}
+			msg := steps[0].(map[string]any)["systemMessage"].(map[string]any)["systemMessage"].(string)
+			if !strings.Contains(msg, tc.wantText) {
+				t.Fatalf("expected %q in message, got %q", tc.wantText, msg)
+			}
+			if strings.Contains(msg, "agy-dart active: workspace context") {
+				t.Fatalf("redundant coop header should be removed, got %q", msg)
+			}
+		})
+	}
+}
+
+func TestSessionStartCodeWorkspaceCompactSnapshot(t *testing.T) {
+	ws := t.TempDir()
+	for _, d := range []string{"assets", "cmd", "internal", "native", "rules", "scripts", "sidecars", "skills", "web"} {
+		if err := os.MkdirAll(filepath.Join(ws, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{
+		".gitattributes", ".gitignore", "AGENTS.md", "AI_REVIEW_BRIEF.md",
+		"CHANGELOG-archive.md", "CHANGELOG-archive.zh-CN.md", "CHANGELOG.md",
+		"CHANGELOG.zh-CN.md", "README.md", "README.zh-CN.md", "SECURITY.md",
+		"THIRD_PARTY_NOTICES.md",
+	} {
+		if err := os.WriteFile(filepath.Join(ws, f), []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module example.com/bigproj\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "internal", "a.go"), []byte("package internal\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	snap := buildStartupSnapshot(context.Background(), pathutil.Abs(ws), true)
+	msg := assemblePrefixStableStartup(snap, "Core hubs: internal/a.go (3)", true)
+
+	for _, want := range []string{"[agy-dart startup snapshot]", "Project:", "Layout:", "Core hubs: internal/a.go (3)", "... (+"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("expected %q in compact snapshot, got:\n%s", want, msg)
+		}
+	}
+	for _, forbid := range []string{"agy-dart active: workspace context", ".gitattributes", "CHANGELOG-archive.zh-CN.md"} {
+		if strings.Contains(msg, forbid) {
+			t.Fatalf("unexpected %q in compact snapshot, got:\n%s", forbid, msg)
+		}
+	}
+
+	var layoutLine string
+	for _, line := range strings.Split(msg, "\n") {
+		if strings.HasPrefix(line, "Layout:") {
+			layoutLine = line
+			break
+		}
+	}
+	if layoutLine == "" {
+		t.Fatalf("missing Layout: line in:\n%s", msg)
+	}
+	if len(layoutLine) > 160 {
+		t.Fatalf("Layout: line exceeded 160 bytes (%d): %q", len(layoutLine), layoutLine)
+	}
+	if !strings.Contains(layoutLine, "assets/") || !strings.Contains(layoutLine, "web/") {
+		t.Fatalf("expected directories prioritized in Layout:, got %q", layoutLine)
+	}
+	body := strings.TrimPrefix(layoutLine, "Layout: ")
+	parts := strings.Split(body, ", ")
+	itemCount := 0
+	for _, p := range parts {
+		if strings.HasPrefix(p, "... (+") {
+			continue
+		}
+		itemCount++
+	}
+	if itemCount > 12 {
+		t.Fatalf("expected at most 12 entries in Layout:, got %d: %q", itemCount, layoutLine)
+	}
+
+	if got := assemblePrefixStableStartup("", "Core hubs: internal/a.go (3)", true); got != "Core hubs: internal/a.go (3)" {
+		t.Fatalf("expected no redundant header when snapshot is empty, got %q", got)
 	}
 }
