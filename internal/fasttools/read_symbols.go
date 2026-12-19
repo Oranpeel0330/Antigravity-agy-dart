@@ -148,8 +148,8 @@ func matchSymbolQuery(all []indexedSymbol, rawQuery string) []indexedSymbol {
 	return picked
 }
 
-func readOneSymbolSpec(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, spec symbolSpec, denySensitive, useOutlineDB bool) ([]string, string, int64, string, int, int) {
-	res := outlineOneFile(d, root, ws, spec.Path, denySensitive, useOutlineDB, "outline")
+func readOneSymbolSpec(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, spec symbolSpec, denySensitive bool, guardReason string, useOutlineDB bool) ([]string, string, int64, string, int, int) {
+	res := outlineOneFile(d, root, ws, spec.Path, denySensitive, guardReason, useOutlineDB, "outline")
 	if !res.ok {
 		msg := strings.Replace(res.preview, "## Outline:", "## Symbol Slice:", 1)
 		return []string{msg}, "", 0, "", 0, 1

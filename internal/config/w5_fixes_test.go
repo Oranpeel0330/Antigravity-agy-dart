@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -30,6 +31,12 @@ func TestUnknownSensitiveFileGuardFailsClosedToDeny(t *testing.T) {
 	if snapFile.SensitiveFileGuard != "deny" || snapFile.SourceOf("sensitiveFileGuard") != SourceFile {
 		t.Fatalf("expected file typo sensitiveFileGuard to fail closed to deny (SourceFile), got %q (%v)", snapFile.SensitiveFileGuard, snapFile.SourceOf("sensitiveFileGuard"))
 	}
+	if snapFile.SensitiveFileGuardInvalidValue != "bogus-typo" || snapFile.SensitiveFileGuardInvalidSource != SourceFile {
+		t.Fatalf("expected invalid file guard diagnostic recorded, got %q (%v)", snapFile.SensitiveFileGuardInvalidValue, snapFile.SensitiveFileGuardInvalidSource)
+	}
+	if got := snapFile.SensitiveFileGuardReason(); !strings.Contains(got, "bogus-typo") || !strings.Contains(got, "coerced to 'deny'") {
+		t.Fatalf("unexpected invalid file guard reason: %q", got)
+	}
 	envTmp := t.TempDir()
 	snapEnv := Load(MapEnv{
 		HomeDir: envTmp,
@@ -38,5 +45,19 @@ func TestUnknownSensitiveFileGuardFailsClosedToDeny(t *testing.T) {
 	})
 	if snapEnv.SensitiveFileGuard != "deny" || snapEnv.SourceOf("sensitiveFileGuard") != SourceEnv {
 		t.Fatalf("expected env typo sensitiveFileGuard to fail closed to deny (SourceEnv), got %q (%v)", snapEnv.SensitiveFileGuard, snapEnv.SourceOf("sensitiveFileGuard"))
+	}
+	if snapEnv.SensitiveFileGuardInvalidValue != "bogus-env" || snapEnv.SensitiveFileGuardInvalidSource != SourceEnv {
+		t.Fatalf("expected invalid env guard diagnostic recorded, got %q (%v)", snapEnv.SensitiveFileGuardInvalidValue, snapEnv.SensitiveFileGuardInvalidSource)
+	}
+	snapOverride := Load(MapEnv{
+		HomeDir: home,
+		CwdDir:  home,
+		Vars:    map[string]string{"AGY_DART_SENSITIVE_FILE_GUARD": "warn"},
+	})
+	if snapOverride.SensitiveFileGuard != "warn" || snapOverride.SensitiveFileGuardInvalidValue != "" {
+		t.Fatalf("expected valid env override to clear invalid file guard diagnostic, got %q (%q)", snapOverride.SensitiveFileGuard, snapOverride.SensitiveFileGuardInvalidValue)
+	}
+	if got := snapOverride.SensitiveFileGuardReason(); !strings.Contains(got, "'warn'") || strings.Contains(got, "set to 'deny'") {
+		t.Fatalf("unexpected warn guard reason: %q", got)
 	}
 }

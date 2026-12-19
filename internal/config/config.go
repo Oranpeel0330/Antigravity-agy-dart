@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -184,9 +185,11 @@ type Snapshot struct {
 	WindowTokens                   *float64
 	WarnTokens                     *float64
 	CriticalTokens                 *float64
-	SecretRedaction                bool
-	SensitiveFileGuard             string
-	AllowPrivateURLs               bool
+	SecretRedaction                 bool
+	SensitiveFileGuard              string
+	SensitiveFileGuardInvalidValue  string
+	SensitiveFileGuardInvalidSource Source
+	AllowPrivateURLs                bool
 	StallWatchdog                  bool
 	WatchdogPollMs                 int
 	WatchdogSuspectRatio           float64
@@ -968,6 +971,8 @@ func resolveSnapshot(env Env, cfgPath string, rawCfg map[string]any, exists bool
 	for _, spec := range keys {
 		val := spec.defaultVal
 		src := SourceDefault
+		var invalidGuardRaw string
+		invalidGuardSrc := SourceDefault
 
 		if rawCfg != nil {
 			if fileRaw, ok := rawCfg[spec.name]; ok && fileRaw != nil {
@@ -977,6 +982,8 @@ func resolveSnapshot(env Env, cfgPath string, rawCfg map[string]any, exists bool
 				} else if spec.name == "sensitiveFileGuard" {
 					val = "deny"
 					src = SourceFile
+					invalidGuardRaw = fmt.Sprint(fileRaw)
+					invalidGuardSrc = SourceFile
 				}
 			} else if spec.name == "ttlKeepalive" {
 				if maxRaw, ok := rawCfg["ttlKeepaliveMaxCount"]; ok {
@@ -1011,9 +1018,13 @@ func resolveSnapshot(env Env, cfgPath string, rawCfg map[string]any, exists bool
 				if parsed, valid := spec.parse(raw, true); valid {
 					val = parsed
 					src = SourceEnv
+					invalidGuardRaw = ""
+					invalidGuardSrc = SourceDefault
 				} else if spec.name == "sensitiveFileGuard" && strings.TrimSpace(raw) != "" {
 					val = "deny"
 					src = SourceEnv
+					invalidGuardRaw = raw
+					invalidGuardSrc = SourceEnv
 				}
 			}
 		}
@@ -1036,9 +1047,30 @@ func resolveSnapshot(env Env, cfgPath string, rawCfg map[string]any, exists bool
 		}
 
 		spec.apply(&snap, val)
+		if spec.name == "sensitiveFileGuard" && invalidGuardRaw != "" {
+			snap.SensitiveFileGuardInvalidValue = invalidGuardRaw
+			snap.SensitiveFileGuardInvalidSource = invalidGuardSrc
+		}
 		snap.src[spec.name] = src
 		snap.values[spec.name] = val
 	}
 
 	return snap
+}
+
+// SensitiveFileGuardReason describes why sensitiveFileGuard is blocking non-hook access.
+func (s Snapshot) SensitiveFileGuardReason() string {
+	if s.SensitiveFileGuardInvalidValue != "" {
+		return fmt.Sprintf("invalid sensitiveFileGuard %q (%s) coerced to 'deny'", s.SensitiveFileGuardInvalidValue, s.SensitiveFileGuardInvalidSource)
+	}
+	switch strings.ToLower(strings.TrimSpace(s.SensitiveFileGuard)) {
+	case "deny":
+		return "sensitiveFileGuard is set to 'deny'"
+	case "warn":
+		return "sensitiveFileGuard is set to 'warn' (non-hook tools fail closed; use 'off' to allow explicit file access)"
+	case "":
+		return "sensitiveFileGuard is empty (failing closed)"
+	default:
+		return fmt.Sprintf("sensitiveFileGuard is set to %q (failing closed)", s.SensitiveFileGuard)
+	}
 }

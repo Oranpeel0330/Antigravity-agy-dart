@@ -146,4 +146,35 @@ func TestSensitiveFileGuardFailClosedAndDirWalkConsistency(t *testing.T) {
 	if jitErr == nil || !strings.Contains(strings.ToLower(jitErr.Error()), "blocked") {
 		t.Fatalf("expected jitIndexTargets to fail closed on unknown sensitiveFileGuard, got: %v", jitErr)
 	}
+	if strings.Contains(jitErr.Error(), "set to 'deny'") || !strings.Contains(jitErr.Error(), `"unknown-mode"`) {
+		t.Fatalf("expected jitIndexTargets error to report actual mode instead of 'deny', got: %v", jitErr)
+	}
+
+	// "warn" mode still fails closed in non-hook tools, but error message names 'warn' rather than 'deny'.
+	hWarn := newTestHarness(t, mcp.Full, map[string]string{
+		"AGY_DART_SENSITIVE_FILE_GUARD": "warn",
+	})
+	if err := os.WriteFile(filepath.Join(hWarn.wsDir, ".env"), []byte("WARN_SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	warnIdx := callTool(hWarn.deps, "ctx_index", map[string]any{"cwd": hWarn.wsDir, "path": ".env"})
+	if !warnIdx.IsError || !strings.Contains(warnIdx.Text, "'warn'") || strings.Contains(warnIdx.Text, "set to 'deny'") {
+		t.Fatalf("expected ctx_index(.env) under warn to report 'warn' rather than 'deny', got (err=%v): %s", warnIdx.IsError, warnIdx.Text)
+	}
+
+	// Invalid env value reports coerced diagnostic in both ctx_index and ctx_doctor.
+	hBad := newTestHarness(t, mcp.Full, map[string]string{
+		"AGY_DART_SENSITIVE_FILE_GUARD": "bogus-typo",
+	})
+	if err := os.WriteFile(filepath.Join(hBad.wsDir, ".env"), []byte("BAD_SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badIdx := callTool(hBad.deps, "ctx_index", map[string]any{"cwd": hBad.wsDir, "path": ".env"})
+	if !badIdx.IsError || !strings.Contains(badIdx.Text, "bogus-typo") || !strings.Contains(badIdx.Text, "coerced to 'deny'") {
+		t.Fatalf("expected ctx_index(.env) under invalid guard to report coercion, got (err=%v): %s", badIdx.IsError, badIdx.Text)
+	}
+	badDoc := callTool(hBad.deps, "ctx_doctor", map[string]any{"cwd": hBad.wsDir})
+	if badDoc.IsError || !strings.Contains(badDoc.Text, "sensitiveFileGuardWarning") || !strings.Contains(badDoc.Text, "bogus-typo") {
+		t.Fatalf("expected ctx_doctor to surface sensitiveFileGuardWarning for invalid guard, got (err=%v): %s", badDoc.IsError, badDoc.Text)
+	}
 }

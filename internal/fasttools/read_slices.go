@@ -290,6 +290,7 @@ func runReadSlicesOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, b
 	}
 	maxChars := clampIntPtr(args.MaxChars, 8500, 1000, defaultInlineCap)
 	denySensitive := denySensitiveFor(cfg)
+	guardReason := cfg.SensitiveFileGuardReason()
 	useOutlineDB := cfg.OutlineDB
 	sessID := d.sessionID(c, root)
 
@@ -334,7 +335,7 @@ func runReadSlicesOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, b
 			wg.Add(1)
 			go func(idx int, p string) {
 				defer wg.Done()
-				res := outlineOneFile(d, root, ws, p, denySensitive, useOutlineDB, outlineMode)
+				res := outlineOneFile(d, root, ws, p, denySensitive, guardReason, useOutlineDB, outlineMode)
 				results[idx] = outlineRes{
 					ok:        res.ok,
 					relPath:   res.relPath,
@@ -423,7 +424,7 @@ func runReadSlicesOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, b
 			wg.Add(1)
 			go func(idx int, s symbolSpec) {
 				defer wg.Done()
-				blocks, ck, sz, rel, okC, failC := readOneSymbolSpec(d, root, ws, s, denySensitive, useOutlineDB)
+				blocks, ck, sz, rel, okC, failC := readOneSymbolSpec(d, root, ws, s, denySensitive, guardReason, useOutlineDB)
 				symBlocks[idx] = blocks
 				mu.Lock()
 				successCount += okC
@@ -528,7 +529,7 @@ func renderOutlinePreview(rel, encoding string, lineCount int, syms []outline.Sy
 	return outline.RenderWithEncoding(rel, encoding, lineCount, syms, utf8cap.Budget(defaultInlineCap))
 }
 
-func outlineOneFile(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, rawPath string, denySensitive, useOutlineDB bool, mode string) singleOutlineResult {
+func outlineOneFile(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, rawPath string, denySensitive bool, guardReason string, useOutlineDB bool, mode string) singleOutlineResult {
 	sp, err := root.ResolveSafe(rawPath)
 	if err != nil {
 		rel := filepath.ToSlash(rawPath)
@@ -536,7 +537,7 @@ func outlineOneFile(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, ra
 	}
 	rel := sp.Rel()
 	if denySensitive && (security.IsSensitivePath(rel) || security.IsSensitivePath(string(sp.Real()))) {
-		return singleOutlineResult{relPath: rel, safePath: sp, preview: fmt.Sprintf("## Outline: %s\nERROR: blocked sensitive file because sensitiveFileGuard is set to 'deny'", rel)}
+		return singleOutlineResult{relPath: rel, safePath: sp, preview: fmt.Sprintf("## Outline: %s\nERROR: blocked sensitive file because %s", rel, guardReason)}
 	}
 	st, sErr := os.Stat(string(sp.Real()))
 	if sErr != nil {

@@ -417,7 +417,7 @@ func runOutline(cmd cli.Command, io proc.Stdio, env config.Env) int {
 		realAbs = resolved
 	}
 	if denySensitive && (security.IsSensitivePath(absPath) || security.IsSensitivePath(realAbs)) {
-		_, _ = fmt.Fprintf(io.Err, "agy-dart outline: blocked sensitive file %q because sensitiveFileGuard is set to 'deny'\n", filepath.Base(absPath))
+		_, _ = fmt.Fprintf(io.Err, "agy-dart outline: blocked sensitive file %q because %s\n", filepath.Base(absPath), cfg.SensitiveFileGuardReason())
 		return 1
 	}
 	const maxOutlineFileBytes = 10 * 1024 * 1024

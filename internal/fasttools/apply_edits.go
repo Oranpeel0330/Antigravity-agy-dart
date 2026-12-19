@@ -205,7 +205,7 @@ func runApplyEdits(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		if denySensitive && strings.TrimSpace(ed.Path) != "" {
 			if sp, spErr := root.ResolveSafe(ed.Path); spErr == nil {
 				if security.IsSensitivePath(sp.Rel()) || security.IsSensitivePath(string(sp.Real())) {
-					return mcp.Errorf("Validation failed (0 files modified):\n- %s: blocked sensitive file because sensitiveFileGuard is set to 'deny'", sp.Rel())
+					return mcp.Errorf("Validation failed (0 files modified):\n- %s: blocked sensitive file because %s", sp.Rel(), cfg.SensitiveFileGuardReason())
 				}
 			}
 		}

@@ -156,6 +156,9 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 		"memoryBankEnabled":            snap.MemoryBank,
 		"remoteNotifyEnabled":          snap.RemoteNotifyEnabled,
 	}
+	if snap.SensitiveFileGuardInvalidValue != "" {
+		features["sensitiveFileGuardWarning"] = snap.SensitiveFileGuardReason()
+	}
 
 	readGuard := map[string]any{
 		"mode":                  snap.ReadGuardMode,

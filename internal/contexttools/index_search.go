@@ -231,7 +231,7 @@ func (d Deps) callIndex(ctx context.Context, c mcp.Call) mcp.Reply {
 		}
 		if security.IsSensitivePath(absPath) || security.IsSensitivePath(realAbs) {
 			if denySensitiveFor(snap) {
-				return mcp.Errorf("Tool error (ctx_index): Blocked indexing sensitive file %q because sensitiveFileGuard is set to 'deny'.", filepath.Base(absPath))
+				return mcp.Errorf("Tool error (ctx_index): Blocked indexing sensitive file %q because %s.", filepath.Base(absPath), snap.SensitiveFileGuardReason())
 			}
 			if snap.SecretRedaction {
 				sensitiveWarning = fmt.Sprintf("Indexed file %q matches sensitive pattern; detected credentials were redacted before indexing.", filepath.Base(absPath))
@@ -1249,7 +1249,7 @@ func (d Deps) jitIndexTargets(
 		}
 		if security.IsSensitivePath(absPath) || security.IsSensitivePath(realAbs) {
 			if denySensitiveFor(snap) {
-				return nil, nil, indexedFresh, fmt.Errorf("Blocked indexing sensitive file %q because sensitiveFileGuard is set to 'deny'.", filepath.Base(absPath))
+				return nil, nil, indexedFresh, fmt.Errorf("Blocked indexing sensitive file %q because %s.", filepath.Base(absPath), snap.SensitiveFileGuardReason())
 			}
 		}
 

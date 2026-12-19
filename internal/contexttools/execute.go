@@ -60,7 +60,7 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 		}
 		if (security.IsSensitivePath(absFile) || security.IsSensitivePath(realFile)) &&
 			denySensitiveFor(snap) {
-			return mcp.Errorf("Tool error (ctx_execute): Blocked executing sensitive file %q because sensitiveFileGuard is set to 'deny'.", filepath.Base(absFile))
+			return mcp.Errorf("Tool error (ctx_execute): Blocked executing sensitive file %q because %s.", filepath.Base(absFile), snap.SensitiveFileGuardReason())
 		}
 		expandedFile = absFile
 	}
