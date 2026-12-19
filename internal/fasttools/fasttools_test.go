@@ -782,7 +782,6 @@ func TestMCPProjectSwitchReadsAndEditsNewRootWithoutTouchingOldRoot(t *testing.T
 		"capabilities":    map[string]any{"roots": map[string]any{"listChanged": true}},
 	})
 
-	// 1. Read marker.txt in project A (no explicit cwd, no ANTIGRAVITY_WORKSPACE_ROOT).
 	txtA, isErr, _ := pc.callTool("read_slices", map[string]any{
 		"toolSummary": "Read marker in project A",
 		"lineRanges":  []string{"marker.txt:1-5"},
@@ -791,7 +790,6 @@ func TestMCPProjectSwitchReadsAndEditsNewRootWithoutTouchingOldRoot(t *testing.T
 		t.Fatalf("expected FROM_A from project A, isErr=%v txt=%s", isErr, txtA)
 	}
 
-	// 2. Switch project to B via notifications/roots/list_changed.
 	currentRoot = projectB
 	notif, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
@@ -801,7 +799,6 @@ func TestMCPProjectSwitchReadsAndEditsNewRootWithoutTouchingOldRoot(t *testing.T
 		t.Fatalf("write roots/list_changed: %v", err)
 	}
 
-	// 3. Read marker.txt in project B (must return FROM_B, not FROM_A).
 	txtB, isErr, _ := pc.callTool("read_slices", map[string]any{
 		"toolSummary": "Read marker in project B",
 		"lineRanges":  []string{"marker.txt:1-5"},
@@ -810,7 +807,6 @@ func TestMCPProjectSwitchReadsAndEditsNewRootWithoutTouchingOldRoot(t *testing.T
 		t.Fatalf("expected FROM_B from project B after switch, isErr=%v txt=%s", isErr, txtB)
 	}
 
-	// 4. Edit disposable file in project B and confirm project A stays completely untouched.
 	_, isErr, _ = pc.callTool("apply_edits", map[string]any{
 		"toolSummary": "Create disposable file in B",
 		"edits":       []map[string]any{{"path": "disposable_b.txt", "create": "only_in_b\n"}},

@@ -674,7 +674,6 @@ func TestResumeSearchPaginationExpandAndNegativeControls(t *testing.T) {
 		issuedInstructions:       newIssuedInstructionCache(),
 	}
 
-	// 1. ctx_resume indexes read-history & recovers user instructions.
 	resumeArgsJSON, _ := json.Marshal(map[string]any{"cwd": wsDir, "sessionId": string(sid)})
 	resPay := d.callResume(context.Background(), mcp.Call{
 		Args: resumeArgsJSON,
@@ -684,7 +683,6 @@ func TestResumeSearchPaginationExpandAndNegativeControls(t *testing.T) {
 		t.Fatalf("ctx_resume error: %s", resPay.Text)
 	}
 
-	// 2. ctx_search with scope=session, limit=1, offset=0 vs offset=1 must return distinct hits.
 	searchPage := func(deps Deps, off int) (sourceID string, ord int, total int) {
 		t.Helper()
 		argsJSON, _ := json.Marshal(map[string]any{
@@ -731,7 +729,6 @@ func TestResumeSearchPaginationExpandAndNegativeControls(t *testing.T) {
 		t.Fatalf("expected distinct hits at offset 0 vs 1, both returned %s ord=%d", src0, ord0)
 	}
 
-	// 3. Reopen DB (simulating restart with cold issuedInstructions cache) and expand each hit.
 	_ = db.Close()
 	db2, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
 	if err != nil {
@@ -819,7 +816,6 @@ func TestReadHistoryShortPathAndSymlinkRoot(t *testing.T) {
 	makeLink(filepath.Join(realWs, "escape-link"), outside)
 	t.Logf("logicalRoot=%q realRoot=%q", linkWs, realWs)
 
-	// Verify internal symlink/junction pointing outside is still blocked.
 	if vis := rhVisibleTargets([]string{"escape-link/secret.txt"}, linkWs, nil); len(vis) != 0 {
 		t.Fatalf("expected internal escape link to be blocked, got %v", vis)
 	}
@@ -910,8 +906,6 @@ func TestCtxSearchWindowsNTFSJunctionBypassBlocked(t *testing.T) {
 	mkJunction(filepath.Join(realWs, "top-junc"), outside)
 	mkJunction(filepath.Join(subDir, "nested-junc"), outside)
 
-	// Confirm rhVisibleTargets blocks all internal junction targets (existing and dangling)
-	// while still allowing regular files under a junction workspace root.
 	for _, blocked := range []string{"top-junc/secret.txt", "sub/nested-junc/secret.txt", "sub/nested-junc/deleted.txt"} {
 		if vis := rhVisibleTargets([]string{blocked}, realWs, nil); len(vis) != 0 {
 			t.Fatalf("expected junction path %q blocked under realWs, got %v", blocked, vis)

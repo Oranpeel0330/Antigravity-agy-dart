@@ -31,7 +31,6 @@ var preferredTranscriptCandidates = [][]string{
 var reKeepaliveBody = regexp.MustCompile(`(?i)\[agy-dart TTL(?:保活| Keepalive)(?:\s|\])|^Keepalive ping\s*\(ignore;\s*reply with a single dot\)\.?$`)
 var reBatchFailedSummary = regexp.MustCompile(`,\s*(\d+)\s+failed\b`)
 
-// BrainDirInfo holds both the caller-supplied root and canonical real root for a conversation.
 type BrainDirInfo struct {
 	Root        pathutil.Abs
 	RealRoot    pathutil.Abs
@@ -39,8 +38,6 @@ type BrainDirInfo struct {
 	RealConvDir pathutil.Abs
 }
 
-// ResolveConversationBrainDir resolves the conversation's brain directory under extraRoots
-// and (optionally) default ~/.gemini/*/brain roots while guarding against symlink escapes.
 func ResolveConversationBrainDir(convID identity.ConvID, extraRoots []pathutil.Abs, includeDefaultRoots bool) (BrainDirInfo, bool) {
 	safeID := identity.SanitizeConvID(string(convID))
 	if safeID == "" || safeID.IsDefaultOrEmpty() {
@@ -108,7 +105,6 @@ func ResolveConversationBrainDir(convID identity.ConvID, extraRoots []pathutil.A
 	return BrainDirInfo{}, false
 }
 
-// FindConversationTranscripts locates primary and optional sibling transcript_full.jsonl inside dir.
 func FindConversationTranscripts(dir BrainDirInfo) (primary pathutil.Abs, full pathutil.Abs) {
 	if dir.RealConvDir == "" {
 		return "", ""
@@ -145,8 +141,6 @@ func FindConversationTranscripts(dir BrainDirInfo) (primary pathutil.Abs, full p
 	return primary, full
 }
 
-// VerifyTranscriptAlias reports whether candidate matches primary, full, or their
-// verified brain-root alias spelling (e.g. a junction or short Windows path above the conversation).
 func VerifyTranscriptAlias(dir BrainDirInfo, primary, full, candidate pathutil.Abs) bool {
 	if candidate == "" {
 		return true
@@ -172,7 +166,6 @@ func VerifyTranscriptAlias(dir BrainDirInfo, primary, full, candidate pathutil.A
 					return true
 				}
 				if runtime.GOOS == "windows" {
-					// Handle 8.3 short paths on the same root when suffix matches.
 					if stA, e1 := os.Stat(string(candAbs)); e1 == nil {
 						if stB, e2 := os.Stat(string(viaRoot)); e2 == nil && os.SameFile(stA, stB) {
 							return strings.EqualFold(filepath.ToSlash(filepath.Clean(rel)), filepath.ToSlash(filepath.Clean(rel)))
@@ -265,7 +258,6 @@ func mapAny(v any) map[string]any {
 	return nil
 }
 
-// ExtractNativePlan reads txPath for the newest update_steps tool call owned by convID.
 func ExtractNativePlan(txPath pathutil.Abs, convID string) (tasks []string, partial bool, found bool) {
 	if txPath == "" {
 		return nil, false, false
@@ -275,7 +267,6 @@ func ExtractNativePlan(txPath pathutil.Abs, convID string) (tasks []string, part
 		return nil, false, false
 	}
 	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
-	// Walk from newest to oldest so the latest plan snapshot wins.
 	for i := len(lines) - 1; i >= 0; i-- {
 		tr := strings.TrimSpace(lines[i])
 		if tr == "" {
@@ -410,8 +401,6 @@ func detectExplicitCompactionMap(m map[string]any) bool {
 
 const maxRecoveryStreamLineBytes = 32 * 1024 * 1024
 
-// readRecoveryLine reads one '\n'-delimited line using bufio.Reader without a 4 MiB scanner cap.
-// If a line exceeds maxBytes, the remainder of that line is drained so subsequent rows stay aligned.
 func readRecoveryLine(r *bufio.Reader, maxBytes int) (line string, tooLong bool, eof bool, err error) {
 	var buf []byte
 	for {
@@ -650,9 +639,6 @@ type reconciledRecoveryData struct {
 	plan       nativePlanSnapshot
 }
 
-// reconcileMirroredTranscripts merges primary (transcript.jsonl) and optional archive
-// (transcript_full.jsonl) chronologically by timestamp / aligned step_index, matching
-// Node be62a66's reconcileRecoverySteps semantics for both user instructions and update_steps.
 func reconcileMirroredTranscripts(primary, full pathutil.Abs, convID string) reconciledRecoveryData {
 	live, incLive, corruptLive := readRecoveryStepsFromFile(primary, convID)
 	var archive []recoveryStep
@@ -866,7 +852,6 @@ func reconcileMirroredTranscripts(primary, full pathutil.Abs, convID string) rec
 	return out
 }
 
-// RecoverSessionOptions configures cold-path session recovery across PostCompact and ctx_resume.
 type RecoverSessionOptions struct {
 	ConvID              identity.ConvID
 	Store               store.Q
@@ -878,7 +863,6 @@ type RecoverSessionOptions struct {
 	ConstraintDetail    bool
 }
 
-// RecoverSessionResult holds recovered user decisions, open tasks, and filtered checkpoint view.
 type RecoverSessionResult struct {
 	UserConstraints        []string
 	FullUserConstraints    []string
@@ -891,7 +875,6 @@ type RecoverSessionResult struct {
 	AuthorityUnverified    bool
 }
 
-// RecoverSession performs cold-path session recovery for a confirmed conversation.
 func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 	res := RecoverSessionResult{Checkpoint: opts.Checkpoint}
 	safeID := identity.SanitizeConvID(string(opts.ConvID))

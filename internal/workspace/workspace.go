@@ -81,8 +81,6 @@ func isNilRootsLister(rl RootsLister) bool {
 	}
 }
 
-// Root resolves the active workspace root in precedence order:
-// explicit cwdArg -> ANTIGRAVITY_WORKSPACE_ROOT -> client roots/list -> VSCODE_CWD -> config.DefaultCwd -> process cwd (unconfirmed).
 func (r *Resolver) Root(ctx context.Context, cwdArg string, rl RootsLister) (pathutil.ConfirmedRoot, bool, error) {
 	home := r.env.Home()
 	procCwd := r.env.Cwd()

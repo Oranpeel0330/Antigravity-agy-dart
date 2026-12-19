@@ -116,7 +116,6 @@ func (db *DB) Update(ctx context.Context, fn func(*Tx) error) error {
 	return lastErr
 }
 
-// UpdateOnce executes fn inside a single-attempt BEGIN IMMEDIATE transaction without retrying SQLITE_BUSY.
 func (db *DB) UpdateOnce(ctx context.Context, fn func(*Tx) error) error {
 	if db == nil || db.raw == nil {
 		return errors.New("store: db is closed")

@@ -959,10 +959,6 @@ func (m maskedLine) toOriginalText(seg string) string {
 	return m.replaceTokens(seg, true)
 }
 
-// toMatchText replaces masked-span tokens with a single non-word separator ';'
-// and collapses consecutive token/whitespace runs into one ';', preserving exact
-// word-boundary and phrase-separation semantics for prohibition/classification regexes
-// while shrinking backtick/quote-heavy inputs to O(non-quoted text).
 func (m maskedLine) toMatchText(seg string) string {
 	if len(m.saved) == 0 || m.tokenPrefix == "" {
 		return seg
@@ -1037,9 +1033,6 @@ func isObjectClueASCII(b byte) bool {
 		b == '_' || b == '.' || b == '/' || b == '\\' || b == '-'
 }
 
-// hasObjectClue checks for at least two consecutive ASCII object-clue characters
-// ([A-Za-z0-9_./\\-]{2,}) or two consecutive CJK ideographs ([\u4e00-\u9fff]{2,}),
-// without Unicode case-folding extras (e.g. U+017F ſ, U+212A K).
 func hasObjectClue(s string) bool {
 	asciiRun := 0
 	cjkRun := 0
@@ -1419,9 +1412,6 @@ var (
 	reSubagentMsgWrapper  = regexp.MustCompile(`(?i)\[Message\]\s+timestamp=\S+\s+sender=[0-9a-f-]{8,}|<original_task>|<subagent_reminder>|\brunning as a subagent,\s*invoked by a caller agent\b`)
 )
 
-// ExtractWorkspaceFromTranscript reads the head steps of txPath looking for a genuine
-// SessionStart startup snapshot Workspace line belonging to conversationID, rejecting
-// user/planner spoofing, subagent/error steps, host delivery wrappers, and unsafe roots.
 func ExtractWorkspaceFromTranscript(txPath pathutil.Abs, conversationID string) string {
 	if txPath == "" {
 		return ""

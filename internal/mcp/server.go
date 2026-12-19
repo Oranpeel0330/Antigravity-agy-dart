@@ -435,8 +435,6 @@ func (s *Server) dispatchRaw(ctx context.Context, sess *Session, raw []byte, use
 		if tryDeliverPendingResponse(sess, obj) {
 			return
 		}
-		// Process notifications and initialize synchronously on the read loop
-		// so subsequent requests cannot outrun them.
 		method, hasID, validMethod := extractMethod(obj)
 		if !hasID && validMethod {
 			if method == "notifications/roots/list_changed" {

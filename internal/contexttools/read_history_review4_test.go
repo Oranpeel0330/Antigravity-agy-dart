@@ -417,7 +417,6 @@ func TestReadHistoryReview4EncodingHeaderFastPathAndNodeHandleParity(t *testing.
 		t.Fatalf("utf-16le slice sourceId mismatch: got %s want %s", gotSliceID, wantSliceID)
 	}
 
-	// Verify Node v1.22.7 float mtimeMs + timed_meta envelope decodes cleanly.
 	nodeEnv := `{"v":"{\"ws\":\"` + wsKey + `\",\"fileIdentity\":\"fstat\",\"logs\":[{\"location\":0,\"dev\":123,\"ino\":456,\"birthtimeMs\":1700000000000.25,\"size\":10,\"mtimeMs\":1700000000123.75,\"refs\":[]}]}","ts":1700000000500}`
 	meta, ok := decodeReadHistoryMeta(nodeEnv)
 	if !ok || meta.Ws != wsKey || len(meta.Logs) != 1 || meta.Logs[0].MtimeMs != 1700000000123.75 {

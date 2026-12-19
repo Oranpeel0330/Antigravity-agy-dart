@@ -13,7 +13,6 @@ var (
 	silencedErr *os.File
 )
 
-// SilenceStderr redirects both os.Stderr and OS fd 2 to /dev/null.
 func SilenceStderr() {
 	silenceOnce.Do(func() {
 		f, err := os.OpenFile("/dev/null", os.O_WRONLY, 0)

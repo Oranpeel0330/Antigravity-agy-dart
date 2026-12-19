@@ -30,13 +30,11 @@ func TestSpokenCorrectionsAndSuperseding(t *testing.T) {
 		t.Fatalf("prior approval question must not pollute constraints, got %v", res.Rules)
 	}
 
-	// Spoken withdrawal revokes embedded grant without replaying it
 	d, ok := ClassifyRecoveryInstruction("刚才说的允许改 src/foo.go 那句话不算数了")
 	if !ok || d.Kind != transcript.InstructionRevocation || d.File != "src/foo.go" {
 		t.Fatalf("expected revocation for src/foo.go, got ok=%v %+v", ok, d)
 	}
 
-	// Ambiguous withdrawal marks incomplete + unverified authority
 	res2 := ExtractUserConstraintsWithMeta([]string{
 		"允许修改 src/a.go",
 		"这个文件别动了",
@@ -97,7 +95,6 @@ func TestInstructionSourcePreviewWindowAndCrossChunkMatch(t *testing.T) {
 }
 
 func TestInstructions47f05d7Parity(t *testing.T) {
-	// 1. Retrospective example labels (ZH inline, EN inline, cross-turn).
 	zhInline := ExtractUserConstraintsWithMeta([]string{"允许修改 b.ts。上句话仅为示例：不要执行。"}, false)
 	if len(zhInline.Rules) != 0 {
 		t.Fatalf("expected ZH retrospective example to drop preceding sentence, got %+v", zhInline.Rules)
@@ -129,7 +126,6 @@ func TestInstructions47f05d7Parity(t *testing.T) {
 		t.Fatalf("expected EN same-turn example to preserve prior turn ban and drop inline grant, got %+v", enSameTurnAfterPriorTurn.Rules)
 	}
 
-	// 2. Blank-separated numbered examples stay ignored.
 	blankNum := ExtractUserConstraintsWithMeta([]string{
 		"禁止修改 c.ts\n以下是错误示例：\n1. 可以修改 b.ts\n\n2. 可以修改 a.ts",
 	}, false)
@@ -137,7 +133,6 @@ func TestInstructions47f05d7Parity(t *testing.T) {
 		t.Fatalf("expected blank-separated numbered examples to be ignored, got %+v", blankNum.Rules)
 	}
 
-	// 3. Inline comma example keeps preceding ban and ignores trailing example.
 	inlineComma := ExtractUserConstraintsWithMeta([]string{
 		"禁止修改 b.ts，以下是示例：可以修改 b.ts。",
 	}, false)
@@ -145,7 +140,6 @@ func TestInstructions47f05d7Parity(t *testing.T) {
 		t.Fatalf("expected inline comma example to keep ban, got %+v", inlineComma.Rules)
 	}
 
-	// 4. Separate-turn approval holds bar prior approvals.
 	holdRelease := ExtractUserConstraintsWithMeta([]string{
 		"我批准发布版本 1.2",
 		"发布须等我确认",
@@ -161,7 +155,6 @@ func TestInstructions47f05d7Parity(t *testing.T) {
 		t.Fatalf("expected file hold to drop bare grant, got %+v", holdFile.Rules)
 	}
 
-	// 5. Compound comma sentence release/action cancellation.
 	compoundCancel := ExtractUserConstraintsWithMeta([]string{
 		"我批准发布版本 1.2",
 		"禁止修改 a.ts 和 b.ts，同时不要发布版本 1.2。",
@@ -171,7 +164,6 @@ func TestInstructions47f05d7Parity(t *testing.T) {
 		t.Fatalf("expected compound comma cancellation to keep ban & release stop and drop approval, got %+v", compoundCancel.Rules)
 	}
 
-	// 6. Exclusive scope member shrinking & reaffirmation.
 	shrunk := ExtractUserConstraintsWithMeta([]string{
 		"仅允许修改 a.ts 和 b.ts",
 		"撤销对 b.ts 的修改权限",
@@ -193,7 +185,6 @@ func TestInstructions47f05d7Parity(t *testing.T) {
 func TestRecoverSession_LongRowMixedShapesAndConvFilter(t *testing.T) {
 	dir := t.TempDir()
 
-	// 1. >4 MiB TOOL_RESULT row must not truncate subsequent USER_INPUT revocation.
 	big4M := strings.Repeat("x", 4*1024*1024)
 	longTx := filepath.Join(dir, "long4m.jsonl")
 	longBody := strings.Join([]string{
@@ -215,7 +206,6 @@ func TestRecoverSession_LongRowMixedShapesAndConvFilter(t *testing.T) {
 		t.Fatalf("expected revocation after 4 MiB row without stale grant, got %v", recLong.FullUserConstraints)
 	}
 
-	// 2. Incomplete/corrupt prefix must never establish permission.
 	corruptTx := filepath.Join(dir, "corrupt.jsonl")
 	corruptBody := strings.Join([]string{
 		`{"step_index":0,"type":"USER_INPUT","content":"You may edit a.ts","created_at":"2026-12-17T00:00:00Z"}`,
@@ -233,7 +223,6 @@ func TestRecoverSession_LongRowMixedShapesAndConvFilter(t *testing.T) {
 		t.Fatalf("corrupt prefix must not establish permission, got %+v", recCorrupt)
 	}
 
-	// 3. Mixed input shapes (USER_INPUT.content + CORTEX_STEP_TYPE_USER_INPUT.userInput.items[0].text).
 	mixedTx := filepath.Join(dir, "mixed.jsonl")
 	mixedBody := strings.Join([]string{
 		`{"step_index":0,"type":"USER_INPUT","content":"You may edit a.ts","created_at":"2026-12-17T00:00:00Z"}`,
@@ -253,7 +242,6 @@ func TestRecoverSession_LongRowMixedShapesAndConvFilter(t *testing.T) {
 		t.Fatalf("expected mixed-shape ban to supersede grant, got %v", recMixed.FullUserConstraints)
 	}
 
-	// 4. Foreign conversation_id B inside A's log must be excluded.
 	convTx := filepath.Join(dir, "foreign.jsonl")
 	convBody := strings.Join([]string{
 		`{"step_index":0,"type":"USER_INPUT","conversation_id":"conv-B","content":"Do not touch foreign_secret.go","created_at":"2026-12-17T00:00:00Z"}`,

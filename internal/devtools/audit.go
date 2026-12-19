@@ -3,7 +3,6 @@ package devtools
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -578,6 +577,3 @@ func discoverTranscriptPaths(env config.Env, extraRoots []string, limit int) []s
 	}
 	return out
 }
-
-// Keep errors referenced if unused in build tags.
-var _ = errors.Is

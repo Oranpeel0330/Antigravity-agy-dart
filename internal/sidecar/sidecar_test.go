@@ -695,7 +695,6 @@ func TestSidecarAppSecurityAndNoTokenLeak(t *testing.T) {
 	const uiTok = "uitoken-SECRET-0123456789abcdef"
 	h, _, _, _ := newTestSetup(t, ModeSidecarApp, uiTok)
 
-	// 1. GET / with allowed loopback Host must return 200 and NEVER embed uiTok.
 	reqOK := httptest.NewRequest("GET", "/", nil)
 	reqOK.Host = "127.0.0.1:8765"
 	recOK := httptest.NewRecorder()
@@ -707,7 +706,6 @@ func TestSidecarAppSecurityAndNoTokenLeak(t *testing.T) {
 		t.Fatalf("GET / leaked ANTIGRAVITY_SIDECAR_UI_TOKEN into rendered HTML")
 	}
 
-	// 2. Host, Origin, Referer, and Sec-Fetch-Site guards must reject attacker requests on GET / and POST /api/*.
 	for _, tc := range []struct {
 		name   string
 		method string
@@ -1045,13 +1043,11 @@ func TestSearchResponseShapeMatchesUI(t *testing.T) {
 		t.Fatalf("unexpected hit payload: %+v", hit)
 	}
 
-	// Verify bound conversation scope isolates unrelated sessions.
 	recBound := postSearch(`{"query":"agyDartVerifyToken","scope":"conversation","conversationId":"other-conv"}`)
 	if recBound.Code != http.StatusOK || !strings.Contains(recBound.Body.String(), `"hits":[]`) {
 		t.Fatalf("expected bound conversation isolation with empty hits, got code=%d body=%s", recBound.Code, recBound.Body.String())
 	}
 
-	// Verify lifetime scope searches across sessions.
 	recLife := postSearch(`{"query":"agyDartVerifyToken","scope":"lifetime","conversationId":"other-conv"}`)
 	if recLife.Code != http.StatusOK {
 		t.Fatalf("POST /api/search lifetime: got %d (%s)", recLife.Code, recLife.Body.String())
@@ -1066,7 +1062,6 @@ func TestSearchResponseShapeMatchesUI(t *testing.T) {
 		t.Fatalf("expected lifetime search hits, got %s", recLife.Body.String())
 	}
 
-	// Verify non-matching query still returns non-null JSON array [] for hits.
 	recEmpty := postSearch(`{"query":"nonExistentTokenXYZ987","scope":"conversation","conversationId":""}`)
 	if recEmpty.Code != http.StatusOK || !strings.Contains(recEmpty.Body.String(), `"hits":[]`) {
 		t.Fatalf("expected non-null empty hits array, got code=%d body=%s", recEmpty.Code, recEmpty.Body.String())
@@ -1097,7 +1092,6 @@ func TestSourceChunksResponseShapeMatchesUI(t *testing.T) {
 		return rec
 	}
 
-	// Standalone UI sends only {"sourceId": ...} and reads top-level data.chunks.
 	rec := postChunks(`{"sourceId":"` + ref.SourceID + `"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/source-chunks: got %d (%s), want 200", rec.Code, rec.Body.String())
@@ -1120,13 +1114,11 @@ func TestSourceChunksResponseShapeMatchesUI(t *testing.T) {
 		t.Fatalf("unexpected chunk body: %+v", resp.Chunks[0])
 	}
 
-	// Bound conversationId must isolate sources belonging to another session.
 	recBound := postChunks(`{"sourceId":"` + ref.SourceID + `","conversationId":"other-conv"}`)
 	if recBound.Code != http.StatusOK || !strings.Contains(recBound.Body.String(), `"chunks":[]`) {
 		t.Fatalf("expected bound conversation isolation with empty chunks, got code=%d body=%s", recBound.Code, recBound.Body.String())
 	}
 
-	// Unknown sourceId returns non-null empty chunks array.
 	recMissing := postChunks(`{"sourceId":"non-existent-source-id"}`)
 	if recMissing.Code != http.StatusOK || !strings.Contains(recMissing.Body.String(), `"chunks":[]`) {
 		t.Fatalf("expected non-null empty chunks for missing sourceId, got code=%d body=%s", recMissing.Code, recMissing.Body.String())
@@ -1161,7 +1153,6 @@ func TestPopoutPreferenceActionsAndPersistence(t *testing.T) {
 		return rec
 	}
 
-	// Initial status defaults: showQuota=true, hostOnly=true, autoLaunch=false, alwaysOnTop=false, prefsSeq=0, focusSeq=0
 	recInit := postPopout(h, `{"action":"status"}`)
 	if recInit.Code != http.StatusOK {
 		t.Fatalf("initial status: got %d (%s)", recInit.Code, recInit.Body.String())
@@ -1181,7 +1172,6 @@ func TestPopoutPreferenceActionsAndPersistence(t *testing.T) {
 		t.Fatalf("expected prefsSeq=0 focusSeq=0, got %v", st0)
 	}
 
-	// Test all 4 preference actions: each returns 200 and monotonically bumps prefsSeq
 	cases := []struct {
 		payload string
 		field   string
@@ -1207,7 +1197,6 @@ func TestPopoutPreferenceActionsAndPersistence(t *testing.T) {
 		}
 	}
 
-	// Verify status reflects all 4 changes
 	recAfter := postPopout(h, `{"action":"status"}`)
 	if recAfter.Code != http.StatusOK {
 		t.Fatalf("status after: got %d", recAfter.Code)
@@ -1220,7 +1209,6 @@ func TestPopoutPreferenceActionsAndPersistence(t *testing.T) {
 		t.Fatalf("status did not reflect updates: %v", stAfter)
 	}
 
-	// Verify SQLite persistence across a fresh PopoutManager + Service sharing db
 	env2 := config.MapEnv{Vars: map[string]string{"AGY_DART_DISABLE_POPOUT_SPAWN": "1"}}
 	popMgr2 := NewPopoutManager(env2, ModeStandalone, "", tok, nil)
 	svc2 := NewService(ServiceDeps{DB: db, Env: env2, Popout: popMgr2})
@@ -1242,7 +1230,6 @@ func TestPopoutPreferenceActionsAndPersistence(t *testing.T) {
 		t.Fatalf("SQLite did not persist popout prefs: %v", stPersist)
 	}
 
-	// Verify focusSeq bumps when open focuses an existing island child
 	_ = postPopout(h, `{"action":"open"}`)
 	recOpen2 := postPopout(h, `{"action":"open"}`)
 	if recOpen2.Code != http.StatusOK {
@@ -1256,7 +1243,6 @@ func TestPopoutPreferenceActionsAndPersistence(t *testing.T) {
 		t.Fatalf("expected focusSeq=1 on second open, got %v", open2)
 	}
 
-	// Verify bad payloads return 400
 	for _, bad := range []string{
 		`{"action":"setShowQuota"}`,
 		`{"action":"setShowQuota","enabled":"yes"}`,
@@ -1335,7 +1321,6 @@ func TestWatchdogCamelCaseAndSetTTLKeepalive(t *testing.T) {
 		return rec
 	}
 
-	// 1. Verify /api/watchdog serializes SessionStatus with exact camelCase keys and string severity
 	recWd := doPost("/api/watchdog", `{}`)
 	if recWd.Code != http.StatusOK {
 		t.Fatalf("POST /api/watchdog: got %d (%s)", recWd.Code, recWd.Body.String())
@@ -1363,7 +1348,6 @@ func TestWatchdogCamelCaseAndSetTTLKeepalive(t *testing.T) {
 		t.Fatalf("expected string severity (e.g. stalled), got %T (%v)", sess0["severity"], sess0["severity"])
 	}
 
-	// 2. Verify /api/watchdog/action snooze serializes ActionResult in camelCase
 	recSnooze := doPost("/api/watchdog/action", `{"action":"snooze","conversationId":"conv-parity-1","snoozeSec":120}`)
 	if recSnooze.Code != http.StatusOK {
 		t.Fatalf("POST /api/watchdog/action snooze: got %d (%s)", recSnooze.Code, recSnooze.Body.String())
@@ -1377,7 +1361,6 @@ func TestWatchdogCamelCaseAndSetTTLKeepalive(t *testing.T) {
 		[]string{"OK", "ConversationID", "SnoozedUntilTs", "Phase", "ClearedCount", "Focused", "Error"},
 	)
 
-	// 3. Verify setTtlKeepalive valid payloads (enabled, maxCount, intervalSec, unbound, followGlobal)
 	recKA1 := doPost("/api/watchdog/action", `{"action":"setTtlKeepalive","conversationId":"conv-parity-1","enabled":true}`)
 	if recKA1.Code != http.StatusOK {
 		t.Fatalf("setTtlKeepalive enabled: got %d (%s)", recKA1.Code, recKA1.Body.String())
@@ -1402,13 +1385,11 @@ func TestWatchdogCamelCaseAndSetTTLKeepalive(t *testing.T) {
 		t.Fatalf("unexpected setTtlKeepalive maxCount/intervalSec response: %v", ka2)
 	}
 
-	// Unbound (no conversationId) setTtlKeepalive must succeed
 	recKAUnbound := doPost("/api/watchdog/action", `{"action":"setTtlKeepalive","maxCount":4}`)
 	if recKAUnbound.Code != http.StatusOK {
 		t.Fatalf("setTtlKeepalive unbound: got %d (%s)", recKAUnbound.Code, recKAUnbound.Body.String())
 	}
 
-	// followGlobal resets custom override
 	recKAFollow := doPost("/api/watchdog/action", `{"action":"setTtlKeepalive","conversationId":"conv-parity-1","followGlobal":true}`)
 	if recKAFollow.Code != http.StatusOK {
 		t.Fatalf("setTtlKeepalive followGlobal: got %d (%s)", recKAFollow.Code, recKAFollow.Body.String())
@@ -1421,7 +1402,6 @@ func TestWatchdogCamelCaseAndSetTTLKeepalive(t *testing.T) {
 		t.Fatalf("expected isCustomOverride=false after followGlobal, got %v", kaFollow)
 	}
 
-	// Invalid setTtlKeepalive payloads must return 400
 	for _, bad := range []string{
 		`{"action":"setTtlKeepalive","maxCount":0}`,
 		`{"action":"setTtlKeepalive","maxCount":21}`,
@@ -1470,7 +1450,6 @@ func TestVersionEndpointCamelCase(t *testing.T) {
 		return rec
 	}
 
-	// Cached / idle state check
 	recIdle := postVer(`{"mode":"auto"}`)
 	if recIdle.Code != http.StatusOK {
 		t.Fatalf("POST /api/version idle: got %d (%s)", recIdle.Code, recIdle.Body.String())
@@ -1491,7 +1470,6 @@ func TestVersionEndpointCamelCase(t *testing.T) {
 		[]string{"Status", "Busy", "CurrentVersion", "LatestVersion", "LastCheckAt", "LastError", "RestartRequired"},
 	)
 
-	// Fresh manual check
 	recFresh := postVer(`{"mode":"manual","fresh":true}`)
 	if recFresh.Code != http.StatusOK {
 		t.Fatalf("POST /api/version fresh: got %d (%s)", recFresh.Code, recFresh.Body.String())
@@ -1561,7 +1539,6 @@ func TestIslandStateAndStreamEnrichedSnapshot(t *testing.T) {
 	}
 	h := NewHandler(svc.Routes(), StandaloneFront(tok), assets, page, nil)
 
-	// Enable keepalive with maxCount=4 for conv-island-1 and toggle showQuota=false
 	reqKA := httptest.NewRequest("POST", "/api/watchdog/action", strings.NewReader(`{"action":"setTtlKeepalive","conversationId":"conv-island-1","maxCount":4}`))
 	reqKA.Host = "127.0.0.1:8765"
 	reqKA.Header.Set("X-Agy-Dart-Token", tok)
@@ -1582,7 +1559,6 @@ func TestIslandStateAndStreamEnrichedSnapshot(t *testing.T) {
 		t.Fatalf("setShowQuota: got %d", recSQ.Code)
 	}
 
-	// Verify /api/island-state autoFollow picks conv-island-1 and populates all native fields
 	reqState := httptest.NewRequest("GET", "/api/island-state", nil)
 	reqState.Host = "127.0.0.1:8765"
 	reqState.Header.Set("X-Agy-Dart-Token", tok)
@@ -1635,7 +1611,6 @@ func TestIslandStateAndStreamEnrichedSnapshot(t *testing.T) {
 	}
 	assertIslandPayload(recState.Body.Bytes())
 
-	// Also verify /api/island-stream SSE emits the enriched snapshot
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -1661,7 +1636,6 @@ func TestIslandStateAndStreamEnrichedSnapshot(t *testing.T) {
 	}
 	assertIslandPayload([]byte(dataLine))
 
-	// Empty sessions must serialize as [] (not null)
 	svcEmpty := NewService(ServiceDeps{Env: env})
 	snapEmpty := svcEmpty.buildIslandSnapshot(context.Background(), "", true)
 	emptyJSON, err := json.Marshal(snapEmpty)
@@ -1733,7 +1707,6 @@ func TestSetTTLKeepaliveConcurrentAndNullInterval(t *testing.T) {
 		}
 	}
 
-	// intervalSec: null resets interval to 0 (auto) without toggling enabled off.
 	recNull := postAction(`{"action":"setTtlKeepalive","conversationId":"race-conv-0","intervalSec":null}`)
 	if recNull.Code != http.StatusOK {
 		t.Fatalf("intervalSec null: got %d (%s)", recNull.Code, recNull.Body.String())
@@ -1796,7 +1769,6 @@ func TestSetGlobalKeepalivePersistsAcrossRestartAndHydratesWatchdog(t *testing.T
 		t.Fatalf("unexpected setGlobalKeepalive response: %+v", setResp)
 	}
 
-	// Simulate fresh Monitor + Service reload backed by the same SQLite DB.
 	h2 := makeHandler()
 	recWd := post(h2, "/api/watchdog", `{}`)
 	if recWd.Code != http.StatusOK {
@@ -1813,7 +1785,6 @@ func TestSetGlobalKeepalivePersistsAcrossRestartAndHydratesWatchdog(t *testing.T
 		t.Fatalf("expected hydrated globalTtlKeepaliveMaxCount=5 after reload, got %+v (body=%s)", wdResp, recWd.Body.String())
 	}
 
-	// Setting maxCount=0 turns global keepalive off and persists 0.
 	recOff := post(h2, "/api/watchdog/action", `{"action":"setGlobalKeepalive","maxCount":0,"enabled":false}`)
 	if recOff.Code != http.StatusOK {
 		t.Fatalf("setGlobalKeepalive 0: got %d (%s)", recOff.Code, recOff.Body.String())

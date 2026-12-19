@@ -257,8 +257,6 @@ func TestRootsListChangedFollowedByToolsCallNeverCancelsPendingRoots(t *testing.
 		reqID := i + 2
 		expectedURI := fmt.Sprintf("file:///workspace/repo-%d", i)
 
-		// Write notification and tool call together in one buffer so the server
-		// always sees them back-to-back without any scheduling gap on the client.
 		writeFrames(
 			`{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}`,
 			fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"probe_roots","arguments":{}}}`, reqID),
@@ -506,14 +504,12 @@ func TestEncodeBoundedSpecialCharsAndFallbackID(t *testing.T) {
 		t.Fatalf("expected non-empty truncated special text")
 	}
 
-	// Oversized request ID itself exceeds capBytes: only then may fallback use id: null.
 	hugeID := json.RawMessage(fmt.Sprintf("%q", strings.Repeat("x", DefaultWireCap)))
 	hugeFr := encodeBounded(hugeID, Text("hello"), DefaultWireCap)
 	if !strings.Contains(string(hugeFr), `"id":null`) {
 		t.Fatalf("expected null id when id itself exceeds capBytes, got %s", string(hugeFr))
 	}
 
-	// Small cap where empty envelope with valid id fits: preserves id even when text budget is 0.
 	emptyEnv, err := marshalToolEnvelope(json.RawMessage("77"), "", false, nil)
 	if err != nil {
 		t.Fatalf("marshalToolEnvelope: %v", err)
@@ -544,7 +540,6 @@ func TestDispatchInvalidMethodWithoutIDReturns32600AndPreservesNotificationSilen
 		return out
 	}
 
-	// 1. Standalone invalid request without id (non-string method) must return -32600 with id: null.
 	out := runDispatch(`{"jsonrpc":"2.0","method":7}`)
 	if len(out) != 1 {
 		t.Fatalf("expected 1 error frame for non-string method without id, got %d", len(out))
@@ -562,7 +557,6 @@ func TestDispatchInvalidMethodWithoutIDReturns32600AndPreservesNotificationSilen
 		t.Fatalf("expected id:null and code:-32600, got id=%v code=%d (%s)", errResp.ID, errResp.Error.Code, string(out[0].payload))
 	}
 
-	// 2. Batch with invalid request without id + valid ping must return both -32600 and ping result.
 	batchOut := runDispatch(`[{"jsonrpc":"2.0","method":7},{"jsonrpc":"2.0","id":2,"method":"ping"}]`)
 	if len(batchOut) != 1 {
 		t.Fatalf("expected 1 batch response frame, got %d", len(batchOut))
@@ -582,7 +576,6 @@ func TestDispatchInvalidMethodWithoutIDReturns32600AndPreservesNotificationSilen
 		t.Fatalf("expected batch[1] id:2 ping result, got %#v", batchItems[1])
 	}
 
-	// 3. Valid notifications must remain silent (standalone and in batch).
 	if notifOut := runDispatch(`{"jsonrpc":"2.0","method":"notifications/initialized"}`); len(notifOut) != 0 {
 		t.Fatalf("expected no response for notifications/initialized, got %d", len(notifOut))
 	}

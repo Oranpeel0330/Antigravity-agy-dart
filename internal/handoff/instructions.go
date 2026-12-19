@@ -20,29 +20,23 @@ const (
 	previewTotalByteLimit = 40 * 1024
 )
 
-// RecoveryTarget represents one resolved file target and its split rule text
-// for multi-file withdrawals or prohibitions.
 type RecoveryTarget struct {
 	Text string
 	File string
 }
 
-// RecoveryScopeMember represents one member of an exclusive scope with its original separator.
 type RecoveryScopeMember struct {
 	File      string
 	Name      string
 	Separator string
 }
 
-// RecoveryScope preserves the original lead, members, and suffix of an exclusive multi-file scope
-// so revoking one member shrinks the scope rather than discarding the entire list.
 type RecoveryScope struct {
 	Members []RecoveryScopeMember
 	Lead    string
 	Suffix  string
 }
 
-// RecoveryDecision classifies an actionable user constraint or spoken correction.
 type RecoveryDecision struct {
 	Kind        transcript.InstructionKind
 	Action      string
@@ -60,7 +54,6 @@ type RecoveryDecision struct {
 	ReleaseType string
 }
 
-// ConstraintsResult extends ExtractUserConstraints with omission/authority metadata.
 type ConstraintsResult struct {
 	Rules               []string
 	Incomplete          bool
@@ -162,7 +155,6 @@ var (
 	reReleaseApprovalWithdrawnLead = regexp.MustCompile(`^(?:发布)?(?:批准|授权)(?:已)?(?:撤回|撤销|取消)$`)
 )
 
-// InstructionLine redacts secrets and strips control characters without folding internal spaces or tabs.
 func InstructionLine(raw string, budget int) string {
 	redacted, _ := security.Redact(strings.ToValidUTF8(raw, "\uFFFD"))
 	var b strings.Builder
@@ -293,7 +285,6 @@ func decisionPath(target string) (string, bool) {
 	if file == "" || len(file) > 4096 || (!quoted && strings.ContainsAny(file, " \t\r\n,，、")) {
 		return "", false
 	}
-	// Allow optional drive/tilde prefix and Unicode letters/marks/digits plus path punctuation.
 	rest := file
 	if len(rest) >= 3 && ((rest[0] >= 'a' && rest[0] <= 'z') || (rest[0] >= 'A' && rest[0] <= 'Z')) && rest[1] == ':' && (rest[2] == '/' || rest[2] == '\\') {
 		rest = rest[3:]
@@ -479,8 +470,6 @@ func explicitFileDecision(clause string, allowOrdinaryGrant bool) (RecoveryDecis
 		return base, true
 	}
 
-	// Multi-file split on unquoted separators while preserving quoted paths with spaces/"and".
-	// Keep original separators for an exclusive scope so revoking one member shrinks rather than discards it.
 	q := maskQuotedSpansForLine(target)
 	sepLocs := reMultiFileSplit.FindAllStringIndex(q.masked, -1)
 	if len(sepLocs) == 0 {
@@ -686,8 +675,6 @@ func approvalHold(body string) (RecoveryDecision, bool) {
 	return RecoveryDecision{}, false
 }
 
-// ClassifyRecoveryInstruction classifies a user instruction/correction into a
-// structured decision for newest-wins superseding resolution.
 func ClassifyRecoveryInstruction(text string) (RecoveryDecision, bool) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" || reQuoteExample.MatchString(trimmed) {
@@ -889,7 +876,6 @@ func ClassifyRecoveryInstruction(text string) (RecoveryDecision, bool) {
 	return RecoveryDecision{}, false
 }
 
-// ClassifyRecoveryKind returns the InstructionKind for prioritization and preview.
 func ClassifyRecoveryKind(text string) transcript.InstructionKind {
 	if rePriorApprovalQ.MatchString(strings.TrimSpace(text)) {
 		return transcript.InstructionGeneral
@@ -994,8 +980,6 @@ func parseInstructions(rawText string) parsedInstructionMessage {
 		itemBody, isBullet := stripBulletPrefix(trimmed)
 		indent := len(rawLine) - len(strings.TrimLeft(rawLine, " \t"))
 		if report != nil {
-			// Loose Markdown lists keep their scope across paragraph breaks.
-			// A heading can also be followed by a blank before its first example.
 			sibling := isBullet && report.hasListInd && indent >= report.listIndent
 			if !report.blank || report.heading || sibling || indent > report.indent {
 				if isBullet && !report.hasListInd {
@@ -1183,8 +1167,6 @@ func isUserDecisionKind(k transcript.InstructionKind) bool {
 	return false
 }
 
-// ExtractUserConstraintsWithMeta runs superseding user-constraint extraction
-// with conditional-scope tracking, literal whitespace preservation, and long-instruction byte budgets.
 func ExtractUserConstraintsWithMeta(texts []string, detail bool) ConstraintsResult {
 	return extractUserConstraints(texts, detail, false)
 }
@@ -1228,7 +1210,7 @@ func extractUserConstraints(texts []string, detail bool, forceAuthorityUnverifie
 	newerTestStatus := false
 	prevSrcRevoked := false
 	prevSrcRevokedPriorTurns := false
-	reported := "" // "", "sentence", "block"
+	reported := ""
 
 	claim := func(idx map[string]*parsedRule, key string, rule *parsedRule) {
 		newer, exists := idx[key]
@@ -1289,7 +1271,6 @@ func extractUserConstraints(texts []string, detail bool, forceAuthorityUnverifie
 		return true
 	}
 
-	// Process newest turn to oldest turn.
 	for tIdx := len(texts) - 1; tIdx >= 0; tIdx-- {
 		rawText := texts[tIdx]
 		if strings.TrimSpace(rawText) == "" {
@@ -1447,7 +1428,8 @@ func extractUserConstraints(texts []string, detail bool, forceAuthorityUnverifie
 					if d.Grant {
 						if _, ok := latestFiles["file\x00"+p]; ok {
 							continue
-						} else if runtime.GOOS == "windows" {
+						}
+						if runtime.GOOS == "windows" {
 							if _, ok := windowsFiles["file\x00"+strings.ToLower(p)]; ok {
 								continue
 							}
@@ -1567,7 +1549,6 @@ func totalCapRemain(total, used int) int {
 	return total - used
 }
 
-// TaskMdResult holds parsed open checklist tasks from task.md with partial-evidence tracking.
 type TaskMdResult struct {
 	Tasks            []string
 	TotalOpenInFile  int
@@ -1575,9 +1556,6 @@ type TaskMdResult struct {
 	OpenTasksOmitted bool
 }
 
-// ReadTaskMdPartial parses unchecked Markdown checklist items from task.md,
-// skipping fenced code blocks and joining indented continuation lines before
-// applying the 140-byte item cap.
 func ReadTaskMdPartial(filePath string, limit int) TaskMdResult {
 	if limit <= 0 {
 		limit = 6

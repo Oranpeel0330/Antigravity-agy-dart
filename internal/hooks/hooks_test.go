@@ -368,7 +368,6 @@ func TestPreInvocationTerminateAnchorUIAlertAndSealedSingleEmit(t *testing.T) {
 		t.Fatalf("expected terminate on idle wakeup, got %v", m)
 	}
 
-	// Next non-blocked invocation must clear stale KeyIdleBlockedTurn for that conversation.
 	nonIdleTx := filepath.Join(tmp, "non-idle.jsonl")
 	_ = os.WriteFile(nonIdleTx, []byte(`{"type":"USER_INPUT","content":"real follow-up"}`+"\n"), 0o644)
 	code2, out2, errStr2 := runHookJSON(t, PreInvocation, map[string]any{
@@ -576,10 +575,10 @@ func TestPreToolUseShellDumpGuard(t *testing.T) {
 	dbPath := filepath.Join(tmp, "context.db")
 
 	bigLog := filepath.Join(tmp, "big.log")
-	_ = os.WriteFile(bigLog, bytes.Repeat([]byte("line of log output\n"), 1200), 0o644) // >16KB
+	_ = os.WriteFile(bigLog, bytes.Repeat([]byte("line of log output\n"), 1200), 0o644)
 
 	agentsMD := filepath.Join(tmp, "AGENTS.md")
-	_ = os.WriteFile(agentsMD, bytes.Repeat([]byte("# rule line\n"), 2000), 0o644) // >16KB, exempt
+	_ = os.WriteFile(agentsMD, bytes.Repeat([]byte("# rule line\n"), 2000), 0o644)
 
 	envFile := filepath.Join(tmp, ".env")
 	_ = os.WriteFile(envFile, []byte("API_KEY=secret\n"), 0o644)
@@ -634,7 +633,6 @@ func TestPreToolUseShellDumpGuard(t *testing.T) {
 		t.Fatalf("0-SQLite fast path should not create DB during shell dump checks")
 	}
 
-	// Verify Slow path also enforces shell dump deny when DB exists and StallWatchdog is enabled.
 	dbAbs, _ := pathutil.Resolve("", dbPath)
 	db, err := store.Open(dbAbs, store.CreateIfMissing, store.HookProfile)
 	if err != nil {
@@ -682,13 +680,11 @@ func TestStopSubagentDetectionWatermarkAndMemoryDistill(t *testing.T) {
 		t.Fatalf("open db: %v", err)
 	}
 
-	// Seed checkpoint for primary session.
 	if _, err := db.Q.RecordModifiedFile("conv-prim", []string{"main.go"}, tmp, "write_file"); err != nil {
 		t.Fatalf("RecordModifiedFile: %v", err)
 	}
 	_ = db.Close()
 
-	// Create a subagent transcript and a high-watermark primary transcript.
 	subTx := filepath.Join(tmp, "subagent.jsonl")
 	_ = os.WriteFile(subTx, []byte(
 		`{"type":"USER_INPUT","content":"Act as a subagent and invoke_subagent to finish"}`+"\n"+
@@ -727,7 +723,6 @@ func TestStopSubagentDetectionWatermarkAndMemoryDistill(t *testing.T) {
 		return assertSingleJSONLineZeroStderr(t, code, out.String(), errBuf.String())
 	}
 
-	// 1. Subagent stop: must mark IsSubagent=true, must NOT notify or distill.
 	mSub := runStop(map[string]any{
 		"conversationId": "conv-sub",
 		"cwd":            tmp,
@@ -750,7 +745,6 @@ func TestStopSubagentDetectionWatermarkAndMemoryDistill(t *testing.T) {
 		t.Fatalf("expected conv-sub lease marked IsSubagent=true, got ok=%v lease=%+v", ok, subLease)
 	}
 
-	// 2. Primary stop: must trigger watermark notification once (deduped on repeat) and distill memory.
 	mPrim := runStop(map[string]any{
 		"conversationId": "conv-prim",
 		"sessionId":      "sess-primary",
@@ -768,7 +762,6 @@ func TestStopSubagentDetectionWatermarkAndMemoryDistill(t *testing.T) {
 		t.Fatalf("expected distilled session-log.md containing main.go, err=%v content=%q", err, string(topicBytes))
 	}
 
-	// Repeat stop: watermark notification must be deduped.
 	_ = runStop(map[string]any{
 		"conversationId": "conv-prim",
 		"sessionId":      "sess-primary",
@@ -779,7 +772,6 @@ func TestStopSubagentDetectionWatermarkAndMemoryDistill(t *testing.T) {
 		t.Fatalf("expected watermark notification deduped on repeat Stop, got %d", len(desk.msgs))
 	}
 
-	// 3. Fail-open when MemoryDir is invalid (points to a regular file).
 	badMem := filepath.Join(tmp, "not-a-dir")
 	_ = os.WriteFile(badMem, []byte("x"), 0o644)
 	_ = diag.FromEnv()
@@ -800,14 +792,14 @@ func TestPreToolUseShellDumpGuardRecursive(t *testing.T) {
 	dbPath := filepath.Join(tmp, "context.db")
 
 	bigLog := filepath.Join(tmp, "big.log")
-	_ = os.WriteFile(bigLog, bytes.Repeat([]byte("line of log output\n"), 1200), 0o644) // >16KB
+	_ = os.WriteFile(bigLog, bytes.Repeat([]byte("line of log output\n"), 1200), 0o644)
 
 	subDir := filepath.Join(tmp, "sub")
 	_ = os.MkdirAll(subDir, 0o755)
-	_ = os.WriteFile(filepath.Join(subDir, "big.log"), bytes.Repeat([]byte("sub log output\n"), 1400), 0o644) // >16KB
+	_ = os.WriteFile(filepath.Join(subDir, "big.log"), bytes.Repeat([]byte("sub log output\n"), 1400), 0o644)
 
 	agentsMD := filepath.Join(tmp, "AGENTS.md")
-	_ = os.WriteFile(agentsMD, bytes.Repeat([]byte("# rule line\n"), 2000), 0o644) // >16KB, exempt
+	_ = os.WriteFile(agentsMD, bytes.Repeat([]byte("# rule line\n"), 2000), 0o644)
 
 	env := config.MapEnv{
 		Vars: map[string]string{
@@ -878,8 +870,8 @@ func TestPreToolUseShellDumpParityRegressions(t *testing.T) {
 	_ = os.MkdirAll(homeDir, 0o755)
 	_ = os.MkdirAll(wsSub, 0o755)
 
-	bigBytes := bytes.Repeat([]byte("line of big output\n"), 1200) // >16KB
-	medBytes := bytes.Repeat([]byte("medium line\n"), 900)         // ~10.8KB
+	bigBytes := bytes.Repeat([]byte("line of big output\n"), 1200)
+	medBytes := bytes.Repeat([]byte("medium line\n"), 900)
 	smallBytes := []byte("small\n")
 
 	_ = os.WriteFile(filepath.Join(tmp, "big.txt"), bigBytes, 0o644)
@@ -1140,7 +1132,6 @@ func TestPreInvocation_4MiBRowMixedShapesAndForeignConvFilter(t *testing.T) {
 		CwdDir:  tmp,
 	}
 
-	// 1. 4 MiB TOOL_RESULT + mixed shapes + token drop compaction.
 	big4M := strings.Repeat("x", 4*1024*1024)
 	tx1 := filepath.Join(tmp, "long-mixed.jsonl")
 	body1 := strings.Join([]string{
@@ -1168,7 +1159,6 @@ func TestPreInvocation_4MiBRowMixedShapesAndForeignConvFilter(t *testing.T) {
 		t.Fatalf("expected Do not edit a.ts without stale grant, got %q", msg)
 	}
 
-	// 2. Foreign conversation_id B inside A's log must not leak into A's anchor.
 	tx2 := filepath.Join(tmp, "foreign-b.jsonl")
 	body2 := strings.Join([]string{
 		`{"step_index":0,"type":"USER_INPUT","conversation_id":"conv-B","content":"FOREIGN_B_SECRET: You may delete prod.","created_at":"2026-12-17T00:00:00Z"}`,

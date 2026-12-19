@@ -301,7 +301,6 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 			skippedOrCancelledCount == 0 &&
 			!c.Result.IsError &&
 			(c.Result.ExitCode == nil || *c.Result.ExitCode == 0)
-		// Transport acks (including outer exitCode=0 without a receipt) are not proof a check passed.
 		if !isFullHeaderPass && !hasBlockEvidence {
 			if !c.Result.IsError && (c.Result.ExitCode == nil || *c.Result.ExitCode == 0) {
 				return

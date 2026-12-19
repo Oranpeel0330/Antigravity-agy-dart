@@ -16,14 +16,12 @@ import (
 
 const instructionChunkMaxBytes = 1200
 
-// InstructionChunk represents one bounded chunk of a recovered user instruction.
 type InstructionChunk struct {
 	Ord   int
 	Title string
 	Body  string
 }
 
-// UserInstructionSource is an on-demand paginated view of recovered user instructions.
 type UserInstructionSource struct {
 	SourceID   string
 	SessionID  string
@@ -33,8 +31,6 @@ type UserInstructionSource struct {
 	Chunks     []InstructionChunk
 }
 
-// BuildInstructionSource builds a deterministic `user-instructions:<sha256>` source
-// splitting each rule into rune-safe <= 1200-byte chunks.
 func BuildInstructionSource(sessionID, cwdKey string, rules []string, incomplete bool) UserInstructionSource {
 	payload, _ := json.Marshal([]any{sessionID, cwdKey, incomplete, rules})
 	sum := sha256.Sum256(payload)
@@ -97,9 +93,6 @@ func splitInstructionChunks(s string, maxBytes int) []string {
 	return out
 }
 
-// BuildInstructionPreview selects up to 3 whole rules totaling <= 320 UTF-8 bytes,
-// prioritizing index 0, first restriction/release-condition/revocation, first scope,
-// first grant, then remaining rules in order.
 func BuildInstructionPreview(rules []string, kindOf func(string) transcript.InstructionKind) (preview []string, omitted bool) {
 	if len(rules) == 0 {
 		return nil, false
@@ -167,7 +160,6 @@ func BuildInstructionPreview(rules []string, kindOf func(string) transcript.Inst
 	return preview, omitted
 }
 
-// InstructionWindow returns a store.ChunkWindowResult over a UserInstructionSource.
 func InstructionWindow(src UserInstructionSource, ord, contextChunks int) (store.ChunkWindowResult, bool) {
 	if len(src.Chunks) == 0 || ord < 0 || ord >= len(src.Chunks) {
 		return store.ChunkWindowResult{}, false
@@ -209,9 +201,6 @@ func InstructionWindow(src UserInstructionSource, ord, contextChunks int) (store
 	}, true
 }
 
-// foldWithSourceMap lowercases s while recording the original byte span [start, end)
-// in s for each byte of the folded string (handling runes like U+0130 İ -> "i\u0307"
-// or multibyte case-fold length changes safely).
 func foldWithSourceMap(s string) (folded string, origStart, origEnd []int) {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -232,9 +221,6 @@ func foldWithSourceMap(s string) (folded string, origStart, origEnd []int) {
 	return b.String(), origStart, origEnd
 }
 
-// MatchRecoveryBody matches lowercased query terms against a chunk body and lookahead
-// suffix, mapping folded hit offsets back to whole original code points so previews
-// extend only through matching original characters without splitting UTF-8.
 func MatchRecoveryBody(body, fullText string, startByte int, lowTerms []string, maxTermLen int) (matches int, snippet string, ok bool) {
 	if body == "" || len(lowTerms) == 0 {
 		return 0, "", false
@@ -245,7 +231,6 @@ func MatchRecoveryBody(body, fullText string, startByte int, lowTerms []string, 
 		if end > len(fullText) {
 			end = len(fullText)
 		}
-		// Ensure end lands on a UTF-8 rune boundary.
 		for end < len(fullText) && (fullText[end]&0xc0) == 0x80 {
 			end++
 		}
@@ -324,10 +309,6 @@ func centerRecoverySnippet(body string, anchor, limit int) string {
 	return slice + tailEllipsis
 }
 
-// MatchInstructionSource performs literal substring matching across a
-// UserInstructionSource including cross-chunk suffix lookahead so terms split
-// across a 1200-byte boundary resolve to their starting chunk ordinal.
-// A non-positive maxHits returns all matching chunks without capping.
 func MatchInstructionSource(src UserInstructionSource, queries []string, maxHits int) []store.Hit {
 	if len(src.Chunks) == 0 || len(queries) == 0 {
 		return nil

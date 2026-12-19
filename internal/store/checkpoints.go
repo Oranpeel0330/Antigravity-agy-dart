@@ -25,7 +25,6 @@ type ModifiedFileEntry struct {
 	UpdatedAt string `json:"updatedAt"`
 }
 
-// BatchCheckItem represents a named check command inside a run_checks batch.
 type BatchCheckItem struct {
 	Name           string `json:"name,omitempty"`
 	Command        string `json:"command"`
@@ -525,7 +524,6 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 			}
 			slot.UnresolvedFailures = merged
 		} else {
-			// Guard against an empty/degraded batch replay overwriting richer stored failures.
 			isDegradedBatch := isBatch && len(remainingPrior) > 0 &&
 				(slot.Command == "" || slot.Command == "run_checks" || (slot.ExitCode == nil && slot.FailureExcerpt == ""))
 			if isDegradedBatch {
@@ -782,7 +780,6 @@ func (q Q) PutRepoCache(workspaceDir pathutil.Abs, headSHA, kind, payload string
 	return err
 }
 
-// GetReadHistoryMeta reads the persisted read_history:<convID> metadata index from SQLite meta.
 func (q Q) GetReadHistoryMeta(convID string) (string, bool) {
 	if q.qe == nil || strings.TrimSpace(convID) == "" {
 		return "", false
@@ -795,7 +792,6 @@ func (q Q) GetReadHistoryMeta(convID string) (string, bool) {
 	return val, true
 }
 
-// SetReadHistoryMeta persists the read_history:<convID> metadata index (pointers/hashes only, never content).
 func (q Q) SetReadHistoryMeta(convID, val string) error {
 	if q.qe == nil || strings.TrimSpace(convID) == "" {
 		return nil

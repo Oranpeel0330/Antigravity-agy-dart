@@ -426,8 +426,6 @@ func ClassifyInstructionKind(text string) InstructionKind {
 	}
 }
 
-// IsNonHumanSourceStep reports whether a transcript step's source metadata
-// indicates a non-human origin (e.g., tool, system, notice, or relay).
 func IsNonHumanSourceStep(m map[string]any) bool {
 	if m == nil {
 		return false

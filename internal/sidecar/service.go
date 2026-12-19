@@ -983,7 +983,6 @@ func (s *Service) handleSearch(_ context.Context, _ *http.Request, data map[stri
 		ftsScope = "all"
 		sinceTs = s.startedTs
 	default:
-		// Unbound standalone search (no conversationId/sessionId) spans workspace-anonymous and default chunks.
 		if strField(data, "conversationId") == "" && strField(data, "sessionId") == "" {
 			ftsScope = "all"
 		}

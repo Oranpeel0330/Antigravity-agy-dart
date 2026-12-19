@@ -665,16 +665,14 @@ func rhHasUnsafeRawPath(raw string) bool {
 }
 
 func rhIsSymlinkOrJunction(p string) bool {
-	if fi, err := os.Lstat(p); err == nil {
-		if fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || rhIsReparsePoint(p) {
-			return true
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return true
-	} else if rhIsReparsePoint(p) {
+	fi, err := os.Lstat(p)
+	if err == nil {
+		return fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || rhIsReparsePoint(p)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
 		return true
 	}
-	return false
+	return rhIsReparsePoint(p)
 }
 
 func rhHasSymlinkAncestor(root pathutil.Abs, abs pathutil.Abs) bool {
@@ -1257,8 +1255,6 @@ func rhAnonymousFastCall(step map[string]any, calls []map[string]any, cwd string
 	return match
 }
 
-// rhUniqueCallIndex checks all declared calls in the planner step so an anonymous
-// reply consuming one duplicate can never make the remaining reused ID unique.
 func rhUniqueCallIndex(calls []map[string]any, id string) (idx int, unique bool, exists bool) {
 	first := -1
 	for i, c := range calls {
@@ -1280,7 +1276,6 @@ func rhUniqueCallIndex(calls []map[string]any, id string) (idx int, unique bool,
 
 func rhMatchReply(b *rhBatch, step map[string]any, cwd string) (idx int, matched bool, clearBatch bool) {
 	rid, hasID := rhResultID(step)
-	// Only a unique call ID can span an intervening verified child notification.
 	if b.requireID && !hasID {
 		return 0, false, false
 	}
@@ -1448,7 +1443,6 @@ func registerRHMirror(mirrors map[string]*rhMirrorEntry, location int, pair *rhP
 		if pair.step == nil && gapMatch != nil {
 			return
 		}
-		// Require either truncation gap or encoded path spelling to avoid clobbering identical mirrors.
 		if gapMatch == nil && len(rec.paths) == 0 {
 			return
 		}
@@ -1514,7 +1508,6 @@ func reconcileRHOccurrences(files [][]*rhPair) {
 		if len(copies) == 0 {
 			continue
 		}
-		// Pick primary copy with the most entries.
 		primary := copies[0]
 		for _, c := range copies[1:] {
 			if len(c) > len(primary) {
@@ -1579,7 +1572,6 @@ func reconcileRHOccurrences(files [][]*rhPair) {
 			if len(copyEntries) == len(primary) && &copyEntries[0] == &primary[0] {
 				continue
 			}
-			// Exact sequence of step/time pairs proves repeated same-time reads.
 			if len(copyEntries) == len(primary) {
 				exactSeq := true
 				for i, p := range copyEntries {
@@ -1859,7 +1851,6 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 										!rhFailedStep(batch.planner) && rhSameCwd(cwd, strMapStr(batch.planner, "cwd")) && rhSameCwd(cwd, strMapStr(step, "cwd")) {
 										prev, hasPrev := pendingLaunches[child]
 										if hasPrev && (prev == nil || prev.plannerOffset != batch.plannerOffset || prev.callIdx != idx) {
-											// A child ID reported by two distinct parent calls cannot authenticate an async sender.
 											pendingLaunches[child] = nil
 										} else {
 											pRawCopy := make([]byte, len(batch.plannerRaw))
@@ -1927,9 +1918,6 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 		}
 		offset += int64(lineLen)
 		if readErr != nil {
-			if readErr == io.EOF {
-				break
-			}
 			break
 		}
 	}
@@ -2000,8 +1988,6 @@ func resolveTranscriptLocations(convID identity.ConvID, extraRoots []pathutil.Ab
 	return out
 }
 
-// prepareReadHistory scans conversation transcripts and stores pointer/occurrence metadata
-// (never file contents or paths) in SQLite meta `read_history:<convID>`.
 func prepareReadHistory(db *store.DB, convID identity.ConvID, cwd string, extraRoots []pathutil.Abs, includeDefault bool) bool {
 	avail, _ := indexReadHistory(db, convID, cwd, extraRoots, includeDefault)
 	return avail
@@ -2206,7 +2192,6 @@ func loadDeliveredReads(db *store.DB, convID identity.ConvID, cwd, requestedSour
 	if !hasDir {
 		return nil
 	}
-	// Re-index if any tracked transcript file changed size on disk (e.g. new CHECKPOINT appended).
 	for _, lm := range meta.Logs {
 		if lm.Location < 0 || lm.Location >= len(rhTranscriptCandidates) {
 			continue
@@ -2475,8 +2460,6 @@ func loadDeliveredReads(db *store.DB, convID identity.ConvID, cwd, requestedSour
 	return out
 }
 
-// searchReadHistory searches delivered pre-compaction read receipts using UTF-8-safe chunking
-// and occurrence-scoped sourceIds, respecting offset/limit pagination and current path visibility.
 func searchReadHistory(db *store.DB, convID identity.ConvID, cwd, sourceID string, queries []string, offset, limit int, existingMatches int, extraRoots []pathutil.Abs, includeDefault bool) (hits []store.Hit, totalAdded int) {
 	items := loadDeliveredReads(db, convID, cwd, sourceID, extraRoots, includeDefault)
 	if len(items) == 0 {
@@ -2552,8 +2535,6 @@ func searchReadHistory(db *store.DB, convID identity.ConvID, cwd, sourceID strin
 	return hits, matchesSeen
 }
 
-// expandReadHistoryWindow returns a ChunkWindowResult for a read-history:* sourceId and ord,
-// enforcing current workspace/ignore/sensitive visibility on every expansion.
 func expandReadHistoryWindow(db *store.DB, convID identity.ConvID, cwd, sourceID string, ord, contextChunks int, extraRoots []pathutil.Abs, includeDefault bool) (*store.ChunkWindowResult, bool) {
 	items := loadDeliveredReads(db, convID, cwd, sourceID, extraRoots, includeDefault)
 	for _, item := range items {

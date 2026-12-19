@@ -775,12 +775,10 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 		}
 	}
 
-	// 1. Inline cmd.exe `/c ...`
 	if m := cmdExeSlashCRE.FindStringSubmatch(seg); m != nil {
 		pushNested(unquoteShellScriptArg(m[1]), shellDumpContext{})
 	}
 
-	// 2. Inline PowerShell / POSIX shell `-Command` / `-c`
 	if m := shellLeadRE.FindStringSubmatchIndex(seg); m != nil {
 		shellName := strings.ToLower(seg[m[2]:m[3]])
 		isPs := shellName == "powershell" || shellName == "pwsh"
@@ -833,7 +831,6 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 		}
 	}
 
-	// 3. Command substitutions `$(...)` and backticks `` `...` `` (outside single quotes, including inside `"..."`)
 	n := len(seg)
 	for i := 0; i < n; {
 		ch := seg[i]

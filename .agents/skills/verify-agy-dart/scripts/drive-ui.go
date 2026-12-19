@@ -1,8 +1,3 @@
-// Pure-Go stdlib real-browser CDP verification driver for agy-dart web frontends.
-//
-// Usage:
-//
-//	go run .agents/skills/verify-agy-dart/scripts/drive-ui.go --evidence-dir <dir> [--workspace <repo>] [--prefix <label>] [--browser <path>] [--bin <path>]
 package main
 
 import (
@@ -214,7 +209,6 @@ func findBrowser(explicit string) (string, error) {
 	return "", errors.New("no Chromium/Chrome/Edge browser found; pass --browser <path> or set AGY_VERIFY_BROWSER")
 }
 
-// seedSearchFixture seeds a document into the isolated FTS5 DB via stdio MCP so Search Inspector has real data.
 func seedSearchFixture(binPath string, env []string, fixtureDir string) error {
 	sampleMd := filepath.Join(fixtureDir, "sample.md")
 	if err := os.WriteFile(sampleMd, []byte(
@@ -521,7 +515,6 @@ func selectCDPTarget(targets []cdpTarget, positiveURLPrefix string) (*cdpTarget,
 	return nil, fmt.Errorf("no matching page target for prefix %q; candidates=%+v", positiveURLPrefix, targets)
 }
 
-// Pure Go RFC6455 WebSocket client for CDP.
 type wsConn struct {
 	conn net.Conn
 	br   *bufio.Reader
@@ -1287,7 +1280,6 @@ func runUI() (retErr error) {
 		return err
 	}
 
-	// Verify positive/negative markers on /json/list after navigation.
 	navTargets, err := listCDPTargets(bp.cdpPort)
 	if err != nil {
 		return err
@@ -1307,7 +1299,6 @@ func runUI() (retErr error) {
 	}
 	artifacts["beforeAria"] = beforeARIA
 
-	// 1. Language Toggle (handles either initial 'zh' or 'en' OS locale)
 	initZh, _ := cdp.eval(`document.getElementById('lang-zh-btn')?.classList.contains('is-active') === true`)
 	firstBtn, firstLang := "lang-zh-btn", "zh"
 	secondBtn, secondLang := "lang-en-btn", "en"
@@ -1342,7 +1333,6 @@ func runUI() (retErr error) {
 		"passed":        langPassed,
 	})
 
-	// 2. Appearance Menu (Palette -> sakura, Theme -> mocha)
 	if _, err := cdp.eval(`document.getElementById('appearance-menu-btn').click()`); err != nil {
 		return err
 	}
@@ -1362,7 +1352,6 @@ func runUI() (retErr error) {
 		"passed":  true,
 	})
 
-	// 3. Section Jump Navigation -> #gates-health-accordion
 	if _, err := cdp.eval(`document.querySelector('[data-nav-target="gates-health-accordion"]').click()`); err != nil {
 		return err
 	}
@@ -1375,7 +1364,6 @@ func runUI() (retErr error) {
 		"passed": true,
 	})
 
-	// 4. Lifecycle Gate Toggle (#toggle-cli-filter-btn)
 	beforeCli, _ := cdp.eval(`document.getElementById('toggle-cli-filter-btn')?.getAttribute('data-enabled')`)
 	if _, err := cdp.eval(`document.getElementById('toggle-cli-filter-btn').click()`); err != nil {
 		return err
@@ -1400,7 +1388,6 @@ func runUI() (retErr error) {
 		"passed":      true,
 	})
 
-	// 5. Handoff Brief Drawer (#kv-handoff-btn -> #kv-handoff-drawer -> #kv-handoff-close-btn)
 	if _, err := cdp.eval(`document.getElementById('kv-handoff-btn').click()`); err != nil {
 		return err
 	}
@@ -1420,7 +1407,6 @@ func runUI() (retErr error) {
 		"passed":        true,
 	})
 
-	// 6. Local FTS5 Search (#search-input + executeSearch)
 	if _, err := cdp.eval(`(() => {
 		const inp = document.getElementById('search-input');
 		inp.value = 'agyDartVerifyToken';
@@ -1476,7 +1462,6 @@ func runUI() (retErr error) {
 	bp.stop()
 	stdStderr = sidecar.stop()
 
-	// SidecarApp mode real-browser verification
 	appHome := filepath.Join(tmpDir, "sidecar-app-home")
 	_ = os.MkdirAll(appHome, 0o755)
 	appEnv := isolatedUIEnv(appHome, dbPath, cfgPath,
