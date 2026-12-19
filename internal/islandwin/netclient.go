@@ -316,30 +316,43 @@ type NetClient struct {
 	events          []NetEvent
 	droppedEvents   atomic.Int64
 	truncatedEvents atomic.Int64
-	lastSSELogNs    atomic.Int64
+	sseLogMu        sync.Mutex
+	sseLogStarted   bool
+	sseLogAt        time.Time
+	sseLoggedDrops  int64
+	sseLoggedTruncs int64
 }
 
-func (c *NetClient) logSSEAnomaly(droppedDelta, truncatedDelta int64) {
-	nowNs := time.Now().UnixNano()
-	for {
-		last := c.lastSSELogNs.Load()
-		if last != 0 && nowNs-last < int64(sseAnomalyLogInterval) {
-			return
-		}
-		if c.lastSSELogNs.CompareAndSwap(last, nowNs) {
-			break
-		}
+func (c *NetClient) logSSEAnomaly() {
+	c.sseLogMu.Lock()
+	if c.sseLogStarted && time.Since(c.sseLogAt) < sseAnomalyLogInterval {
+		c.sseLogMu.Unlock()
+		return
 	}
+	totalDrops := c.droppedEvents.Load()
+	totalTruncs := c.truncatedEvents.Load()
+	dDrop := totalDrops - c.sseLoggedDrops
+	dTrunc := totalTruncs - c.sseLoggedTruncs
+	if dDrop == 0 && dTrunc == 0 {
+		c.sseLogMu.Unlock()
+		return
+	}
+	c.sseLogStarted = true
+	c.sseLogAt = time.Now()
+	c.sseLoggedDrops = totalDrops
+	c.sseLoggedTruncs = totalTruncs
+	c.sseLogMu.Unlock()
+
 	var b strings.Builder
 	b.Grow(64)
 	b.WriteString("dropped=")
-	b.WriteString(strconv.FormatInt(c.droppedEvents.Load(), 10))
+	b.WriteString(strconv.FormatInt(totalDrops, 10))
 	b.WriteString(" truncated=")
-	b.WriteString(strconv.FormatInt(c.truncatedEvents.Load(), 10))
+	b.WriteString(strconv.FormatInt(totalTruncs, 10))
 	b.WriteString(" (+dropped=")
-	b.WriteString(strconv.FormatInt(droppedDelta, 10))
+	b.WriteString(strconv.FormatInt(dDrop, 10))
 	b.WriteString(" +truncated=")
-	b.WriteString(strconv.FormatInt(truncatedDelta, 10))
+	b.WriteString(strconv.FormatInt(dTrunc, 10))
 	b.WriteByte(')')
 	LogCrash("NetClient.SSE", b.String())
 }
@@ -807,7 +820,7 @@ func (c *NetClient) runStream(ctx context.Context, cancel context.CancelFunc, my
 				lastTruncated = curTrunc
 			}
 			if dDrop > 0 || dTrunc > 0 {
-				c.logSSEAnomaly(dDrop, dTrunc)
+				c.logSSEAnomaly()
 			}
 			for _, ev := range events {
 				if !live() {

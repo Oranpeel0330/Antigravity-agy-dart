@@ -1250,9 +1250,11 @@ func TestNetClientLogsSSEAnomalyRateLimited(t *testing.T) {
 
 	// Trigger additional anomalies immediately; must remain rate-limited.
 	c.truncatedEvents.Add(1)
-	c.logSSEAnomaly(0, 1)
+	c.logSSEAnomaly()
 	c.droppedEvents.Add(1)
-	c.logSSEAnomaly(1, 0)
+	c.logSSEAnomaly()
+	c.droppedEvents.Add(1)
+	c.logSSEAnomaly()
 
 	raw, err := os.ReadFile(logPath)
 	if err != nil {
@@ -1262,13 +1264,24 @@ func TestNetClientLogsSSEAnomalyRateLimited(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("expected exactly 1 rate-limited crash log line, got %d:\n%s", len(lines), string(raw))
 	}
-	if !strings.Contains(lines[0], "[NetClient.SSE]") || !strings.Contains(lines[0], "dropped=") || !strings.Contains(lines[0], "truncated=") {
+	var firstDrops int64
+	switch {
+	case strings.Contains(lines[0], "dropped=1 truncated=0 (+dropped=1 +truncated=0)"):
+		firstDrops = 1
+	case strings.Contains(lines[0], "dropped=2 truncated=0 (+dropped=2 +truncated=0)"):
+		firstDrops = 2
+	default:
+		t.Fatalf("unexpected crash log line: %q", lines[0])
+	}
+	if !strings.Contains(lines[0], "[NetClient.SSE]") {
 		t.Fatalf("unexpected crash log line: %q", lines[0])
 	}
 
-	// Backdate lastSSELogNs past the 30s window; next anomaly should log again.
-	c.lastSSELogNs.Store(time.Now().Add(-sseAnomalyLogInterval - time.Second).UnixNano())
-	c.logSSEAnomaly(1, 1)
+	// Backdate sseLogAt past the 30s window; next anomaly should log cumulative suppressed deltas.
+	c.sseLogMu.Lock()
+	c.sseLogAt = time.Now().Add(-sseAnomalyLogInterval - time.Second)
+	c.sseLogMu.Unlock()
+	c.logSSEAnomaly()
 	raw2, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatalf("read crash log after window elapsed: %v", err)
@@ -1277,7 +1290,8 @@ func TestNetClientLogsSSEAnomalyRateLimited(t *testing.T) {
 	if len(lines2) != 2 {
 		t.Fatalf("expected 2 crash log lines after rate-limit window elapsed, got %d:\n%s", len(lines2), string(raw2))
 	}
-	if !strings.Contains(lines2[1], "dropped=3") || !strings.Contains(lines2[1], "truncated=1") {
-		t.Fatalf("second log line missing cumulative counts: %q", lines2[1])
+	wantSecond := fmt.Sprintf("dropped=4 truncated=1 (+dropped=%d +truncated=1)", 4-firstDrops)
+	if !strings.Contains(lines2[1], wantSecond) {
+		t.Fatalf("second log line = %q, want substring %q", lines2[1], wantSecond)
 	}
 }
