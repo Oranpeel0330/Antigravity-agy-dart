@@ -60,4 +60,23 @@ func TestUnknownSensitiveFileGuardFailsClosedToDeny(t *testing.T) {
 	if got := snapOverride.SensitiveFileGuardReason(); !strings.Contains(got, "'warn'") || strings.Contains(got, "set to 'deny'") {
 		t.Fatalf("unexpected warn guard reason: %q", got)
 	}
+
+	emptyHome := t.TempDir()
+	emptyCfgDir := filepath.Join(emptyHome, ".agy-dart")
+	if err := os.MkdirAll(emptyCfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(emptyCfgDir, "config.json"), []byte(`{"sensitiveFileGuard":""}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapEmpty := Load(MapEnv{HomeDir: emptyHome, CwdDir: emptyHome})
+	if snapEmpty.SensitiveFileGuard != "deny" || snapEmpty.SourceOf("sensitiveFileGuard") != SourceFile {
+		t.Fatalf("expected empty config sensitiveFileGuard to fail closed to deny (SourceFile), got %q (%v)", snapEmpty.SensitiveFileGuard, snapEmpty.SourceOf("sensitiveFileGuard"))
+	}
+	if snapEmpty.SensitiveFileGuardInvalidSource != SourceFile || snapEmpty.SensitiveFileGuardInvalidValue != "" {
+		t.Fatalf("expected empty invalid guard diagnostic recorded, got %q (%v)", snapEmpty.SensitiveFileGuardInvalidValue, snapEmpty.SensitiveFileGuardInvalidSource)
+	}
+	if got := snapEmpty.SensitiveFileGuardReason(); got != `invalid sensitiveFileGuard "" (config) coerced to 'deny'` {
+		t.Fatalf("unexpected empty file guard reason: %q", got)
+	}
 }

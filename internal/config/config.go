@@ -1047,7 +1047,7 @@ func resolveSnapshot(env Env, cfgPath string, rawCfg map[string]any, exists bool
 		}
 
 		spec.apply(&snap, val)
-		if spec.name == "sensitiveFileGuard" && invalidGuardRaw != "" {
+		if spec.name == "sensitiveFileGuard" && invalidGuardSrc != SourceDefault {
 			snap.SensitiveFileGuardInvalidValue = invalidGuardRaw
 			snap.SensitiveFileGuardInvalidSource = invalidGuardSrc
 		}
@@ -1060,7 +1060,7 @@ func resolveSnapshot(env Env, cfgPath string, rawCfg map[string]any, exists bool
 
 // SensitiveFileGuardReason describes why sensitiveFileGuard is blocking non-hook access.
 func (s Snapshot) SensitiveFileGuardReason() string {
-	if s.SensitiveFileGuardInvalidValue != "" {
+	if s.SensitiveFileGuardInvalidSource != SourceDefault {
 		return fmt.Sprintf("invalid sensitiveFileGuard %q (%s) coerced to 'deny'", s.SensitiveFileGuardInvalidValue, s.SensitiveFileGuardInvalidSource)
 	}
 	switch strings.ToLower(strings.TrimSpace(s.SensitiveFileGuard)) {

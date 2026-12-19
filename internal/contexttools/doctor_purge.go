@@ -156,7 +156,7 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 		"memoryBankEnabled":            snap.MemoryBank,
 		"remoteNotifyEnabled":          snap.RemoteNotifyEnabled,
 	}
-	if snap.SensitiveFileGuardInvalidValue != "" {
+	if snap.SensitiveFileGuardInvalidSource != config.SourceDefault {
 		features["sensitiveFileGuardWarning"] = snap.SensitiveFileGuardReason()
 	}
 
