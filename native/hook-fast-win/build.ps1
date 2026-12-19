@@ -62,15 +62,19 @@ if ($outDir -and -not (Test-Path $outDir)) {
     New-Item -ItemType Directory -Force $outDir | Out-Null
 }
 
-$src = Join-Path $PSScriptRoot 'main.c'
-$obj = Join-Path ([System.IO.Path]::GetTempPath()) "agy-dart-hook-$PID.obj"
+$src = @(
+    (Join-Path $PSScriptRoot 'main.c'),
+    (Join-Path $PSScriptRoot 'hook_json.c')
+)
+$objDir = Join-Path ([System.IO.Path]::GetTempPath()) "agy-dart-hook-$PID"
+New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 try {
-    & cl.exe /nologo /O2 /MT /W4 /WX /utf-8 "/Fo:$obj" "/Fe:$OutPath" $src kernel32.lib
+    & cl.exe /nologo /O2 /MT /W4 /WX /utf-8 "/Fo:$objDir\" "/Fe:$OutPath" @src kernel32.lib
     if ($LASTEXITCODE -ne 0) {
         throw "cl.exe failed with exit code $LASTEXITCODE"
     }
 } finally {
-    Remove-Item $obj -Force -ErrorAction SilentlyContinue
+    Remove-Item $objDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 $info = Get-Item $OutPath
