@@ -576,7 +576,7 @@ func readWinClipboardText() (seq uint32, text string, hadText bool, hasNonText b
 	}
 	defer pGlobalUnlock.Call(h)
 	var u16 []uint16
-	base := (*uint16)(unsafe.Pointer(ptr))
+	base := (*uint16)(winPtrToUnsafe(ptr))
 	for i := 0; i < 1<<18; i++ {
 		ch := *(*uint16)(unsafe.Add(unsafe.Pointer(base), uintptr(i)*2))
 		if ch == 0 {
@@ -585,6 +585,10 @@ func readWinClipboardText() (seq uint32, text string, hadText bool, hasNonText b
 		u16 = append(u16, ch)
 	}
 	return seq, syscall.UTF16ToString(u16), true, hasNonText, nil
+}
+
+func winPtrToUnsafe(p uintptr) unsafe.Pointer {
+	return *(*unsafe.Pointer)(unsafe.Pointer(&p))
 }
 
 func writeWinClipboardText(text string) error {
@@ -617,7 +621,7 @@ func writeWinClipboardText(text string) error {
 		_, _, _ = pGlobalFree.Call(mem)
 		return fmt.Errorf("GlobalLock failed")
 	}
-	copy(unsafe.Slice((*uint16)(unsafe.Pointer(dst)), len(u16)), u16)
+	copy(unsafe.Slice((*uint16)(winPtrToUnsafe(dst)), len(u16)), u16)
 	_, _, _ = pGlobalUnlock.Call(mem)
 	if r, _, _ := pSetClipboardData.Call(cfUnicodeText, mem); r == 0 {
 		_, _, _ = pGlobalFree.Call(mem)
