@@ -362,9 +362,7 @@ function run() {
   var smokeExitMs = clampNum(readEnv("AGY_DART_ISLAND_SMOKE_EXIT_MS", "0"), 0, 60000, 0);
   var targetUrl = readEnv("AGY_DART_ISLAND_URL", "");
   var rawLogPath = readEnv("AGY_DART_ISLAND_LOG_PATH", "");
-  if (rawLogPath) {
-    _crashLogPath = resolveSafeLogPath(rawLogPath);
-  }
+  _crashLogPath = resolveSafeLogPath(rawLogPath);
 
   var allowedOrigin = "";
   if (!isDemoMode) {
