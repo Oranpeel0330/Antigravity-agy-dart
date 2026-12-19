@@ -323,6 +323,8 @@ func TestHostIdleMemoryTimers(t *testing.T) {
 		if h.state.HostHidden || !h.trimTimerActive {
 			t.Fatalf("revealFromHidden: HostHidden=%v trimTimerActive=%v, want false/true", h.state.HostHidden, h.trimTimerActive)
 		}
+	} else {
+		t.Log("skipping hideForBackground/revealFromHidden assertions: host window is foreground")
 	}
 	h.state.IsDemoMode, h.state.HostOnly = origDemo, origHostOnly
 

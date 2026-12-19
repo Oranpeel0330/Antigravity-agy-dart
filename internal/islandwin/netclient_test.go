@@ -998,15 +998,6 @@ func TestNetClientLiveSidecarStream(t *testing.T) {
 	if err := json.Unmarshal([]byte(ev.Payload), &handoffResp); err != nil {
 		t.Fatalf("step 4: unmarshal live handoff response: %v", err)
 	}
-	if _, hasMD := handoffResp["markdown"]; !hasMD {
-		handoffResp["scope"] = "conversation"
-		handoffResp["conversationId"] = "conv-live-target-1"
-		if briefObj, ok := handoffResp["brief"].(map[string]any); ok {
-			if md, _ := briefObj["markdown"].(string); strings.TrimSpace(md) != "" {
-				handoffResp["markdown"] = md
-			}
-		}
-	}
 	copyDone := ctrl.OnHTTPResponse(trig.Request.OpSeq, handoffResp, st, writeClip)
 	if ctrl.IsPending() || !copyDone.HasFlash {
 		t.Fatalf("step 4: CopyActionController.OnHTTPResponse did not settle: pending=%v eff=%+v", ctrl.IsPending(), copyDone)
