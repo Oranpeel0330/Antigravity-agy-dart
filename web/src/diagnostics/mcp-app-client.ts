@@ -373,7 +373,7 @@ export function createMcpAppClient(options: McpAppClientOptions): McpAppClientCo
     if (win.parent && win.parent !== win && event.source !== win.parent) return;
     const msgOrigin = typeof event.origin === 'string' && event.origin && event.origin !== 'null' ? event.origin : null;
     if (lockedHostOrigin) {
-      if (msgOrigin && msgOrigin !== lockedHostOrigin) return;
+      if (msgOrigin !== lockedHostOrigin) return;
     } else if (msgOrigin) {
       lockedHostOrigin = msgOrigin;
     }

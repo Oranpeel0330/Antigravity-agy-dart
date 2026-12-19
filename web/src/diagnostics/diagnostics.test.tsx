@@ -332,7 +332,7 @@ describe('MCP App Diagnostics UI', () => {
     await flushMicrotasks();
     expect(targets[targets.length - 1]).toBe('https://host.example');
 
-    // Different origin after lock must be rejected
+    // Different origin and opaque/empty origins after lock must be rejected
     window.dispatchEvent(
       new MessageEvent('message', {
         source: fakeParent,
@@ -340,8 +340,24 @@ describe('MCP App Diagnostics UI', () => {
         data: { jsonrpc: '2.0', id: 501, method: 'ping', params: {} },
       })
     );
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
+        origin: 'null',
+        data: { jsonrpc: '2.0', id: 503, method: 'ping', params: {} },
+      })
+    );
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
+        origin: '',
+        data: { jsonrpc: '2.0', id: 504, method: 'ping', params: {} },
+      })
+    );
     await flushMicrotasks();
     expect(posted.find((m) => m.id === 501)).toBeUndefined();
+    expect(posted.find((m) => m.id === 503)).toBeUndefined();
+    expect(posted.find((m) => m.id === 504)).toBeUndefined();
 
     // Matching origin still works and posts to locked origin
     window.dispatchEvent(
