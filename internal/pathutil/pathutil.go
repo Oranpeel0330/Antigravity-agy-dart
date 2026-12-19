@@ -3,6 +3,7 @@ package pathutil
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -203,6 +204,36 @@ func StripNTFS(p string) string {
 		segs[i] = seg
 	}
 	return drivePrefix + strings.Join(segs, "/")
+}
+
+// ParseLocalFileURI parses a local file:// URI into a native filesystem path,
+// rejecting userinfo, non-localhost hosts, ports, queries, and fragments.
+func ParseLocalFileURI(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(strings.ToLower(s), "file://") {
+		return "", false
+	}
+	if strings.ContainsRune(s, '#') {
+		return "", false
+	}
+	u, err := url.Parse(s)
+	if err != nil || !strings.EqualFold(u.Scheme, "file") || u.Opaque != "" {
+		return "", false
+	}
+	if u.User != nil || (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) {
+		return "", false
+	}
+	if u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+		return "", false
+	}
+	p := u.Path
+	if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && isASCIIAlpha(p[1]) && p[2] == ':' {
+		p = p[1:]
+	}
+	if p == "" {
+		return "", false
+	}
+	return filepath.FromSlash(p), true
 }
 
 func ExpandHome(p, home string) string {

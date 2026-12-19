@@ -3,10 +3,8 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
-	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -89,15 +87,11 @@ func normalizeSafeSessionWorkspaceDir(rawDir string, opts SessionWorkspaceOption
 		}
 	}
 	if strings.HasPrefix(strings.ToLower(s), "file://") {
-		u, err := url.Parse(s)
-		if err != nil {
+		p, ok := pathutil.ParseLocalFileURI(s)
+		if !ok {
 			return pathutil.ConfirmedRoot{}, false
 		}
-		p := u.Path
-		if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && ((p[1] >= 'a' && p[1] <= 'z') || (p[1] >= 'A' && p[1] <= 'Z')) && p[2] == ':' {
-			p = p[1:]
-		}
-		s = filepath.FromSlash(p)
+		s = p
 	}
 	home := opts.Home
 	if home == "" {

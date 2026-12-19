@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -355,5 +356,37 @@ func TestStatsSourceCollisionAndErrors(t *testing.T) {
 	}
 	if _, err := dbErr.PruneExecutionSnapshots(context.Background(), 1); err == nil {
 		t.Fatal("expected PruneExecutionSnapshots to return error when sources table is missing")
+	}
+}
+
+func TestNormalizeSafeSessionWorkspaceDirRejectsUnsafeFileURIs(t *testing.T) {
+	parent := t.TempDir()
+	wsDir := filepath.Join(parent, "ws")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(parent, "fakehome")
+	otherTmp := filepath.Join(parent, "othertmp")
+	opts := SessionWorkspaceOptions{Home: home, TmpDir: otherTmp}
+	slash := filepath.ToSlash(wsDir)
+
+	if _, ok := normalizeSafeSessionWorkspaceDir("file://"+slash, opts); !ok {
+		t.Fatalf("expected plain local file:// URI to pass")
+	}
+	if _, ok := normalizeSafeSessionWorkspaceDir("file://localhost"+slash, opts); !ok {
+		t.Fatalf("expected file://localhost URI to pass")
+	}
+	for _, bad := range []string{
+		"file://attacker.com" + slash,
+		"file://user:pass@localhost" + slash,
+		"file://localhost:9000" + slash,
+		"file://" + slash + "?x=1",
+		"file://" + slash + "?",
+		"file://" + slash + "#frag",
+		"file://" + slash + "#",
+	} {
+		if cr, ok := normalizeSafeSessionWorkspaceDir(bad, opts); ok {
+			t.Errorf("normalizeSafeSessionWorkspaceDir(%q) unexpectedly accepted %q", bad, cr.Real())
+		}
 	}
 }
