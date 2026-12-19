@@ -325,8 +325,8 @@ type NetClient struct {
 
 func (c *NetClient) logSSEAnomaly() {
 	c.sseLogMu.Lock()
+	defer c.sseLogMu.Unlock()
 	if c.sseLogStarted && time.Since(c.sseLogAt) < sseAnomalyLogInterval {
-		c.sseLogMu.Unlock()
 		return
 	}
 	totalDrops := c.droppedEvents.Load()
@@ -334,14 +334,12 @@ func (c *NetClient) logSSEAnomaly() {
 	dDrop := totalDrops - c.sseLoggedDrops
 	dTrunc := totalTruncs - c.sseLoggedTruncs
 	if dDrop == 0 && dTrunc == 0 {
-		c.sseLogMu.Unlock()
 		return
 	}
 	c.sseLogStarted = true
 	c.sseLogAt = time.Now()
 	c.sseLoggedDrops = totalDrops
 	c.sseLoggedTruncs = totalTruncs
-	c.sseLogMu.Unlock()
 
 	var b strings.Builder
 	b.Grow(64)
