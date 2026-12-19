@@ -621,11 +621,15 @@ func NormalizeDistillEntries(in DistillInput) DistillEntries {
 		}
 
 		if !slot.OK {
-			var cmd string
+			headingPrefix := kindLabel + " failure: "
+			headingBudget := max(40, 110-len(headingPrefix))
+			var cmd, headingCmd string
 			if primary != nil {
 				cmd = previewCommand(primary.Command, primary.Name, kindLabel, 110, primary.CheckKey)
+				headingCmd = previewCommand(primary.Command, primary.Name, kindLabel, headingBudget, primary.CheckKey)
 			} else {
 				cmd = previewCommand(slot.Command, slot.Name, kindLabel, 110, slot.CheckKey)
+				headingCmd = previewCommand(slot.Command, slot.Name, kindLabel, headingBudget, slot.CheckKey)
 			}
 			anchor := PickFailureAnchor(slot)
 			exitSuffix := ""
@@ -653,7 +657,7 @@ func NormalizeDistillEntries(in DistillInput) DistillEntries {
 			}
 			makeEntry(
 				"pitfalls",
-				kindLabel+" failure: "+cmd,
+				headingPrefix+headingCmd,
 				lines,
 				fmt.Sprintf("fail|%s|%s|%s|%s|%s|%s", kindLabel, idSeed, exitSeed, anchor, convFpID, dateTag),
 				ComputePitfallSlot(kindLabel, cmd, anchor, slot.CheckKey),
@@ -674,7 +678,9 @@ func NormalizeDistillEntries(in DistillInput) DistillEntries {
 					continue
 				}
 			}
+			uPrefix := "unresolved " + kindLabel + ": "
 			uCmd := previewCommand(uf.Command, uf.Name, kindLabel, 100, uf.CheckKey)
+			uHeadingCmd := previewCommand(uf.Command, uf.Name, kindLabel, max(40, 110-len(uPrefix)), uf.CheckKey)
 			uAnchor := PickUnresolvedAnchor(uf)
 			uLines := []string{fmt.Sprintf("**Unresolved %s**: %s", strings.ToUpper(kindLabel), wrapInlineCode(uCmd))}
 			if uAnchor != "" {
@@ -686,7 +692,7 @@ func NormalizeDistillEntries(in DistillInput) DistillEntries {
 			}
 			makeEntry(
 				"pitfalls",
-				"unresolved "+kindLabel+": "+uCmd,
+				uPrefix+uHeadingCmd,
 				uLines,
 				fmt.Sprintf("unres|%s|%s|%s|%s|%s", kindLabel, idSeed, uAnchor, convFpID, dateTag),
 				ComputePitfallSlot("unres-"+kindLabel, uCmd, uAnchor, uf.CheckKey),
