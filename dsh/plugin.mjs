@@ -91,7 +91,6 @@ export const DSH_ROUTING_PROMPT = [
 const PRE_GUARD_TOOLS = new Set(["read", "bash", "pwsh"]);
 const POST_TRACK_RE =
   /^(?:edit|write|apply_patch|str_replace_editor|bash|pwsh|mcp_+agy[-_]dart_(?:fast|context)_+(?:apply_edits|run_checks|read_slices|batch_search|ctx_resume|ctx_execute|ctx_index|ctx_batch))$/i;
-const MAX_SESSION_WATERMARKS = 256;
 const SURFACE_PROBE_LIMIT = 4;
 const COMPACT_KIND_RE = /compact[-_]?checkpoint/i;
 const COMPACT_MARKER_RE = /<compacted-by-mbsf>|<compacted-summary>/i;
@@ -257,19 +256,6 @@ export function detectSurfaceCompaction(session, prevWatermark = null) {
   }
 }
 
-function getOrCreateSessionState(cache, sessionId) {
-  let state = cache.get(sessionId);
-  if (!state) {
-    if (cache.size >= MAX_SESSION_WATERMARKS) {
-      const oldestKey = cache.keys().next().value;
-      if (oldestKey !== undefined) cache.delete(oldestKey);
-    }
-    state = { watermark: null, lastTurn: null, lastStep: null };
-    cache.set(sessionId, state);
-  }
-  return state;
-}
-
 function resolveCwd(ctx, exec) {
   const session = exec?.agent?.session;
   try {
@@ -298,29 +284,11 @@ function extractResultText(result) {
 
 export function apply(ctx, config = {}) {
   const pendingCommandRewrites = new WeakMap();
-  const sessionStates = new Map();
   const binPath = resolveBinaryPath(config);
   const hookTimeoutMs =
     typeof config?.hookTimeoutMs === "number" && config.hookTimeoutMs > 0
       ? Math.floor(config.hookTimeoutMs)
       : HOOK_TIMEOUT_MS;
-
-  // Note: Compaction recovery injection, bumpSessionTurnSeq, and
-  // invalidateSessionReadCache are not yet bridged to the pure-Go CLI.
-  // Keep lightweight surface watermark tracking without dead pending/delivered
-  // queues or backwards node scans.
-  function trackSurfaceWatermark(sessionId, session) {
-    try {
-      if (!sessionId || !session) return;
-      const state = getOrCreateSessionState(sessionStates, sessionId);
-      const { watermark } = detectSurfaceCompaction(session, state.watermark);
-      if (watermark) {
-        state.watermark = watermark;
-      }
-    } catch {
-      // Fail-open: never interfere with DSH execution
-    }
-  }
 
   if (config?.injectRoutingPrompt !== false && typeof ctx.inject === "function") {
     ctx.inject(["systemPrompt"], (inner) => {
@@ -334,38 +302,6 @@ export function apply(ctx, config = {}) {
     });
   }
 
-  ctx.on("agent/pre-step", async (stepCtx, next) => {
-    try {
-      const session = stepCtx?.agent?.session || stepCtx?.session || null;
-      const sessionId = resolveSessionId(stepCtx);
-      const state = getOrCreateSessionState(sessionStates, sessionId);
-      const step = parseOptionalInt(stepCtx?.step ?? stepCtx?.stepIndex ?? stepCtx?.stepNumber);
-      const turn = parseOptionalInt(
-        stepCtx?.turn ?? stepCtx?.turnIndex ?? stepCtx?.turnNumber ?? stepCtx?.agent?.turn
-      );
-
-      trackSurfaceWatermark(sessionId, session);
-
-      if (turn !== null) state.lastTurn = turn;
-      if (step !== null) state.lastStep = step;
-    } catch {
-      // Fail-open: never interfere with DSH step execution
-    }
-    const decision = typeof next === "function" ? await next() : undefined;
-    if (decision?.kind !== "enter" || !Array.isArray(decision.messages) || stepCtx?.signal?.aborted ||
-        (stepCtx?.step === 1 && decision.messages.length === 0)) return decision;
-    try {
-      const session = stepCtx?.agent?.session || stepCtx?.session;
-      const id = resolveSessionId(stepCtx);
-      if (session?.id && sessionStates.has(id)) {
-        trackSurfaceWatermark(id, session);
-      }
-    } catch {
-      // Fail-open: leave decision untouched
-    }
-    return decision;
-  });
-
   let pendingPostWork = Promise.resolve();
 
   ctx.on("tools/pre-execute", async (exec, next) => {
@@ -378,7 +314,6 @@ export function apply(ctx, config = {}) {
     }
     try {
       const sessionId = resolveSessionId(exec);
-      trackSurfaceWatermark(sessionId, exec?.agent?.session || exec?.session || null);
       const out = await invokeGoHook(
         binPath,
         "pre-tool-use",
