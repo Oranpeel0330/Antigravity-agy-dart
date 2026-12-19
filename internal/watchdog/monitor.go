@@ -2,9 +2,11 @@ package watchdog
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -157,6 +159,7 @@ type Monitor struct {
 
 	tickMu         sync.Mutex
 	kaMu           sync.Mutex
+	kaPersistMu    sync.Mutex
 	mu             sync.RWMutex
 	clock          driftClock
 	convMem        map[identity.ConvID]*convMemState
@@ -193,7 +196,7 @@ func New(deps Deps) *Monitor {
 	if orphanMs <= 0 {
 		orphanMs = defaultOrphanTurn0Ms
 	}
-	return &Monitor{
+	m := &Monitor{
 		deps:          deps,
 		statFn:        statFn,
 		nowWallMs:     nowWall,
@@ -207,6 +210,8 @@ func New(deps Deps) *Monitor {
 			Sessions: make(map[identity.ConvID]SessionStatus),
 		},
 	}
+	m.loadKeepaliveState()
+	return m
 }
 
 func (m *Monitor) Run(ctx context.Context) {
@@ -559,7 +564,6 @@ func (m *Monitor) observe(ctx context.Context, leases []store.LeaseRow, nowWall 
 				needTail := size > 0 && (size != mem.LastInspectedSize || mtimeMs != mem.LastInspectedMtimeMs)
 				if !needTail {
 					o.Terminal = mem.LastTerminal
-					o.TerminalReason = mem.LastTerminalReason
 					o.HasAssistantSteps = mem.LastHasAssistantSteps
 				}
 				sleepGrace := mem.SleepGraceMs
@@ -718,6 +722,9 @@ func (m *Monitor) applyKeepalive(ctx context.Context, a fireKeepalive, nowWall i
 			st.Keepalive.LastIdleAnchorTs = prevAnchor
 		}
 		m.mu.Unlock()
+		if suppress {
+			m.saveKeepaliveState()
+		}
 	}
 
 	if sum, ok := m.deps.Host.Summary(a.Conv); ok && sum.Found {
@@ -748,6 +755,7 @@ func (m *Monitor) applyKeepalive(ctx context.Context, a fireKeepalive, nowWall i
 	st.Keepalive.LastSentTs = nowWall
 	st.Keepalive.PendingAck = true
 	m.mu.Unlock()
+	m.saveKeepaliveState()
 	return nil
 }
 
@@ -922,6 +930,7 @@ func (m *Monitor) Act(ctx context.Context, a UserAction) (ActionResult, error) {
 			cm.Keepalive.LastIdleAnchorTs = 0
 		}
 		m.mu.Unlock()
+		m.saveKeepaliveState()
 		return ActionResult{OK: true, ConversationID: targetConv}, nil
 
 	case ActionSetTTLKeepalive:
@@ -1007,6 +1016,9 @@ func (m *Monitor) Act(ctx context.Context, a UserAction) (ActionResult, error) {
 			}
 		}
 		m.mu.Unlock()
+		if a.ResetCount {
+			m.saveKeepaliveState()
+		}
 		return ActionResult{OK: true, ConversationID: targetConv}, nil
 
 	case ActionSetGlobalKA:
@@ -1075,11 +1087,13 @@ func (m *Monitor) Act(ctx context.Context, a UserAction) (ActionResult, error) {
 			if src == "" {
 				src = "sidecar_ui"
 			}
-			_ = store.SetMeta(m.deps.DB.Q, store.KeyPendingJump(), store.PendingJump{
+			if err := store.SetMeta(m.deps.DB.Q, store.KeyPendingJump(), store.PendingJump{
 				ConversationID: string(a.ConversationID),
 				RequestedTs:    now,
 				Source:         src,
-			})
+			}); err != nil {
+				return ActionResult{OK: false, ConversationID: a.ConversationID, Error: err.Error()}, err
+			}
 		}
 		focused := false
 		if !a.SkipOSFocus && m.deps.FocusFn != nil {
@@ -1089,9 +1103,10 @@ func (m *Monitor) Act(ctx context.Context, a UserAction) (ActionResult, error) {
 				WorkspaceLabel: wsLabel,
 				ConvTitle:      convTitle,
 				Source:         a.Source,
-			}); err == nil {
-				focused = true
+			}); err != nil {
+				return ActionResult{OK: false, ConversationID: a.ConversationID, Focused: false, Error: err.Error()}, err
 			}
+			focused = true
 		}
 		return ActionResult{OK: true, ConversationID: a.ConversationID, Focused: focused}, nil
 
@@ -1110,4 +1125,118 @@ func (m *Monitor) getOrCreateMemLocked(cid identity.ConvID) *convMemState {
 		m.convMem[cid] = st
 	}
 	return st
+}
+
+type persistedKeepaliveState struct {
+	UsedCount        int   `json:"usedCount"`
+	LastIdleAnchorTs int64 `json:"lastIdleAnchorTs"`
+	LastSentTs       int64 `json:"lastSentTs"`
+	PendingAck       bool  `json:"pendingAck"`
+}
+
+func (m *Monitor) keepaliveStatePath() string {
+	if m.deps.DB == nil {
+		return ""
+	}
+	dbPath := m.deps.DB.DBPath()
+	if dbPath == "" || dbPath == ":memory:" || strings.HasPrefix(dbPath, "file::memory:") {
+		return ""
+	}
+	return dbPath + ".keepalive.json"
+}
+
+func (m *Monitor) loadKeepaliveState() {
+	path := m.keepaliveStatePath()
+	if path == "" {
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) && m.deps.Log != nil {
+			m.deps.Log.Err("watchdog.loadKeepaliveState", err)
+		}
+		return
+	}
+	var loaded map[identity.ConvID]persistedKeepaliveState
+	if err := json.Unmarshal(raw, &loaded); err != nil {
+		if m.deps.Log != nil {
+			m.deps.Log.Err("watchdog.loadKeepaliveState", err)
+		}
+		return
+	}
+	m.mu.Lock()
+	for cid, ks := range loaded {
+		if cid == "" || (ks.UsedCount == 0 && ks.LastIdleAnchorTs == 0 && ks.LastSentTs == 0 && !ks.PendingAck) {
+			continue
+		}
+		st := m.getOrCreateMemLocked(cid)
+		st.Keepalive.UsedCount = ks.UsedCount
+		st.Keepalive.LastIdleAnchorTs = ks.LastIdleAnchorTs
+		st.Keepalive.LastSentTs = ks.LastSentTs
+		st.Keepalive.PendingAck = ks.PendingAck
+	}
+	m.mu.Unlock()
+}
+
+func (m *Monitor) saveKeepaliveState() {
+	path := m.keepaliveStatePath()
+	if path == "" {
+		return
+	}
+	m.kaPersistMu.Lock()
+	defer m.kaPersistMu.Unlock()
+
+	m.mu.RLock()
+	snap := make(map[identity.ConvID]persistedKeepaliveState)
+	for cid, st := range m.convMem {
+		ka := st.Keepalive
+		if ka.UsedCount == 0 && ka.LastIdleAnchorTs == 0 && ka.LastSentTs == 0 && !ka.PendingAck {
+			continue
+		}
+		snap[cid] = persistedKeepaliveState{
+			UsedCount:        ka.UsedCount,
+			LastIdleAnchorTs: ka.LastIdleAnchorTs,
+			LastSentTs:       ka.LastSentTs,
+			PendingAck:       ka.PendingAck,
+		}
+	}
+	m.mu.RUnlock()
+
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		if m.deps.Log != nil {
+			m.deps.Log.Err("watchdog.saveKeepaliveState", err)
+		}
+		return
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".keepalive-*.tmp")
+	if err != nil {
+		if m.deps.Log != nil {
+			m.deps.Log.Err("watchdog.saveKeepaliveState", err)
+		}
+		return
+	}
+	tmpName := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpName) }
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		if m.deps.Log != nil {
+			m.deps.Log.Err("watchdog.saveKeepaliveState", err)
+		}
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		if m.deps.Log != nil {
+			m.deps.Log.Err("watchdog.saveKeepaliveState", err)
+		}
+		return
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		cleanup()
+		if m.deps.Log != nil {
+			m.deps.Log.Err("watchdog.saveKeepaliveState", err)
+		}
+	}
 }

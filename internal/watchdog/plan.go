@@ -2,7 +2,6 @@ package watchdog
 
 import (
 	"fmt"
-	"strings"
 
 	"agy-dart/internal/config"
 	"agy-dart/internal/identity"
@@ -60,7 +59,6 @@ type convObservation struct {
 	TranscriptSize    int64
 	TranscriptGrowing bool
 	Terminal          bool
-	TerminalReason    string
 	HasAssistantSteps bool
 	Killed            bool
 	Archived          bool
@@ -77,7 +75,6 @@ type convMemState struct {
 	LastInspectedMtimeMs   int64
 	LastInspectedSize      int64
 	LastTerminal           bool
-	LastTerminalReason     string
 	LastHasAssistantSteps  bool
 	SleepGraceMs           int64
 	LastSleepJumpWallMs    int64
@@ -173,10 +170,7 @@ func plan(in planInput) planResult {
 		}
 
 		if obs.Terminal && obs.TranscriptPath != "" {
-			stopReason := strings.TrimSpace(obs.TerminalReason)
-			if stopReason == "" {
-				stopReason = "transcript_terminal_self_heal"
-			}
+			stopReason := "transcript_terminal_self_heal"
 			res.Actions = append(res.Actions, casLease{
 				Conv: cid,
 				Event: lease.SidecarHeal{

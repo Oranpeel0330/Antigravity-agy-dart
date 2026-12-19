@@ -627,3 +627,131 @@ func TestResetTTLKeepaliveAndOverride(t *testing.T) {
 		t.Fatalf("resetTtlKeepaliveOverride must clear custom override: %+v", info)
 	}
 }
+
+func TestKeepaliveStatePersistsAcrossRestart(t *testing.T) {
+	db := openTestDB(t)
+	now := int64(1_700_000_000_000)
+	cid := identity.ConvID("conv-ka-restart")
+	anchor1 := now - 260_000
+
+	seedLease := func(anchor int64) {
+		if err := db.Update(context.Background(), func(tx *store.Tx) error {
+			return store.SetMeta(tx.Q, store.KeyWatchdogLease(cid), lease.Lease{
+				V:              1,
+				ConversationID: cid,
+				Phase:          lease.Idle,
+				Subphase:       "stopped",
+				StopReason:     "end_turn",
+				CacheTtlSec:    300,
+				ContextTokens:  20_000,
+				IdleAnchorTs:   anchor,
+				CacheOriginTs:  anchor,
+				UpdatedTs:      anchor,
+			})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedLease(anchor1)
+
+	cfg := newTestConfigProvider(t, map[string]string{
+		"AGY_DART_TTL_KEEPALIVE":           "1",
+		"AGY_DART_TTL_KEEPALIVE_MAX_COUNT": "1",
+		"AGY_DART_TTL_KEEPALIVE_LEAD_SEC":  "60",
+	})
+	host1 := &fakeHost{}
+	m1 := New(Deps{
+		DB:        db,
+		Config:    cfg,
+		Host:      host1,
+		NowWallMs: func() int64 { return now },
+		NowMono:   func() time.Duration { return time.Second },
+	})
+	m1.Tick(context.Background())
+	if len(host1.sends) != 1 {
+		t.Fatalf("expected 1 send before restart, got %d", len(host1.sends))
+	}
+
+	// Simulate Sidecar restart with a brand-new Monitor on the same DB.
+	host2 := &fakeHost{}
+	m2 := New(Deps{
+		DB:        db,
+		Config:    cfg,
+		Host:      host2,
+		NowWallMs: func() int64 { return now + 5_000 },
+		NowMono:   func() time.Duration { return time.Second },
+	})
+	if info := m2.KeepaliveInfo(cid); info.UsedCount != 1 {
+		t.Fatalf("expected UsedCount=1 after restart, got %+v", info)
+	}
+	m2.Tick(context.Background())
+	if len(host2.sends) != 0 {
+		t.Fatalf("expected duplicate ping blocked after restart for anchor1, got %d sends", len(host2.sends))
+	}
+
+	// Advance to a fresh unexpired anchor: MaxCount=1 must still prevent overruns after restart.
+	seedLease(now + 70_000 - 260_000)
+	m2.nowWallMs = func() int64 { return now + 70_000 }
+	m2.Tick(context.Background())
+	if len(host2.sends) != 0 {
+		t.Fatalf("expected MaxCount=1 honored after restart, got %d sends", len(host2.sends))
+	}
+
+	// Verify persisted PendingAck and LastSentTs survive restart.
+	if st := m2.convMem[cid].Keepalive; !st.PendingAck || st.LastSentTs != now || st.LastIdleAnchorTs != anchor1 {
+		t.Fatalf("expected persisted PendingAck/LastSentTs/LastIdleAnchorTs, got %+v", st)
+	}
+
+	// Explicit reset must persist across another restart.
+	if _, err := m2.Act(context.Background(), UserAction{Kind: ActionResetTTLKeepalive, ConversationID: cid}); err != nil {
+		t.Fatal(err)
+	}
+	m3 := New(Deps{
+		DB:        db,
+		Config:    cfg,
+		Host:      &fakeHost{},
+		NowWallMs: func() int64 { return now + 80_000 },
+		NowMono:   func() time.Duration { return time.Second },
+	})
+	if info := m3.KeepaliveInfo(cid); info.UsedCount != 0 {
+		t.Fatalf("expected UsedCount=0 persisted after reset, got %+v", info)
+	}
+}
+
+func TestActionFocusSurfacesFocusFnError(t *testing.T) {
+	db := openTestDB(t)
+	cid := identity.ConvID("conv-focus-err")
+	wantErr := errors.New("focus failed")
+	m := New(Deps{
+		DB:        db,
+		Config:    newTestConfigProvider(t, nil),
+		NowWallMs: func() int64 { return 1_700_000_000_000 },
+		NowMono:   func() time.Duration { return time.Second },
+		FocusFn: func(context.Context, FocusRequest) error {
+			return wantErr
+		},
+	})
+	res, err := m.Act(context.Background(), UserAction{Kind: ActionFocus, ConversationID: cid})
+	if !errors.Is(err, wantErr) || res.OK || res.Focused || res.Error != wantErr.Error() {
+		t.Fatalf("expected ActionFocus to surface FocusFn error, got res=%+v err=%v", res, err)
+	}
+}
+
+func TestActionFocusSurfacesPendingJumpWriteError(t *testing.T) {
+	db := openTestDB(t)
+	_ = db.Close()
+	cid := identity.ConvID("conv-focus-dberr")
+	m := New(Deps{
+		DB:        db,
+		Config:    newTestConfigProvider(t, nil),
+		NowWallMs: func() int64 { return 1_700_000_000_000 },
+		NowMono:   func() time.Duration { return time.Second },
+		FocusFn: func(context.Context, FocusRequest) error {
+			return nil
+		},
+	})
+	res, err := m.Act(context.Background(), UserAction{Kind: ActionFocus, ConversationID: cid})
+	if err == nil || res.OK || res.Focused {
+		t.Fatalf("expected ActionFocus to surface KeyPendingJump write error, got res=%+v err=%v", res, err)
+	}
+}
