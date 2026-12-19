@@ -86,6 +86,17 @@ func TestBuildBrief_GitStoreRedactionAndCap(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// T053: RecordVerification must redact secrets before persisting to SQLite.
+	cpRaw, cpErr := db.CheckpointRaw(sess)
+	if cpErr != nil {
+		t.Fatalf("CheckpointRaw: %v", cpErr)
+	}
+	if cpRaw.LastTest == nil || strings.Contains(cpRaw.LastTest.Summary, secretToken) {
+		t.Fatalf("RecordVerification persisted unredacted secret: %+v", cpRaw.LastTest)
+	}
+
+	// Inject an unredacted secret via an in-memory StallContext input so BuildBrief's own redaction is exercised.
+	briefSecret := "sk-ant-api03-briefsecret9876543210abcdef123456"
 	brief := BuildBrief(context.Background(), db.Q, BriefOptions{
 		SessionID:      sess,
 		Workspace:      dir,
@@ -101,7 +112,7 @@ func TestBuildBrief_GitStoreRedactionAndCap(t *testing.T) {
 			CauseID:           "tool_hang",
 			CauseLabel:        "Subprocess waiting on stdin",
 			ActiveTool:        "run_command",
-			ActiveToolSummary: "go test ./...",
+			ActiveToolSummary: "go test ./... token=" + briefSecret,
 			LastUserInput:     "Please finish the handoff package",
 			Tips:              []string{"Check child process stdin", "Use ctx_search for logs"},
 		},
@@ -127,7 +138,8 @@ func TestBuildBrief_GitStoreRedactionAndCap(t *testing.T) {
 	if brief.RedactedSecrets == 0 {
 		t.Fatalf("expected RedactedSecrets > 0")
 	}
-	if strings.Contains(brief.Markdown, secretToken) || strings.Contains(brief.Summary, secretToken) {
+	if strings.Contains(brief.Markdown, secretToken) || strings.Contains(brief.Summary, secretToken) ||
+		strings.Contains(brief.Markdown, briefSecret) || strings.Contains(brief.Summary, briefSecret) {
 		t.Fatalf("secret leaked into brief output")
 	}
 	if !strings.Contains(brief.Markdown, "## Stall Rescue Snapshot") {
