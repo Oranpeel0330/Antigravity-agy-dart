@@ -1331,7 +1331,7 @@ func findMatchingTests(relTarget, rootAbs string) []string {
 	return out
 }
 
-func findGitCoChanges(ctx context.Context, relTarget, rootAbs string) []string {
+func findGitCoChanges(ctx context.Context, relTarget, rootAbs string, denySensitive bool) []string {
 	safeArgs, err := security.ValidateReadOnlyGitArgs([]string{
 		"log", "--relative", "--full-diff", "-n", "50", "--name-only", "--format=%x1e", "--", relTarget,
 	})
@@ -1397,6 +1397,9 @@ func findGitCoChanges(ctx context.Context, relTarget, rootAbs string) []string {
 			if f == "" || f == relTarget || seen[f] || isIgnoredCoChange(f) {
 				continue
 			}
+			if denySensitive && security.IsSensitivePath(f) {
+				continue
+			}
 			seen[f] = true
 			counts[f]++
 		}
@@ -1425,6 +1428,15 @@ func findGitCoChanges(ctx context.Context, relTarget, rootAbs string) []string {
 		abs := filepath.Join(rootAbs, filepath.FromSlash(item.file))
 		if !isWithinDir(rootAbs, abs) {
 			continue
+		}
+		if denySensitive {
+			realAbs := abs
+			if resolved, rErr := pathutil.Real(pathutil.Abs(abs)); rErr == nil {
+				realAbs = string(resolved)
+			}
+			if security.IsSensitivePath(abs) || security.IsSensitivePath(realAbs) {
+				continue
+			}
 		}
 		if st, sErr := os.Stat(abs); sErr == nil && st.Mode().IsRegular() {
 			results = append(results, fmt.Sprintf("%s (%d/%d)", item.file, item.cnt, len(commits)))
@@ -1474,7 +1486,7 @@ func runRelatedQuery(ctx context.Context, header string, pattern string, root pa
 	}()
 	go func() {
 		defer wg.Done()
-		coChanges = findGitCoChanges(ctx, relTarget, rootAbs)
+		coChanges = findGitCoChanges(ctx, relTarget, rootAbs, denySensitive)
 	}()
 	wg.Wait()
 

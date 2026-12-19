@@ -178,7 +178,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	var preStatsOK bool
 	if ttl > 0 && d.Cache != nil {
 		canon, _ := stablejson.Marshal(args.Queries)
-		cacheKey = fmt.Sprintf("%s|%d|%s", pathutil.Key(root.Real()), maxChars, string(canon))
+		cacheKey = fmt.Sprintf("%s|%d|deny=%t|%s", pathutil.Key(root.Real()), maxChars, denySensitive, string(canon))
 		if ws != nil {
 			cacheKey = fmt.Sprintf("%s|ws=%d|gen=%d", cacheKey, ws.ID(), ws.Generation())
 		} else if d.Pool != nil {
