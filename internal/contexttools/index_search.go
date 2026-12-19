@@ -230,7 +230,7 @@ func (d Deps) callIndex(ctx context.Context, c mcp.Call) mcp.Reply {
 			}
 		}
 		if security.IsSensitivePath(absPath) || security.IsSensitivePath(realAbs) {
-			if strings.EqualFold(snap.SensitiveFileGuard, "deny") {
+			if denySensitiveFor(snap) {
 				return mcp.Errorf("Tool error (ctx_index): Blocked indexing sensitive file %q because sensitiveFileGuard is set to 'deny'.", filepath.Base(absPath))
 			}
 			if snap.SecretRedaction {
@@ -422,15 +422,17 @@ func (d Deps) indexDirectory(
 			return nil
 		}
 
+		realTarget := p
 		if entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			realTarget, eErr := pathutil.Real(pathutil.Abs(p))
-			if eErr != nil || !pathutil.Contains(dirRoot.Real(), realTarget) {
+			rt, eErr := pathutil.Real(pathutil.Abs(p))
+			if eErr != nil || !pathutil.Contains(dirRoot.Real(), rt) {
 				skipped["symlink"]++
 				if entry.IsDir() {
 					return filepath.SkipDir
 				}
 				return nil
 			}
+			realTarget = string(rt)
 		}
 
 		if entry.IsDir() {
@@ -450,7 +452,7 @@ func (d Deps) indexDirectory(
 		if globPattern != "" && !ignore.GlobMatch(globPattern, relPosix) {
 			return nil
 		}
-		if security.IsSensitivePath(relPosix) {
+		if denySensitiveFor(cfgSnap) && (security.IsSensitivePath(relPosix) || security.IsSensitivePath(realTarget)) {
 			skipped["sensitive"]++
 			return nil
 		}
@@ -1168,7 +1170,7 @@ func (d Deps) jitIndexTargets(
 				if matcher.Ignored(relPosix, false) {
 					return nil
 				}
-				if security.IsSensitivePath(relPosix) || security.IsSensitivePath(realTarget) {
+				if denySensitiveFor(snap) && (security.IsSensitivePath(relPosix) || security.IsSensitivePath(realTarget)) {
 					return nil
 				}
 				info, iErr := entry.Info()
@@ -1246,7 +1248,7 @@ func (d Deps) jitIndexTargets(
 			}
 		}
 		if security.IsSensitivePath(absPath) || security.IsSensitivePath(realAbs) {
-			if strings.EqualFold(snap.SensitiveFileGuard, "deny") {
+			if denySensitiveFor(snap) {
 				return nil, nil, indexedFresh, fmt.Errorf("Blocked indexing sensitive file %q because sensitiveFileGuard is set to 'deny'.", filepath.Base(absPath))
 			}
 		}
