@@ -145,17 +145,34 @@ function resolveSafeLogPath(raw) {
   return dir + "/agy-dart-island-crash.log";
 }
 
+function writeCrashStderr(line) {
+  try {
+    var nsData = $(line).dataUsingEncoding($.NSUTF8StringEncoding);
+    if (isObjCNil(nsData)) return;
+    var stderr = $.NSFileHandle.fileHandleWithStandardError;
+    if (!isObjCNil(stderr)) {
+      stderr.writeData(nsData);
+    }
+  } catch (e) {}
+}
+
 function logCrash(source, detail) {
   try {
-    if (!_crashLogPath || !isSafePosixAbsPath(_crashLogPath)) return;
-    if (isPathSymlink(_crashLogPath)) return;
+    var line = new Date().toISOString() + " [" + String(source || "island") + "] " + String(detail || "") + "\n";
+    if (!_crashLogPath || !isSafePosixAbsPath(_crashLogPath)) {
+      writeCrashStderr(line);
+      return;
+    }
+    if (isPathSymlink(_crashLogPath)) {
+      writeCrashStderr(line);
+      return;
+    }
     var fm = $.NSFileManager.defaultManager;
     var nsPath = $(_crashLogPath);
     var dir = unwrapStr(nsPath.stringByDeletingLastPathComponent);
     if (dir && !fm.fileExistsAtPath($(dir))) {
       fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError($(dir), true, $(), $());
     }
-    var line = new Date().toISOString() + " [" + String(source || "island") + "] " + String(detail || "") + "\n";
     var nsData = $(line).dataUsingEncoding($.NSUTF8StringEncoding);
     if (isObjCNil(nsData)) return;
     var truncate = false;

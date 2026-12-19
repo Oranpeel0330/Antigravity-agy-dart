@@ -363,3 +363,33 @@ func TestReportIslandLaunchEmptyPathDoesNotWriteTmp(t *testing.T) {
 		t.Fatalf("reportIslandLaunch(\"\") created stray files: %v", entries)
 	}
 }
+
+func TestBoundedStderrBuffer(t *testing.T) {
+	b := &boundedStderrBuffer{limit: 16}
+	n, err := b.Write([]byte("  hello world  "))
+	if err != nil || n != 15 {
+		t.Fatalf("Write() = (%d, %v), want (15, nil)", n, err)
+	}
+	if got := b.String(); got != "hello world" {
+		t.Fatalf("String() = %q, want %q", got, "hello world")
+	}
+
+	n, err = b.Write([]byte("0123456789"))
+	if err != nil || n != 10 {
+		t.Fatalf("second Write() = (%d, %v), want (10, nil)", n, err)
+	}
+	if got := b.String(); !strings.HasSuffix(got, "(truncated)") || len(b.buf) != 16 {
+		t.Fatalf("expected truncated buffer of len 16, got len=%d str=%q", len(b.buf), got)
+	}
+
+	// Subsequent writes continue reporting full byte count without overflowing.
+	n, err = b.Write([]byte("more"))
+	if err != nil || n != 4 || len(b.buf) != 16 {
+		t.Fatalf("third Write() = (%d, %v) len=%d, want (4, nil) len=16", n, err, len(b.buf))
+	}
+
+	zero := &boundedStderrBuffer{limit: 0}
+	if n, err := zero.Write([]byte("ignored")); err != nil || n != 7 || zero.String() != "" {
+		t.Fatalf("zero-limit Write() = (%d, %v) str=%q", n, err, zero.String())
+	}
+}
