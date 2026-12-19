@@ -1142,4 +1142,66 @@ func TestSseParserCountsDroppedOversizedEvents(t *testing.T) {
 	if len(got2) == 0 || got2[len(got2)-1] != `{"ok":true}` {
 		t.Fatalf("expected trailing valid event after event overflow, got %v", got2)
 	}
+
+	t.Run("truncated_then_oversized_line", func(t *testing.T) {
+		lines := []string{
+			"data: " + strings.Repeat("a", 50) + "\n",
+			"data: " + strings.Repeat("b", 50) + "\n",
+			"data: " + strings.Repeat("c", 50) + "\n",
+			"data: " + strings.Repeat("x", 128) + "\n",
+			"\n",
+			"data: {\"after\":true}\n\n",
+		}
+		// Single-chunk feed.
+		var p1 SseParser
+		p1.MaxLineBytes = 64
+		p1.MaxEventBytes = 128
+		got := p1.FeedBytes([]byte(strings.Join(lines, "")))
+		if len(got) != 1 || got[0] != `{"after":true}` {
+			t.Fatalf("single-chunk got=%v, want [{\"after\":true}]", got)
+		}
+		if p1.DroppedEvents() != 1 || p1.TruncatedEvents() != 0 {
+			t.Fatalf("single-chunk dropped=%d truncated=%d, want dropped=1 truncated=0", p1.DroppedEvents(), p1.TruncatedEvents())
+		}
+
+		// Line-by-line / cross-chunk feed: counters stay 0 until event end so
+		// TruncatedEvents never increments then decrements across chunks.
+		var p2 SseParser
+		p2.MaxLineBytes = 64
+		p2.MaxEventBytes = 128
+		var gotChunked []string
+		for i, line := range lines {
+			gotChunked = append(gotChunked, p2.FeedBytes([]byte(line))...)
+			if i < 4 && (p2.DroppedEvents() != 0 || p2.TruncatedEvents() != 0) {
+				t.Fatalf("line %d: counters changed before event terminator: dropped=%d truncated=%d", i, p2.DroppedEvents(), p2.TruncatedEvents())
+			}
+		}
+		if len(gotChunked) != 1 || gotChunked[0] != `{"after":true}` {
+			t.Fatalf("chunked got=%v, want [{\"after\":true}]", gotChunked)
+		}
+		if p2.DroppedEvents() != 1 || p2.TruncatedEvents() != 0 {
+			t.Fatalf("chunked dropped=%d truncated=%d, want dropped=1 truncated=0", p2.DroppedEvents(), p2.TruncatedEvents())
+		}
+	})
+
+	t.Run("truncated_then_part_exceeds_line_cap", func(t *testing.T) {
+		var p3 SseParser
+		p3.MaxLineBytes = 64
+		p3.MaxEventBytes = 128
+		// No space after "data:" keeps raw length (5+65=70) <= rawLineCap (64+6+1=71)
+		// so lineOverflow is false and the len(part) > p.lineCap() branch triggers.
+		stream := "data: " + strings.Repeat("a", 50) + "\n" +
+			"data: " + strings.Repeat("b", 50) + "\n" +
+			"data: " + strings.Repeat("c", 50) + "\n" +
+			"data:" + strings.Repeat("d", 65) + "\n" +
+			"\n" +
+			"data: {\"after\":true}\n\n"
+		got := p3.FeedBytes([]byte(stream))
+		if len(got) != 1 || got[0] != `{"after":true}` {
+			t.Fatalf("got=%v, want [{\"after\":true}]", got)
+		}
+		if p3.DroppedEvents() != 1 || p3.TruncatedEvents() != 0 {
+			t.Fatalf("dropped=%d truncated=%d, want dropped=1 truncated=0", p3.DroppedEvents(), p3.TruncatedEvents())
+		}
+	})
 }

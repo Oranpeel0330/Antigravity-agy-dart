@@ -146,6 +146,13 @@ func (p *SseParser) FeedBytes(chunk []byte) []string {
 	return out
 }
 
+func (p *SseParser) markEventDropped() {
+	p.hasData = true
+	p.overflow = true
+	p.eventDropped = true
+	p.dataBuf = nil
+}
+
 func (p *SseParser) processLine(line []byte, lineOverflow bool, out []string) []string {
 	if !lineOverflow {
 		if n := len(line); n > 0 && line[n-1] == '\r' {
@@ -153,6 +160,11 @@ func (p *SseParser) processLine(line []byte, lineOverflow bool, out []string) []
 		}
 	}
 	if len(line) == 0 {
+		if p.eventDropped {
+			p.droppedEvents++
+		} else if p.overflow {
+			p.truncatedEvents++
+		}
 		if p.hasData && !p.eventDropped {
 			out = append(out, string(p.dataBuf))
 		}
@@ -166,13 +178,7 @@ func (p *SseParser) processLine(line []byte, lineOverflow bool, out []string) []
 		return out
 	}
 	if lineOverflow {
-		if !p.eventDropped && !p.overflow {
-			p.droppedEvents++
-		}
-		p.hasData = true
-		p.overflow = true
-		p.eventDropped = true
-		p.dataBuf = nil
+		p.markEventDropped()
 		return out
 	}
 	part := line[len("data:"):]
@@ -180,13 +186,7 @@ func (p *SseParser) processLine(line []byte, lineOverflow bool, out []string) []
 		part = part[1:]
 	}
 	if len(part) > p.lineCap() {
-		if !p.eventDropped && !p.overflow {
-			p.droppedEvents++
-		}
-		p.hasData = true
-		p.overflow = true
-		p.eventDropped = true
-		p.dataBuf = nil
+		p.markEventDropped()
 		return out
 	}
 	sep := 0
@@ -200,7 +200,6 @@ func (p *SseParser) processLine(line []byte, lineOverflow bool, out []string) []
 	if len(p.dataBuf)+sep+len(part) > p.eventCap() {
 		// Keep data lines contiguous: once one line does not fit, drop the rest
 		// of this event instead of appending later, shorter lines out of order.
-		p.truncatedEvents++
 		p.overflow = true
 		return out
 	}
