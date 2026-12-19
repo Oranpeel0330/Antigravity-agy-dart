@@ -100,7 +100,7 @@ func (r *shedReply) Fit(b utf8cap.Budget) mcp.Payload {
 				return mcp.Payload{Text: text, IsError: r.isError}
 			}
 		}
-		if cp := getFieldCheckpoint(fields); cp != nil {
+		if cp := cloneCheckpoint(getFieldCheckpoint(fields)); cp != nil {
 			compactCheckpointForBudget(cp, func() bool {
 				setField(&fields, "sessionCheckpoint", cp)
 				text = render()

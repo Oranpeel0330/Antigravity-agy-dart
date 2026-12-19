@@ -107,6 +107,41 @@ func TestReview5PostToolUseRequiresPositivePassEvidence(t *testing.T) {
 			wantCount: 1,
 		},
 		{
+			name:     "run_checks_buried_header_after_placeholder",
+			toolName: "run_checks",
+			toolInput: func(cwd string) map[string]any {
+				return map[string]any{
+					"commands": []any{map[string]any{"name": "ALPHA", "command": "node alpha.cjs"}},
+					"cwd":      cwd,
+				}
+			},
+			toolResp: map[string]any{
+				"output":   "Output saved to output.txt\nLog excerpt:\nChecks: 1/1 passed (wall: 10ms)",
+				"is_error": false,
+			},
+			wantPass:  false,
+			wantCount: 1,
+		},
+		{
+			name:     "run_checks_header_only_count_mismatch",
+			toolName: "run_checks",
+			toolInput: func(cwd string) map[string]any {
+				return map[string]any{
+					"commands": []any{
+						map[string]any{"name": "ALPHA", "command": "node alpha.cjs"},
+						map[string]any{"name": "BETA", "command": "node beta.cjs"},
+					},
+					"cwd": cwd,
+				}
+			},
+			toolResp: map[string]any{
+				"output":   "Checks: 1/1 passed (wall: 10ms)",
+				"is_error": false,
+			},
+			wantPass:  false,
+			wantCount: 1,
+		},
+		{
 			name:     "run_checks_verified_pass_clears_failure",
 			toolName: "run_checks",
 			toolInput: func(cwd string) map[string]any {
@@ -243,21 +278,23 @@ func TestReview5PostToolUseApplyEditsPlaceholderPreservesFailure(t *testing.T) {
 		t.Fatalf("seed fail rc=%d err=%q", code, errStr)
 	}
 
-	code, _, errStr = runHookJSON(t, PostToolUse, map[string]any{
-		"conversation_id": cid,
-		"cwd":             tmp,
-		"tool_name":       "apply_edits",
-		"tool_input": map[string]any{
-			"edits":  []any{map[string]any{"path": "app.go"}},
-			"verify": "go test ./...",
-		},
-		"tool_response": map[string]any{
-			"output":   "Output saved to output.txt",
-			"is_error": false,
-		},
-	}, env)
-	if code != 0 || errStr != "" {
-		t.Fatalf("placeholder rc=%d err=%q", code, errStr)
+	for _, resp := range []map[string]any{
+		{"output": "Output saved to output.txt", "is_error": false},
+		{"output": "Output saved to output.txt", "is_error": false, "exitCode": 0},
+	} {
+		code, _, errStr = runHookJSON(t, PostToolUse, map[string]any{
+			"conversation_id": cid,
+			"cwd":             tmp,
+			"tool_name":       "apply_edits",
+			"tool_input": map[string]any{
+				"edits":  []any{map[string]any{"path": "app.go"}},
+				"verify": "go test ./...",
+			},
+			"tool_response": resp,
+		}, env)
+		if code != 0 || errStr != "" {
+			t.Fatalf("placeholder rc=%d err=%q", code, errStr)
+		}
 	}
 
 	db, err := store.Open(pathutil.Abs(dbPath), store.MustExist, store.ServerProfile)

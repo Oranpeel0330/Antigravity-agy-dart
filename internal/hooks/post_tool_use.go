@@ -21,7 +21,7 @@ import (
 
 var (
 	applyPatchPathRE         = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
-	runChecksHeaderRE        = regexp.MustCompile(`(?m)^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
+	runChecksHeaderRE        = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
 	applyEditsVerifyBannerRE = regexp.MustCompile(`(?i)Verify\s+\[?(PASS|FAIL|TIMEOUT)(?:\b|[^\]\n]*)\]?[^\n]*:`)
 )
 
@@ -312,6 +312,8 @@ func recordToolVerificationWithRuntime(rt *Runtime, db *store.DB, c Call, bare s
 			headerTotalCnt > 0 &&
 			headerPassedCnt == headerTotalCnt &&
 			headerFailedCnt == 0 &&
+			len(batchCmds) > 0 &&
+			len(batchCmds) == headerTotalCnt &&
 			len(failedCmds) == 0 &&
 			timeoutCount == 0 &&
 			skippedCount == 0 &&
@@ -325,7 +327,7 @@ func recordToolVerificationWithRuntime(rt *Runtime, db *store.DB, c Call, bare s
 				return
 			}
 		}
-		if isFullHeaderPass && len(passedCmds) == 0 && len(batchCmds) == headerTotalCnt {
+		if isFullHeaderPass && len(passedCmds) == 0 {
 			passedCmds = batchCmds
 		}
 	}
