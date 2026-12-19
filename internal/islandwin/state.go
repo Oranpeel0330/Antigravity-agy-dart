@@ -31,6 +31,24 @@ const (
 	ViewModePillOnly
 )
 
+// BeginFocusExpand temporarily switches out of ViewModePillOnly so a focus
+// request can show the card, remembering to restore pill-only on collapse.
+func (s *IslandState) BeginFocusExpand() {
+	if s.ViewMode == ViewModePillOnly {
+		s.ViewMode = ViewModeDynamic
+		s.RestorePillOnlyOnCollapse = true
+	}
+}
+
+// EndFocusCollapse restores ViewModePillOnly when an expansion was triggered
+// transiently by a focus request and the user did not pick another mode.
+func (s *IslandState) EndFocusCollapse() {
+	if s.RestorePillOnlyOnCollapse {
+		s.ViewMode = ViewModePillOnly
+		s.RestorePillOnlyOnCollapse = false
+	}
+}
+
 // SingleFlightBoolPersist serializes writes of one boolean preference: at
 // most one request is in flight and only the latest queued value survives.
 type SingleFlightBoolPersist struct {
@@ -144,8 +162,9 @@ type IslandState struct {
 	Lang       string
 	Expanded   bool
 	Peeking    bool
-	ViewMode   ViewMode
-	Topmost    bool
+	ViewMode                  ViewMode
+	RestorePillOnlyOnCollapse bool
+	Topmost                   bool
 
 	AutoFollow      bool
 	ActiveConvID    string

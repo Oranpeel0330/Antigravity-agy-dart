@@ -721,6 +721,34 @@ func TestCopyControllerAndTooltips(t *testing.T) {
 	}
 }
 
+func TestFocusExpandPreservesPillOnlyOnCollapse(t *testing.T) {
+	st := NewIslandState()
+	st.ViewMode = ViewModePillOnly
+	st.BeginFocusExpand()
+	if st.ViewMode != ViewModeDynamic || !st.RestorePillOnlyOnCollapse {
+		t.Fatalf("after BeginFocusExpand from pill-only: mode=%v restore=%v", st.ViewMode, st.RestorePillOnlyOnCollapse)
+	}
+	st.EndFocusCollapse()
+	if st.ViewMode != ViewModePillOnly || st.RestorePillOnlyOnCollapse {
+		t.Fatalf("after EndFocusCollapse: mode=%v restore=%v, want ViewModePillOnly/false", st.ViewMode, st.RestorePillOnlyOnCollapse)
+	}
+
+	// Manual mode change clears transient restore flag.
+	st.BeginFocusExpand()
+	st.ViewMode = ViewModePinned
+	st.RestorePillOnlyOnCollapse = false
+	st.EndFocusCollapse()
+	if st.ViewMode != ViewModePinned {
+		t.Fatalf("manual mode overridden on collapse: mode=%v, want ViewModePinned", st.ViewMode)
+	}
+
+	// Pinned mode is unaffected by focus expand/collapse.
+	st.BeginFocusExpand()
+	if st.ViewMode != ViewModePinned || st.RestorePillOnlyOnCollapse {
+		t.Fatalf("BeginFocusExpand altered pinned mode: mode=%v restore=%v", st.ViewMode, st.RestorePillOnlyOnCollapse)
+	}
+}
+
 func BenchmarkApplySnapshot(b *testing.B) {
 	st := newTestState(defaultConfig(), testNowMs)
 	st.HasGaugeRendered = true

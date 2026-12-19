@@ -257,6 +257,7 @@ func (h *IslandHost) showContextMenu(pt winPoint) {
 
 // setViewMode applies one of the three mutually exclusive card modes.
 func (h *IslandHost) setViewMode(mode ViewMode) {
+	h.state.RestorePillOnlyOnCollapse = false
 	h.state.ViewMode = mode
 	h.setExpanded(mode == ViewModePinned)
 	h.renderAndPresent()

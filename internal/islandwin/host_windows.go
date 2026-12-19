@@ -941,6 +941,7 @@ func (h *IslandHost) setExpanded(expand bool) {
 	} else {
 		h.hoveredID = HitNone
 		st.FocusHoldUntilMs = 0
+		st.EndFocusCollapse()
 		h.stopCollapseTimer()
 		h.stopExpandedGuard()
 	}
@@ -954,6 +955,7 @@ func (h *IslandHost) setExpanded(expand bool) {
 
 // toggleLockedOpen flips the pinned-card mode without changing Expanded.
 func (h *IslandHost) toggleLockedOpen() {
+	h.state.RestorePillOnlyOnCollapse = false
 	if h.state.ViewMode != ViewModePinned {
 		h.state.ViewMode = ViewModePinned
 		h.stopExpandedGuard()
@@ -1344,9 +1346,7 @@ func (h *IslandHost) raiseForFocusRequest(nowMs int64) {
 	if !h.state.HostOnly && !h.state.Topmost {
 		h.applyTopmost(false) // back to the normal band, now at its top
 	}
-	if h.state.ViewMode == ViewModePillOnly {
-		h.state.ViewMode = ViewModeDynamic
-	}
+	h.state.BeginFocusExpand()
 	h.state.FocusHoldUntilMs = nowMs + 2500
 	h.setExpanded(true)
 }

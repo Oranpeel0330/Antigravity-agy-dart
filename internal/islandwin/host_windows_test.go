@@ -259,6 +259,10 @@ func TestHostPointerAndCardStates(t *testing.T) {
 	if st.ViewMode != ViewModeDynamic || !st.Expanded {
 		t.Fatalf("raiseForFocusRequest from pill-only: mode=%v expanded=%v, want ViewModeDynamic/true", st.ViewMode, st.Expanded)
 	}
+	h.setExpanded(false)
+	if st.ViewMode != ViewModePillOnly || st.Expanded {
+		t.Fatalf("collapse after focus request from pill-only: mode=%v expanded=%v, want ViewModePillOnly/false", st.ViewMode, st.Expanded)
+	}
 	h.handleMenuCommand(cmdModePinned)
 	h.raiseForFocusRequest(NowUTCMs())
 	if st.ViewMode != ViewModePinned || !st.Expanded {
