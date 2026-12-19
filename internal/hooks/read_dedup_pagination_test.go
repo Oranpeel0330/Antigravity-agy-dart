@@ -12,6 +12,7 @@ import (
 	"agy-dart/internal/identity"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/store"
+	"agy-dart/internal/transcript"
 )
 
 func makeNumberedLines(n int) []byte {
@@ -156,20 +157,36 @@ func TestReadDedupAntigravityPaginationAndInvertedRange(t *testing.T) {
 	})
 }
 
-func TestFileHasMoreThanLinesBoundary(t *testing.T) {
+func TestCapAntigravityReadEndLineBoundary(t *testing.T) {
 	tmp := t.TempDir()
+	patch500 := func() []byte {
+		var b bytes.Buffer
+		lineBody := strings.Repeat("x", 124) + "\n"
+		for i := 0; i < 500; i++ {
+			b.WriteString(lineBody)
+		}
+		return b.Bytes()
+	}()
 	cases := []struct {
-		name     string
-		content  []byte
-		maxLines int
-		want     bool
+		name      string
+		content   []byte
+		startLine int
+		reqEnd    int
+		maxLines  int
+		maxBytes  int64
+		wantEnd   int
+		wantSkip  bool
 	}{
-		{"empty_file", nil, 800, false},
-		{"exact_800_trailing_nl", makeNumberedLines(800), 800, false},
-		{"exact_800_no_trailing_nl", bytes.TrimSuffix(makeNumberedLines(800), []byte("\n")), 800, false},
-		{"801_trailing_nl", makeNumberedLines(801), 800, true},
-		{"801_no_trailing_nl", bytes.TrimSuffix(makeNumberedLines(801), []byte("\n")), 800, true},
-		{"1200_from_801", makeNumberedLines(1200), 1600, false},
+		{"empty_file", nil, 1, -1, 800, antigravityMaxReadBytes, -1, false},
+		{"exact_800_trailing_nl", makeNumberedLines(800), 1, -1, 800, antigravityMaxReadBytes, -1, false},
+		{"exact_800_no_trailing_nl", bytes.TrimSuffix(makeNumberedLines(800), []byte("\n")), 1, -1, 800, antigravityMaxReadBytes, -1, false},
+		{"801_trailing_nl", makeNumberedLines(801), 1, -1, 800, antigravityMaxReadBytes, 800, false},
+		{"801_no_trailing_nl", bytes.TrimSuffix(makeNumberedLines(801), []byte("\n")), 1, -1, 800, antigravityMaxReadBytes, 800, false},
+		{"1200_from_801", makeNumberedLines(1200), 801, -1, 800, antigravityMaxReadBytes, -1, false},
+		{"explicit_1_1200_capped_800", makeNumberedLines(1200), 1, 1200, 800, antigravityMaxReadBytes, 800, false},
+		{"explicit_1_800_preserved", makeNumberedLines(1200), 1, 800, 800, antigravityMaxReadBytes, 800, false},
+		{"patch_500_byte_cap_368", patch500, 1, -1, 800, antigravityMaxReadBytes, 368, false},
+		{"single_line_over_max_bytes", []byte(strings.Repeat("a", antigravityMaxReadBytes+10)), 1, -1, 800, antigravityMaxReadBytes, -1, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -177,8 +194,9 @@ func TestFileHasMoreThanLinesBoundary(t *testing.T) {
 			if err := os.WriteFile(p, tc.content, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if got := fileHasMoreThanLines(p, tc.maxLines); got != tc.want {
-				t.Fatalf("fileHasMoreThanLines(%s, %d)=%v, want %v", tc.name, tc.maxLines, got, tc.want)
+			gotEnd, gotSkip := capAntigravityReadEndLine(p, tc.startLine, tc.reqEnd, tc.maxLines, tc.maxBytes)
+			if gotEnd != tc.wantEnd || gotSkip != tc.wantSkip {
+				t.Fatalf("capAntigravityReadEndLine(%s)= (%d, %v), want (%d, %v)", tc.name, gotEnd, gotSkip, tc.wantEnd, tc.wantSkip)
 			}
 		})
 	}
@@ -191,4 +209,263 @@ func mustStat(t *testing.T, path string) os.FileInfo {
 		t.Fatal(err)
 	}
 	return info
+}
+
+func TestReadDedupSnapshotsFullFileAndGrowth(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	callRead := func(t *testing.T, dbPath, convID, path string, extraArgs map[string]any) map[string]any {
+		t.Helper()
+		args := map[string]any{"Path": path}
+		for k, v := range extraArgs {
+			args[k] = v
+		}
+		env := config.MapEnv{
+			Vars: map[string]string{
+				"AGY_DART_DB_PATH":                    dbPath,
+				"AGY_DART_READ_DEDUP":                 "1",
+				"AGY_DART_ENABLE_DIFF_READ":           "1",
+				"AGY_DART_READ_DEDUP_MIN_BYTES":       "1",
+				"AGY_DART_DISABLE_STALL_WATCHDOG":     "1",
+				"AGY_DART_DISABLE_TTL_DESKTOP_NOTIFY": "1",
+				"AGY_DART_MAX_READ_BYTES":             "65536",
+			},
+			HomeDir: tmp,
+			CwdDir:  ws,
+		}
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": convID,
+			"cwd":            ws,
+			"toolCall": map[string]any{
+				"name": "read_file",
+				"args": args,
+			},
+		}, env)
+		return assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	}
+
+	t.Run("conv-big_snapshot_hashes_and_v2_pagination", func(t *testing.T) {
+		dbPath := filepath.Join(tmp, "big-snap.db")
+		conv := "conv-big"
+		p := filepath.Join(ws, "big.txt")
+		v1 := makeNumberedLines(1200)
+		if err := os.WriteFile(p, v1, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if m := callRead(t, dbPath, conv, p, nil); m["decision"] == "deny" {
+			t.Fatalf("initial v1 read denied: %v", m)
+		}
+		db, err := store.Open(pathutil.Abs(dbPath), store.MustExist, store.HookProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hashes, err := db.Q.SnapshotHashes(identity.SessionID(conv))
+		_ = db.Close()
+		if err != nil || len(hashes) == 0 {
+			t.Fatalf("expected SnapshotHashes count > 0 for >800-line file, got len=%d err=%v", len(hashes), err)
+		}
+
+		v2 := bytes.Replace(v1, []byte("line 0900 content"), []byte("line 0900 updated"), 1)
+		if err := os.WriteFile(p, v2, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, mustStat(t, p).ModTime().Add(2e9), mustStat(t, p).ModTime().Add(2e9)); err != nil {
+			t.Fatal(err)
+		}
+		if m := callRead(t, dbPath, conv, p, nil); m["decision"] != "deny" || !strings.Contains(fmt.Sprint(m["reason"]), "compact unified diff") {
+			t.Fatalf("v2 page 1 expected compact unified diff, got %v", m)
+		}
+		if m := callRead(t, dbPath, conv, p, map[string]any{"StartLine": 801}); m["decision"] == "deny" {
+			t.Fatalf("v2 page 2 StartLine=801 falsely denied: %v", m)
+		}
+	})
+
+	t.Run("conv-grow_790_to_850_lines", func(t *testing.T) {
+		dbPath := filepath.Join(tmp, "grow-snap.db")
+		conv := "conv-grow"
+		p := filepath.Join(ws, "grow.txt")
+		if err := os.WriteFile(p, makeNumberedLines(790), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if m := callRead(t, dbPath, conv, p, nil); m["decision"] == "deny" {
+			t.Fatalf("initial 790-line read denied: %v", m)
+		}
+		if err := os.WriteFile(p, makeNumberedLines(850), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, mustStat(t, p).ModTime().Add(2e9), mustStat(t, p).ModTime().Add(2e9)); err != nil {
+			t.Fatal(err)
+		}
+		if m := callRead(t, dbPath, conv, p, nil); m["decision"] != "deny" || !strings.Contains(fmt.Sprint(m["reason"]), "compact unified diff") {
+			t.Fatalf("850-line page 1 expected diff, got %v", m)
+		}
+		if m := callRead(t, dbPath, conv, p, map[string]any{"StartLine": 801}); m["decision"] == "deny" {
+			t.Fatalf("first StartLine=801 after grow falsely denied: %v", m)
+		}
+		db, err := store.Open(pathutil.Abs(dbPath), store.MustExist, store.HookProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hashes, err := db.Q.SnapshotHashes(identity.SessionID(conv))
+		_ = db.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		probed := transcript.ProbeHotFilesOnDisk([]transcript.HotFile{{Path: "grow.txt", Role: "read"}}, ws, hashes)
+		if len(probed) != 1 || probed[0].DiskStatus == transcript.DiskStatusModifiedExternal {
+			t.Fatalf("expected ProbeHotFilesOnDisk != MODIFIED_EXTERNALLY, got %+v", probed)
+		}
+	})
+}
+
+func TestReadDedupAntigravityExplicitRangeAndByteCap(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	callRead := func(t *testing.T, dbPath, convID, path string, extraArgs map[string]any) map[string]any {
+		t.Helper()
+		args := map[string]any{"Path": path}
+		for k, v := range extraArgs {
+			args[k] = v
+		}
+		env := config.MapEnv{
+			Vars: map[string]string{
+				"AGY_DART_DB_PATH":                    dbPath,
+				"AGY_DART_READ_DEDUP":                 "1",
+				"AGY_DART_READ_DEDUP_MIN_BYTES":       "1",
+				"AGY_DART_DISABLE_STALL_WATCHDOG":     "1",
+				"AGY_DART_DISABLE_TTL_DESKTOP_NOTIFY": "1",
+				"AGY_DART_MAX_READ_BYTES":             "65536",
+			},
+			HomeDir: tmp,
+			CwdDir:  ws,
+		}
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": convID,
+			"cwd":            ws,
+			"toolCall": map[string]any{
+				"name": "read_file",
+				"args": args,
+			},
+		}, env)
+		return assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	}
+
+	t.Run("explicit_1_1200_allows_801_1200", func(t *testing.T) {
+		dbPath := filepath.Join(tmp, "exp1200.db")
+		p := filepath.Join(ws, "exp1200.txt")
+		if err := os.WriteFile(p, makeNumberedLines(1200), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if m := callRead(t, dbPath, "conv-exp", p, map[string]any{"StartLine": 1, "EndLine": 1200}); m["decision"] == "deny" {
+			t.Fatalf("initial 1..1200 denied: %v", m)
+		}
+		if m := callRead(t, dbPath, "conv-exp", p, map[string]any{"StartLine": 1, "EndLine": 1200}); m["decision"] != "deny" || !strings.Contains(fmt.Sprint(m["reason"]), "lines 1..800") {
+			t.Fatalf("repeat 1..1200 expected dedup lines 1..800, got %v", m)
+		}
+		if m := callRead(t, dbPath, "conv-exp", p, map[string]any{"StartLine": 801, "EndLine": 1200}); m["decision"] == "deny" {
+			t.Fatalf("801..1200 after 1..1200 falsely denied: %v", m)
+		}
+	})
+
+	t.Run("patch_500_lines_62_5KB_caps_bytes_and_allows_byteOffset", func(t *testing.T) {
+		dbPath := filepath.Join(tmp, "patch500.db")
+		p := filepath.Join(ws, "big.patch")
+		var b bytes.Buffer
+		lineBody := strings.Repeat("x", 124) + "\n"
+		for i := 0; i < 500; i++ {
+			b.WriteString(lineBody)
+		}
+		if err := os.WriteFile(p, b.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if m := callRead(t, dbPath, "conv-patch", p, nil); m["decision"] == "deny" {
+			t.Fatalf("initial patch read denied: %v", m)
+		}
+		if m := callRead(t, dbPath, "conv-patch", p, nil); m["decision"] != "deny" || !strings.Contains(fmt.Sprint(m["reason"]), "lines 1..368") {
+			t.Fatalf("repeat page 1 expected dedup lines 1..368, got %v", m)
+		}
+		if m := callRead(t, dbPath, "conv-patch", p, map[string]any{"ByteOffset": 46080}); m["decision"] == "deny" {
+			t.Fatalf("ByteOffset=46080 continuation falsely denied: %v", m)
+		}
+		if m := callRead(t, dbPath, "conv-patch", p, map[string]any{"StartLine": 369}); m["decision"] == "deny" {
+			t.Fatalf("StartLine=369 continuation falsely denied: %v", m)
+		}
+	})
+
+	t.Run("single_line_over_46080_skips_dedup", func(t *testing.T) {
+		dbPath := filepath.Join(tmp, "singleline.db")
+		p := filepath.Join(ws, "min.js")
+		if err := os.WriteFile(p, []byte(strings.Repeat("a", 50000)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if m := callRead(t, dbPath, "conv-min", p, nil); m["decision"] == "deny" {
+			t.Fatalf("first minified read denied: %v", m)
+		}
+		if m := callRead(t, dbPath, "conv-min", p, nil); m["decision"] == "deny" {
+			t.Fatalf("second minified read falsely denied: %v", m)
+		}
+	})
+}
+
+func TestReadDedupNativeRawBytesUsesDedupEndLine(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(ws, "big2400.txt")
+	data := makeNumberedLines(2400)
+	if err := os.WriteFile(p, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(tmp, "rawbytes.db")
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                    dbPath,
+			"AGY_DART_READ_DEDUP":                 "1",
+			"AGY_DART_READ_DEDUP_MIN_BYTES":       "1",
+			"AGY_DART_DISABLE_STALL_WATCHDOG":     "1",
+			"AGY_DART_DISABLE_TTL_DESKTOP_NOTIFY": "1",
+			"AGY_DART_MAX_READ_BYTES":             "65536",
+		},
+		HomeDir: tmp,
+		CwdDir:  ws,
+	}
+	call := func() map[string]any {
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-raw-2400",
+			"cwd":            ws,
+			"toolCall": map[string]any{
+				"name": "read_file",
+				"args": map[string]any{"Path": p},
+			},
+		}, env)
+		return assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	}
+	if m := call(); m["decision"] == "deny" {
+		t.Fatalf("initial read denied: %v", m)
+	}
+	if m := call(); m["decision"] != "deny" {
+		t.Fatalf("duplicate read expected deny, got %v", m)
+	}
+	db, err := store.Open(pathutil.Abs(dbPath), store.MustExist, store.HookProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	st, err := db.Stats(identity.SessionID("conv-raw-2400"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRaw := sliceRangeBytes(data, 1, 800)
+	if st.TotalRawBytes != wantRaw {
+		t.Fatalf("TotalRawBytes=%d, want %d (lines 1..800 only)", st.TotalRawBytes, wantRaw)
+	}
 }

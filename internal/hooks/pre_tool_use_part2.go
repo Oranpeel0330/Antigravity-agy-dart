@@ -235,7 +235,10 @@ func extractFileDumpTargets(cmdAfterVerb, verb string) []string {
 	return targets
 }
 
-const antigravityMaxReadLines = 800
+const (
+	antigravityMaxReadLines = 800
+	antigravityMaxReadBytes = 46080
+)
 
 type readCtx struct {
 	rt           *Runtime
@@ -247,6 +250,7 @@ type readCtx struct {
 	startLine    int
 	endLine      int
 	dedupEndLine int
+	skipDedup    bool
 	hasRange     bool
 	isViewFile   bool
 	isClaude     bool
@@ -293,6 +297,10 @@ func handleReadSlow(rt *Runtime, c Call, db *store.DB) PreToolVerdict {
 		return Allow()
 	}
 
+	if byteOffset, hasByteOffset := firstIntVal(c.Tool.Args, "ByteOffset", "byteOffset"); hasByteOffset && byteOffset > 0 {
+		return Allow()
+	}
+
 	startLine, hasStart := firstIntVal(c.Tool.Args, "StartLine", "startLine")
 	endLine, hasEnd := firstIntVal(c.Tool.Args, "EndLine", "endLine")
 	if startLine < 1 {
@@ -308,11 +316,9 @@ func handleReadSlow(rt *Runtime, c Call, db *store.DB) PreToolVerdict {
 	isViewFile := c.Tool.Name == "view_file"
 	isClaude := c.Dialect == ClaudeCode
 	dedupEndLine := endLine
-	if !isClaude && !isViewFile && endLine == -1 {
-		maxLine := startLine + antigravityMaxReadLines - 1
-		if fileHasMoreThanLines(string(abs), maxLine) {
-			dedupEndLine = maxLine
-		}
+	skipDedup := false
+	if !isClaude && !isViewFile {
+		dedupEndLine, skipDedup = capAntigravityReadEndLine(string(abs), startLine, endLine, antigravityMaxReadLines, antigravityMaxReadBytes)
 	}
 
 	rc := readCtx{
@@ -325,6 +331,7 @@ func handleReadSlow(rt *Runtime, c Call, db *store.DB) PreToolVerdict {
 		startLine:    startLine,
 		endLine:      endLine,
 		dedupEndLine: dedupEndLine,
+		skipDedup:    skipDedup,
 		hasRange:     hasStart || hasEnd,
 		isViewFile:   isViewFile,
 		isClaude:     isClaude,
@@ -347,7 +354,7 @@ func handleReadSlow(rt *Runtime, c Call, db *store.DB) PreToolVerdict {
 }
 
 func checkReadDedup(rc readCtx) (PreToolVerdict, bool) {
-	if !rc.rt.Config.ReadDedup {
+	if !rc.rt.Config.ReadDedup || rc.skipDedup {
 		return PreToolVerdict{}, false
 	}
 	if rc.rt.Config.ReadDedupMinBytes > 0 && rc.info.Size() < int64(rc.rt.Config.ReadDedupMinBytes) {
@@ -408,7 +415,7 @@ func checkDiffRead(rc readCtx) (PreToolVerdict, bool) {
 		SessionID: rc.call.ID.Session,
 		FilePath:  rc.abs,
 		StartLine: rc.startLine,
-		EndLine:   rc.dedupEndLine,
+		EndLine:   rc.endLine,
 	}
 	maxAge := int64(rc.rt.Config.DiffReadMaxAgeMs)
 	if maxAge <= 0 {
@@ -446,7 +453,7 @@ func checkDiffRead(rc readCtx) (PreToolVerdict, bool) {
 		SessionID: rc.call.ID.Session,
 		FilePath:  rc.abs,
 		StartLine: rc.startLine,
-		EndLine:   rc.dedupEndLine,
+		EndLine:   rc.endLine,
 		SHA256:    currSHA,
 		MtimeMs:   float64(rc.info.ModTime().UnixMilli()),
 		FileSize:  rc.info.Size(),
@@ -519,11 +526,15 @@ func capNativeReadBytes(n int64) int64 {
 
 func nativeReadRawBytes(rc readCtx, loadedData []byte) int64 {
 	size := rc.info.Size()
-	if rc.hasRange && rc.endLine > 0 {
+	effEnd := rc.endLine
+	if rc.dedupEndLine > 0 && (effEnd <= 0 || rc.dedupEndLine < effEnd) {
+		effEnd = rc.dedupEndLine
+	}
+	if effEnd > 0 {
 		if loadedData != nil {
-			return capNativeReadBytes(sliceRangeBytes(loadedData, rc.startLine, rc.endLine))
+			return capNativeReadBytes(sliceRangeBytes(loadedData, rc.startLine, effEnd))
 		}
-		n, err := sliceRangeBytesFile(string(rc.abs), rc.startLine, rc.endLine, int64(store.DefaultCutoffBytes))
+		n, err := sliceRangeBytesFile(string(rc.abs), rc.startLine, effEnd, int64(store.DefaultCutoffBytes))
 		if err != nil {
 			return capNativeReadBytes(size)
 		}
@@ -728,7 +739,7 @@ func recordAllowedRead(rc readCtx) {
 		return
 	}
 
-	if rc.rt.Config.ReadDedup {
+	if rc.rt.Config.ReadDedup && !rc.skipDedup {
 		_ = rc.db.RecordRead(store.FileRead{
 			SessionID:         rc.call.ID.Session,
 			FilePath:          string(rc.abs),
@@ -750,7 +761,7 @@ func recordAllowedRead(rc readCtx) {
 				SessionID: rc.call.ID.Session,
 				FilePath:  rc.abs,
 				StartLine: rc.startLine,
-				EndLine:   rc.dedupEndLine,
+				EndLine:   rc.endLine,
 				SHA256:    hex.EncodeToString(sum[:]),
 				MtimeMs:   mtimeMs,
 				FileSize:  rc.info.Size(),
@@ -763,31 +774,56 @@ func recordAllowedRead(rc readCtx) {
 	}
 }
 
-func fileHasMoreThanLines(path string, maxLines int) bool {
-	if maxLines <= 0 {
-		return false
+func capAntigravityReadEndLine(path string, startLine, requestedEndLine, maxLines int, maxBytes int64) (dedupEndLine int, skipDedup bool) {
+	if startLine < 1 {
+		startLine = 1
+	}
+	if maxLines <= 0 || maxBytes <= 0 {
+		return requestedEndLine, false
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		return requestedEndLine, false
 	}
 	defer func() { _ = f.Close() }()
 
-	var buf [32 * 1024]byte
-	newlines := 0
+	lineCap := startLine + maxLines - 1
+	r := bufio.NewReader(f)
+	line := 1
+	var cumBytes int64
+	var lineBytes int64
 	for {
-		n, rErr := f.Read(buf[:])
-		for i := 0; i < n; i++ {
-			if newlines >= maxLines {
-				return true
-			}
-			if buf[i] == '\n' {
-				newlines++
+		chunk, rErr := r.ReadSlice('\n')
+		if line >= startLine {
+			lineBytes += int64(len(chunk))
+			if cumBytes+lineBytes > maxBytes {
+				if line == startLine {
+					return requestedEndLine, true
+				}
+				return line - 1, false
 			}
 		}
-		if rErr != nil {
-			return false
+		if rErr == bufio.ErrBufferFull {
+			continue
 		}
+		if rErr == nil {
+			if line >= startLine {
+				cumBytes += lineBytes
+				lineBytes = 0
+				if requestedEndLine > 0 && line == requestedEndLine {
+					return requestedEndLine, false
+				}
+				if line == lineCap {
+					if peek, pErr := r.Peek(1); pErr == nil && len(peek) > 0 {
+						return lineCap, false
+					}
+					return requestedEndLine, false
+				}
+			}
+			line++
+			continue
+		}
+		return requestedEndLine, false
 	}
 }
 
