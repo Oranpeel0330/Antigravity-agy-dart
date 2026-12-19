@@ -57,7 +57,7 @@ type leaseWorkspaceWire struct {
 	ParentConversationID identity.ConvID `json:"parentConversationId"`
 	IsSubagent           bool            `json:"isSubagent"`
 	IsKeepaliveTurn      bool            `json:"isKeepaliveTurn"`
-	Phase                lease.Phase     `json:"phase"`
+	Phase                string          `json:"phase"`
 	Subphase             string          `json:"subphase"`
 	UpdatedTs            int64           `json:"updatedTs"`
 	LastHeartbeatTs      int64           `json:"lastHeartbeatTs"`
@@ -242,10 +242,16 @@ func ResolveSessionWorkspace(q Q, sessionIDs []string, opts SessionWorkspaceOpti
 	}
 
 	for _, cid := range candidates {
-		if l, ok, err := GetMeta(q, KeyWatchdogLease(cid)); err == nil && ok {
-			if cr, valid := normalizeSafeSessionWorkspaceDir(l.Cwd, opts); valid {
-				return cr, true
-			}
+		var rawVal string
+		if err := q.qe.QueryRow("SELECT value FROM meta WHERE key = ?", "watchdog_lease:"+string(cid)).Scan(&rawVal); err != nil || !strings.HasPrefix(strings.TrimSpace(rawVal), "{") {
+			continue
+		}
+		var wl leaseWorkspaceWire
+		if json.Unmarshal([]byte(rawVal), &wl) != nil {
+			continue
+		}
+		if cr, valid := normalizeSafeSessionWorkspaceDir(wl.Cwd, opts); valid {
+			return cr, true
 		}
 	}
 
@@ -347,9 +353,9 @@ func collectActiveWorkspaceRecords(q Q, ttlMs, nowMs int64) []activeRecord {
 			if wl.IsKeepaliveTurn || wl.Subphase == "ttl_keepalive" {
 				continue
 			}
-			phase := strings.ToUpper(strings.TrimSpace(string(wl.Phase)))
+			phase := strings.ToUpper(strings.TrimSpace(wl.Phase))
 			if phase == "" {
-				phase = string(lease.Idle)
+				phase = lease.Idle.String()
 			}
 			wlTs := wl.UpdatedTs
 			if wl.LastHeartbeatTs > wlTs {
@@ -361,7 +367,7 @@ func collectActiveWorkspaceRecords(q Q, ttlMs, nowMs int64) []activeRecord {
 			}
 			acc := getOrCreate(cid)
 			acc.hasWL = true
-			acc.wlActive = phase != string(lease.Idle)
+			acc.wlActive = phase != lease.Idle.String()
 			acc.wlTs = wlTs
 			acc.wlCwd = wl.Cwd
 			acc.wlIsSubagent = wl.IsSubagent
