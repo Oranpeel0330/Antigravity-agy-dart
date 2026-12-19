@@ -157,11 +157,11 @@ func NowMonotonicSec() float64 {
 
 // IslandState is the island view-model shared by the host and renderer.
 type IslandState struct {
-	IsDemoMode bool
-	ThemeKey   string
-	Lang       string
-	Expanded   bool
-	Peeking    bool
+	IsDemoMode                bool
+	ThemeKey                  string
+	Lang                      string
+	Expanded                  bool
+	Peeking                   bool
 	ViewMode                  ViewMode
 	RestorePillOnlyOnCollapse bool
 	Topmost                   bool
