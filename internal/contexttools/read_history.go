@@ -286,28 +286,29 @@ type rhDeclaredTarget struct {
 
 func rhFastPath(raw string) (string, bool) {
 	value := strings.TrimSpace(raw)
-	if !strings.HasPrefix(strings.ToLower(value), "file://") {
+	if len(value) < 7 || !strings.EqualFold(value[:7], "file://") {
 		return value, true
 	}
 	u, err := url.Parse(value)
-	if err != nil || !strings.EqualFold(u.Scheme, "file") {
+	if err != nil || !strings.EqualFold(u.Scheme, "file") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return "", false
 	}
-	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
-		if runtime.GOOS != "windows" {
-			return "", false
-		}
-		p := filepath.FromSlash("//" + u.Host + u.Path)
-		return p, true
+	if u.Host != "" && !(runtime.GOOS == "windows" && strings.EqualFold(u.Host, "localhost")) {
+		return "", false
+	}
+	esc := strings.ToLower(u.EscapedPath())
+	if strings.Contains(esc, "%2f") || strings.Contains(esc, "%5c") {
+		return "", false
 	}
 	p := u.Path
-	if runtime.GOOS == "windows" {
-		if len(p) >= 3 && p[0] == '/' && ((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) && p[2] == ':' {
-			p = p[1:]
-		}
-		p = filepath.FromSlash(p)
+	if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' &&
+		((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) && p[2] == ':' {
+		p = p[1:]
 	}
-	return p, true
+	if p == "" || strings.ContainsRune(p, 0) {
+		return "", false
+	}
+	return filepath.FromSlash(p), true
 }
 
 func rhSliceArg(v any) []any {

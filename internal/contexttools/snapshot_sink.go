@@ -35,6 +35,19 @@ func (c *issuedInstructionCache) Put(src handoff.UserInstructionSource, convID i
 	if c.entries == nil {
 		c.entries = make(map[string]issuedInstructionEntry)
 	}
+	if convID != "" {
+		kept := c.order[:0]
+		for _, k := range c.order {
+			if k != src.SourceID {
+				if ent, ok := c.entries[k]; ok && ent.convID == convID {
+					delete(c.entries, k)
+					continue
+				}
+			}
+			kept = append(kept, k)
+		}
+		c.order = kept
+	}
 	if _, exists := c.entries[src.SourceID]; !exists {
 		c.order = append(c.order, src.SourceID)
 	}

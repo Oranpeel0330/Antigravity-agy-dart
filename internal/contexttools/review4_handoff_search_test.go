@@ -278,3 +278,65 @@ func TestResumeRecoversTaskMdOpenTasks(t *testing.T) {
 		t.Fatalf("expected 5 tasks with openTasksOmitted=true, got %+v", docMany)
 	}
 }
+
+func TestReview4PersistentServerStaleInstructionAndFastPathHardening(t *testing.T) {
+	for _, bad := range []string{
+		"file://attacker@localhost/C:/tmp/a.txt",
+		"file://remote-host/share/a.txt",
+		"file:///C:/tmp/a.txt?q=1",
+		"file:///C:/tmp/a.txt#frag",
+		"file:///C:/tmp/a%2fb.txt",
+	} {
+		if _, ok := rhFastPath(bad); ok {
+			t.Fatalf("expected unsafe file:// URI %q to be rejected", bad)
+		}
+	}
+
+	convID := "conv-r4-persist-stale"
+	_, brainDir, wsDir, _, makeDeps := setupReview4ContextDeps(t, convID)
+	txPath := filepath.Join(brainDir, convID, ".system_generated", "logs", "transcript.jsonl")
+	tx1 := strings.Join([]string{
+		`{"step_index":1,"type":"USER_INPUT","content":"Do not edit ORANGE229.txt","created_at":"2026-12-10T01:00:00Z"}`,
+		`{"step_index":2,"type":"CHECKPOINT","compacted":true,"created_at":"2026-12-10T01:00:01Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(txPath, []byte(tx1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	d := makeDeps()
+	d.issuedInstructions = newIssuedInstructionCache()
+	resArgs, _ := json.Marshal(map[string]any{"cwd": wsDir, "sessionId": convID})
+	d.callResume(context.Background(), mcp.Call{Args: resArgs, Meta: mcp.Meta{ConversationID: convID}}).Fit(utf8cap.Budget(8800))
+
+	q1, _ := json.Marshal(map[string]any{"cwd": wsDir, "sessionId": convID, "scope": "session", "queries": []string{"ORANGE229"}})
+	p1 := d.callSearch(context.Background(), mcp.Call{Args: q1, Meta: mcp.Meta{ConversationID: convID}}).Fit(utf8cap.Budget(8800))
+	var r1 struct {
+		TotalMatches int         `json:"totalMatches"`
+		Hits         []store.Hit `json:"hits"`
+	}
+	if err := json.Unmarshal([]byte(p1.Text), &r1); err != nil || len(r1.Hits) != 1 {
+		t.Fatalf("expected 1 initial ORANGE229 hit, got %s", p1.Text)
+	}
+	oldID := r1.Hits[0].SourceID
+
+	tx2 := tx1 + strings.Join([]string{
+		`{"step_index":3,"type":"USER_INPUT","content":"You may edit ORANGE229.txt\nDo not edit PINE429.txt","created_at":"2026-12-10T01:00:02Z"}`,
+		`{"step_index":4,"type":"CHECKPOINT","compacted":true,"created_at":"2026-12-10T01:00:03Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(txPath, []byte(tx2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d.callResume(context.Background(), mcp.Call{Args: resArgs, Meta: mcp.Meta{ConversationID: convID}}).Fit(utf8cap.Budget(8800))
+
+	qStale, _ := json.Marshal(map[string]any{"cwd": wsDir, "sessionId": convID, "scope": "session", "sourceId": oldID, "queries": []string{"ORANGE229"}})
+	pStale := d.callSearch(context.Background(), mcp.Call{Args: qStale, Meta: mcp.Meta{ConversationID: convID}}).Fit(utf8cap.Budget(8800))
+	if !strings.Contains(pStale.Text, `"totalMatches":0`) {
+		t.Fatalf("expected stale cached handle %s to return 0 hits after reversal on persistent server, got %s", oldID, pStale.Text)
+	}
+
+	qNew, _ := json.Marshal(map[string]any{"cwd": wsDir, "sessionId": convID, "scope": "session", "queries": []string{"PINE429"}})
+	pNew := d.callSearch(context.Background(), mcp.Call{Args: qNew, Meta: mcp.Meta{ConversationID: convID}}).Fit(utf8cap.Budget(8800))
+	if !strings.Contains(pNew.Text, `"totalMatches":1`) {
+		t.Fatalf("expected unfiltered PINE429 query to return 1 hit, got %s", pNew.Text)
+	}
+}
