@@ -60,7 +60,7 @@ type checkOutcome struct {
 func newRunChecksTool(d Deps) mcp.Tool {
 	return mcp.Tool{
 		Name:        "run_checks",
-		Description: "Run shell checks concurrently (cwd; maxChars<=8800)",
+		Description: "Run shell checks concurrently (cwd; failFast, compact/full; <=8800)",
 		Schema:      runChecksSchema(),
 		Timeout:     d.Budget,
 		Call: func(ctx context.Context, c mcp.Call) mcp.Reply {

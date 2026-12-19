@@ -95,7 +95,7 @@ func (q searchQueryArg) toDomain(denySensitive bool) (search.Query, error) {
 func newBatchSearchTool(d Deps) mcp.Tool {
 	return mcp.Tool{
 		Name:        "batch_search",
-		Description: "Batch file/read-only git search (cwd; maxChars<=8800)",
+		Description: "Batch text/regex/symbol/related/glob/git search (cwd; <=8800)",
 		Schema:      batchSearchSchema(),
 		Timeout:     d.Budget,
 		Call: func(ctx context.Context, c mcp.Call) mcp.Reply {

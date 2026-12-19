@@ -493,6 +493,87 @@ func TestToolSchemasExposeNewUpgradeFields(t *testing.T) {
 	}
 }
 
+func TestCompactFastToolsSchemaBudgetAndDescriptions(t *testing.T) {
+	const maxCompactToolsBytes = 2950
+
+	compactPC := startTestMCP(t, mcp.Compact, fasttools.Deps{Budget: 10 * time.Second})
+	compactRaw, _ := compactPC.call("tools/list", map[string]any{})
+	var compactEnv struct {
+		Result struct {
+			Tools json.RawMessage `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(compactRaw, &compactEnv); err != nil {
+		t.Fatalf("unmarshal compact tools/list: %v", err)
+	}
+	compactBytes := len(strings.TrimSpace(string(compactEnv.Result.Tools)))
+	if compactBytes > maxCompactToolsBytes {
+		t.Fatalf("compact tools/list bytes = %d, want <= %d", compactBytes, maxCompactToolsBytes)
+	}
+
+	var compactTools []struct {
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		InputSchema json.RawMessage `json:"inputSchema"`
+	}
+	if err := json.Unmarshal(compactEnv.Result.Tools, &compactTools); err != nil {
+		t.Fatalf("unmarshal compact tools array: %v", err)
+	}
+	descByName := make(map[string]string, len(compactTools))
+	for _, tool := range compactTools {
+		descByName[tool.Name] = tool.Description
+		schemaStr := string(tool.InputSchema)
+		for _, redundant := range []string{`"minItems"`, `"maxItems"`, `"minimum"`, `"maximum"`, `"toolSummary"`} {
+			if strings.Contains(schemaStr, redundant) {
+				t.Fatalf("compact %s inputSchema still contains redundant key %s", tool.Name, redundant)
+			}
+		}
+	}
+	for _, want := range []string{"symbol", "related"} {
+		if !strings.Contains(descByName["batch_search"], want) {
+			t.Fatalf("batch_search compact description %q missing %q", descByName["batch_search"], want)
+		}
+	}
+	for _, want := range []string{"skeleton", "symbols"} {
+		if !strings.Contains(descByName["read_slices"], want) {
+			t.Fatalf("read_slices compact description %q missing %q", descByName["read_slices"], want)
+		}
+	}
+
+	fullPC := startTestMCP(t, mcp.Full, fasttools.Deps{Budget: 10 * time.Second})
+	fullRaw, _ := fullPC.call("tools/list", map[string]any{})
+	var fullEnv struct {
+		Result struct {
+			Tools []struct {
+				Name        string          `json:"name"`
+				Annotations json.RawMessage `json:"annotations"`
+				InputSchema struct {
+					Properties map[string]map[string]any `json:"properties"`
+				} `json:"inputSchema"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(fullRaw, &fullEnv); err != nil {
+		t.Fatalf("unmarshal full tools/list: %v", err)
+	}
+	if len(fullEnv.Result.Tools) != 4 {
+		t.Fatalf("full tools count = %d, want 4", len(fullEnv.Result.Tools))
+	}
+	for _, tool := range fullEnv.Result.Tools {
+		if len(tool.Annotations) == 0 {
+			t.Fatalf("full %s missing annotations", tool.Name)
+		}
+		if _, ok := tool.InputSchema.Properties["toolSummary"]; !ok {
+			t.Fatalf("full %s missing toolSummary property", tool.Name)
+		}
+		for propName, prop := range tool.InputSchema.Properties {
+			if desc, _ := prop["description"].(string); desc == "" {
+				t.Fatalf("full %s.%s missing description", tool.Name, propName)
+			}
+		}
+	}
+}
+
 func TestReadSlicesGoRustTSQualifiedMethods(t *testing.T) {
 	wsDir := t.TempDir()
 	goSrc := `package demo

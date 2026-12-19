@@ -18,9 +18,7 @@ func batchSearchSchema() mcp.Schema {
 	compactProps := map[string]any{
 		"cwd": map[string]any{"type": "string"},
 		"queries": map[string]any{
-			"type":     "array",
-			"minItems": 1,
-			"maxItems": 20,
+			"type": "array",
 			"items": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -34,14 +32,13 @@ func batchSearchSchema() mcp.Schema {
 					"enclosing":     map[string]any{"type": "boolean"},
 					"outputMode":    map[string]any{"type": "string", "enum": []string{"content", "files_with_matches", "count"}},
 					"sortBy":        map[string]any{"type": "string", "enum": []string{"path", "mtime"}},
-					"contextLines":  map[string]any{"type": "integer", "minimum": 0, "maximum": 20},
-					"maxResults":    map[string]any{"type": "integer", "minimum": 1, "maximum": 200},
+					"contextLines":  map[string]any{"type": "integer"},
+					"maxResults":    map[string]any{"type": "integer"},
 				},
 				"required": []string{"type", "pattern"},
 			},
 		},
-		"maxChars":    map[string]any{"type": "integer", "minimum": 1},
-		"toolSummary": map[string]any{"type": "string"},
+		"maxChars": map[string]any{"type": "integer"},
 	}
 
 	fullProps := map[string]any{
@@ -154,9 +151,7 @@ func applyEditsSchema() mcp.Schema {
 	compactProps := map[string]any{
 		"cwd": map[string]any{"type": "string"},
 		"edits": map[string]any{
-			"type":     "array",
-			"minItems": 1,
-			"maxItems": 50,
+			"type": "array",
 			"items": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -168,8 +163,8 @@ func applyEditsSchema() mcp.Schema {
 							"properties": map[string]any{
 								"target":      map[string]any{"type": "string"},
 								"replacement": map[string]any{"type": "string"},
-								"startLine":   map[string]any{"type": "integer", "minimum": 1},
-								"endLine":     map[string]any{"type": "integer", "minimum": 1},
+								"startLine":   map[string]any{"type": "integer"},
+								"endLine":     map[string]any{"type": "integer"},
 								"replaceAll":  map[string]any{"type": "boolean"},
 							},
 							"required": []string{"target", "replacement"},
@@ -185,9 +180,8 @@ func applyEditsSchema() mcp.Schema {
 		"bestEffort":       map[string]any{"type": "boolean"},
 		"diff":             map[string]any{"type": "boolean"},
 		"verify":           map[string]any{"type": "string"},
-		"verifyTimeoutSec": map[string]any{"type": "integer", "minimum": 1, "maximum": 170},
-		"maxVerifyChars":   map[string]any{"type": "integer", "minimum": 1},
-		"toolSummary":      map[string]any{"type": "string"},
+		"verifyTimeoutSec": map[string]any{"type": "integer"},
+		"maxVerifyChars":   map[string]any{"type": "integer"},
 	}
 
 	fullProps := map[string]any{
@@ -312,25 +306,20 @@ func readSlicesSchema() mcp.Schema {
 	compactProps := map[string]any{
 		"cwd": map[string]any{"type": "string"},
 		"outlines": map[string]any{
-			"type":     "array",
-			"maxItems": 40,
-			"items":    map[string]any{"type": "string"},
+			"type":  "array",
+			"items": map[string]any{"type": "string"},
 		},
 		"slices": map[string]any{
-			"type":     "array",
-			"maxItems": 30,
+			"type": "array",
 			"items": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"path": map[string]any{"type": "string"},
 					"ranges": map[string]any{
-						"type":     "array",
-						"minItems": 1,
+						"type": "array",
 						"items": map[string]any{
-							"type":     "array",
-							"minItems": 2,
-							"maxItems": 2,
-							"items":    map[string]any{"type": "integer", "minimum": 1},
+							"type":  "array",
+							"items": map[string]any{"type": "integer"},
 						},
 					},
 				},
@@ -338,21 +327,18 @@ func readSlicesSchema() mcp.Schema {
 			},
 		},
 		"lineRanges": map[string]any{
-			"type":     "array",
-			"maxItems": 30,
-			"items":    map[string]any{"type": "string"},
+			"type":  "array",
+			"items": map[string]any{"type": "string"},
 		},
 		"mode": map[string]any{
 			"type": "string",
 			"enum": []string{"outline", "skeleton"},
 		},
 		"symbols": map[string]any{
-			"type":     "array",
-			"maxItems": 30,
-			"items":    map[string]any{"type": "string"},
+			"type":  "array",
+			"items": map[string]any{"type": "string"},
 		},
-		"maxChars":    map[string]any{"type": "integer", "minimum": 1},
-		"toolSummary": map[string]any{"type": "string"},
+		"maxChars": map[string]any{"type": "integer"},
 	}
 
 	fullProps := map[string]any{
@@ -458,26 +444,23 @@ func runChecksSchema() mcp.Schema {
 	compactProps := map[string]any{
 		"cwd": map[string]any{"type": "string"},
 		"commands": map[string]any{
-			"type":     "array",
-			"minItems": 1,
-			"maxItems": 12,
+			"type": "array",
 			"items": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"name":       map[string]any{"type": "string"},
 					"command":    map[string]any{"type": "string"},
 					"cwd":        map[string]any{"type": "string"},
-					"timeoutSec": map[string]any{"type": "integer", "minimum": 1, "maximum": 170},
+					"timeoutSec": map[string]any{"type": "integer"},
 				},
 				"required": []string{"command"},
 			},
 		},
-		"concurrency": map[string]any{"type": "integer", "minimum": 1, "maximum": 8},
+		"concurrency": map[string]any{"type": "integer"},
 		"failFast":    map[string]any{"type": "boolean"},
-		"timeoutSec":  map[string]any{"type": "integer", "minimum": 1, "maximum": 170},
+		"timeoutSec":  map[string]any{"type": "integer"},
 		"outputMode":  map[string]any{"type": "string", "enum": []string{"compact", "full"}},
-		"maxChars":    map[string]any{"type": "integer", "minimum": 1},
-		"toolSummary": map[string]any{"type": "string"},
+		"maxChars":    map[string]any{"type": "integer"},
 	}
 
 	fullProps := map[string]any{

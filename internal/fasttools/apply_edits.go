@@ -150,7 +150,7 @@ func parseVerifySpec(raw json.RawMessage) (*verifySpec, error) {
 func newApplyEditsTool(d Deps) mcp.Tool {
 	return mcp.Tool{
 		Name:        "apply_edits",
-		Description: "Atomic edits (cwd; verify maxVerifyChars<=7500): group hunks by path, bestEffort skips bad files",
+		Description: "Atomic edits+verify (cwd; bestEffort, diff; verify<=7500)",
 		Schema:      applyEditsSchema(),
 		Timeout:     d.Budget,
 		Call: func(ctx context.Context, c mcp.Call) mcp.Reply {

@@ -187,7 +187,7 @@ func putSliceL1(key string, mtimeNs, size int64, encoding string, lines []string
 func newReadSlicesTool(d Deps) mcp.Tool {
 	return mcp.Tool{
 		Name:        "read_slices",
-		Description: "Outline files or lineRanges 'path:1-5,9-12' (cwd; maxChars<=8800)",
+		Description: "Outline/skeleton files, symbols, or lineRanges 'p:1-5' (cwd; <=8800)",
 		Schema:      readSlicesSchema(),
 		Timeout:     d.Budget,
 		Call: func(ctx context.Context, c mcp.Call) mcp.Reply {
