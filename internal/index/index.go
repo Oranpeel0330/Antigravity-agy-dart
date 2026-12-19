@@ -557,8 +557,8 @@ func buildWorkspaceInternal(root pathutil.Abs, budgetBytes int64, enableWatch bo
 	}, nil
 }
 
-// StartWatch enables OS directory change monitoring on ws when supported so
-// subsequent Sync calls avoid full directory walks. Call Close when done.
+// StartWatch enables OS directory change monitoring on ws when supported while
+// Sync always runs a full StatSweep so async watcher lag cannot serve stale reads.
 func (ws *Workspace) StartWatch() bool {
 	if ws == nil {
 		return false
@@ -583,9 +583,9 @@ func (ws *Workspace) StartWatch() bool {
 	}
 	ws.watcher = w
 	ws.mu.Unlock()
-	// Catch any changes that occurred before the watcher was armed.
-	_ = ws.syncFullWalk()
+	// Drain before walking so events arriving during the walk remain queued for the next Sync.
 	_, _ = w.Drain()
+	_ = ws.syncFullWalk()
 	return true
 }
 
@@ -865,81 +865,9 @@ func (ws *Workspace) Sync() error {
 	w := ws.watcher
 	ws.mu.RUnlock()
 	if w != nil {
-		rels, needFull := w.Drain()
-		if !needFull {
-			if len(rels) == 0 {
-				return nil
-			}
-			if len(rels) <= 64 {
-				if handled, err := ws.syncDirtyRels(rels); handled {
-					return err
-				}
-			}
-		}
+		_, _ = w.Drain()
 	}
 	return ws.syncFullWalk()
-}
-
-func (ws *Workspace) syncDirtyRels(rels []string) (bool, error) {
-	ws.mu.RLock()
-	root := string(ws.root)
-	matcher := ws.matcher
-	var changed []pathutil.Abs
-	needFull := false
-
-	for _, relPosix := range rels {
-		if ignore.IsIgnoreFile(relPosix) {
-			needFull = true
-			break
-		}
-		absStr := filepath.Join(root, filepath.FromSlash(relPosix))
-		st, statErr := os.Lstat(absStr)
-		if statErr == nil && st.IsDir() {
-			needFull = true
-			break
-		}
-		if statErr != nil {
-			prefix := relPosix + "/"
-			for existingRel, fid := range ws.byRel {
-				if ws.files[fid].Size >= 0 && strings.HasPrefix(existingRel, prefix) {
-					needFull = true
-					break
-				}
-			}
-			if needFull {
-				break
-			}
-		}
-		if matcher != nil && matcher.Ignored(relPosix, false) {
-			if fid, ok := ws.byRel[relPosix]; ok && ws.files[fid].Size >= 0 {
-				changed = append(changed, pathutil.Abs(absStr))
-			}
-			continue
-		}
-		if statErr == nil && st.Mode().IsRegular() {
-			mt := st.ModTime().UnixNano()
-			sz := st.Size()
-			if fid, ok := ws.byRel[relPosix]; ok && ws.files[fid].Size >= 0 {
-				if ws.files[fid].ModTime == mt && ws.files[fid].Size == sz {
-					continue
-				}
-			} else if sk, isBin := ws.skippedBinary[relPosix]; isBin {
-				if sk.modTime == mt && sk.size == sz {
-					continue
-				}
-			}
-		}
-		changed = append(changed, pathutil.Abs(absStr))
-	}
-	ws.mu.RUnlock()
-
-	if needFull {
-		return false, nil
-	}
-	if len(changed) == 0 {
-		return true, nil
-	}
-	return true, ws.Invalidate(changed)
 }
 
 type walkDirTask struct {

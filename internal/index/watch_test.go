@@ -181,3 +181,29 @@ func TestPoolEnableWatchAndCloseReleasesHandles(t *testing.T) {
 		t.Fatalf("expected closed pool ws2 dir to be removable immediately: %v", err)
 	}
 }
+
+func TestWorkspaceSyncImmediateStatSweepAfterDelete(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "stat-sweep")
+	if err := os.MkdirAll(filepath.Join(dir, "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "lib", "g.txt")
+	if err := os.WriteFile(target, []byte("zqbravo zqdelta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := buildWorkspaceInternal(pathutil.Abs(dir), DefaultFullBudgetBytes, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if fid, ok := ws.LookupByRel("lib/g.txt"); ok && ws.FilesSnapshot()[fid].Size >= 0 {
+		t.Fatalf("expected immediate Sync after delete to drop lib/g.txt without waiting for watcher")
+	}
+}
