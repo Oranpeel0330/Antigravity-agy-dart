@@ -64,6 +64,15 @@ type Target interface {
 	Desired(l Layout, o Options) []Artifact
 }
 
+func targetDesired(t Target, l Layout, o Options) ([]Artifact, error) {
+	if dc, ok := t.(interface {
+		desiredChecked(Layout, Options) ([]Artifact, error)
+	}); ok {
+		return dc.desiredChecked(l, o)
+	}
+	return t.Desired(l, o), nil
+}
+
 type Result struct {
 	OK          bool         `json:"ok"`
 	Action      Action       `json:"action"`
@@ -312,7 +321,10 @@ func Install(ctx context.Context, env config.Env, opts Options) (Result, error) 
 		if err != nil {
 			return Result{}, err
 		}
-		desired := t.Desired(l, opts)
+		desired, err := targetDesired(t, l, opts)
+		if err != nil {
+			return Result{}, err
+		}
 		changes, err := Diff(desired, j, readFileSafe)
 		if err != nil {
 			return Result{}, err
@@ -409,7 +421,10 @@ func uninstallTarget(ctx context.Context, l Layout, t Target, opts Options) (int
 		return 0, err
 	}
 
-	desired := t.Desired(l, opts)
+	desired, err := targetDesired(t, l, opts)
+	if err != nil {
+		return 0, err
+	}
 	_, _, jsonByPath, blocks, jsonOrder, err := flattenArtifacts(desired)
 	if err != nil {
 		return 0, err
@@ -704,7 +719,12 @@ func inspectTarget(l Layout, t Target, opts Options) TargetReport {
 		rep.Error = err.Error()
 		return rep
 	}
-	desired := t.Desired(l, opts)
+	desired, err := targetDesired(t, l, opts)
+	if err != nil {
+		rep.State = "conflict"
+		rep.Error = err.Error()
+		return rep
+	}
 	changes, err := Diff(desired, j, readFileSafe)
 	if err != nil {
 		rep.State = "conflict"
