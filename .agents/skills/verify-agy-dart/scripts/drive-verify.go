@@ -1025,6 +1025,10 @@ func driveLifecycleHooks(binPath, tmpDir, fixtureDir string) (map[string]any, er
 	if err != nil {
 		return nil, err
 	}
+	ssSteps, hasSteps := ssOut["injectSteps"].([]any)
+	if err := assert(hasSteps && len(ssSteps) > 0, fmt.Sprintf("session-start expected non-empty injectSteps, got %v", ssOut)); err != nil {
+		return nil, err
+	}
 	results["session_start"] = map[string]any{"exitCode": 0, "stderrByteLength": ssStderr, "stdout": ssOut}
 
 	ptuEnv, _ := hookEnv("post_tool_use")
@@ -1036,6 +1040,9 @@ func driveLifecycleHooks(binPath, tmpDir, fixtureDir string) (map[string]any, er
 	if err != nil {
 		return nil, err
 	}
+	if err := assert(len(ptuOut) == 0, fmt.Sprintf("post-tool-use expected {}, got %v", ptuOut)); err != nil {
+		return nil, err
+	}
 	results["post_tool_use"] = map[string]any{"exitCode": 0, "stderrByteLength": ptuStderr, "stdout": ptuOut}
 
 	piEnv, _ := hookEnv("pre_invocation")
@@ -1044,6 +1051,9 @@ func driveLifecycleHooks(binPath, tmpDir, fixtureDir string) (map[string]any, er
 		"cwd":            fixtureDir,
 	})
 	if err != nil {
+		return nil, err
+	}
+	if err := assert(len(piOut) == 0, fmt.Sprintf("pre-invocation expected {}, got %v", piOut)); err != nil {
 		return nil, err
 	}
 	results["pre_invocation"] = map[string]any{"exitCode": 0, "stderrByteLength": piStderr, "stdout": piOut}
@@ -1079,6 +1089,22 @@ func driveLifecycleHooks(binPath, tmpDir, fixtureDir string) (map[string]any, er
 		return nil, err
 	}
 	results["cli_filter"] = map[string]any{"exitCode": 0, "stdout": strings.TrimSpace(cfOutBuf.String())}
+
+	exitScript := "sh -c 'exit 7'"
+	if runtime.GOOS == "windows" {
+		exitScript = "cmd /c exit 7"
+	}
+	cfExitEnv, _ := hookEnv("cli_filter_exit")
+	b64Exit := base64.RawURLEncoding.EncodeToString([]byte(exitScript))
+	cfExitCmd := exec.Command(binPath, "cli-filter", "--rule", "generic", "--b64", "b:"+b64Exit)
+	cfExitCmd.Dir = fixtureDir
+	cfExitCmd.Env = cfExitEnv
+	cfExitErr := cfExitCmd.Run()
+	var exitErr *exec.ExitError
+	if err := assert(errors.As(cfExitErr, &exitErr) && exitErr.ExitCode() == 7, fmt.Sprintf("cli-filter exit code got err=%v, want exit 7", cfExitErr)); err != nil {
+		return nil, err
+	}
+	results["cli_filter_exit_code"] = map[string]any{"exitCode": exitErr.ExitCode()}
 
 	return map[string]any{
 		"status": "PASS",
@@ -1216,6 +1242,47 @@ func driveSidecarMode(binPath string, env []string, dir, mode string, tokenHeade
 		return nil, err
 	}
 
+	reqBadRef, _ := http.NewRequest("POST", baseURL+"/api/stats", strings.NewReader("{}"))
+	reqBadRef.Header.Set("Referer", "http://evil.example.com/page")
+	reqBadRef.Header.Set(tokenHeader, tokenValue)
+	reqBadRef.Header.Set("Content-Type", "application/json")
+	rBadRef, err := client.Do(reqBadRef)
+	if err != nil {
+		return nil, fmt.Errorf("sidecar (%s) bad Referer check: %w", mode, err)
+	}
+	_ = rBadRef.Body.Close()
+	if err := assert(rBadRef.StatusCode == 403, fmt.Sprintf("sidecar (%s) bad Referer status=%d, want 403", mode, rBadRef.StatusCode)); err != nil {
+		return nil, err
+	}
+
+	reqCrossSite, _ := http.NewRequest("POST", baseURL+"/api/stats", strings.NewReader("{}"))
+	reqCrossSite.Header.Set("Sec-Fetch-Site", "cross-site")
+	reqCrossSite.Header.Set(tokenHeader, tokenValue)
+	reqCrossSite.Header.Set("Content-Type", "application/json")
+	rCrossSite, err := client.Do(reqCrossSite)
+	if err != nil {
+		return nil, fmt.Errorf("sidecar (%s) cross-site Sec-Fetch-Site check: %w", mode, err)
+	}
+	_ = rCrossSite.Body.Close()
+	if err := assert(rCrossSite.StatusCode == 403, fmt.Sprintf("sidecar (%s) Sec-Fetch-Site status=%d, want 403", mode, rCrossSite.StatusCode)); err != nil {
+		return nil, err
+	}
+
+	queryTokStatus := 0
+	if mode == "sidecar-app" {
+		reqQTok, _ := http.NewRequest("POST", baseURL+"/api/stats?token="+tokenValue, strings.NewReader("{}"))
+		reqQTok.Header.Set("Content-Type", "application/json")
+		rQTok, err := client.Do(reqQTok)
+		if err != nil {
+			return nil, fmt.Errorf("sidecar (%s) ?token= check: %w", mode, err)
+		}
+		_ = rQTok.Body.Close()
+		queryTokStatus = rQTok.StatusCode
+		if err := assert(rQTok.StatusCode == 200, fmt.Sprintf("sidecar (%s) ?token= POST /api/stats status=%d, want 200", mode, rQTok.StatusCode)); err != nil {
+			return nil, err
+		}
+	}
+
 	if err := assert(errBuf.Len() == 0, fmt.Sprintf("sidecar (%s) stderr non-zero (%d B): %q", mode, errBuf.Len(), errBuf.String())); err != nil {
 		return nil, err
 	}
@@ -1227,8 +1294,11 @@ func driveSidecarMode(binPath string, env []string, dir, mode string, tokenHeade
 		"rootStatus":            respRoot.StatusCode,
 		"noTokenStatus":         rNoTok.StatusCode,
 		"authedStatus":          rOK.StatusCode,
+		"queryTokenStatus":      queryTokStatus,
 		"badHostStatus":         rBadHost.StatusCode,
 		"badOriginStatus":       rBadOrigin.StatusCode,
+		"badRefererStatus":      rBadRef.StatusCode,
+		"crossSiteStatus":       rCrossSite.StatusCode,
 		"faviconStatus":         respFav.StatusCode,
 		"faviconInstanceHeader": instHeader,
 		"stderrByteLength":      errBuf.Len(),
@@ -1463,9 +1533,14 @@ func run() error {
 		files = append(files, f)
 	}
 
+	headSha := ""
+	if out, err := exec.Command("git", "-C", opts.workspace, "rev-parse", "HEAD").Output(); err == nil {
+		headSha = strings.TrimSpace(string(out))
+	}
 	summaryFile, err := writeJSON(opts.evidenceDir, opts.prefix, "summary", map[string]any{
 		"status":         "PASS",
 		"timestamp":      time.Now().UTC().Format(time.RFC3339),
+		"headSha":        headSha,
 		"goVersion":      runtime.Version(),
 		"workspace":      opts.workspace,
 		"isolatedTmpDir": tmpDir,
