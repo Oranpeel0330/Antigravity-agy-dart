@@ -305,41 +305,20 @@ export function apply(ctx, config = {}) {
       ? Math.floor(config.hookTimeoutMs)
       : HOOK_TIMEOUT_MS;
 
-  function checkAndHandleCompaction(sessionId, session) {
+  // Note: Compaction recovery injection, bumpSessionTurnSeq, and
+  // invalidateSessionReadCache are not yet bridged to the pure-Go CLI.
+  // Keep lightweight surface watermark tracking without dead pending/delivered
+  // queues or backwards node scans.
+  function trackSurfaceWatermark(sessionId, session) {
     try {
-      if (!sessionId || !session) return false;
+      if (!sessionId || !session) return;
       const state = getOrCreateSessionState(sessionStates, sessionId);
-      const { compacted, watermark } = detectSurfaceCompaction(session, state.watermark);
-      const generation = session.surface?.replaceGeneration;
-      const replaced = Number.isSafeInteger(generation) && generation !== state.generation;
-      const invalidate = compacted || (replaced && state.generation != null);
+      const { watermark } = detectSurfaceCompaction(session, state.watermark);
       if (watermark) {
         state.watermark = watermark;
-        const start = session.inheritedEventCount ?? 0;
-        let seq = watermark.lastCheckpointSeq;
-        // A partial replacement can leave the whole inherited head intact.
-        // Inspect later visible nodes only on load or a host replacement.
-        if (replaced && generation > 0 && typeof session.eventAt === "function") {
-          const nodes = session.surface.nodes;
-          const floor = Math.max(SURFACE_PROBE_LIMIT, nodes.length - 8192);
-          for (let i = nodes.length - 1; i >= floor; i--) {
-            const candidate = nodes[i];
-            if (!Number.isSafeInteger(candidate) || candidate < start || candidate <= (seq ?? -1)) continue;
-            const event = session.eventAt(candidate);
-            if (event?.type === "user/message" && event.data?.source?.kind === "compact-checkpoint") seq = candidate;
-          }
-        }
-        if (replaced) {
-          state.generation = generation;
-          state.pending = null;
-        }
-        if (seq !== null && seq >= start && seq > (state.delivered ?? -1) && seq > (state.pending ?? -1)) {
-          state.pending = seq;
-        }
       }
-      return invalidate;
     } catch {
-      return false;
+      // Fail-open: never interfere with DSH execution
     }
   }
 
@@ -365,7 +344,7 @@ export function apply(ctx, config = {}) {
         stepCtx?.turn ?? stepCtx?.turnIndex ?? stepCtx?.turnNumber ?? stepCtx?.agent?.turn
       );
 
-      checkAndHandleCompaction(sessionId, session);
+      trackSurfaceWatermark(sessionId, session);
 
       if (turn !== null) state.lastTurn = turn;
       if (step !== null) state.lastStep = step;
@@ -379,7 +358,7 @@ export function apply(ctx, config = {}) {
       const session = stepCtx?.agent?.session || stepCtx?.session;
       const id = resolveSessionId(stepCtx);
       if (session?.id && sessionStates.has(id)) {
-        checkAndHandleCompaction(id, session);
+        trackSurfaceWatermark(id, session);
       }
     } catch {
       // Fail-open: leave decision untouched
@@ -399,7 +378,7 @@ export function apply(ctx, config = {}) {
     }
     try {
       const sessionId = resolveSessionId(exec);
-      checkAndHandleCompaction(sessionId, exec?.agent?.session || exec?.session || null);
+      trackSurfaceWatermark(sessionId, exec?.agent?.session || exec?.session || null);
       const out = await invokeGoHook(
         binPath,
         "pre-tool-use",
