@@ -315,9 +315,9 @@ export interface LocalizedTextDTO {
 
 export interface MaintenanceRequest {
   action?: string;
-  theme?: string;
-  palette?: string;
-  lang?: string;
+  theme?: UIThemeMode;
+  palette?: UIPalette;
+  lang?: UILocale;
 }
 
 export interface MaintenanceResult {
@@ -851,6 +851,12 @@ export interface WatchdogFallbackActionResponse {
   action: string;
 }
 
+export interface WatchdogGlobalKeepaliveResponse {
+  ok: boolean;
+  action: string;
+  globalTtlKeepaliveMaxCount: number;
+}
+
 export interface WatchdogKeepaliveResponse {
   ok: boolean;
   action: string;
@@ -904,7 +910,7 @@ export interface WatchdogUIAppearanceResponse {
 export interface WatchdogUILangResponse {
   ok: boolean;
   action?: string;
-  uiLang: string;
+  uiLang: UILocale;
   uiLangSource?: string;
 }
 
@@ -914,7 +920,7 @@ export type MaintenanceResponse = MaintenanceResult | MaintenanceUIAppearanceRes
 export type QuotaResponse = QuotaDisabledResponse | QuotaSnapshotResponse;
 export type UpdateResponse = UpdateAppliedResponse | UpdateUnavailableResponse;
 export type VersionResponse = VersionErrorResponse | VersionStatusResponse;
-export type WatchdogActionResponse = WatchdogActionResult | WatchdogFallbackActionResponse | WatchdogKeepaliveResponse | WatchdogUIAppearanceResponse | WatchdogUILangResponse;
+export type WatchdogActionResponse = WatchdogActionResult | WatchdogFallbackActionResponse | WatchdogGlobalKeepaliveResponse | WatchdogKeepaliveResponse | WatchdogUIAppearanceResponse | WatchdogUILangResponse;
 
 export interface MaintenanceActionOverloads {
   "": { request: MaintenanceRequest; response: MaintenanceResult };
@@ -943,7 +949,7 @@ export interface WatchdogActionOverloads {
   "resetTtlKeepaliveOverride": { request: WatchdogActionRequest; response: WatchdogKeepaliveResponse };
   "setConvKeepalive": { request: WatchdogActionRequest; response: WatchdogActionResult | WatchdogFallbackActionResponse };
   "setDesktopNotify": { request: WatchdogActionRequest; response: WatchdogActionResult | WatchdogFallbackActionResponse };
-  "setGlobalKeepalive": { request: WatchdogActionRequest; response: WatchdogActionResult | WatchdogFallbackActionResponse };
+  "setGlobalKeepalive": { request: WatchdogActionRequest; response: WatchdogGlobalKeepaliveResponse };
   "setTtlKeepalive": { request: WatchdogActionRequest; response: WatchdogKeepaliveResponse };
   "setUiAppearance": { request: WatchdogActionRequest; response: WatchdogUIAppearanceResponse };
   "setUiLang": { request: WatchdogActionRequest; response: WatchdogUILangResponse };

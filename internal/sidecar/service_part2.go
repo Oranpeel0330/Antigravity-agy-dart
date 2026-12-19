@@ -113,7 +113,7 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 			if s.deps.Popout != nil {
 				s.deps.Popout.SyncAppearance("", "", lang, true)
 			}
-			return WatchdogUILangResponse{OK: true, Action: action, UILang: lang}, nil
+			return WatchdogUILangResponse{OK: true, Action: action, UILang: UILocale(lang)}, nil
 		}
 		if _, err := s.deps.Watchdog.Act(ctx, ua); err != nil {
 			return nil, err
@@ -123,7 +123,7 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 		}
 		return WatchdogUILangResponse{
 			OK:           true,
-			UILang:       lang,
+			UILang:       UILocale(lang),
 			UILangSource: "sqlite",
 		}, nil
 
@@ -177,16 +177,20 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 			if ua.MaxCount != nil {
 				maxVal = *ua.MaxCount
 			}
-			return map[string]any{"ok": true, "action": action, "globalTtlKeepaliveMaxCount": maxVal}, nil
+			return WatchdogGlobalKeepaliveResponse{
+				OK:                         true,
+				Action:                     action,
+				GlobalTtlKeepaliveMaxCount: maxVal,
+			}, nil
 		}
 		if _, err := s.deps.Watchdog.Act(ctx, ua); err != nil {
 			return nil, badRequest(err.Error())
 		}
 		snap := s.deps.Watchdog.Snapshot()
-		return map[string]any{
-			"ok":                         true,
-			"action":                     action,
-			"globalTtlKeepaliveMaxCount": snap.GlobalKeepaliveMax,
+		return WatchdogGlobalKeepaliveResponse{
+			OK:                         true,
+			Action:                     action,
+			GlobalTtlKeepaliveMaxCount: snap.GlobalKeepaliveMax,
 		}, nil
 
 	case watchdog.ActionSetTTLKeepalive:

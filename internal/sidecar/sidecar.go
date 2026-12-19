@@ -144,9 +144,13 @@ func Main(ctx context.Context, stdio proc.Stdio, env config.Env, opts Options) i
 		uiToken, _ := env.Lookup("ANTIGRAVITY_SIDECAR_UI_TOKEN")
 		portStr, _ := env.Lookup("ANTIGRAVITY_SIDECAR_WEB_PORT")
 		listenPort, _ = strconv.Atoi(strings.TrimSpace(portStr))
-		front = SidecarAppFront(strings.TrimSpace(uiToken), func() []byte {
+		front, err = SidecarAppFront(strings.TrimSpace(uiToken), func() []byte {
 			return LoadHostPreload(env)
 		})
+		if err != nil {
+			_, _ = fmt.Fprintf(stdio.Err, "agy-dart sidecar: sidecar front: %v\n", err)
+			return 1
+		}
 	} else {
 		tok, err := GenerateToken()
 		if err != nil {

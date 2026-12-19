@@ -128,7 +128,11 @@ func newTestSetup(t *testing.T, mode Mode, token string) (http.Handler, *Service
 
 	var front Front
 	if mode == ModeSidecarApp {
-		front = SidecarAppFront(token, func() []byte { return []byte("// custom-preload\n") })
+		var err error
+		front, err = SidecarAppFront(token, func() []byte { return []byte("// custom-preload\n") })
+		if err != nil {
+			t.Fatalf("SidecarAppFront: %v", err)
+		}
 	} else {
 		front = StandaloneFront(token)
 	}

@@ -160,13 +160,16 @@ func StandaloneFront(token string) Front {
 	}
 }
 
-func SidecarAppFront(uiToken string, preloadFn func() []byte) Front {
+func SidecarAppFront(uiToken string, preloadFn func() []byte) (Front, error) {
 	if preloadFn == nil {
 		preloadFn = func() []byte {
 			return []byte("/* sidecar preload fallback */\n")
 		}
 	}
-	csrfTok, _ := GenerateToken()
+	csrfTok, err := GenerateToken()
+	if err != nil {
+		return Front{}, fmt.Errorf("generate csrf token: %w", err)
+	}
 	return Front{
 		Name:      "sidecar-app",
 		Mode:      ModeSidecarApp,
@@ -197,7 +200,7 @@ func SidecarAppFront(uiToken string, preloadFn func() []byte) Front {
 			guardSidecarMethod,
 			guardBodyLength,
 		},
-	}
+	}, nil
 }
 
 func guardHost(r *http.Request, _ Route) *Refusal {
