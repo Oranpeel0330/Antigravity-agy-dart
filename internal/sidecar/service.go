@@ -1386,7 +1386,7 @@ func (s *Service) handlePurge(_ context.Context, _ *http.Request, data map[strin
 		}
 	}
 	if s.deps.DB == nil {
-		return store.PurgeResult{OK: true}, nil
+		return nil, &apiError{status: http.StatusServiceUnavailable, message: "Database unavailable; purge was not executed"}
 	}
 	return s.deps.DB.Q.Purge(store.PurgeSpec{
 		Scope:         pScope,

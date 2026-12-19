@@ -258,11 +258,15 @@ func TestSidecarStatsIncludesNetROIAndAppScope(t *testing.T) {
 		} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 400 {
 			t.Fatalf("expected 400 apiError for missing worktree, got %T (%v)", err, err)
 		}
-		if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": "worktree", "worktree": "/tmp/ws"}); err != nil {
-			t.Fatalf("handlePurge(worktree) with non-empty worktree unexpected err: %v", err)
+		if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": "worktree", "worktree": "/tmp/ws"}); err == nil {
+			t.Fatal("handlePurge(worktree) with nil DB must return 503 error")
+		} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 503 {
+			t.Fatalf("expected 503 apiError on nil DB worktree purge, got %T (%v)", err, err)
 		}
-		if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": "stale"}); err != nil {
-			t.Fatalf("handlePurge(stale) unexpected err: %v", err)
+		if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": "stale"}); err == nil {
+			t.Fatal("handlePurge(stale) with nil DB must return 503 error")
+		} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 503 {
+			t.Fatalf("expected 503 apiError on nil DB stale purge, got %T (%v)", err, err)
 		}
 	})
 
