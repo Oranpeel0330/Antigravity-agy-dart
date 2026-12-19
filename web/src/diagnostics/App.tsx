@@ -241,7 +241,7 @@ function DoctorView({ data, canRefresh, isRefreshing, onRefresh }: DoctorViewPro
     {
       label: 'SQLite Store',
       val: fmtBytes(doc.dbSizeBytes ?? dh.dbSizeBytes ?? 0),
-      sub: `SQLite ${doc.sqliteVersion || doc.integrity || '?'} · WAL ${fmtBytes(doc.walSizeBytes ?? dh.walSizeBytes ?? 0)} · schema v${doc.schemaVersion || '?'}`,
+      sub: `${doc.sqliteVersion ? `SQLite ${doc.sqliteVersion}` : `integrity ${doc.integrity || '?'}`} · WAL ${fmtBytes(doc.walSizeBytes ?? dh.walSizeBytes ?? 0)} · schema v${doc.schemaVersion || '?'}`,
     },
     {
       label: 'Read Guard',
