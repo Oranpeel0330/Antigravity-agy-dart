@@ -411,7 +411,6 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
             rel="noopener noreferrer"
             title={t(locale, 'starHeaderTip')}
             data-popout-hide="true"
-            onClick={() => void store.handleStarBannerAction('clicked')}
           >
             <StarIcon />
             <span>{t(locale, 'starHeaderLabel')}</span>

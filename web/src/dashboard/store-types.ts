@@ -179,10 +179,6 @@ export interface DashboardState {
   handoffGreeting: HandoffGreetingPref;
   handoffCopyStatus: 'brief' | 'prompt' | 'compact' | 'error' | null;
 
-  // Star milestone banner state
-  starBannerDismissed: boolean;
-  starCopyStatus: 'copied' | 'error' | null;
-
   // Safety audit UI state
   safetyDetailsOpen: boolean;
   safetyRefreshing: boolean;
@@ -238,8 +234,6 @@ export const WARM_MIN_CTX_KEY = 'agy-dart-warm-min-ctx-pct';
 export const EXEMPT_CATEGORIES_KEY = 'agy-dart-exempt-categories';
 export const EXEMPT_CUSTOM_KEY = 'agy-dart-exempt-custom';
 export const REMOTE_NOTIFY_UI_KEY = 'agy-dart-remote-notify-ui';
-export const STAR_BANNER_DISMISSED_KEY = 'agy-dart-star-dismissed';
-export const GH_STAR_CLI_CMD = 'gh api -X PUT /user/starred/zou172866/Antigravity-agy-dart';
 
 export function readBoolPref(storage: Storage | null, key: string, fallback = false): boolean {
   try {
@@ -403,9 +397,6 @@ export interface DashboardStore {
   toggleSafetyDetails: () => void;
   toggleSafetyBurnAlert: () => Promise<void>;
   copySafetyRedactedEvidence: () => Promise<void>;
-
-  // Star Banner
-  handleStarBannerAction: (actionState: 'clicked' | 'dismissed' | 'copied_cli') => Promise<void>;
 
   // Watchdog & Remote Push Alerts
   toggleWatchdogDesktopNotify: () => Promise<void>;

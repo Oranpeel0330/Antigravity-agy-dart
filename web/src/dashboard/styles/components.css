@@ -1102,52 +1102,6 @@
     color: var(--text-secondary);
   }
 
-  /* Star Milestone Banner */
-  .star-banner {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 9px 12px;
-    border-radius: var(--radius-lg);
-    background: var(--accent-soft);
-    border: 1px solid var(--accent-border);
-    box-shadow: var(--card-shadow);
-  }
-
-  .star-banner-msg {
-    font-size: 12px;
-    line-height: 1.45;
-    color: var(--text-primary);
-    flex: 1 1 240px;
-  }
-
-  .star-banner-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .star-cli-link {
-    background: transparent;
-    border: none;
-    padding: 2px 4px;
-    font-size: 11px;
-    color: var(--text-secondary);
-    text-decoration: underline;
-  }
-
-  .star-cli-link:hover {
-    color: var(--text-primary);
-  }
-
-  .star-banner-feedback {
-    font-size: 11px;
-    color: var(--ok-text);
-  }
-
   /* Band 2: Stall Watchdog & Remote Push Alerts */
   .meta-strip {
     display: flex;

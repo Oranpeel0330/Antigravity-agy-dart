@@ -41,9 +41,7 @@ import {
   DEFAULT_ACTIVE_CATEGORIES,
   EXEMPT_CATEGORIES_KEY,
   EXEMPT_CUSTOM_KEY,
-  GH_STAR_CLI_CMD,
   SAFETY_BURN_ALERT_KEY,
-  STAR_BANNER_DISMISSED_KEY,
   TTL_NOTIFY_KEY,
   UPDATE_SOURCE_KEY,
   WARM_MIN_CTX_KEY,
@@ -63,7 +61,6 @@ import {
 export {
   ALL_REMOTE_NOTIFY_EVENTS,
   DEFAULT_ACTIVE_CATEGORIES,
-  GH_STAR_CLI_CMD,
   type DashboardState,
   type DashboardStore,
   type DashboardStoreDeps,
@@ -216,9 +213,6 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     handoffBrief: null,
     handoffGreeting: readStoredHandoffGreetingPref(storage),
     handoffCopyStatus: null,
-
-    starBannerDismissed: readBoolPref(storage, STAR_BANNER_DISMISSED_KEY, false),
-    starCopyStatus: null,
 
     safetyDetailsOpen: false,
     safetyRefreshing: false,
@@ -1055,24 +1049,6 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       copyResetTimer = setTimeout(() => {
         patch({ safetyCopyStatus: null });
       }, 2200);
-    },
-
-    // Star Milestone Banner
-    handleStarBannerAction: async (actionState) => {
-      if (actionState === 'copied_cli') {
-        const copied = await copyViaIslandOrClipboard(GH_STAR_CLI_CMD);
-        patch({ starCopyStatus: copied ? 'copied' : 'error' });
-        setTimeout(() => {
-          writeBoolPref(storage, STAR_BANNER_DISMISSED_KEY, true);
-          patch({ starCopyStatus: null, starBannerDismissed: true });
-        }, 2200);
-      } else {
-        writeBoolPref(storage, STAR_BANNER_DISMISSED_KEY, true);
-        patch({ starBannerDismissed: true });
-      }
-      await Promise.allSettled([
-        api.request('/api/star-prompt', { state: actionState, action: actionState }),
-      ]);
     },
 
     // Band 2: Stall Watchdog & Remote Push Alerts

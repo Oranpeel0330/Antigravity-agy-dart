@@ -661,12 +661,9 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
     const { calls } = setupHarness();
     await flushUi();
 
-    // Star banner action
-    expect(document.getElementById('star-milestone-banner')).not.toBeNull();
-    (document.getElementById('star-banner-dismiss-btn') as HTMLButtonElement).click();
-    await flushUi();
-    expect(calls.some((c) => c.path === '/api/star-prompt')).toBe(true);
+    // Dead StarBanner is removed; topbar GitHub Star link remains intact.
     expect(document.getElementById('star-milestone-banner')).toBeNull();
+    expect(document.getElementById('github-star-link')).not.toBeNull();
 
     // Version check & Update Now + Auto-Update
     (document.getElementById('version-check-btn') as HTMLButtonElement).click();
