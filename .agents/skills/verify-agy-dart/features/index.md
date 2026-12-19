@@ -11,14 +11,17 @@
   - `USERPROFILE=<TMP_DIR>/home`
   - `AGY_DART_DB_PATH=<TMP_DIR>/context.db`
   - `AGY_DART_CONFIG_PATH=<TMP_DIR>/config.json`
+  - `AGY_DART_ISLAND_MUTEX_SUFFIX=<unique-suffix>` and `AGY_DART_ISLAND_LOG_PATH=<TMP_DIR>/island-crash.log` (for desktop E2E runs)
 - Seed `<TMP_DIR>/config.json` (`{"dbPath":"<TMP_DIR>/context.db"}`) and `<TMP_DIR>/fixture/` (`sample.js`, `sample.md`) so runs never share state or mutate repo files.
 - Call `ctx_doctor` on the spawned `agy-dart mcp context` instance and assert `dbPath` points inside `TMP_DIR`. If it points to `~/.agy-dart/context.db`, abort immediately.
+- For real-computer desktop E2E (`scripts/desktope2e`), ensure an interactive display/desktop session is present (Windows Session > 0 with accessible input desktop; Linux `DISPLAY` or `WAYLAND_DISPLAY`; macOS WindowServer GUI session). When absent, report desktop GUI steps as `verified-unreachable`.
 
 ## Operating Conventions
 
 - Start every feature check from the isolated baseline state above unless the feature file specifies additional preconditions.
 - Execute every command and JSON-RPC payload verbatim; keep tool names, flag names, and JSON keys exact.
 - Drive MCP servers exclusively over stdio JSON-RPC (NDJSON) and lifecycle hooks exclusively via stdin/stdout child-process invocation.
+- Drive real-computer desktop E2E through `playwright-cli` + `cua-driver` CLI (Tier 1) or the pure-Go zero-dependency built-in fallback (Tier 2). Never kill processes by image name; never leave `cua-driver serve` running if this run started it.
 - Clean up `TMP_DIR` and spawned child PIDs after each run; never delete `--evidence-dir`.
 
 ## Proof and Skip Reporting
@@ -28,7 +31,8 @@
 - Hook proof includes: stdin JSON payload, stdout JSON response, `stderrByteLength === 0`, and process exit code.
 - CLI invariant proof includes: exact command, stdout/stderr, and exit code.
 - UI proof includes: before/after screenshots (`1280x800`), before/after ARIA/AX tree snapshots, zero console errors, zero uncaught exceptions, zero failed network requests or unexpected HTTP `>= 400` responses, and step-by-step interactive DOM/API transition assertions.
-- If a path or entry point cannot be reached, report the exact command/path tried and the unmet precondition as `verified-unreachable`; never report a skipped entry point as verified via another path.
+- Desktop E2E proof includes: `<prefix>--desktop-e2e.json` (`ok`, `env`, `drivers`, `window_bounds`, `steps`, `screenshots`, `clipboard_guard`, `focus_guard`, `cleanup`), non-blank/non-blurry PNG quality metrics, neutral-backdrop island captures, and `<prefix>--contact-sheet.png`.
+- If a path or entry point cannot be reached, report the exact command/path tried and the unmet precondition as `verified-unreachable`; never report a skipped entry point as verified via another path. Steps skipped explicitly via `--no-foreground` or `--no-clipboard` are reported as `skipped-by-flag`.
 
 ## Feature Entry Format
 
@@ -47,3 +51,6 @@ Each feature file begins with an H1 and a short paragraph describing what the ca
 - [Invariants, Sidecar, and Installer](./invariants-and-packaging.md): `gofmt`, `go vet`, `go test`, `audit prefix-budget`, `audit cache`, `sidecar` HTTP/Host/Origin/token guards, and fake-HOME `install`/`doctor`/`uninstall`.
 - [Sidecar Dashboard UI](./sidecar-dashboard-ui.md): real headless Chromium CDP verification of `sidecars/dashboard/` (Standalone + SidecarApp `?token=` mode, before/after screenshots & ARIA snapshots, interactive language/palette/theme/nav/gate/handoff/search checks, console & network telemetry).
 - [MCP App Diagnostics UI](./mcp-app-diagnostics-ui.md): `ui://agy-dart/diagnostics.html` MCP resource delivery (verified live) and external MCP App iframe UI (`verified-unreachable` without an external MCP App host).
+- [Cross-Platform Desktop E2E](./desktop-e2e.md): visible desktop browser dashboard verification (`playwright-cli` Tier 1 or pure-Go visible CDP Tier 2), isolated real `install`/`doctor`/`uninstall` execution of generated manifest commands, and multi-monitor/headless adaptation.
+- [Windows Dynamic Island Desktop E2E](./windows-dynamic-island.md): real Windows `agy-dart island` desktop verification via `cua-driver` CLI + Win32 neutral-backdrop capture, expand & SSE diff, `#32768` context menu, clipboard snapshot/restore guard, mutex exit `11`, orphan exit `10`, 16-theme Direct2D dump, and non-Windows exit `2` contract.
+- [Cross-Surface Journey](./cross-surface-journey.md): full end-to-end real-computer journey from isolated `install` through `sidecar`, visible Dashboard, `hook pre-invocation`, real `POST /api/popout`, Dynamic Island, telemetry sync, orphan exit, cleanup, and `uninstall`.

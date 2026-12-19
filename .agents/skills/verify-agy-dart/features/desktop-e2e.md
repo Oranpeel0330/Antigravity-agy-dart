@@ -1,0 +1,39 @@
+# Cross-Platform Desktop E2E
+
+Maintainers on Windows, macOS, or Linux (single-monitor, multi-monitor, or headless SSH/CI) can run `scripts/desktope2e` to verify the real installed `agy-dart` command manifests and the visible desktop dashboard UI using `playwright-cli` (Tier 1) or the built-in zero-dependency pure-Go visible Chromium/Edge CDP driver (Tier 2), with zero references to external host tools or machine-specific paths.
+
+## Sub-features
+
+- `desktop-env-probe`: Detects OS, architecture, interactive display/desktop session (Session 0 on Windows, `DISPLAY`/`WAYLAND_DISPLAY` on Linux, WindowServer GUI session on macOS), all connected monitors, system Chrome/Edge, `playwright-cli`, and `cua-driver`.
+- `desktop-install-lifecycle`: Runs `agy-dart install --target agy --json` in a fake `HOME`, executes the real commands declared inside generated `mcp_config.json`, `hooks.json`, and `sidecars/dashboard/sidecar.json` (0-byte stderr on MCP/hooks), probes optional prebuilt `agy-dart-hook.exe` (else `verified-unreachable`), verifies `doctor --target agy --json` (`ok: true`), and verifies `uninstall --target agy --json` leaves zero plugin files.
+- `desktop-visible-browser`: Launches a real **visible** (headed, not `--headless=new`) Chromium/Edge window positioned onto a non-primary monitor when available (or safe work-area offset on single-monitor systems), captures before/after ARIA snapshots and PNG screenshots, exercises language toggle, appearance palette/theme (`sakura` + `mocha`), CLI-filter gate toggle, handoff drawer, and FTS5 search, and asserts zero console errors and zero failed/4xx+ HTTP requests.
+- `desktop-png-quality-and-sheet`: Inspects every captured PNG in pure Go (`mean_luma`, `std_luma`, `p95_grad`, `p99_grad`, `blank`, `blurry`) and renders a labeled 2-column contact sheet PNG (`<prefix>--contact-sheet.png`).
+
+## How to get to it (user POV)
+
+- Run `go run ./.agents/skills/verify-agy-dart/scripts/desktope2e --evidence-dir <absolute-evidence-dir>` from the `agy-dart` repository root with default `auto` driver selection.
+- Force Tier 1 (`playwright-cli` + `cua-driver`) with `--browser-driver playwright-cli --desktop-driver cua` (optionally passing `--playwright-cli <path>` and `--cua-driver <path>`).
+- Force Tier 2 (zero-dependency built-in fallback) with `--browser-driver builtin --desktop-driver builtin`.
+- Target a specific monitor or origin with `--monitor auto|primary|secondary` or `--window-pos <x,y>`, and skip sensitive desktop steps with `--no-foreground` / `--no-clipboard`.
+
+## Driving it with `playwright-cli` and Go `desktope2e`
+
+Preconditions:
+
+- Go toolchain (`CGO_ENABLED=0`) and a clean temporary directory `TMP_DIR` outside the repository.
+- `--evidence-dir` points to an absolute directory outside git tracking.
+- System Chrome/Edge/Chromium is installed for visible browser verification (otherwise browser steps report `verified-unreachable`).
+- Inherited `ANTIGRAVITY_*`, `AGY_DART_*`, `AGY_FAST_*`, `SIDECAR_*`, `CONVERSATION_ID`, and `PORT` environment variables are stripped.
+
+- **Environment & capability probe.** Run `go run ./.agents/skills/verify-agy-dart/scripts/desktope2e --evidence-dir <dir> --prefix desktop-e2e`. Observable result: `<prefix>--desktop-e2e.json` records `env.os`, `env.arch`, `env.interactive_display`, `env.monitors`, `env.selected_monitor`, `drivers.browser_driver_used`, and `drivers.desktop_driver_used`.
+- **Isolated install command verification.** `install_flow.go` executes `agy-dart install --target agy --json`, runs `mcp fast` and `mcp context` (`initialize` + `tools/list`), invokes `SessionStart`, `PreToolUse`, `PreInvocation`, and `Stop` hook commands declared in `hooks.json`, boots `sidecar` declared in `sidecar.json`, runs `doctor --target agy --json`, and executes `uninstall --target agy --json`. Observable result: all declared commands pass with 0-byte stderr, `doctor_ok: true`, and `uninstall_clean: true`.
+- **Tier 1 visible browser (`playwright-cli`).** Uses isolated session `-s=agy-<prefix>`, `open <url> --headed --browser=<msedge|chrome> --config=<tmp>/pwcli.config.json --profile=<tmp>/pwcli-profile`, `snapshot --filename=...`, `screenshot --filename=...`, `eval` on `#lang-zh-btn`/`#lang-en-btn`, `#appearance-menu-btn` + `#appearance-palette-sakura` + `#appearance-theme-mocha`, `#toggle-cli-filter-btn`, `#kv-handoff-btn`/`#kv-handoff-close-btn`, `#search-input` + `#search-submit-btn`, `console error --all --raw`, `requests --raw`, and `close`. Observable result: 0 console errors, 0 failed/4xx+ requests, `.result-item` hits visible, and saved ARIA/PNG evidence.
+- **Tier 2 visible browser (`builtin-cdp`).** Launches Chrome/Edge visibly with `--user-data-dir=<tmp>/browser-profile-visible`, `--window-position=<x>,<y>`, `--window-size=1280,800`, and `--remote-debugging-port=0`, running the exact same DOM interactions, ARIA snapshots, console/network telemetry, and viewport screenshots via pure-Go RFC6455 WebSocket CDP. Observable result: identical assertions and PNG/ARIA outputs without requiring Node or `playwright-cli`.
+- **Image quality & contact sheet.** Pure-Go `quality.go` inspects every screenshot (`blank: false`, `blurry: false`) and generates `<prefix>--contact-sheet.png`. Observable result: `"ok": true` in `<prefix>--desktop-e2e.json` and all evidence files survive temp dir cleanup.
+
+## Gotchas
+
+- Never install global npm packages or download Playwright browsers when testing Tier 1; pass `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` with system Edge/Chrome (`--browser=msedge` or `chrome`).
+- On Windows `.cmd` wrappers, `pwInvoke` prefers running the underlying `@playwright/cli` JS entrypoint via `node` directly so JavaScript `eval` quotes are not mangled by `cmd.exe`.
+- Headless Linux SSH sessions without `DISPLAY`/`WAYLAND_DISPLAY` and Windows Session 0 cannot render visible windows; the driver records `verified-unreachable` with the exact precondition instead of faking a pass.
+- Do not assume `native/hook-fast-win/agy-dart-hook.exe` exists in a clean checkout; when absent (and `--hook-fast-bin` is unset), that sub-step reports `verified-unreachable`.
