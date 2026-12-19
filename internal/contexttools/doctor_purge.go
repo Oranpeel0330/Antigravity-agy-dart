@@ -444,6 +444,7 @@ func (d Deps) callPurge(ctx context.Context, c mcp.Call) mcp.Reply {
 
 	vacuumed := false
 	checkpointStatus := ""
+	maintainErr := ""
 	var prunedDeleted, evictedSources int64
 	maxDBBytes := int64(snap.MaxDatabaseSizeMB) * 1024 * 1024
 	if vacuum || scope == store.PurgeStale || maxDBBytes > 0 {
@@ -457,15 +458,21 @@ func (d Deps) callPurge(ctx context.Context, c mcp.Call) mcp.Reply {
 			checkpointStatus = mRes.CheckpointStatus
 			prunedDeleted = mRes.PrunedDeleted
 			evictedSources = mRes.EvictedSources
+		} else {
+			maintainErr = mErr.Error()
 		}
 	}
 
+	okVal := res.OK && !(vacuum && maintainErr != "")
 	fields := stablejson.Ordered{
-		{Key: "ok", Value: res.OK},
+		{Key: "ok", Value: okVal},
 		{Key: "purged", Value: string(res.Purged)},
 		{Key: "deletedRows", Value: res.DeletedRows},
 		{Key: "vacuumed", Value: vacuumed},
 		{Key: "checkpointStatus", Value: checkpointStatus},
+	}
+	if maintainErr != "" {
+		fields = append(fields, stablejson.Field{Key: "maintainError", Value: maintainErr})
 	}
 	if prunedDeleted > 0 {
 		fields = append(fields, stablejson.Field{Key: "prunedDeleted", Value: prunedDeleted})

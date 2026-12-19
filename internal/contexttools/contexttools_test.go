@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"agy-dart/internal/config"
+	"agy-dart/internal/filters"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/mcp"
 	"agy-dart/internal/pathutil"
@@ -547,7 +548,7 @@ func TestCrushJSONAndShedReplyWireBudget(t *testing.T) {
 			return "info"
 		}(), strings.Repeat("d", 100)))
 	}
-	crushed, ok := CrushJSON(strings.Join(lines, "\n"), 1200)
+	crushed, ok := filters.CrushJSON(strings.Join(lines, "\n"), 1200)
 	if !ok || !crushed.Crushed || len(crushed.Text) > 1200 {
 		t.Fatalf("CrushJSON JSONL failed: ok=%v len=%d", ok, len(crushed.Text))
 	}

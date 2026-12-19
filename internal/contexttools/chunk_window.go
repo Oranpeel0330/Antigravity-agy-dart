@@ -30,8 +30,8 @@ func buildChunkWindowReply(win *store.ChunkWindowResult, targetOrd int, byteOffs
 
 func (r chunkWindowReply) Fit(b utf8cap.Budget) mcp.Payload {
 	maxPayload := int(b) - 150
-	if maxPayload < 512 {
-		maxPayload = 512
+	if maxPayload < 0 {
+		maxPayload = 0
 	}
 
 	label := searchLabel(r.win.Label)

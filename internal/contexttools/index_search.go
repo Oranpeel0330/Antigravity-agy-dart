@@ -376,7 +376,7 @@ func (d Deps) indexDirectory(
 
 	maxFiles := defaultIndexMaxFiles
 	if maxFilesArg != nil && *maxFilesArg > 0 {
-		maxFiles = minInt(*maxFilesArg, maxIndexMaxFiles)
+		maxFiles = min(*maxFilesArg, maxIndexMaxFiles)
 	}
 	effDepth := clampScanDepth(depthArg)
 
@@ -879,7 +879,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 		}
 	}
 
-	echoed := make([]string, 0, minInt(len(queries), 20))
+	echoed := make([]string, 0, min(len(queries), 20))
 	for i := 0; i < len(queries) && i < 20; i++ {
 		q := queries[i]
 		if len(q) > 200 {

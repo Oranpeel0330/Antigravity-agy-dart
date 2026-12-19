@@ -212,9 +212,9 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 	crushedJSON := false
 	truncated := false
 	if fullBytes > previewCap {
-		if !out.Truncated && IsJSONLike(fullOutput) {
-			if crushed, ok := CrushJSONWithOptions(fullOutput, CrushOptions{
-				MaxBytes:         minInt(previewCap, 6200),
+		if !out.Truncated && filters.IsJSONLike(fullOutput) {
+			if crushed, ok := filters.CrushJSONWithOptions(fullOutput, filters.CrushOptions{
+				MaxBytes:         min(previewCap, 6200),
 				SourceID:         sourceID,
 				CaptureTruncated: out.Truncated,
 				EmittedRawBytes:  emittedRawBytes,
@@ -348,7 +348,7 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 	failures := 0
 	firstFailure := ""
 	for i, cmd := range cmdList {
-		res, _ := sandbox.Run(ctx, sandbox.Job{
+		res, runErr := sandbox.Run(ctx, sandbox.Job{
 			Language:     sandbox.Shell,
 			Code:         cmd,
 			Dir:          cr.Logical(),
@@ -359,14 +359,25 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 		if batchSnap != nil {
 			batchSnap.EndCommand()
 		}
-		if !res.OK || res.ExitCode != 0 {
+		isSpawnErr := runErr != nil && !res.TimedOut && res.ExitCode == 0
+		if isSpawnErr {
+			failures++
+			if firstFailure == "" {
+				firstFailure = fmt.Sprintf("command %d (spawn error: %v)", i+1, runErr)
+			}
+		} else if !res.OK || res.ExitCode != 0 {
 			failures++
 			if firstFailure == "" {
 				firstFailure = fmt.Sprintf("command %d (exit: %d)", i+1, res.ExitCode)
 			}
 		}
 		pemRedactions += res.PEMRedactions
-		sec := fmt.Sprintf("=== Command: %s (exit: %d) ===\n%s", cmd, res.ExitCode, res.Stdout)
+		var sec string
+		if isSpawnErr {
+			sec = fmt.Sprintf("=== Command: %s (spawn error: %v) ===\n%s", cmd, runErr, res.Stdout)
+		} else {
+			sec = fmt.Sprintf("=== Command: %s (exit: %d) ===\n%s", cmd, res.ExitCode, res.Stdout)
+		}
 		if res.Stderr != "" {
 			sec += "\n[stderr]\n" + res.Stderr
 		}
