@@ -49,6 +49,19 @@ export interface CacheDiagResponse {
   estimatedTtlSec: number;
   watermark: string;
   modelProfile: CacheDiagModelProfile;
+  transcriptFound?: boolean;
+  turnsWithUsage?: number;
+  checkStatus?: CheckStatus | null;
+  transcriptSampling?: TranscriptSamplingDTO | null;
+}
+
+export interface CheckStatus {
+  latestCheck: TranscriptCheckRecord | null;
+  latestRealFailure: TranscriptCheckRecord | null;
+  unresolvedFailures: TranscriptCheckRecord[];
+  checksByKind: Record<string, TranscriptCheckRecord>;
+  hasConfirmedResult: boolean;
+  unresolvedCount: number;
 }
 
 export interface Chunk {
@@ -575,6 +588,34 @@ export interface ToggleEnabledRequest {
 export interface ToggleEnabledResponse {
   ok: boolean;
   enabled: boolean;
+}
+
+export interface TranscriptCheckRecord {
+  outcome: string;
+  kind: string;
+  checkKey: string;
+  name: string;
+  command: string;
+  exitCode: number | null;
+  firstErrorLine: string;
+  errorExcerpt: string;
+  missingDetails: boolean;
+  missingFailureCount: number;
+  summaryHeader?: string;
+  files?: string[];
+  editEpoch?: number;
+  launchStep?: number;
+  stepIndex?: number;
+  seq: number;
+  at?: string;
+}
+
+export interface TranscriptSamplingDTO {
+  mode: string;
+  isTailSampled: boolean;
+  sourceBytes: number;
+  retainedSteps: number;
+  droppedSteps: number;
 }
 
 export interface UIAppearance {

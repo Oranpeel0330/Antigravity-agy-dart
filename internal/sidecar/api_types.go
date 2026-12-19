@@ -381,13 +381,25 @@ type CacheDiagModelProfile struct {
 	WindowTokens int `json:"windowTokens"`
 }
 
+type TranscriptSamplingDTO struct {
+	Mode          string `json:"mode"`
+	IsTailSampled bool   `json:"isTailSampled"`
+	SourceBytes   int64  `json:"sourceBytes"`
+	RetainedSteps int    `json:"retainedSteps"`
+	DroppedSteps  int    `json:"droppedSteps"`
+}
+
 type CacheDiagResponse struct {
-	OK              bool                  `json:"ok"`
-	SessionID       string                `json:"sessionId"`
-	CacheTTLSec     int                   `json:"cacheTtlSec"`
-	EstimatedTTLSec int                   `json:"estimatedTtlSec"`
-	Watermark       string                `json:"watermark"`
-	ModelProfile    CacheDiagModelProfile `json:"modelProfile"`
+	OK                 bool                    `json:"ok"`
+	SessionID          string                  `json:"sessionId"`
+	CacheTTLSec        int                     `json:"cacheTtlSec"`
+	EstimatedTTLSec    int                     `json:"estimatedTtlSec"`
+	Watermark          string                  `json:"watermark"`
+	ModelProfile       CacheDiagModelProfile   `json:"modelProfile"`
+	TranscriptFound    bool                    `json:"transcriptFound,omitempty"`
+	TurnsWithUsage     int                     `json:"turnsWithUsage,omitempty"`
+	CheckStatus        *transcript.CheckStatus `json:"checkStatus,omitempty"`
+	TranscriptSampling *TranscriptSamplingDTO  `json:"transcriptSampling,omitempty"`
 }
 
 type HandoffStallContextDTO struct {

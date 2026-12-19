@@ -447,10 +447,7 @@ func isFailedStepMap(m map[string]any) bool {
 	if m == nil {
 		return false
 	}
-	if b, _ := m["isError"].(bool); b {
-		return true
-	}
-	if b, _ := m["is_error"].(bool); b {
+	if hasExplicitToolError(m, "") {
 		return true
 	}
 	if b, _ := m["failed"].(bool); b {

@@ -503,9 +503,10 @@ func (s *Service) handleCacheDiag(_ context.Context, _ *http.Request, data map[s
 	if err := validateStringFields(data, "scope", "conversationId", "sessionId"); err != nil {
 		return nil, err
 	}
-	_, sess := resolveSessionScope(data)
+	scope, sess := resolveSessionScope(data)
 	ttlSec := 300
 	windowTokens := 200000
+	hasWindowOverride := false
 	if s.deps.Config != nil {
 		snap := s.deps.Config.Current()
 		if snap.CacheTTLSec != nil && *snap.CacheTTLSec > 0 {
@@ -513,9 +514,10 @@ func (s *Service) handleCacheDiag(_ context.Context, _ *http.Request, data map[s
 		}
 		if snap.WindowTokens != nil && *snap.WindowTokens > 0 {
 			windowTokens = int(*snap.WindowTokens)
+			hasWindowOverride = true
 		}
 	}
-	return CacheDiagResponse{
+	resp := CacheDiagResponse{
 		OK:              true,
 		SessionID:       string(sess),
 		CacheTTLSec:     ttlSec,
@@ -524,7 +526,48 @@ func (s *Service) handleCacheDiag(_ context.Context, _ *http.Request, data map[s
 		ModelProfile: CacheDiagModelProfile{
 			WindowTokens: windowTokens,
 		},
-	}, nil
+	}
+	if scope != "conversation" || isReservedIslandConvID(string(sess)) || !isSafeConvIDValue(string(sess)) {
+		return resp, nil
+	}
+	var home, geminiDir string
+	if s.deps.Env != nil {
+		home = s.deps.Env.Home()
+		geminiDir, _ = s.deps.Env.Lookup("ANTIGRAVITY_GEMINI_DIR")
+	}
+	txPath, sibCompact, err := transcript.LocateTranscriptForCacheDiagWithEnv(identity.ConvID(sess), home, geminiDir)
+	if err != nil {
+		return resp, nil
+	}
+	loaded, err := transcript.LoadTranscriptStepsForCacheDiag(txPath, sibCompact)
+	if err != nil {
+		return resp, nil
+	}
+	wsCwd := ""
+	if s.deps.DB != nil {
+		wsCwd = workspace.InferWorkspaceFromStore(s.deps.DB.Q, string(sess), nil, home)
+	}
+	diag := transcript.AnalyzeSteps(loaded.RawSteps, transcript.AnalyzeOptions{})
+	cs := transcript.AnalyzeCheckStatusRecords(loaded.Records, transcript.CheckStatusOptions{
+		WorkspaceCwd: wsCwd,
+	})
+	resp.TranscriptFound = true
+	resp.TurnsWithUsage = diag.TurnsWithUsage
+	if diag.TurnsWithUsage > 0 && diag.Watermark != "" {
+		resp.Watermark = diag.Watermark
+	}
+	if !hasWindowOverride && diag.TurnsWithUsage > 0 && diag.ModelProfile.WindowTokens > 0 {
+		resp.ModelProfile.WindowTokens = diag.ModelProfile.WindowTokens
+	}
+	resp.CheckStatus = &cs
+	resp.TranscriptSampling = &TranscriptSamplingDTO{
+		Mode:          loaded.Sampling.Mode,
+		IsTailSampled: loaded.Sampling.IsTailSampled,
+		SourceBytes:   loaded.Sampling.SourceBytes,
+		RetainedSteps: loaded.Sampling.RetainedSteps,
+		DroppedSteps:  loaded.Sampling.DroppedSteps,
+	}
+	return resp, nil
 }
 
 func (s *Service) handleHandoff(ctx context.Context, r *http.Request, data map[string]any) (any, error) {
