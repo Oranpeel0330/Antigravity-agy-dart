@@ -261,6 +261,10 @@ func TestSidecarStatsIncludesNetROIAndAppScope(t *testing.T) {
 			{"session", "session"},
 			{" APP ", "app"},
 			{"\tSession\n", "session"},
+			{"all", "all"},
+			{"lifetime", "lifetime"},
+			{" ALL ", "all"},
+			{"\tLifetime\n", "lifetime"},
 		} {
 			if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": "", "sessionId": tc.raw}); err == nil {
 				t.Fatalf("handlePurge must reject empty scope with sessionId=%q even when DB is nil", tc.raw)
@@ -273,6 +277,9 @@ func TestSidecarStatsIncludesNetROIAndAppScope(t *testing.T) {
 		for _, valid := range []map[string]any{
 			{"scope": "", "conversationId": "conv-1"},
 			{"scope": "conversation", "sessionId": "app"},
+			{"scope": "conversation", "sessionId": "all"},
+			{"scope": "all"},
+			{"scope": "lifetime"},
 		} {
 			if _, err := nilSvc.handlePurge(t.Context(), nil, valid); err == nil {
 				t.Fatalf("handlePurge(%v) with nil DB must return 503 error", valid)
