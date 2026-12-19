@@ -590,7 +590,9 @@ func (s *IslandState) applyStatusPrefs(status map[string]any, out *SnapshotApply
 				}
 			}
 		}
-		s.LastPrefsSeq = pSeq
+		if pSeq > s.LastPrefsSeq {
+			s.LastPrefsSeq = pSeq
+		}
 	}
 
 	if fs := status["focusSeq"]; jsonIsNumber(fs) {
@@ -598,7 +600,9 @@ func (s *IslandState) applyStatusPrefs(status map[string]any, out *SnapshotApply
 		if s.LastFocusSeq >= 0 && fSeq > s.LastFocusSeq {
 			out.FocusRequested = true
 		}
-		s.LastFocusSeq = fSeq
+		if fSeq > s.LastFocusSeq {
+			s.LastFocusSeq = fSeq
+		}
 	}
 }
 
