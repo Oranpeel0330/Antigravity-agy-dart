@@ -506,6 +506,9 @@ static int resolve_go_binary(wchar_t *out, DWORD out_cap) {
 }
 
 static void append_quoted_w(wchar_t *dst, size_t cap, const wchar_t *arg) {
+    if (cap == 0) {
+        return;
+    }
     size_t len = wcslen(dst);
     if (len > 0 && len + 1 < cap) {
         dst[len++] = L' ';
@@ -519,19 +522,44 @@ static void append_quoted_w(wchar_t *dst, size_t cap, const wchar_t *arg) {
         }
     }
     if (!need_quotes) {
-        wcscat_s(dst, cap, arg);
+        size_t alen = wcslen(arg);
+        if (len + alen < cap) {
+            wmemcpy(dst + len, arg, alen + 1);
+        }
         return;
     }
     if (len + 1 < cap) {
         dst[len++] = L'"';
     }
-    for (const wchar_t *p = arg; *p && len + 2 < cap; p++) {
-        if (*p == L'"') {
-            dst[len++] = L'\\';
-            dst[len++] = L'"';
-        } else {
-            dst[len++] = *p;
+    const wchar_t *p = arg;
+    while (*p) {
+        size_t bs = 0;
+        while (*p == L'\\') {
+            bs++;
+            p++;
         }
+        if (*p == L'\0') {
+            for (size_t i = 0; i < bs * 2 && len + 1 < cap; i++) {
+                dst[len++] = L'\\';
+            }
+            break;
+        }
+        if (*p == L'"') {
+            for (size_t i = 0; i < bs * 2 + 1 && len + 1 < cap; i++) {
+                dst[len++] = L'\\';
+            }
+            if (len + 1 < cap) {
+                dst[len++] = L'"';
+            }
+        } else {
+            for (size_t i = 0; i < bs && len + 1 < cap; i++) {
+                dst[len++] = L'\\';
+            }
+            if (len + 1 < cap) {
+                dst[len++] = *p;
+            }
+        }
+        p++;
     }
     if (len + 1 < cap) {
         dst[len++] = L'"';
@@ -821,7 +849,30 @@ static int get_effective_db_path_w(wchar_t *out, DWORD out_cap) {
     if (rc != 0) {
         return rc;
     }
-    return env_get_trimmed_w(L"CONTEXT_MODE_DB_PATH", out, out_cap);
+    rc = env_get_trimmed_w(L"CONTEXT_MODE_DB_PATH", out, out_cap);
+    if (rc != 0) {
+        return rc;
+    }
+    /* Match Go config.Snapshot.EffectiveDBPath (de3ddd7): fall back to ~/.agy-dart/context.db. */
+    wchar_t home[MAX_PATH * 2];
+    rc = env_get_trimmed_w(L"USERPROFILE", home, (DWORD)(sizeof(home) / sizeof(home[0])));
+    if (rc < 0) {
+        return -1;
+    }
+    if (rc == 0) {
+        rc = env_get_trimmed_w(L"HOME", home, (DWORD)(sizeof(home) / sizeof(home[0])));
+        if (rc < 0) {
+            return -1;
+        }
+    }
+    if (rc == 0) {
+        return 0;
+    }
+    if (!join_path_w(out, (size_t)out_cap, home, L".agy-dart\\context.db")) {
+        out[0] = L'\0';
+        return -1;
+    }
+    return 1;
 }
 
 static int db_parent_dir_exists_w(const wchar_t *db_path) {
@@ -936,8 +987,9 @@ static int try_fast_benign_read(const ToolArgs *args, int is_claude_read, int is
     return 1;
 }
 
-/* Fast-path 2: Simple un-paged shell dump deny matching internal/hooks/pre_tool_use.go:87,485-494. */
+/* Fast-path 2: Simple un-paged shell dump deny matching internal/hooks/pre_tool_use.go (Fast + handleCommandSlow). */
 static int try_fast_shell_dump_deny(const HookMeta *meta, const ToolArgs *args, int is_claude) {
+    (void)meta;
     if (args->duplicate_tracked || args->has_wait_ms || args->has_workdir || !args->has_cmd) {
         return 0;
     }
@@ -948,7 +1000,8 @@ static int try_fast_shell_dump_deny(const HookMeta *meta, const ToolArgs *args, 
         return 0;
     }
     int db_exists = (db_rc == 1 && GetFileAttributesW(db_path) != INVALID_FILE_ATTRIBUTES);
-    if (db_exists && (meta->has_identity_key || !env_is_unset_w(L"ANTIGRAVITY_CONVERSATION_ID"))) {
+    if (db_exists) {
+        /* Forward to Go whenever the DB exists so shell_dump_guard telemetry is recorded even for anonymous sessions. */
         return 0;
     }
 
@@ -1132,13 +1185,8 @@ static int try_fast_benign_run_command(const HookMeta *meta, const ToolArgs *arg
 
     wchar_t db_path[MAX_PATH * 4];
     int db_rc = get_effective_db_path_w(db_path, (DWORD)(sizeof(db_path) / sizeof(db_path[0])));
-    if (db_rc < 0) {
+    if (db_rc <= 0) {
         return 0;
-    }
-    if (db_rc == 0) {
-        /* When DBPath is unset and StallWatchdog is default-enabled, Go Slow fails open with `{}`. */
-        emit_stdout("{}\n", 3);
-        return 1;
     }
     if (GetFileAttributesW(db_path) == INVALID_FILE_ATTRIBUTES && !db_parent_dir_exists_w(db_path)) {
         return 0;
