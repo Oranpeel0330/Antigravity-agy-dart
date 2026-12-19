@@ -679,8 +679,9 @@ func ReadTaskMdPartial(filePath string, limit int) TaskMdResult {
 	}
 	const maxSample = 64 * 1024
 	partial := len(raw) > maxSample
-	text := string(raw)
-	if partial {
+	// Redact the full read before truncating so secrets spanning maxSample never leak.
+	text, _ := security.Redact(string(raw))
+	if partial && len(text) > maxSample {
 		text = utf8cap.Truncate(text, maxSample)
 	}
 

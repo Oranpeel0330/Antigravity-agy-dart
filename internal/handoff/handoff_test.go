@@ -324,3 +324,60 @@ func TestBuildBrief_TranscriptWorkspaceFallbackAndHardening(t *testing.T) {
 		t.Fatalf("expected unconfirmed conversation not to infer workspace, got workspace=%q branch=%q", unconfBrief.Workspace, unconfBrief.Branch)
 	}
 }
+
+func TestBriefRedactsSecretsBeforeTruncation(t *testing.T) {
+	secret := "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEF"
+	prefix160 := strings.Repeat("x", 132) + " "
+	prefix180 := strings.Repeat("y", 152) + " "
+	exitOne := 1
+	brief := BuildBrief(context.Background(), store.Q{}, BriefOptions{
+		SessionID: identity.SessionID("conv-redact-trunc"),
+		StallContext: &StallContext{
+			Severity:          "stalled",
+			Phase:             "running_tool",
+			ActiveTool:        "run_command",
+			ActiveToolSummary: prefix160 + secret + " tail",
+		},
+		OpenTasks: []string{strings.Repeat("z", 172) + " " + secret + " done"},
+		MaxBytes:  DefaultMaxBytes,
+	})
+	if strings.Contains(brief.Markdown, "sk-ant-api03-") {
+		t.Fatalf("secret prefix leaked across sanitizeInline truncation:\n%s", brief.Markdown)
+	}
+	if !strings.Contains(brief.Markdown, "[REDACTED:ANTHROPIC_KEY]") {
+		t.Fatalf("expected redaction marker in brief markdown:\n%s", brief.Markdown)
+	}
+	if brief.RedactedSecrets < 2 {
+		t.Fatalf("expected RedactedSecrets >= 2, got %d", brief.RedactedSecrets)
+	}
+
+	line := formatVerificationLine("Last Test", &store.VerificationSlot{
+		Command:  "go test ./...",
+		ExitCode: &exitOne,
+		Summary:  prefix180 + secret + " boom",
+	})
+	if strings.Contains(line, "sk-ant-api03-") {
+		t.Fatalf("secret prefix leaked in formatVerificationLine:\n%s", line)
+	}
+
+	pemSummary := "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0123456789abcdef\n-----END RSA PRIVATE KEY-----"
+	pemLine := formatVerificationLine("Last Build", &store.VerificationSlot{
+		Command:  "go build",
+		ExitCode: &exitOne,
+		Summary:  pemSummary,
+	})
+	if strings.Contains(pemLine, "BEGIN RSA PRIVATE KEY") {
+		t.Fatalf("PEM header leaked in formatVerificationLine:\n%s", pemLine)
+	}
+
+	diffRaw := strings.Repeat("file_a.go | 1 +\n", 100) + "leaked " + secret + "\n"
+	bounded, diffHits := boundDiffStat(diffRaw)
+	if strings.Contains(bounded, "sk-ant-api03-") || diffHits == 0 {
+		t.Fatalf("secret leaked in boundDiffStat (hits=%d):\n%s", diffHits, bounded)
+	}
+	diffSplit := strings.Repeat("a", maxDiffStatBytes-15) + " " + secret
+	boundedSplit, splitHits := boundDiffStat(diffSplit)
+	if strings.Contains(boundedSplit, "sk-ant-api03-") || splitHits == 0 {
+		t.Fatalf("secret straddling maxDiffStatBytes leaked in boundDiffStat (hits=%d):\n%s", splitHits, boundedSplit)
+	}
+}

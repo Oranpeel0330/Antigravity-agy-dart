@@ -109,7 +109,7 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 	if workspace == "" && confirmedConv && opts.TranscriptPath != "" {
 		workspace = ExtractWorkspaceFromTranscript(opts.TranscriptPath, string(opts.SessionID))
 	}
-	branch, diffStat := inspectGit(ctx, workspace, gitTimeout)
+	branch, diffStat, diffHits := inspectGit(ctx, workspace, gitTimeout)
 
 	var cp store.SessionCheckpoint
 	var sources []store.SourceSummary
@@ -147,19 +147,26 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 
 	openTasks := cleanStringList(opts.OpenTasks, 8)
 
+	var inlineHits int
+	cleanInline := func(s string, maxBytes int) string {
+		out, h := sanitizeInline(s, maxBytes)
+		inlineHits += h
+		return out
+	}
+
 	var sections []string
 	var summaryParts []string
 
 	headerLines := []string{
 		"# agy-dart Handoff Brief",
-		fmt.Sprintf("- **Session**: `%s`", sanitizeInline(sid, 96)),
+		fmt.Sprintf("- **Session**: `%s`", cleanInline(sid, 96)),
 	}
 	if workspace != "" {
-		headerLines = append(headerLines, fmt.Sprintf("- **Workspace**: `%s`", sanitizeInline(strings.ReplaceAll(workspace, "\\", "/"), 220)))
+		headerLines = append(headerLines, fmt.Sprintf("- **Workspace**: `%s`", cleanInline(strings.ReplaceAll(workspace, "\\", "/"), 220)))
 	}
 	if branch != "" {
-		headerLines = append(headerLines, fmt.Sprintf("- **Git Branch**: `%s`", sanitizeInline(branch, 120)))
-		summaryParts = append(summaryParts, "branch="+sanitizeInline(branch, 48))
+		headerLines = append(headerLines, fmt.Sprintf("- **Git Branch**: `%s`", cleanInline(branch, 120)))
+		summaryParts = append(summaryParts, "branch="+cleanInline(branch, 48))
 	}
 	sections = append(sections, strings.Join(headerLines, "\n"))
 
@@ -179,20 +186,20 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 				silentPart = fmt.Sprintf(" (silent %s)", formatDurationCompact(sc.SilentSec))
 			}
 		}
-		stallLines = append(stallLines, fmt.Sprintf("- **Status**: %s%s", sanitizeInline(sevUpper, 24), silentPart))
+		stallLines = append(stallLines, fmt.Sprintf("- **Status**: %s%s", cleanInline(sevUpper, 24), silentPart))
 
 		if sc.Phase != "" {
 			var subPart, ctxPart, modelPart string
 			if sc.Subphase != "" {
-				subPart = fmt.Sprintf(" (%s)", sanitizeInline(sc.Subphase, 48))
+				subPart = fmt.Sprintf(" (%s)", cleanInline(sc.Subphase, 48))
 			}
 			if sc.ContextTokens > 0 {
 				ctxPart = fmt.Sprintf(" · %s tok", formatTokensK(sc.ContextTokens))
 			}
 			if sc.Model != "" {
-				modelPart = fmt.Sprintf(" · `%s`", sanitizeInline(sc.Model, 64))
+				modelPart = fmt.Sprintf(" · `%s`", cleanInline(sc.Model, 64))
 			}
-			stallLines = append(stallLines, fmt.Sprintf("- **Phase**: `%s`%s%s%s", sanitizeInline(sc.Phase, 32), subPart, ctxPart, modelPart))
+			stallLines = append(stallLines, fmt.Sprintf("- **Phase**: `%s`%s%s%s", cleanInline(sc.Phase, 32), subPart, ctxPart, modelPart))
 		}
 		if sc.CauseLabel != "" || sc.CauseID != "" {
 			cLabel := sc.CauseLabel
@@ -201,9 +208,9 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 			}
 			var cIDPart string
 			if sc.CauseID != "" && sc.CauseLabel != "" {
-				cIDPart = fmt.Sprintf(" (`%s`)", sanitizeInline(sc.CauseID, 48))
+				cIDPart = fmt.Sprintf(" (`%s`)", cleanInline(sc.CauseID, 48))
 			}
-			stallLines = append(stallLines, fmt.Sprintf("- **Suspected Cause**: %s%s", sanitizeInline(cLabel, 120), cIDPart))
+			stallLines = append(stallLines, fmt.Sprintf("- **Suspected Cause**: %s%s", cleanInline(cLabel, 120), cIDPart))
 		}
 		toolName := sc.ActiveTool
 		if toolName == "" {
@@ -212,16 +219,16 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 		if toolName != "" || sc.ActiveToolSummary != "" {
 			toolLabel := "`tool`"
 			if toolName != "" {
-				toolLabel = fmt.Sprintf("`%s`", sanitizeInline(toolName, 64))
+				toolLabel = fmt.Sprintf("`%s`", cleanInline(toolName, 64))
 			}
 			var sumPart string
 			if sc.ActiveToolSummary != "" {
-				sumPart = fmt.Sprintf(" — `%s`", sanitizeInline(sc.ActiveToolSummary, 160))
+				sumPart = fmt.Sprintf(" — `%s`", cleanInline(sc.ActiveToolSummary, 160))
 			}
 			stallLines = append(stallLines, fmt.Sprintf("- **Last Tool / Command**: %s%s", toolLabel, sumPart))
 		}
 		if sc.LastUserInput != "" {
-			stallLines = append(stallLines, fmt.Sprintf("- **Last User Input**: %s", sanitizeInline(sc.LastUserInput, 220)))
+			stallLines = append(stallLines, fmt.Sprintf("- **Last User Input**: %s", cleanInline(sc.LastUserInput, 220)))
 		}
 		var cleanTips []string
 		for _, tip := range sc.Tips {
@@ -229,7 +236,7 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 				break
 			}
 			if t := strings.TrimSpace(tip); t != "" {
-				cleanTips = append(cleanTips, fmt.Sprintf("  %d. %s", len(cleanTips)+1, sanitizeInline(t, 220)))
+				cleanTips = append(cleanTips, fmt.Sprintf("  %d. %s", len(cleanTips)+1, cleanInline(t, 220)))
 			}
 		}
 		if len(cleanTips) > 0 {
@@ -237,7 +244,7 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 		}
 		if len(stallLines) > 0 {
 			sections = append(sections, "## Stall Rescue Snapshot\n"+strings.Join(stallLines, "\n"))
-			summaryParts = append([]string{"stall=" + sanitizeInline(strings.ToLower(sev), 16)}, summaryParts...)
+			summaryParts = append([]string{"stall=" + cleanInline(strings.ToLower(sev), 16)}, summaryParts...)
 		}
 	}
 
@@ -254,7 +261,7 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 		limit := min(12, len(cp.ModifiedFiles))
 		shown := make([]string, 0, limit)
 		for _, f := range cp.ModifiedFiles[:limit] {
-			shown = append(shown, fmt.Sprintf("`%s`", sanitizeInline(f, 160)))
+			shown = append(shown, fmt.Sprintf("`%s`", cleanInline(f, 160)))
 		}
 		extra := ""
 		if modCount > len(shown) {
@@ -263,13 +270,19 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 		cpLines = append(cpLines, fmt.Sprintf("- **Modified Files (%d)**: %s%s", modCount, strings.Join(shown, ", "), extra))
 		summaryParts = append(summaryParts, fmt.Sprintf("%d modified", modCount))
 	}
-	if line := formatVerificationLine("Last Test", cp.LastTest); line != "" {
+	if line, h := formatVerificationLineHits("Last Test", cp.LastTest); line != "" {
+		inlineHits += h
 		cpLines = append(cpLines, line)
-		summaryParts = append(summaryParts, formatVerificationSummaryPart("test", cp.LastTest))
+		part, ph := verifySummaryPart("test", cp.LastTest)
+		inlineHits += ph
+		summaryParts = append(summaryParts, part)
 	}
-	if line := formatVerificationLine("Last Build", cp.LastBuild); line != "" {
+	if line, h := formatVerificationLineHits("Last Build", cp.LastBuild); line != "" {
+		inlineHits += h
 		cpLines = append(cpLines, line)
-		summaryParts = append(summaryParts, formatVerificationSummaryPart("build", cp.LastBuild))
+		part, ph := verifySummaryPart("build", cp.LastBuild)
+		inlineHits += ph
+		summaryParts = append(summaryParts, part)
 	}
 	if len(cpLines) > 0 {
 		sections = append(sections, "## Session Checkpoint\n"+strings.Join(cpLines, "\n"))
@@ -278,8 +291,8 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 	if len(sources) > 0 {
 		srcLines := make([]string, 0, len(sources))
 		for _, src := range sources {
-			id := sanitizeInline(src.ID, 80)
-			label := sanitizeInline(src.Label, 160)
+			id := cleanInline(src.ID, 80)
+			label := cleanInline(src.Label, 160)
 			if label == "" {
 				label = "untitled"
 			}
@@ -305,7 +318,7 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 	if len(constraints) > 0 {
 		cLines := make([]string, 0, len(constraints))
 		for _, c := range constraints {
-			cLines = append(cLines, "- "+sanitizeInline(c, 220))
+			cLines = append(cLines, "- "+cleanInline(c, 220))
 		}
 		sections = append(sections, "## User Constraints\n"+strings.Join(cLines, "\n"))
 		summaryParts = append(summaryParts, fmt.Sprintf("%d constraints", len(constraints)))
@@ -314,7 +327,7 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 	if len(openTasks) > 0 {
 		tLines := make([]string, 0, len(openTasks))
 		for _, t := range openTasks {
-			tLines = append(tLines, "- "+sanitizeInline(t, 200))
+			tLines = append(tLines, "- "+cleanInline(t, 200))
 		}
 		sections = append(sections, "## Open Tasks\n"+strings.Join(tLines, "\n"))
 	}
@@ -345,7 +358,7 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 		}
 	}
 
-	rawSummary := "session=" + sanitizeInline(sid, 48)
+	rawSummary := "session=" + cleanInline(sid, 48)
 	if len(summaryParts) > 0 {
 		rawSummary = strings.Join(summaryParts, " | ")
 	}
@@ -372,14 +385,14 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 		OpenTasks:       openTasks,
 		Summary:         summary,
 		Markdown:        markdown,
-		RedactedSecrets: hits1 + hits2,
+		RedactedSecrets: inlineHits + diffHits + hits1 + hits2,
 		Truncated:       truncated,
 	}
 }
 
-func inspectGit(ctx context.Context, workspace string, timeout time.Duration) (branch string, diffStat string) {
+func inspectGit(ctx context.Context, workspace string, timeout time.Duration) (branch string, diffStat string, diffHits int) {
 	if workspace == "" {
-		return "", ""
+		return "", "", 0
 	}
 	if branchArgs, err := security.ValidateReadOnlyGitArgs([]string{"rev-parse", "--abbrev-ref", "HEAD"}); err == nil {
 		res, err := proc.Run(ctx, proc.Spec{
@@ -404,10 +417,10 @@ func inspectGit(ctx context.Context, workspace string, timeout time.Duration) (b
 				Timeout: timeout,
 			})
 			if err != nil || res.ExitCode != 0 || strings.TrimSpace(string(res.Stdout.Bytes())) != "true" {
-				return "", ""
+				return "", "", 0
 			}
 		} else {
-			return "", ""
+			return "", "", 0
 		}
 	}
 
@@ -419,29 +432,30 @@ func inspectGit(ctx context.Context, workspace string, timeout time.Duration) (b
 			Timeout: timeout,
 		})
 		if err == nil && res.ExitCode == 0 && !res.TimedOut {
-			diffStat = boundDiffStat(string(res.Stdout.Bytes()))
+			diffStat, diffHits = boundDiffStat(string(res.Stdout.Bytes()))
 		}
 	}
-	return branch, diffStat
+	return branch, diffStat, diffHits
 }
 
-func boundDiffStat(raw string) string {
+func boundDiffStat(raw string) (string, int) {
 	trimmed := strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
 	if trimmed == "" {
-		return ""
+		return "", 0
 	}
-	lines := strings.Split(trimmed, "\n")
+	redacted, hits := security.Redact(trimmed)
+	lines := strings.Split(redacted, "\n")
 	if len(lines) > maxDiffStatLines {
 		omitted := len(lines) - maxDiffStatLines
 		kept := append([]string(nil), lines[:maxDiffStatLines-1]...)
 		kept = append(kept, fmt.Sprintf("... (%d more lines)", omitted))
 		kept = append(kept, lines[len(lines)-1])
-		trimmed = strings.Join(kept, "\n")
+		redacted = strings.Join(kept, "\n")
 	}
-	if len(trimmed) > maxDiffStatBytes {
-		return strings.TrimRight(utf8cap.Truncate(trimmed, maxDiffStatBytes), " \t\r\n") + "\n... [diff stat truncated]"
+	if len(redacted) > maxDiffStatBytes {
+		return strings.TrimRight(utf8cap.Truncate(redacted, maxDiffStatBytes), " \t\r\n") + "\n... [diff stat truncated]", hits
 	}
-	return trimmed
+	return redacted, hits
 }
 
 func unresolvedSlotCount(slot *store.VerificationSlot) int {
@@ -455,45 +469,56 @@ func unresolvedSlotCount(slot *store.VerificationSlot) int {
 	return n
 }
 
-func unresolvedSlotLabels(slot *store.VerificationSlot, limit int) string {
+func unresolvedSlotLabels(slot *store.VerificationSlot, limit int) (string, int) {
 	if slot == nil || len(slot.UnresolvedFailures) == 0 {
-		return ""
+		return "", 0
 	}
 	var labels []string
+	var hits int
 	for _, f := range slot.UnresolvedFailures {
 		lbl := strings.TrimSpace(f.Name)
 		if lbl == "" {
 			lbl = strings.TrimSpace(f.Command)
 		} else if cmd := strings.TrimSpace(f.Command); cmd != "" && cmd != lbl {
-			lbl = fmt.Sprintf("%s (%s)", lbl, sanitizeInline(cmd, 60))
+			cRed, ch := sanitizeInline(cmd, 60)
+			hits += ch
+			lbl = fmt.Sprintf("%s (%s)", lbl, cRed)
 		}
 		if lbl != "" {
-			labels = append(labels, sanitizeInline(lbl, 80))
+			lRed, lh := sanitizeInline(lbl, 80)
+			hits += lh
+			labels = append(labels, lRed)
 		}
 		if limit > 0 && len(labels) >= limit {
 			break
 		}
 	}
-	return strings.Join(labels, ", ")
+	return strings.Join(labels, ", "), hits
 }
 
-func formatVerificationSummaryPart(prefix string, slot *store.VerificationSlot) string {
+func verifySummaryPart(prefix string, slot *store.VerificationSlot) (string, int) {
 	if n := unresolvedSlotCount(slot); n > 0 {
-		if lbls := unresolvedSlotLabels(slot, 3); lbls != "" {
-			return fmt.Sprintf("%s=FAIL (%d unresolved: %s)", prefix, n, lbls)
+		if lbls, h := unresolvedSlotLabels(slot, 3); lbls != "" {
+			return fmt.Sprintf("%s=FAIL (%d unresolved: %s)", prefix, n, lbls), h
 		}
-		return fmt.Sprintf("%s=FAIL (%d unresolved)", prefix, n)
+		return fmt.Sprintf("%s=FAIL (%d unresolved)", prefix, n), 0
 	}
 	if slot.OK {
-		return prefix + "=PASS"
+		return prefix + "=PASS", 0
 	}
-	return prefix + "=FAIL"
+	return prefix + "=FAIL", 0
 }
 
 func formatVerificationLine(label string, slot *store.VerificationSlot) string {
+	line, _ := formatVerificationLineHits(label, slot)
+	return line
+}
+
+func formatVerificationLineHits(label string, slot *store.VerificationSlot) (string, int) {
 	if slot == nil {
-		return ""
+		return "", 0
 	}
+	var hits int
 	status := "FAIL"
 	if slot.OK && unresolvedSlotCount(slot) == 0 {
 		status = "PASS"
@@ -504,7 +529,9 @@ func formatVerificationLine(label string, slot *store.VerificationSlot) string {
 	}
 	cmdPart := ""
 	if slot.Command != "" {
-		cmdPart = fmt.Sprintf(" `%s`", sanitizeInline(slot.Command, 120))
+		c, h := sanitizeInline(slot.Command, 120)
+		hits += h
+		cmdPart = fmt.Sprintf(" `%s`", c)
 	}
 	summaryPart := ""
 	errText := slot.Summary
@@ -520,18 +547,23 @@ func formatVerificationLine(label string, slot *store.VerificationSlot) string {
 		errText = slot.FailureExcerpt
 	}
 	if strings.TrimSpace(errText) != "" {
-		firstLine := errText
-		for _, ln := range strings.Split(strings.ReplaceAll(errText, "\r\n", "\n"), "\n") {
+		redErr, eh := security.Redact(errText)
+		hits += eh
+		firstLine := redErr
+		for _, ln := range strings.Split(strings.ReplaceAll(redErr, "\r\n", "\n"), "\n") {
 			if tr := strings.TrimSpace(ln); tr != "" {
 				firstLine = tr
 				break
 			}
 		}
-		summaryPart = " — " + sanitizeInline(firstLine, 180)
+		s, sh := sanitizeInline(firstLine, 180)
+		hits += sh
+		summaryPart = " — " + s
 	}
 	unresolvedPart := ""
 	if n := unresolvedSlotCount(slot); n > 0 {
-		if lbls := unresolvedSlotLabels(slot, 3); lbls != "" {
+		if lbls, lh := unresolvedSlotLabels(slot, 3); lbls != "" {
+			hits += lh
 			unresolvedPart = fmt.Sprintf(" [%d unresolved: %s]", n, lbls)
 		} else {
 			unresolvedPart = fmt.Sprintf(" [%d unresolved]", n)
@@ -539,9 +571,11 @@ func formatVerificationLine(label string, slot *store.VerificationSlot) string {
 	}
 	srcPart := ""
 	if slot.SourceID != "" {
-		srcPart = fmt.Sprintf(" [sourceId: `%s`]", sanitizeInline(slot.SourceID, 64))
+		src, sh := sanitizeInline(slot.SourceID, 64)
+		hits += sh
+		srcPart = fmt.Sprintf(" [sourceId: `%s`]", src)
 	}
-	return fmt.Sprintf("- **%s**: %s%s%s%s%s%s", label, status, exitPart, cmdPart, summaryPart, unresolvedPart, srcPart)
+	return fmt.Sprintf("- **%s**: %s%s%s%s%s%s", label, status, exitPart, cmdPart, summaryPart, unresolvedPart, srcPart), hits
 }
 
 func formatBytesCompact(b int) string {
@@ -591,15 +625,16 @@ func formatDurationCompact(sec float64) string {
 	return fmt.Sprintf("%dm", m)
 }
 
-func sanitizeInline(s string, maxBytes int) string {
+func sanitizeInline(s string, maxBytes int) (string, int) {
 	if s == "" {
-		return ""
+		return "", 0
 	}
 	valid := strings.ToValidUTF8(s, "\uFFFD")
+	redacted, hits := security.Redact(valid)
 	var b strings.Builder
-	b.Grow(len(valid))
+	b.Grow(len(redacted))
 	inSpace := false
-	for _, r := range valid {
+	for _, r := range redacted {
 		if r == '\r' || r == '\n' || r == '\t' || unicode.IsSpace(r) {
 			if !inSpace && b.Len() > 0 {
 				b.WriteByte(' ')
@@ -613,9 +648,9 @@ func sanitizeInline(s string, maxBytes int) string {
 	flat := strings.TrimSpace(b.String())
 	if maxBytes > 0 && len(flat) > maxBytes {
 		capLen := max(8, maxBytes-3)
-		return utf8cap.Truncate(flat, capLen) + "..."
+		return utf8cap.Truncate(flat, capLen) + "...", hits
 	}
-	return flat
+	return flat, hits
 }
 
 func wrapSafeFence(content, lang string) string {

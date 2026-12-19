@@ -380,3 +380,28 @@ func TestScanCoalescesSlashCompactAndImmediateCheckpoint(t *testing.T) {
 		t.Fatalf("expected edited file preserved across /compact+CHECKPOINT, got %+v", rep.HotFiles)
 	}
 }
+
+func TestBuildInlineRehydrationRedactsWideStraddlingSecret(t *testing.T) {
+	dir := t.TempDir()
+	// Budget = 200 tokens -> perFileBudgetBytes = 800.
+	// Old read limit was 800 + 256 = 1056 bytes.
+	// Place a JWT starting at byte 600 (visible inside bodyCap ~703 B) whose third segment
+	// starts past byte 1056 so the old +256 read splits it before matching.
+	header := "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9"
+	payload := "eyJ" + strings.Repeat("a", 457)
+	sig := strings.Repeat("b", 120)
+	jwt := header + "." + payload + "." + sig
+	content := strings.Repeat("x", 599) + " " + jwt + "\ntrailing\n"
+
+	artifact := filepath.Join(dir, "plan.md")
+	if err := os.WriteFile(artifact, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inline := BuildInlineRehydration(nil, artifact, 200)
+	if strings.Contains(inline, "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.") {
+		t.Fatalf("JWT straddling perFileBudgetBytes+256 leaked:\n%s", inline)
+	}
+	if !strings.Contains(inline, "[REDACTED:JWT]") {
+		t.Fatalf("expected [REDACTED:JWT] marker in inline rehydration:\n%s", inline)
+	}
+}
