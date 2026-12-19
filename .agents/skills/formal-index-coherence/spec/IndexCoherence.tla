@@ -2,97 +2,97 @@
 EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS
-    Files,            \* workspace paths
-    NoFile,           \* "no apply_edits call in flight"
-    MaxWrites,        \* bound: total disk writes
-    MaxOverflows,     \* bound: watcher overflow/error notifications
-    MaxDbCommits,     \* bound: SQLite commits (own + external)
-    MaxPoolEvicts,    \* bound: Pool LRU evictions (DefaultMaxWorkspaces = 4)
-    ReindexBudget,    \* more stale paths than this => full epoch rebuild
-    StatSweep,            \* barrier stats every indexed path, not only dirty ones
-    SyncInvalidate,       \* apply_edits marks its paths dirty before returning
-    GenGuard,             \* reindex clears dirty marks only if gen did not move
-    OverflowRebuild,      \* overflow flag forces a full epoch rebuild
-    CheckDataVersion,     \* mirror read compares PRAGMA data_version first
-    DvBeforeContent,      \* refresh reads data_version before the rows
-    OwnWriteInvalidate,   \* own-connection commit invalidates the mirror
-    SyncBeforeCacheGet,   \* batch_search runs ws.Sync() before SearchCache.Get
-    ClearCacheOnApplyEdits, \* apply_edits calls d.Cache.Clear() before returning
-    MonotonicWsID,        \* BuildWorkspace assigns a monotonic Workspace.id for cache keys
-    PreReadStat,          \* ColdSearch caches pre-read os.Stat snapshot and re-verifies before Put
-    CacheEpochGuard       \* SearchCache.Clear() bumps epoch; PutIfEpoch rejects stale epochs
+    Files,
+    NoFile,
+    MaxWrites,
+    MaxOverflows,
+    MaxDbCommits,
+    MaxPoolEvicts,
+    ReindexBudget,
+    StatSweep,
+    SyncInvalidate,
+    GenGuard,
+    OverflowRebuild,
+    CheckDataVersion,
+    DvBeforeContent,
+    OwnWriteInvalidate,
+    SyncBeforeCacheGet,
+    ClearCacheOnApplyEdits,
+    MonotonicWsID,
+    PreReadStat,
+    CacheEpochGuard
 
 VARIABLES
-    ver,          \* [Files -> Nat] content version on disk
-    sig,          \* [Files -> Nat] stat signature on disk
-    writes,       \* writes so far (also the source of fresh signatures)
-    pending,      \* fs.watch events queued by the OS, not yet delivered;
-    overflow,     \* the watcher reported overflow/error; it is dead until re-armed
+    ver,
+    sig,
+    writes,
+    pending,
+    overflow,
     overflows,
-    idxVer,       \* [Files -> Nat] content version held by the index
-    idxSig,       \* [Files -> Nat] stat signature recorded when indexed
-    dirty,        \* dirty path set
-    gen,          \* generation counter, bumped by every invalidation
-    epoch,        \* number of full rebuilds
-    aeFile,       \* path runApplyEdits has written but not yet invalidated
-    qPhase,       \* "idle" | "commit" | "done"
-    qGen,         \* gen captured when the sync barrier read the disk
-    qSet,         \* paths the barrier re-reads
-    snap,         \* what the barrier read: [Files -> <<ver, sig>>]
-    qRebuilt,     \* the barrier chose a full epoch rebuild
-    served,       \* [Files -> Nat] versions the completed query returned
-    owed,         \* newest version of each path the engine can know about:
-    need,         \* owed, captured when the barrier ran
-    unresolved,   \* an overflow happened and no later rebuild finished
-    qOvf,         \* unresolved, captured when the barrier ran
-    dbVer,        \* committed content version of the database
-    dataVersion,  \* PRAGMA data_version as our connection sees it
+    idxVer,
+    idxSig,
+    dirty,
+    gen,
+    epoch,
+    aeFile,
+    qPhase,
+    qGen,
+    qSet,
+    snap,
+    qRebuilt,
+    served,
+    owed,
+    need,
+    unresolved,
+    qOvf,
+    dbVer,
+    dataVersion,
     commits,
-    mirrorVer,    \* content version held by the in-process mirror
-    mirrorDv,     \* data_version recorded at the last refresh
-    mirrorValid,  \* FALSE after an own-connection commit
-    dbPhase,      \* "idle" | "checked" | "done"
-    capDv, capVer,\* values captured by the first step of a mirror read
-    dbServed,     \* version the completed read returned
-    dbNeed,       \* dbVer when the read checked data_version (ghost)
-    cDiskVer,     \* [Files -> Nat] content version on disk
-    cDiskSig,     \* [Files -> Nat] stat signature on disk
-    cDiskBin,     \* [Files -> BOOLEAN] whether file is binary on disk
-    cWrites,      \* disk writes so far in Part 3
-    cWsPresent,   \* Workspace is currently in Pool (not evicted)
-    cWsID,        \* Workspace.id (monotonic per BuildWorkspace when MonotonicWsID=TRUE)
-    cNextWsID,    \* process-wide monotonic nextWorkspaceID counter
-    cWsBuildSeq,  \* Pool.Revision(root): bumped on Pool build and Pool eviction
-    cWsGen,       \* Workspace.generation (starts at 1 in BuildWorkspace)
-    cWsIdxVer,    \* [Files -> Nat] version held in Workspace
-    cWsIdxSig,    \* [Files -> Nat] stat signature held in Workspace
-    cWsBin,       \* [Files -> BOOLEAN] whether Workspace skipped as binary
-    cWsBinSig,    \* [Files -> Nat] skippedBinary stat signature in Workspace
-    cEvicts,      \* Pool LRU evictions so far
-    cCacheEpoch,  \* SearchCache.epoch (bumped on Clear)
-    cScValid,     \* SearchCache holds an entry for the modeled query
-    cScWsID,      \* Workspace.id key stored in SearchCache (0 when ws == nil)
-    cScGen,       \* generation key stored in SearchCache (0 when ws == nil)
-    cScBuildSeq,  \* Pool.Revision(root) stored in SearchCache for cold (ws == nil) keys
-    cScVer,       \* [Files -> Nat] cached result versions
-    cScBin,       \* [Files -> BOOLEAN] cached binary mask
-    cScTracked,   \* TRUE iff cached with tracked stats (ws == nil path)
-    cScTrackSig,  \* [Files -> Nat] stat signatures stored in SearchCache
-    cPhase,       \* "idle" | "miss_read" | "miss_put" | "done"
-    cCapWs,       \* whether ws != nil when batch_search checked cache
-    cCapWsID,     \* ws.ID() captured before search.Run
-    cCapGen,      \* ws.Generation() captured before search.Run
-    cCapBuildSeq, \* Pool.Revision(root) captured before search.Run
-    cCapCacheEpoch, \* d.Cache.Epoch() captured before search.Run
-    cCapPreSig,   \* [Files -> Nat] pre-read stat snapshot captured before search.Run
-    cRunVer,      \* [Files -> Nat] versions read by search.Run
-    cRunBin,      \* [Files -> BOOLEAN] binary flags seen by search.Run
-    cServedVer,   \* [Files -> Nat] versions returned by completed batch_search
-    cServedBin,   \* [Files -> BOOLEAN] binary flags returned
-    cOwedVer,     \* [Files -> Nat] ghost: newest version visible to barrier
-    cOwedBin,     \* [Files -> BOOLEAN] ghost: binary state visible to barrier
-    cNeedVer,     \* [Files -> Nat] ghost: cOwedVer captured at barrier
-    cNeedBin      \* [Files -> BOOLEAN] ghost: cOwedBin captured at barrier
+    mirrorVer,
+    mirrorDv,
+    mirrorValid,
+    dbPhase,
+    capDv, capVer,
+    dbServed,
+    dbNeed,
+    cDiskVer,
+    cDiskSig,
+    cDiskBin,
+    cWrites,
+    cWsPresent,
+    cWsID,
+    cNextWsID,
+    cWsBuildSeq,
+    cWsGen,
+    cWsIdxVer,
+    cWsIdxSig,
+    cWsBin,
+    cWsBinSig,
+    cEvicts,
+    cCacheEpoch,
+    cScValid,
+    cScWsID,
+    cScGen,
+    cScBuildSeq,
+    cScVer,
+    cScBin,
+    cScTracked,
+    cScTrackSig,
+    cPhase,
+    cCapWs,
+    cCapWsID,
+    cCapGen,
+    cCapBuildSeq,
+    cCapCacheEpoch,
+    cCapPreSig,
+    cRunVer,
+    cRunBin,
+    cServedVer,
+    cServedBin,
+    cOwedVer,
+    cOwedBin,
+    cNeedVer,
+    cNeedBin
 
 fileVars == <<ver, sig, writes, pending, overflow, overflows, idxVer, idxSig,
               dirty, gen, epoch, aeFile, qPhase, qGen, qSet, snap, qRebuilt,
