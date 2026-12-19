@@ -1784,7 +1784,8 @@ func scanLegacyTranscript(steps []map[string]any, convID, workspaceCwd string) (
 			effCwd := checkid.ResolveCommandCwd(vCmd, vCwd, workspaceCwd)
 			cwdKey := checkid.CheckDirectoryKey(effCwd, workspaceCwd)
 			kind := checkid.ClassifyVerificationKind(vCmd)
-			id := checkid.ExtractCheckIdentityWithCwd(kind, "", vCmd, cwdKey)
+			redactedVCmd, _ := security.Redact(vCmd)
+			id := checkid.ExtractCheckIdentityWithCwd(kind, "", redactedVCmd, cwdKey)
 			seq++
 			if status == "PASS" {
 				resolvePass(id)
@@ -1950,7 +1951,9 @@ func scanLegacyTranscript(steps []map[string]any, convID, workspaceCwd string) (
 					if !b.CwdBound {
 						continue
 					}
-					id := checkid.ExtractCheckIdentityWithCwd(kind, b.Name, b.Command, b.CwdKey)
+					rName, _ := security.Redact(b.Name)
+					rCmd, _ := security.Redact(b.Command)
+					id := checkid.ExtractCheckIdentityWithCwd(kind, rName, rCmd, b.CwdKey)
 					batchPassIDs = append(batchPassIDs, id)
 					resolvePass(id)
 					delete(slots, id.CheckKey)
@@ -1985,7 +1988,9 @@ func scanLegacyTranscript(steps []map[string]any, convID, workspaceCwd string) (
 						})
 						continue
 					}
-					id := checkid.ExtractCheckIdentityWithCwd(kind, b.Name, b.Command, b.CwdKey)
+					rName, _ := security.Redact(b.Name)
+					rCmd, _ := security.Redact(b.Command)
+					id := checkid.ExtractCheckIdentityWithCwd(kind, rName, rCmd, b.CwdKey)
 					rec := legacyFailureRec{
 						kind:         kind,
 						name:         b.Name,
@@ -2187,7 +2192,9 @@ func LegacyCheckEvidence(id identity.ConvID, cp store.SessionCheckpoint, opts Le
 		if cwdKey == "" {
 			cwdKey = workspaceKey
 		}
-		ident := checkid.ExtractCheckIdentityWithCwd(item.Kind, item.Name, full, cwdKey)
+		redactedItemName, _ := security.Redact(item.Name)
+		redactedFull, _ := security.Redact(full)
+		ident := checkid.ExtractCheckIdentityWithCwd(item.Kind, redactedItemName, redactedFull, cwdKey)
 		if uncertainTime && (line != "" || func() bool {
 			for _, r := range match.results {
 				if atMs > float64(r.resultAt) {
@@ -2200,7 +2207,7 @@ func LegacyCheckEvidence(id identity.ConvID, cp store.SessionCheckpoint, opts Le
 		}
 		out := item
 		out.CheckKey = ident.CheckKey
-		out.Command = utf8cap.CheckCommandPreview(full, 512, ident.CheckKey)
+		out.Command = utf8cap.CheckCommandPreview(redactedFull, 512, ident.CheckKey)
 		if opts.ForRetry {
 			out.FileScope = checkid.CheckFileScope(ident)
 		}

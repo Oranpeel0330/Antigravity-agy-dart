@@ -1300,6 +1300,12 @@ func ExtractCheckIdentity(kind, name, cmd string) checkid.Identity {
 	if kind == "" {
 		kind = "test"
 	}
+	if name != "" {
+		name, _ = security.Redact(name)
+	}
+	if cmd != "" {
+		cmd, _ = security.Redact(cmd)
+	}
 	trimmed := strings.TrimSpace(cmd)
 	clauses, _ := checkid.SplitShellClauses(trimmed)
 	var chosen string
@@ -1629,6 +1635,19 @@ func redactBatchItems(items []BatchCheckItem) []BatchCheckItem {
 	return out
 }
 
+func redactStringSlice(items []string) []string {
+	if len(items) == 0 {
+		return items
+	}
+	out := make([]string, len(items))
+	for i, s := range items {
+		if s != "" {
+			out[i], _ = security.Redact(s)
+		}
+	}
+	return out
+}
+
 func redactUnresolvedFailure(f UnresolvedFailure) UnresolvedFailure {
 	cp := f
 	if cp.Name != "" {
@@ -1637,11 +1656,17 @@ func redactUnresolvedFailure(f UnresolvedFailure) UnresolvedFailure {
 	if cp.Command != "" {
 		cp.Command, _ = security.Redact(cp.Command)
 	}
+	if cp.CheckKey != "" {
+		cp.CheckKey, _ = security.Redact(cp.CheckKey)
+	}
 	if cp.Summary != "" {
 		cp.Summary, _ = security.Redact(cp.Summary)
 	}
 	if cp.FailureExcerpt != "" {
 		cp.FailureExcerpt, _ = security.Redact(cp.FailureExcerpt)
+	}
+	if len(cp.BatchKeys) > 0 {
+		cp.BatchKeys = redactStringSlice(cp.BatchKeys)
 	}
 	if len(cp.BatchCommands) > 0 {
 		cp.BatchCommands = redactBatchItems(cp.BatchCommands)
@@ -1660,11 +1685,17 @@ func redactVerificationSlot(slot *VerificationSlot) *VerificationSlot {
 	if cp.Name != "" {
 		cp.Name, _ = security.Redact(cp.Name)
 	}
+	if cp.CheckKey != "" {
+		cp.CheckKey, _ = security.Redact(cp.CheckKey)
+	}
 	if cp.Summary != "" {
 		cp.Summary, _ = security.Redact(cp.Summary)
 	}
 	if cp.FailureExcerpt != "" {
 		cp.FailureExcerpt, _ = security.Redact(cp.FailureExcerpt)
+	}
+	if len(cp.BatchKeys) > 0 {
+		cp.BatchKeys = redactStringSlice(cp.BatchKeys)
 	}
 	if len(cp.BatchCommands) > 0 {
 		cp.BatchCommands = redactBatchItems(cp.BatchCommands)

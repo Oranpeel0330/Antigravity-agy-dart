@@ -528,4 +528,32 @@ func TestCheckStatusOversizedCompactionAndMiddleWindowExtraction(t *testing.T) {
 	if strings.Contains(string(rawBigJSON), "ghp_123456") {
 		t.Fatalf("boundary excerpt leaked secret prefix across 8189 slice: %s", string(rawBigJSON))
 	}
+
+	// Boundary regression 3: positional and unknown-flag secrets must not leak into checkKey.
+	realTok := "sk-ant-api03-REALTOKENFLAG1234567890abcdef"
+	realGhp := "ghp_REALGHPFLAG1234567890abcdefghijklmnop"
+	keyCmds := []string{
+		"node --test tests/a.test.js --token " + realTok,
+		"npm test -- --token " + realGhp,
+		"go test ./... -args " + realGhp,
+		`node --test tests/b.test.js --header "Bearer ` + realTok + `"`,
+		"node --test tests/c.test.js -- " + realTok + " " + realGhp,
+	}
+	for idx, cmd := range keyCmds {
+		cid := fmt.Sprintf("k%d", idx)
+		stKey := AnalyzeCheckStatus([]json.RawMessage{
+			makeTurnStep(1, 0, []map[string]any{{"id": cid, "name": "run_command", "args": map[string]any{"CommandLine": cmd}}}, ""),
+			makeRawStep(map[string]any{"type": "TOOL_RESULT", "tool_call_id": cid, "exit_code": 1, "content": "AssertionError: boom"}),
+		}, "")
+		b, err := json.Marshal(stKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lower := strings.ToLower(string(b))
+		for _, needle := range []string{"realtokenflag", "realghpflag", "sk-ant-", "ghp_"} {
+			if strings.Contains(lower, needle) {
+				t.Fatalf("cmd[%d] leaked %q into serialized CheckStatus/checkKey: %s", idx, needle, string(b))
+			}
+		}
+	}
 }

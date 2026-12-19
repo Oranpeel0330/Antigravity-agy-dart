@@ -237,7 +237,9 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 			slotKey = fmt.Sprintf("missing:%d", missingSeq)
 			id = checkid.ExtractCheckIdentityWithCwd(safeKind, "", "run_checks", cwdKey)
 		} else {
-			id = checkid.ExtractCheckIdentityWithCwd(safeKind, name, cleanCmd, cwdKey)
+			redactedName, _ := security.Redact(name)
+			redactedCmd, _ := security.Redact(cleanCmd)
+			id = checkid.ExtractCheckIdentityWithCwd(safeKind, redactedName, redactedCmd, cwdKey)
 			slotKey = id.CheckKey
 		}
 
@@ -354,7 +356,8 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 		}
 		kind := checkid.ClassifyVerificationKind(task.cmdStr)
 		name := formatCheckDisplayName("", task.cmdStr)
-		taskIDObj := checkid.ExtractCheckIdentityWithCwd(kind, name, task.cmdStr, task.cwdKey)
+		redactedTaskCmd, _ := security.Redact(task.cmdStr)
+		taskIDObj := checkid.ExtractCheckIdentityWithCwd(kind, name, redactedTaskCmd, task.cwdKey)
 		if findCoveringNewerSlot(taskIDObj, task.launchEditEpoch, task.launchStep) {
 			return
 		}
@@ -941,6 +944,9 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 		if cp.Name != "" {
 			redacted, _ := security.Redact(cp.Name)
 			cp.Name = utf8cap.Truncate(redacted, 80)
+		}
+		if cp.CheckKey != "" {
+			cp.CheckKey, _ = security.Redact(cp.CheckKey)
 		}
 		if cp.FirstErrorLine != "" {
 			cp.FirstErrorLine, _ = security.Redact(cp.FirstErrorLine)

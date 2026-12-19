@@ -585,4 +585,46 @@ func TestHandleResumeRedactsSeededCheckpointSecrets(t *testing.T) {
 	if strings.Contains(string(rawJSON), "UISECRET987654") || strings.Contains(string(rawJSON), "sk-ant-api03") {
 		t.Fatalf("/api/resume leaked secret from seeded SQLite row: %s", string(rawJSON))
 	}
+
+	// Also verify positional / unknown-flag secrets recorded via RecordVerification never leak into checkKey or batchKeys.
+	realTok := "sk-ant-api03-REALTOKENFLAG1234567890abcdef"
+	realGhp := "ghp_REALGHPFLAG1234567890abcdefghijklmnop"
+	passed := false
+	code := 1
+	batchCmds := []store.BatchCheckItem{
+		{Name: "node-token-space", Command: "node --test tests/a.test.js --token " + realTok, ExitCode: &code, FailureExcerpt: "AssertionError: fail"},
+		{Name: "go-test-args", Command: "go test ./... -args " + realGhp, ExitCode: &code, FailureExcerpt: "FAIL"},
+		{Name: "node-inline-bearer", Command: `node --test tests/b.test.js --header "Bearer ` + realTok + `"`, ExitCode: &code, FailureExcerpt: "AssertionError: fail"},
+	}
+	if _, err := rawDB.RecordVerification(identity.SessionID("conv-checkkey-redact"), store.Verification{
+		Kind:            "test",
+		RuleID:          "run_checks",
+		Command:         batchCmds[0].Command,
+		Passed:          &passed,
+		Outcome:         "fail",
+		ExitCode:        &code,
+		Worktree:        dir,
+		BatchCommands:   batchCmds,
+		FailedCommands:  batchCmds,
+		BatchTotalCount: len(batchCmds),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp2, err := svc.handleResume(context.Background(), nil, map[string]any{
+		"scope":          "conversation",
+		"conversationId": "conv-checkkey-redact",
+	})
+	if err != nil {
+		t.Fatalf("handleResume checkKey: %v", err)
+	}
+	rawJSON2, err := json.Marshal(resp2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lower2 := strings.ToLower(string(rawJSON2))
+	for _, needle := range []string{"realtokenflag", "realghpflag", "sk-ant-", "ghp_"} {
+		if strings.Contains(lower2, needle) {
+			t.Fatalf("/api/resume leaked %q in checkKey/batchKeys: %s", needle, string(rawJSON2))
+		}
+	}
 }
