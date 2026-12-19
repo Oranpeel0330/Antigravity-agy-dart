@@ -155,7 +155,7 @@ func TestIssue41NetROIHighZeroTriggerRecommendsLazy(t *testing.T) {
 	insertMeta("session_workspace:z-turn-a", `{"cwd":"/tmp/ws"}`)
 	insertMeta("conv_turn_seq:default", `{"v":1,"ts":1000}`)
 	insertMeta("watchdog_lease:", `{"phase":"IDLE"}`)
-	// Active session 1: small saving (1000 bytes = 250 tokens, below break-even 1265).
+	// Active session 1: small saving (1000 bytes = 250 tokens, below break-even 1127).
 	if _, err := db.RecordEvent(Event{
 		SessionID: "act-1", Kind: "cli_filter", Tool: "run_command",
 		Bytes: 1200, SandboxBytes: 1200, ReturnedBytes: 200,
@@ -211,7 +211,7 @@ func TestIssue41NetROIHighZeroTriggerRecommendsLazy(t *testing.T) {
 	if rep.RecommendedToolLoading != "lazy" {
 		t.Fatalf("RecommendedToolLoading=%q, want lazy", rep.RecommendedToolLoading)
 	}
-	if rep.Recommendation == "" || !strings.Contains(rep.Recommendation, "90.0%") || !strings.Contains(rep.Recommendation, "tool-loading lazy") || !strings.Contains(rep.Recommendation, "844") {
+	if rep.Recommendation == "" || !strings.Contains(rep.Recommendation, "90.0%") || !strings.Contains(rep.Recommendation, "tool-loading lazy") || !strings.Contains(rep.Recommendation, "706") {
 		t.Fatalf("unexpected recommendation: %q", rep.Recommendation)
 	}
 

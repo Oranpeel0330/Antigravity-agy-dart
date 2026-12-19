@@ -18,6 +18,7 @@ import (
 	"agy-dart/internal/mcp"
 	"agy-dart/internal/memorybank"
 	"agy-dart/internal/proc"
+	"agy-dart/internal/store"
 )
 
 func TestRunPrefixBudgetDeterministicAndJSON(t *testing.T) {
@@ -571,6 +572,14 @@ func TestBuildPrefixBudgetRealToolsMatchesCompactWireAndStandingTax(t *testing.T
 	}
 	if cs.LazySavingsTokens != cs.FastEagerTokens-cs.LazyTokens {
 		t.Fatalf("expected lazySavingsTokens=%d, got %d", cs.FastEagerTokens-cs.LazyTokens, cs.LazySavingsTokens)
+	}
+	if store.DefaultStandingTaxTokens != cs.FastEagerTokens {
+		t.Fatalf("store.DefaultStandingTaxTokens = %d, want configuredStartup.fastEagerTokens = %d",
+			store.DefaultStandingTaxTokens, cs.FastEagerTokens)
+	}
+	if store.DefaultLazyStandingTaxTokens != cs.LazyTokens {
+		t.Fatalf("store.DefaultLazyStandingTaxTokens = %d, want configuredStartup.lazyTokens = %d",
+			store.DefaultLazyStandingTaxTokens, cs.LazyTokens)
 	}
 	if rep.TotalBytes != cs.EagerBytes || rep.TotalTokens != cs.EagerTokens {
 		t.Fatalf("expected total (%d B / %d tok) to match eager (%d B / %d tok)",

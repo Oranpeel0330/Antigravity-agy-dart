@@ -62,7 +62,7 @@ type ROIReport struct {
 }
 
 const (
-	DefaultStandingTaxTokens     = 1265
+	DefaultStandingTaxTokens     = 1127
 	DefaultLazyStandingTaxTokens = 421
 )
 
