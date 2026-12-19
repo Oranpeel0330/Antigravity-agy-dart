@@ -108,7 +108,7 @@ func RewriteCommand(inv clifilter.Invocation, bin string, permOverrides []string
 	}
 }
 
-func RewriteReadRange(startLine, endLine int, isViewFile bool, isClaudeRead bool) PreToolVerdict {
+func RewriteReadRange(startLine, endLine int, _ bool, isClaudeRead bool) PreToolVerdict {
 	if isClaudeRead {
 		limit := endLine - startLine + 1
 		if limit < 1 {
@@ -119,15 +119,6 @@ func RewriteReadRange(startLine, endLine int, isViewFile bool, isClaudeRead bool
 			overwrite: map[string]any{
 				"offset": startLine,
 				"limit":  limit,
-			},
-		}
-	}
-	if isViewFile {
-		return PreToolVerdict{
-			decision: "allow",
-			overwrite: map[string]any{
-				"StartLine": startLine,
-				"EndLine":   endLine,
 			},
 		}
 	}

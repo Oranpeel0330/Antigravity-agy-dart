@@ -29,8 +29,6 @@ var preferredTranscriptCandidates = [][]string{
 	{"transcript_full.jsonl"},
 }
 
-var reKeepaliveBody = regexp.MustCompile(`(?i)\[agy-dart TTL(?:保活| Keepalive)(?:\s|\])|^Keepalive ping\s*\(ignore;\s*reply with a single dot\)\.?$`)
-
 var reBatchFailedSummary = regexp.MustCompile(`,\s*(\d+)\s+failed\b`)
 
 // BrainDirInfo holds both the caller-supplied root and canonical real root for a conversation.
@@ -325,7 +323,7 @@ func probeStepTail(txPath pathutil.Abs, convID string) (map[string]agedProbeProo
 		if !transcript.IsNonHumanSourceStep(m) && (tUpper == "USER_INPUT" || (tUpper == "" && role == "user")) {
 			txt := extractUserMessageRawText(m, convID)
 			unwrapped := strings.TrimSpace(transcript.UnwrapUserRequestText(txt))
-			if unwrapped == "" || reKeepaliveBody.MatchString(unwrapped) || transcript.IsSlashCompactText(unwrapped) || !hasTime {
+			if unwrapped == "" || transcript.IsKeepalivePrompt(unwrapped) || transcript.IsSlashCompactText(unwrapped) || !hasTime {
 				continue
 			}
 			for _, p := range probes {
@@ -860,7 +858,7 @@ func readRecoveryStepsFromFile(txPath pathutil.Abs, convID string) (steps []reco
 							unwrapped := strings.TrimSpace(transcript.UnwrapUserRequestText(rawTxt))
 							if transcript.IsSlashCompactText(unwrapped) {
 								isCompact = true
-							} else if unwrapped != "" && !reKeepaliveBody.MatchString(unwrapped) {
+							} else if unwrapped != "" && !transcript.IsKeepalivePrompt(unwrapped) {
 								hasUser = true
 								userText = unwrapped
 								normKey = normalizeConstraintDedupKey(unwrapped)

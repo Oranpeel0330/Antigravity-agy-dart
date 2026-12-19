@@ -195,3 +195,38 @@ func TestReadNonUTF8EncodingsAndCorruptRejection(t *testing.T) {
 		t.Fatalf("expected binary refusal for malformed UTF-16, got %v", err)
 	}
 }
+
+func TestReadOutOfRangeSegmentNotInverted(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ten.txt"), []byte(strings.Repeat("line\n", 10)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "empty.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root, err := pathutil.ConfirmRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := Read(nil, Request{Root: root, Path: "ten.txt", Ranges: []Range{{15, 20}}})
+	if err != nil {
+		t.Fatalf("Read failed: %v", err)
+	}
+	if len(resp.Segments) != 1 {
+		t.Fatalf("expected 1 segment, got %+v", resp.Segments)
+	}
+	seg := resp.Segments[0]
+	if seg.Start > seg.End || len(seg.Lines) != 0 {
+		t.Fatalf("expected non-inverted empty segment for Start>TotalLines, got %+v", seg)
+	}
+
+	respEmpty, err := Read(nil, Request{Root: root, Path: "empty.txt", Ranges: []Range{{1, 5}}})
+	if err != nil {
+		t.Fatalf("Read empty failed: %v", err)
+	}
+	segEmpty := respEmpty.Segments[0]
+	if segEmpty.Start > segEmpty.End || len(segEmpty.Lines) != 0 {
+		t.Fatalf("expected non-inverted empty segment for empty file, got %+v", segEmpty)
+	}
+}
