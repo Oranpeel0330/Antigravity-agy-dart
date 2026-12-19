@@ -25,7 +25,7 @@ Two checks, both needed:
 
 ## Does your change touch it
 
-Run both checks when a diff touches any of these. Sync commit: `25b6346` (audited through `ea39fba`; not advanced because `3de703a` exhibits a live Windows `StatSweep` race in `check-coherence.go`, see "Known bugs & limits" below)
+Run both checks when a diff touches any of these. Sync commit: `25b6346` (audited through `6165b31`; not advanced because `3de703a` exhibits a live Windows `StatSweep` race in `check-coherence.go`, see "Known bugs & limits" below)
 
 | Code | Model step or check |
 |---|---|

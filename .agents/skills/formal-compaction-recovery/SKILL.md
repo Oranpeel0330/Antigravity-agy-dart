@@ -41,7 +41,7 @@ Two checks, both needed:
 
 ## Does your change touch it
 
-Run both checks when a diff touches any of these. Sync commit: `ea39fba`
+Run both checks when a diff touches any of these. Sync commit: `6165b31`
 
 Only advance the sync commit after confirming `spec/CompactionRecovery.tla` and `scripts/check-compaction.go` still faithfully describe the new commit's code.
 
