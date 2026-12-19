@@ -210,14 +210,39 @@ func TestSseCapAndCancel(t *testing.T) {
 			t.Fatalf("line buffer grew to %d bytes, want bounded near %d", cap(p.lineBuf), MaxSSELineBytes)
 		}
 		got = append(got, p.FeedBytes([]byte("\ndata: next\n\n"))...)
-		if len(got) != 2 {
-			t.Fatalf("got %d events, want 2", len(got))
+		if len(got) != 1 || got[0] != "next" {
+			t.Fatalf("got %q, want [next] (oversized line must be dropped)", got)
 		}
-		if n := len(got[0]); n > MaxSSELineBytes || n == 0 {
-			t.Fatalf("capped event length %d, want 0 < n <= %d", n, MaxSSELineBytes)
+
+		for _, ending := range []string{"\n", "\r\n"} {
+			for _, payloadLen := range []int{MaxSSELineBytes - 5, MaxSSELineBytes} {
+				payload := strings.Repeat("a", payloadLen)
+				evs := p.FeedBytes([]byte("data: " + payload + ending + ending))
+				if len(evs) != 1 || len(evs[0]) != payloadLen {
+					gotLen := -1
+					if len(evs) > 0 {
+						gotLen = len(evs[0])
+					}
+					t.Fatalf("ending=%q len=%d: got %d events (len=%d), want 1 intact event", ending, payloadLen, len(evs), gotLen)
+				}
+			}
 		}
-		if got[1] != "next" {
-			t.Fatalf("event after oversized line = %q, want next", got[1])
+
+		for _, line := range []string{
+			"data: " + strings.Repeat("b", MaxSSELineBytes+1) + "\n\n",
+			"data:" + strings.Repeat("b", MaxSSELineBytes+1) + "\n\n",
+			"data: " + strings.Repeat("b", MaxSSELineBytes+1) + "\r\n\r\n",
+			"data: ok\ndata: " + strings.Repeat("b", MaxSSELineBytes+10) + "\n\n",
+			"data: " + strings.Repeat("b", MaxSSELineBytes+10) + "\ndata: trailing\n\n",
+		} {
+			if evs := p.FeedBytes([]byte(line)); len(evs) != 0 {
+				t.Fatalf("oversized data line emitted %d event(s) (first len=%d), want 0", len(evs), len(evs[0]))
+			}
+		}
+
+		comment := ": " + strings.Repeat("c", MaxSSELineBytes+100) + "\ndata: after-comment\n\n"
+		if evs := p.FeedBytes([]byte(comment)); fmt.Sprint(evs) != "[after-comment]" {
+			t.Fatalf("after oversized comment got %q, want [after-comment]", evs)
 		}
 	})
 

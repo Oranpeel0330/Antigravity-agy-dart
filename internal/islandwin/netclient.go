@@ -18,9 +18,10 @@ const (
 	// MaxResponseBytes caps a buffered HTTP response body and the total size of
 	// one multi-line SSE event (including the "\n" separators between data lines).
 	MaxResponseBytes = 2 * 1024 * 1024
-	// MaxSSELineBytes caps one raw SSE line at 1 MiB (matching ApplySnapshotJSON's
-	// 1 MiB snapshot cap so single-line sidecar snapshots are never truncated);
-	// bytes past the cap are discarded until the next "\n".
+	// MaxSSELineBytes caps one SSE "data:" payload at 1 MiB (matching
+	// ApplySnapshotJSON's 1 MiB snapshot cap so single-line sidecar snapshots
+	// are never truncated); the raw line buffer allows the "data: " prefix and
+	// optional trailing "\r". Oversized data lines drop the entire event.
 	MaxSSELineBytes = 1024 * 1024
 )
 
@@ -65,10 +66,12 @@ type SseParser struct {
 	MaxLineBytes  int
 	MaxEventBytes int
 
-	lineBuf  []byte
-	dataBuf  []byte
-	hasData  bool
-	overflow bool
+	lineBuf      []byte
+	dataBuf      []byte
+	hasData      bool
+	overflow     bool
+	lineOverflow bool
+	eventDropped bool
 }
 
 func (p *SseParser) lineCap() int {
@@ -91,53 +94,79 @@ func (p *SseParser) Reset() {
 	p.dataBuf = nil
 	p.hasData = false
 	p.overflow = false
+	p.lineOverflow = false
+	p.eventDropped = false
 }
 
 // FeedBytes consumes chunk and returns the events completed by it.
 func (p *SseParser) FeedBytes(chunk []byte) []string {
 	var out []string
-	lineCap := p.lineCap()
+	rawLineCap := p.lineCap() + len("data: ") + 1
 	for len(chunk) > 0 {
 		nl := bytes.IndexByte(chunk, '\n')
 		seg := chunk
 		if nl >= 0 {
 			seg = chunk[:nl]
 		}
-		if room := lineCap - len(p.lineBuf); room > 0 {
-			if len(seg) > room {
-				seg = seg[:room]
+		room := rawLineCap - len(p.lineBuf)
+		if room <= 0 {
+			if len(seg) > 0 {
+				p.lineOverflow = true
 			}
+		} else if len(seg) > room {
+			p.lineBuf = append(p.lineBuf, seg[:room]...)
+			p.lineOverflow = true
+		} else {
 			p.lineBuf = append(p.lineBuf, seg...)
 		}
 		if nl < 0 {
 			break
 		}
-		out = p.processLine(p.lineBuf, out)
+		lineOverflow := p.lineOverflow
+		p.lineOverflow = false
+		out = p.processLine(p.lineBuf, lineOverflow, out)
 		p.lineBuf = p.lineBuf[:0]
 		chunk = chunk[nl+1:]
 	}
 	return out
 }
 
-func (p *SseParser) processLine(line []byte, out []string) []string {
-	if n := len(line); n > 0 && line[n-1] == '\r' {
-		line = line[:n-1]
+func (p *SseParser) processLine(line []byte, lineOverflow bool, out []string) []string {
+	if !lineOverflow {
+		if n := len(line); n > 0 && line[n-1] == '\r' {
+			line = line[:n-1]
+		}
 	}
 	if len(line) == 0 {
-		if p.hasData {
+		if p.hasData && !p.eventDropped {
 			out = append(out, string(p.dataBuf))
 		}
 		p.dataBuf = nil
 		p.hasData = false
 		p.overflow = false
+		p.eventDropped = false
 		return out
 	}
 	if !bytes.HasPrefix(line, []byte("data:")) {
 		return out
 	}
+	if lineOverflow {
+		p.hasData = true
+		p.overflow = true
+		p.eventDropped = true
+		p.dataBuf = nil
+		return out
+	}
 	part := line[len("data:"):]
 	if len(part) > 0 && part[0] == ' ' {
 		part = part[1:]
+	}
+	if len(part) > p.lineCap() {
+		p.hasData = true
+		p.overflow = true
+		p.eventDropped = true
+		p.dataBuf = nil
+		return out
 	}
 	sep := 0
 	if p.hasData {
