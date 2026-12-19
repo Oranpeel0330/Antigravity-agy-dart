@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -23,9 +24,12 @@ func TestRuntimeDiscoveryHostedAndStandaloneVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var reqMu sync.Mutex
 	var reqPaths []string
 	srvHosted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqMu.Lock()
 		reqPaths = append(reqPaths, r.URL.Path)
+		reqMu.Unlock()
 		for k, v := range hosted.Headers(r.URL.Path) {
 			w.Header().Set(k, v)
 		}
@@ -35,7 +39,9 @@ func TestRuntimeDiscoveryHostedAndStandaloneVerification(t *testing.T) {
 	defer srvHosted.Close()
 
 	srvStandalone := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqMu.Lock()
 		reqPaths = append(reqPaths, r.URL.Path)
+		reqMu.Unlock()
 		for k, v := range standalone.Headers(r.URL.Path) {
 			w.Header().Set(k, v)
 		}
@@ -59,7 +65,10 @@ func TestRuntimeDiscoveryHostedAndStandaloneVerification(t *testing.T) {
 	if rep.Status != "running" || len(rep.Instances) != 2 {
 		t.Fatalf("expected running with 2 instances, got %+v", rep)
 	}
-	for _, p := range reqPaths {
+	reqMu.Lock()
+	pathsSnapshot := append([]string(nil), reqPaths...)
+	reqMu.Unlock()
+	for _, p := range pathsSnapshot {
 		if p != RuntimeIconPath {
 			t.Fatalf("probed unexpected path %q", p)
 		}

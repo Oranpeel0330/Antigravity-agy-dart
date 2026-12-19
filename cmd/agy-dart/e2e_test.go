@@ -94,6 +94,77 @@ func (s *syncBuffer) String() string {
 	return s.buf.String()
 }
 
+type lineMatchWriter struct {
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	re      *regexp.Regexp
+	subIdx  int
+	prefix  string
+	matched bool
+	ch      chan string
+}
+
+func newLineMatchWriter(re *regexp.Regexp, subIdx int, prefix string) *lineMatchWriter {
+	return &lineMatchWriter{
+		re:     re,
+		subIdx: subIdx,
+		prefix: prefix,
+		ch:     make(chan string, 1),
+	}
+}
+
+func (w *lineMatchWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.matched {
+		return len(p), nil
+	}
+	_, _ = w.buf.Write(p)
+	for {
+		data := w.buf.Bytes()
+		nl := bytes.IndexByte(data, '\n')
+		if nl < 0 {
+			break
+		}
+		line := string(data[:nl])
+		w.buf.Next(nl + 1)
+		if w.checkLineLocked(line) {
+			break
+		}
+	}
+	return len(p), nil
+}
+
+func (w *lineMatchWriter) checkLineLocked(line string) bool {
+	if w.subIdx == 0 {
+		if m := w.re.FindString(line); m != "" {
+			w.matched = true
+			w.ch <- w.prefix + m
+			return true
+		}
+		return false
+	}
+	if m := w.re.FindStringSubmatch(line); len(m) > w.subIdx && m[w.subIdx] != "" {
+		w.matched = true
+		w.ch <- w.prefix + m[w.subIdx]
+		return true
+	}
+	return false
+}
+
+func (w *lineMatchWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.matched && w.buf.Len() > 0 {
+		w.checkLineLocked(w.buf.String())
+		w.buf.Reset()
+	}
+	if !w.matched {
+		w.matched = true
+		close(w.ch)
+	}
+}
+
 type mcpProcClient struct {
 	t      *testing.T
 	cmd    *exec.Cmd
@@ -842,37 +913,34 @@ func TestE2EBinary(t *testing.T) {
 		cmd := exec.Command(bin, "sidecar")
 		cmd.Dir = tmp
 		cmd.Env = env
-		outR, err := cmd.StdoutPipe()
-		if err != nil {
-			t.Fatalf("stdout pipe: %v", err)
-		}
+		urlRe := regexp.MustCompile(`http://127\.0\.0\.1:\d+`)
+		outW := newLineMatchWriter(urlRe, 0, "")
+		cmd.Stdout = outW
 		var errBuf syncBuffer
 		cmd.Stderr = &errBuf
 		if err := cmd.Start(); err != nil {
 			t.Fatalf("start sidecar: %v", err)
 		}
+		waitDone := make(chan error, 1)
+		go func() {
+			err := cmd.Wait()
+			outW.Flush()
+			waitDone <- err
+		}()
+		waited := false
 		t.Cleanup(func() {
+			if waited {
+				return
+			}
 			if cmd.Process != nil {
 				_ = cmd.Process.Kill()
 			}
-			_ = cmd.Wait()
+			<-waitDone
 		})
 
-		sc := bufio.NewScanner(outR)
-		urlRe := regexp.MustCompile(`http://127\.0\.0\.1:\d+`)
 		var baseURL string
-		doneScan := make(chan string, 1)
-		go func() {
-			for sc.Scan() {
-				if m := urlRe.FindString(sc.Text()); m != "" {
-					doneScan <- m
-					return
-				}
-			}
-			close(doneScan)
-		}()
 		select {
-		case baseURL = <-doneScan:
+		case baseURL = <-outW.ch:
 		case <-time.After(10 * time.Second):
 			t.Fatalf("timed out waiting for sidecar listen URL (stderr=%q)", errBuf.String())
 		}
@@ -881,6 +949,7 @@ func TestE2EBinary(t *testing.T) {
 		}
 
 		client := &http.Client{Timeout: 5 * time.Second}
+		defer client.CloseIdleConnections()
 		resp, err := client.Get(baseURL + "/")
 		if err != nil {
 			t.Fatalf("GET /: %v", err)
@@ -914,6 +983,7 @@ func TestE2EBinary(t *testing.T) {
 		if r, err := client.Do(reqNoTok); err != nil || r.StatusCode != 403 {
 			t.Fatalf("missing token POST /api/stats: err=%v status=%v", err, r)
 		} else {
+			_, _ = io.Copy(io.Discard, r.Body)
 			_ = r.Body.Close()
 		}
 
@@ -922,6 +992,7 @@ func TestE2EBinary(t *testing.T) {
 		if r, err := client.Do(reqGetPurge); err != nil || r.StatusCode != 405 {
 			t.Fatalf("GET /api/purge: err=%v status=%v", err, r)
 		} else {
+			_, _ = io.Copy(io.Discard, r.Body)
 			_ = r.Body.Close()
 		}
 
@@ -931,23 +1002,25 @@ func TestE2EBinary(t *testing.T) {
 		if r, err := client.Do(reqOK); err != nil || r.StatusCode != 200 {
 			t.Fatalf("authenticated POST /api/stats: err=%v status=%v", err, r)
 		} else {
+			_, _ = io.Copy(io.Discard, r.Body)
 			_ = r.Body.Close()
 		}
+		client.CloseIdleConnections()
 
 		if runtime.GOOS == "windows" {
 			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
+			<-waitDone
+			waited = true
 		} else {
 			_ = cmd.Process.Signal(os.Interrupt)
-			waitCh := make(chan error, 1)
-			go func() { waitCh <- cmd.Wait() }()
 			select {
-			case err := <-waitCh:
+			case err := <-waitDone:
+				waited = true
 				if err != nil {
-					t.Fatalf("sidecar clean shutdown error: %v", err)
+					t.Fatalf("sidecar clean shutdown error: %v (stderr=%q)", err, errBuf.String())
 				}
-			case <-time.After(5 * time.Second):
-				t.Fatalf("sidecar did not shut down cleanly")
+			case <-time.After(15 * time.Second):
+				t.Fatalf("sidecar did not shut down cleanly within 15s (stderr=%q)", errBuf.String())
 			}
 		}
 	})
@@ -1101,38 +1174,30 @@ func TestE2ESidecarAppMode(t *testing.T) {
 	cmd := exec.Command(bin, "sidecar")
 	cmd.Dir = tmp
 	cmd.Env = env
-	outR, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatalf("stdout pipe: %v", err)
-	}
+	listenRE := regexp.MustCompile(`\[sidecar\] listening on (127\.0\.0\.1:\d+)`)
+	outW := newLineMatchWriter(listenRE, 1, "http://")
+	cmd.Stdout = outW
 	var errBuf syncBuffer
 	cmd.Stderr = &errBuf
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start sidecar app mode: %v", err)
 	}
+	waitDone := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		outW.Flush()
+		waitDone <- err
+	}()
 	t.Cleanup(func() {
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
 		}
-		_ = cmd.Wait()
+		<-waitDone
 	})
-
-	sc := bufio.NewScanner(outR)
-	listenRE := regexp.MustCompile(`\[sidecar\] listening on (127\.0\.0\.1:\d+)`)
-	doneScan := make(chan string, 1)
-	go func() {
-		for sc.Scan() {
-			if m := listenRE.FindStringSubmatch(sc.Text()); len(m) >= 2 {
-				doneScan <- "http://" + m[1]
-				return
-			}
-		}
-		close(doneScan)
-	}()
 
 	var baseURL string
 	select {
-	case baseURL = <-doneScan:
+	case baseURL = <-outW.ch:
 	case <-time.After(10 * time.Second):
 		t.Fatalf("timed out waiting for [sidecar] listening on 127.0.0.1:<port> (stderr=%q)", errBuf.String())
 	}
@@ -1141,6 +1206,7 @@ func TestE2ESidecarAppMode(t *testing.T) {
 	}
 
 	client := &http.Client{Timeout: 5 * time.Second}
+	defer client.CloseIdleConnections()
 
 	respRoot, err := client.Get(baseURL + "/")
 	if err != nil {

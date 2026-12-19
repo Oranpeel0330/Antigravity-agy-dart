@@ -21,6 +21,21 @@ func TestPowerShellPoolReuseExitCodesCwdAndTimeout(t *testing.T) {
 	dirA := t.TempDir()
 	dirB := t.TempDir()
 
+	sameDir := func(got, want string) bool {
+		eval := func(p string) string {
+			if resolved, err := filepath.EvalSymlinks(p); err == nil {
+				return filepath.Clean(resolved)
+			}
+			return filepath.Clean(p)
+		}
+		if strings.EqualFold(eval(got), eval(want)) {
+			return true
+		}
+		fiGot, err1 := os.Stat(got)
+		fiWant, err2 := os.Stat(want)
+		return err1 == nil && err2 == nil && os.SameFile(fiGot, fiWant)
+	}
+
 	// 1. Basic stdout + cwd check in dirA
 	res1, err := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
 		Code:       "Write-Output ((Get-Location).Path)",
@@ -31,7 +46,7 @@ func TestPowerShellPoolReuseExitCodesCwdAndTimeout(t *testing.T) {
 	if err != nil || res1.ExitCode != 0 {
 		t.Fatalf("run1 failed: exit=%d err=%v stderr=%q", res1.ExitCode, err, res1.Stderr.String())
 	}
-	if !strings.EqualFold(strings.TrimSpace(res1.Stdout.String()), filepath.Clean(dirA)) {
+	if !sameDir(strings.TrimSpace(res1.Stdout.String()), dirA) {
 		t.Fatalf("run1 cwd = %q, want %q", strings.TrimSpace(res1.Stdout.String()), dirA)
 	}
 
@@ -45,7 +60,7 @@ func TestPowerShellPoolReuseExitCodesCwdAndTimeout(t *testing.T) {
 	if err != nil || res2.ExitCode != 0 {
 		t.Fatalf("run2 failed: exit=%d err=%v stderr=%q", res2.ExitCode, err, res2.Stderr.String())
 	}
-	if !strings.EqualFold(strings.TrimSpace(res2.Stdout.String()), filepath.Clean(dirB)) {
+	if !sameDir(strings.TrimSpace(res2.Stdout.String()), dirB) {
 		t.Fatalf("run2 cwd = %q, want %q", strings.TrimSpace(res2.Stdout.String()), dirB)
 	}
 	if !strings.Contains(res2.Stderr.String(), "err-line-2") {

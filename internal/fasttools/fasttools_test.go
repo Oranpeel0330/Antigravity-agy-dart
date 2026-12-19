@@ -1759,7 +1759,13 @@ func TestApplyEditsVerifyCwdPreservesWorktreeAndRunChecksMixedTimeoutFail(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.EqualFold(filepath.Clean(cp.Worktree), filepath.Clean(wsDir)) {
+	evalPath := func(p string) string {
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Clean(resolved)
+		}
+		return filepath.Clean(p)
+	}
+	if !strings.EqualFold(evalPath(cp.Worktree), evalPath(wsDir)) {
 		t.Fatalf("expected checkpoint Worktree %q, got %q", wsDir, cp.Worktree)
 	}
 

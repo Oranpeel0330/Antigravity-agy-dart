@@ -359,6 +359,11 @@ func TestTryDirectWindowsExecSpec(t *testing.T) {
 			wantArgs: []string{"/c", "type", `C:\dir with space\big.json`},
 		},
 		{
+			cmd:      `cmd /c type "C:\Users\RUNNER~1\AppData\Local\Temp\a.json"`,
+			wantBase: "cmd.exe",
+			wantArgs: []string{"/c", "type", `C:\Users\RUNNER~1\AppData\Local\Temp\a.json`},
+		},
+		{
 			cmd:      `go version`,
 			needGo:   true,
 			wantBase: "go.exe",
@@ -417,6 +422,9 @@ func TestTryDirectWindowsExecSpec(t *testing.T) {
 		`Get-Content "C:\temp\a.json"`,
 		`dir C:\temp`,
 		`cmd /c type "C:\temp\unclosed.json`,
+		`cmd /c type ~/a.json`,
+		`go test ~/pkg`,
+		`go test --dir=~/pkg`,
 	}
 
 	for _, cmd := range rejected {

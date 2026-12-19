@@ -356,14 +356,20 @@ func tryDirectWindowsExecSpec(command, workdir string, childEnv []string, captur
 		return proc.Spec{}, false
 	}
 	// Any shell/PowerShell/cmd metacharacter, quoting subtlety, pipeline, glob, or env expansion
-	// routes to the persistent PowerShell pool instead. Ordinary Windows path backslashes are
-	// allowed, but \" is rejected so CommandLineToArgvW escaping cannot diverge from token splitting.
-	if strings.ContainsAny(trimmed, "|&;><`$(){}*?\r\n%'~^#@,") || strings.Contains(trimmed, `\"`) {
+	// routes to the persistent PowerShell pool instead. Ordinary Windows path backslashes and
+	// mid-segment 8.3 short-path tildes (e.g. RUNNER~1) are allowed, while leading tilde home
+	// expansion (~, ~/..., =~/...) and \" are rejected so execution semantics cannot diverge.
+	if strings.ContainsAny(trimmed, "|&;><`$(){}*?\r\n%'^#@,") || strings.Contains(trimmed, `\"`) {
 		return proc.Spec{}, false
 	}
 	tokens, ok := splitSimpleWindowsTokens(trimmed)
 	if !ok || len(tokens) == 0 {
 		return proc.Spec{}, false
+	}
+	for _, tok := range tokens {
+		if strings.HasPrefix(tok, "~") || strings.Contains(tok, "=~") {
+			return proc.Spec{}, false
+		}
 	}
 	bin := tokens[0]
 	// PowerShell cmdlets (Verb-Noun) and common built-ins/aliases must stay in PowerShell.

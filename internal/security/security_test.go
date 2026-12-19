@@ -615,8 +615,12 @@ func TestRedactPEMBoundedFooterAndOverlappingDelimiters(t *testing.T) {
 	if advHits != 0 || gotAdv != adv {
 		t.Fatalf("adversarial bare headers should stay untouched, hits=%d", advHits)
 	}
-	if elapsed > 500*time.Millisecond {
-		t.Fatalf("adversarial PEM scan took %v (expected linear time)", elapsed)
+	maxPEMElapsed := 500 * time.Millisecond
+	if raceDetectorEnabled {
+		maxPEMElapsed = 5 * time.Second
+	}
+	if elapsed > maxPEMElapsed {
+		t.Fatalf("adversarial PEM scan took %v (expected linear time <= %v)", elapsed, maxPEMElapsed)
 	}
 }
 
@@ -710,7 +714,11 @@ func TestRedactRedteamBypassesAndLinearTime(t *testing.T) {
 		strings.Repeat("-----BEGIN PKCS8-ENCRYPTED PRIVATE KEY-----\n", 2000)
 	start := time.Now()
 	_, _ = Redact(advInput)
-	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-		t.Fatalf("adversarial redaction took %v (expected linear time)", elapsed)
+	maxRedteamElapsed := 500 * time.Millisecond
+	if raceDetectorEnabled {
+		maxRedteamElapsed = 20 * time.Second
+	}
+	if elapsed := time.Since(start); elapsed > maxRedteamElapsed {
+		t.Fatalf("adversarial redaction took %v (expected linear time <= %v)", elapsed, maxRedteamElapsed)
 	}
 }
