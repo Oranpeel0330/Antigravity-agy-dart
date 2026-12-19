@@ -164,6 +164,41 @@ func sliceHeadTailUTF8(s string, maxBytes int) string {
 	return utf8cap.Truncate(s, headBudget) + sep + utf8cap.TruncateTail(s, tailBudget)
 }
 
+func redactBeforeSliceHeadTail(s string, maxBytes int) string {
+	if maxBytes <= 0 || s == "" {
+		return ""
+	}
+	const redactMargin = 4096
+	if len(s) <= maxBytes {
+		redacted, _ := security.Redact(s)
+		return redacted
+	}
+	sep := "\n...\n"
+	if maxBytes <= len(sep)+2 {
+		redacted, _ := security.Redact(utf8cap.Truncate(s, maxBytes+redactMargin))
+		return utf8cap.Truncate(redacted, maxBytes)
+	}
+	if len(s) <= maxBytes+2*redactMargin {
+		redacted, _ := security.Redact(s)
+		return sliceHeadTailUTF8(redacted, maxBytes)
+	}
+	headBudget := (maxBytes - len(sep)) / 2
+	tailBudget := maxBytes - len(sep) - headBudget
+	headRedacted, _ := security.Redact(utf8cap.Truncate(s, headBudget+redactMargin))
+	tailRedacted, _ := security.Redact(utf8cap.TruncateTail(s, tailBudget+redactMargin))
+	return utf8cap.Truncate(headRedacted, headBudget) + sep + utf8cap.TruncateTail(tailRedacted, tailBudget)
+}
+
+func redactWindowFrom(s string, start, maxBytes int) string {
+	if maxBytes <= 0 || s == "" || start >= len(s) {
+		return ""
+	}
+	const redactMargin = 4096
+	padded := sliceUTF8From(s, start, maxBytes+redactMargin)
+	redacted, _ := security.Redact(padded)
+	return utf8cap.Truncate(redacted, maxBytes)
+}
+
 func sliceUTF8From(s string, start, maxBytes int) string {
 	if start < 0 {
 		start = 0
@@ -327,10 +362,7 @@ func hasRealCodeErrorOutput(rawBody string) bool {
 }
 
 func extractCheckErrorDetails(rawBody string) CheckErrorDetails {
-	capped := rawBody
-	if len(capped) > errorScanMaxChars*2 {
-		capped = sliceHeadTailUTF8(capped, errorScanMaxChars*2)
-	}
+	capped := redactBeforeSliceHeadTail(rawBody, errorScanMaxChars*2)
 	cleaned := stripHarnessMetaLinesForErrorScan(capped)
 	if cleaned == "" {
 		return CheckErrorDetails{}
@@ -439,7 +471,7 @@ func (c *stepScanContext) getCommandErrorDetails() CheckErrorDetails {
 	if i < errorScanMaxChars || i >= len(body)-errorScanMaxChars {
 		return extractCheckErrorDetails(body)
 	}
-	window := sliceUTF8From(body, i, errorScanMaxChars)
+	window := redactWindowFrom(body, i, errorScanMaxChars)
 	return extractCheckErrorDetails(window)
 }
 
@@ -924,11 +956,11 @@ func CompactOversizedStep(raw json.RawMessage, maxFieldChars int) StepRecord {
 		d := ctx.getCommandErrorDetails()
 		ev.ErrorDetails = &d
 	}
-	step["content"] = sliceHeadTailUTF8(origContent, maxFieldChars)
+	step["content"] = redactBeforeSliceHeadTail(origContent, maxFieldChars)
 	step["_origContentBytes"] = len(origContent)
 	for _, k := range []string{"output", "result"} {
 		if s, ok := step[k].(string); ok && len(s) > maxFieldChars {
-			step[k] = sliceHeadTailUTF8(s, maxFieldChars)
+			step[k] = redactBeforeSliceHeadTail(s, maxFieldChars)
 		}
 	}
 	compacted, err := json.Marshal(step)

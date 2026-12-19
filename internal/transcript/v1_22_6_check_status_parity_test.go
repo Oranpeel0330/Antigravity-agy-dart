@@ -488,4 +488,44 @@ func TestCheckStatusOversizedCompactionAndMiddleWindowExtraction(t *testing.T) {
 			t.Fatalf("secret %q leaked into serialized CheckStatus: %s", secret, serialized)
 		}
 	}
+
+	// Boundary regression 1: run_checks summaryHeader secret crossing byte 140 must be redacted before truncation.
+	pad140 := strings.Repeat("a", 97)
+	boundaryHeaderSecret := "sk-ant-api03-BOUNDARY140SECRET1234567890abcd"
+	stHeader := AnalyzeCheckStatus([]json.RawMessage{
+		makeTurnStep(1, 0, []map[string]any{{"id": "rc1", "name": "run_checks", "args": map[string]any{"commands": []map[string]any{{"name": "unit", "command": "npm test"}}}}}, ""),
+		makeRawStep(map[string]any{
+			"type":         "TOOL_RESULT",
+			"tool_call_id": "rc1",
+			"content":      "Checks: 0/1 passed, 1 failed - " + pad140 + " " + boundaryHeaderSecret + "\n",
+		}),
+	}, "")
+	rawHeaderJSON, err := json.Marshal(stHeader)
+	if err != nil {
+		t.Fatalf("marshal boundary header CheckStatus: %v", err)
+	}
+	if strings.Contains(string(rawHeaderJSON), "sk-ant-api0") {
+		t.Fatalf("boundary summaryHeader leaked secret prefix: %s", string(rawHeaderJSON))
+	}
+
+	// Boundary regression 2: >16 KiB output with secret straddling byte 8189 must be redacted before head/tail slicing.
+	prefix8189 := strings.Repeat("x", 8155) + "\nAssertionError: x="
+	boundaryGhp := "ghp_1234567890abcdefghijklmnopqrstuvwxyz"
+	bigOut := prefix8189 + boundaryGhp + "\n" + strings.Repeat("y\n", 5000)
+	stBig := AnalyzeCheckStatus([]json.RawMessage{
+		makeTurnStep(1, 0, []map[string]any{{"id": "b1", "name": "run_command", "args": map[string]any{"CommandLine": "node --test tests/big.test.js"}}}, ""),
+		makeRawStep(map[string]any{
+			"type":         "TOOL_RESULT",
+			"tool_call_id": "b1",
+			"exit_code":    1,
+			"content":      bigOut,
+		}),
+	}, "")
+	rawBigJSON, err := json.Marshal(stBig)
+	if err != nil {
+		t.Fatalf("marshal boundary excerpt CheckStatus: %v", err)
+	}
+	if strings.Contains(string(rawBigJSON), "ghp_123456") {
+		t.Fatalf("boundary excerpt leaked secret prefix across 8189 slice: %s", string(rawBigJSON))
+	}
 }

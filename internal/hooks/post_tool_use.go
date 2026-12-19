@@ -16,6 +16,7 @@ import (
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/security"
 	"agy-dart/internal/store"
+	"agy-dart/internal/utf8cap"
 )
 
 var (
@@ -355,9 +356,6 @@ func recordToolVerificationWithRuntime(rt *Runtime, db *store.DB, c Call, bare s
 					summary = last
 				}
 			}
-			if len(summary) > 200 {
-				summary = summary[:200]
-			}
 		}
 	}
 	ruleID := ""
@@ -375,6 +373,7 @@ func recordToolVerificationWithRuntime(rt *Runtime, db *store.DB, c Call, bare s
 		failureExcerpt = failedCmds[0].FailureExcerpt
 	}
 	summary, _ = security.Redact(summary)
+	summary = utf8cap.Truncate(summary, 200)
 	failureExcerpt, _ = security.Redact(failureExcerpt)
 	var restoreLegacy store.LegacyRestoreFn
 	if !timedOut {

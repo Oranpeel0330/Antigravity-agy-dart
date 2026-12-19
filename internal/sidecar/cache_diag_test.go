@@ -1,6 +1,7 @@
 package sidecar
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,6 +14,10 @@ import (
 
 	agydart "agy-dart"
 	"agy-dart/internal/config"
+	"agy-dart/internal/identity"
+	"agy-dart/internal/pathutil"
+	"agy-dart/internal/sqlite"
+	"agy-dart/internal/store"
 	"agy-dart/internal/transcript"
 )
 
@@ -507,5 +512,77 @@ func TestCacheDiagLargeTranscriptsPreserveSettledScopes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHandleResumeRedactsSeededCheckpointSecrets(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "ctx.db")
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	secret := "sk-ant-api03-UISECRET9876543210abcdef12"
+	slotJSON, err := json.Marshal(map[string]any{
+		"command":        "TOKEN=" + secret + " node --test tests/ui.test.js",
+		"name":           "TOKEN=" + secret,
+		"ok":             false,
+		"outcome":        "fail",
+		"exitCode":       nil,
+		"summary":        "failed with " + secret,
+		"failureExcerpt": "Error: " + secret,
+		"at":             "2026-12-19T00:00:00Z",
+		"unresolvedFailures": []map[string]any{
+			{
+				"kind":           "test",
+				"name":           "earlier-ui-check",
+				"command":        "TOKEN=" + secret + " node --test tests/ui-earlier.test.js",
+				"checkKey":       "test:node-test:tests/ui-earlier.test.js",
+				"exitCode":       nil,
+				"failureExcerpt": "Error: " + secret,
+				"at":             "2026-12-19T00:00:00Z",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.RecordModifiedFile(identity.SessionID("conv-resume-redact"), []string{filepath.Join(dir, "a.ts")}, dir, "edit_file"); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	// Seed unredacted legacy JSON directly into SQLite (simulating pre-upgrade DB rows).
+	rawSQL, err := sqlite.Open(dbPath, sqlite.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawSQL.Exec("UPDATE session_checkpoints SET last_test_json = ? WHERE session_id = ?", string(slotJSON), "conv-resume-redact"); err != nil {
+		_ = rawSQL.Close()
+		t.Fatal(err)
+	}
+	_ = rawSQL.Close()
+
+	rawDB, err := store.Open(pathutil.Abs(dbPath), store.MustExist, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rawDB.Close() }()
+	svc := NewService(ServiceDeps{DB: rawDB})
+	resp, err := svc.handleResume(context.Background(), nil, map[string]any{
+		"scope":          "conversation",
+		"conversationId": "conv-resume-redact",
+	})
+	if err != nil {
+		t.Fatalf("handleResume: %v", err)
+	}
+	rawJSON, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawJSON), "UISECRET987654") || strings.Contains(string(rawJSON), "sk-ant-api03") {
+		t.Fatalf("/api/resume leaked secret from seeded SQLite row: %s", string(rawJSON))
 	}
 }

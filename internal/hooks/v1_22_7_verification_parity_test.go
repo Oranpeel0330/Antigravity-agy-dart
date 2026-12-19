@@ -986,3 +986,52 @@ func TestStopHookAutoDistillsCaseSensitivePitfallsAndPreservesSessionLog(t *test
 		t.Fatalf("expected stored memory_distill_fp meta key, ok=%v fp=%+v err=%v", ok, fp, err)
 	}
 }
+
+func TestPostToolUseSummaryRedactsBeforeUTF8Truncation(t *testing.T) {
+	ws := t.TempDir()
+	dbPath := filepath.Join(ws, "ctx.db")
+	dbInit, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = dbInit.Close()
+
+	convID := "conv-post-summary-boundary"
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                          dbPath,
+			"AGY_DART_DISABLE_STALL_WATCHDOG":           "1",
+			"AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS": "1",
+		},
+		HomeDir: ws,
+		CwdDir:  ws,
+	}
+	// CJK prefix places sk-ant-api03-... right across byte 200.
+	secret := "sk-ant-api03-POSTTOOLSUMMARYBOUNDARY1234567890"
+	header := "Checks: 0/1 passed, 1 failed " + strings.Repeat("测", 55) + " " + secret
+	code, out, errStr := runHookJSON(t, PostToolUse, map[string]any{
+		"conversationId": convID,
+		"cwd":            ws,
+		"tool_name":      "run_checks",
+		"tool_input": map[string]any{
+			"cwd":      ws,
+			"commands": []map[string]any{{"name": "unit", "command": "TOKEN=" + secret + " node --test tests/a.test.js"}},
+		},
+		"tool_response": map[string]any{
+			"output": header + "\n\n## [FAIL (exit 1)] unit\nAssertionError: failed with " + secret,
+		},
+	}, env)
+	_ = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+
+	cp := v1227ReadCheckpoint(t, dbPath, convID)
+	raw, err := json.Marshal(cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.Valid(raw) || strings.Contains(string(raw), "\uFFFD") {
+		t.Fatalf("checkpoint summary corrupted UTF-8: %s", string(raw))
+	}
+	if strings.Contains(string(raw), "sk-an") {
+		t.Fatalf("checkpoint leaked raw secret or prefix: %s", string(raw))
+	}
+}

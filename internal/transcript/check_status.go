@@ -222,7 +222,7 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 		safeName := formatCheckDisplayName(name, cleanCmd)
 		if missingDetails && name == "" && cleanCmd == "" {
 			if summaryHeader != "" {
-				safeName = summaryHeader
+				safeName = formatCheckDisplayName(summaryHeader, "")
 			} else {
 				safeName = "run_checks"
 			}
@@ -288,6 +288,7 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 					mCount = 1
 				}
 			}
+			redactedSummaryHeader, _ := security.Redact(strings.TrimSpace(summaryHeader))
 			rec := TranscriptCheckRecord{
 				Outcome:             "fail",
 				Kind:                safeKind,
@@ -299,7 +300,7 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 				ErrorExcerpt:        det.ErrorExcerpt,
 				MissingDetails:      missingDetails,
 				MissingFailureCount: mCount,
-				SummaryHeader:       utf8cap.Truncate(strings.TrimSpace(summaryHeader), 140),
+				SummaryHeader:       utf8cap.Truncate(redactedSummaryHeader, 140),
 				EditEpoch:           recEpoch,
 				LaunchStep:          launchStep,
 				StepIndex:           stepIdx,

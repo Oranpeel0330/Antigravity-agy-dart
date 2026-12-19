@@ -443,6 +443,7 @@ func (s *Service) handleResume(_ context.Context, _ *http.Request, data map[stri
 		}, nil
 	}
 	cp, _ := s.deps.DB.Q.Checkpoint(sess)
+	cp = store.RedactSessionCheckpoint(cp)
 	if cp.ModifiedFiles == nil {
 		cp.ModifiedFiles = []string{}
 	}

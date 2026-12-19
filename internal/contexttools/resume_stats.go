@@ -181,7 +181,7 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 		IncludeDefaultRoots: includeDefault,
 		ConstraintDetail:    true,
 	})
-	cp = rec.Checkpoint
+	cp = store.RedactSessionCheckpoint(rec.Checkpoint)
 	if db != nil {
 		ensureUnresolvedFailuresSourceID(ctx, db, sessionID, string(cr.Logical()), &cp)
 	}

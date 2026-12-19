@@ -436,7 +436,7 @@ type HandoffBriefDTO struct {
 }
 
 func handoffBriefFromDomain(b handoff.Brief) HandoffBriefDTO {
-	cp := b.Checkpoint
+	cp := store.RedactSessionCheckpoint(b.Checkpoint)
 	if cp.ModifiedFiles == nil {
 		cp.ModifiedFiles = []string{}
 	}

@@ -19,6 +19,7 @@ import (
 	"agy-dart/internal/checkid"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/pathutil"
+	"agy-dart/internal/security"
 	"agy-dart/internal/utf8cap"
 )
 
@@ -372,7 +373,7 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 
 	slot := VerificationSlot{
 		Command:         strings.TrimSpace(v.Command),
-		Name:            utf8cap.Truncate(strings.TrimSpace(v.Name), 60),
+		Name:            redactAndTruncate(strings.TrimSpace(v.Name), 60),
 		RuleID:          v.RuleID,
 		CheckKey:        v.CheckKey,
 		OK:              ok,
@@ -399,9 +400,9 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 	if slot.CheckKey == "" {
 		slot.CheckKey = newID.CheckKey
 	}
-	slot.Command = utf8cap.CheckCommandPreview(strings.TrimSpace(v.Command), 140, slot.CheckKey)
+	slot.Command = redactAndPreviewCmd(strings.TrimSpace(v.Command), 140, slot.CheckKey)
 	if outcome == "fail" && strings.TrimSpace(v.FailureExcerpt) != "" {
-		slot.FailureExcerpt = utf8cap.Truncate(strings.TrimSpace(v.FailureExcerpt), 500)
+		slot.FailureExcerpt = redactAndTruncate(strings.TrimSpace(v.FailureExcerpt), 500)
 	}
 
 	isBatch := v.RuleID == "run_checks" || len(v.BatchCommands) > 0 || len(v.PassedCommands) > 0 || len(v.FailedCommands) > 0 || v.BatchTotalCount > 0 || v.MissingDetails
@@ -526,7 +527,7 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 				}
 				fcExcerpt := ""
 				if trimmedExcerpt := strings.TrimSpace(fc.FailureExcerpt); trimmedExcerpt != "" {
-					fcExcerpt = utf8cap.Truncate(trimmedExcerpt, 500)
+					fcExcerpt = redactAndTruncate(trimmedExcerpt, 500)
 				} else if !isBatch && len(v.FailedCommands) == 1 {
 					fcExcerpt = slot.FailureExcerpt
 				}
@@ -539,7 +540,7 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 					fileScope = checkid.CheckFileScope(fID)
 				}
 				itemSlot := VerificationSlot{
-					Name:           utf8cap.Truncate(fName, 60),
+					Name:           redactAndTruncate(fName, 60),
 					ExitCode:       fcExit,
 					FailureExcerpt: fcExcerpt,
 					SourceID:       slot.SourceID,
@@ -552,8 +553,8 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 				}
 				newFailures = append(newFailures, UnresolvedFailure{
 					Kind:           fKind,
-					Name:           utf8cap.Truncate(fName, 60),
-					Command:        utf8cap.CheckCommandPreview(fCmd, 140, fID.CheckKey),
+					Name:           redactAndTruncate(fName, 60),
+					Command:        redactAndPreviewCmd(fCmd, 140, fID.CheckKey),
 					CheckKey:       fID.CheckKey,
 					ExitCode:       fcExit,
 					Summary:        ufSummary,
@@ -620,8 +621,8 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 					}
 					unaccounted = append(unaccounted, UnresolvedFailure{
 						Kind:           bKind,
-						Name:           utf8cap.Truncate(bName, 60),
-						Command:        utf8cap.CheckCommandPreview(bCmd, 140, bID.CheckKey),
+						Name:           redactAndTruncate(bName, 60),
+						Command:        redactAndPreviewCmd(bCmd, 140, bID.CheckKey),
 						CheckKey:       bID.CheckKey,
 						MissingDetails: true,
 						FileScope:      bFileScope,
@@ -1469,7 +1470,7 @@ func extractCompoundFailUnresolved(kind string, slot VerificationSlot, cmd, cwd,
 		}
 		out = append(out, UnresolvedFailure{
 			Kind:           fKind,
-			Command:        utf8cap.CheckCommandPreview(stage, 140, id.CheckKey),
+			Command:        redactAndPreviewCmd(stage, 140, id.CheckKey),
 			CheckKey:       id.CheckKey,
 			ExitCode:       slot.ExitCode,
 			FailureExcerpt: slot.FailureExcerpt,
@@ -1541,8 +1542,8 @@ func extractBatchCheckIdentities(commands []BatchCheckItem, passing bool, baseWo
 		batchKeys = append(batchKeys, id.CheckKey)
 		if len(stored) < 12 {
 			stored = append(stored, BatchCheckItem{
-				Name:    utf8cap.Truncate(name, 60),
-				Command: utf8cap.CheckCommandPreview(cmd, 120, id.CheckKey),
+				Name:    redactAndTruncate(name, 60),
+				Command: redactAndPreviewCmd(cmd, 120, id.CheckKey),
 			})
 		}
 	}
@@ -1589,4 +1590,104 @@ func (q Q) SetReadHistoryMeta(convID, val string) error {
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value
 	`, "read_history:"+strings.TrimSpace(convID), val)
 	return err
+}
+
+func redactAndTruncate(s string, maxBytes int) string {
+	if s == "" || maxBytes <= 0 {
+		return ""
+	}
+	redacted, _ := security.Redact(s)
+	return utf8cap.Truncate(redacted, maxBytes)
+}
+
+func redactAndPreviewCmd(cmd string, budget int, checkKey string) string {
+	if cmd == "" || budget <= 0 {
+		return ""
+	}
+	redacted, _ := security.Redact(cmd)
+	return utf8cap.CheckCommandPreview(redacted, budget, checkKey)
+}
+
+func redactBatchItems(items []BatchCheckItem) []BatchCheckItem {
+	if len(items) == 0 {
+		return items
+	}
+	out := make([]BatchCheckItem, len(items))
+	for i, it := range items {
+		cp := it
+		if cp.Name != "" {
+			cp.Name, _ = security.Redact(cp.Name)
+		}
+		if cp.Command != "" {
+			cp.Command, _ = security.Redact(cp.Command)
+		}
+		if cp.FailureExcerpt != "" {
+			cp.FailureExcerpt, _ = security.Redact(cp.FailureExcerpt)
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+func redactUnresolvedFailure(f UnresolvedFailure) UnresolvedFailure {
+	cp := f
+	if cp.Name != "" {
+		cp.Name, _ = security.Redact(cp.Name)
+	}
+	if cp.Command != "" {
+		cp.Command, _ = security.Redact(cp.Command)
+	}
+	if cp.Summary != "" {
+		cp.Summary, _ = security.Redact(cp.Summary)
+	}
+	if cp.FailureExcerpt != "" {
+		cp.FailureExcerpt, _ = security.Redact(cp.FailureExcerpt)
+	}
+	if len(cp.BatchCommands) > 0 {
+		cp.BatchCommands = redactBatchItems(cp.BatchCommands)
+	}
+	return cp
+}
+
+func redactVerificationSlot(slot *VerificationSlot) *VerificationSlot {
+	if slot == nil {
+		return nil
+	}
+	cp := *slot
+	if cp.Command != "" {
+		cp.Command, _ = security.Redact(cp.Command)
+	}
+	if cp.Name != "" {
+		cp.Name, _ = security.Redact(cp.Name)
+	}
+	if cp.Summary != "" {
+		cp.Summary, _ = security.Redact(cp.Summary)
+	}
+	if cp.FailureExcerpt != "" {
+		cp.FailureExcerpt, _ = security.Redact(cp.FailureExcerpt)
+	}
+	if len(cp.BatchCommands) > 0 {
+		cp.BatchCommands = redactBatchItems(cp.BatchCommands)
+	}
+	if len(cp.UnresolvedFailures) > 0 {
+		redacted := make([]UnresolvedFailure, len(cp.UnresolvedFailures))
+		for i, uf := range cp.UnresolvedFailures {
+			redacted[i] = redactUnresolvedFailure(uf)
+		}
+		cp.UnresolvedFailures = redacted
+	}
+	if cp.PreviousFailure != nil {
+		pf := redactUnresolvedFailure(*cp.PreviousFailure)
+		cp.PreviousFailure = &pf
+	}
+	return &cp
+}
+
+// RedactSessionCheckpoint returns a copy of cp with secrets redacted across all
+// user-facing verification command, name, summary, and excerpt fields.
+func RedactSessionCheckpoint(cp SessionCheckpoint) SessionCheckpoint {
+	out := cp
+	out.LastTest = redactVerificationSlot(cp.LastTest)
+	out.LastBuild = redactVerificationSlot(cp.LastBuild)
+	return out
 }
