@@ -23,12 +23,79 @@ import (
 )
 
 const (
-	staticCoopNote     = "agy-dart active: workspace context"
 	maintenanceTTLMs   = 24 * 60 * 60 * 1000
 	startupMaxChars    = 800
 	startupGitTimeout  = 800 * time.Millisecond
 	ruleFileMaxBytes   = 24000
 	maxRuleScanEntries = 32
+	layoutLabel        = "Layout: "
+	layoutMaxItems     = 12
+	layoutMaxLineLen   = 160
+)
+
+var (
+	codeSubdirs = map[string]struct{}{
+		"src":      {},
+		"cmd":      {},
+		"internal": {},
+		"pkg":      {},
+		"lib":      {},
+		"app":      {},
+		"apps":     {},
+		"packages": {},
+		"tests":    {},
+		"test":     {},
+		"scripts":  {},
+		"web":      {},
+		"native":   {},
+	}
+	codeFileExts = map[string]struct{}{
+		".go":      {},
+		".ts":      {},
+		".tsx":     {},
+		".js":      {},
+		".jsx":     {},
+		".mjs":     {},
+		".cjs":     {},
+		".py":      {},
+		".pyi":     {},
+		".rs":      {},
+		".java":    {},
+		".kt":      {},
+		".kts":     {},
+		".c":       {},
+		".cc":      {},
+		".cpp":     {},
+		".cxx":     {},
+		".h":       {},
+		".hpp":     {},
+		".cs":      {},
+		".rb":      {},
+		".php":     {},
+		".swift":   {},
+		".dart":    {},
+		".vue":     {},
+		".svelte":  {},
+		".scala":   {},
+		".zig":     {},
+		".lua":     {},
+		".sh":      {},
+		".ps1":     {},
+		".sql":     {},
+		".proto":   {},
+		".graphql": {},
+		".gql":     {},
+		".tf":      {},
+	}
+	codeBuildFiles = map[string]struct{}{
+		"Makefile":       {},
+		"Dockerfile":     {},
+		"Containerfile":  {},
+		"CMakeLists.txt": {},
+		"justfile":       {},
+		"Taskfile.yml":   {},
+		"meson.build":    {},
+	}
 )
 
 type sessionStartHandler struct{}
@@ -89,11 +156,19 @@ func (sessionStartHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[Sessi
 	})
 
 	var hotspotsLine string
-	if rt.Config.RepoHubs && c.Cwd != "" {
-		hotspotsLine = buildHotspotsLine(c.Cwd, db)
+	var snap string
+	if c.Cwd != "" {
+		dir := string(c.Cwd)
+		proj := detectProjectSummary(dir)
+		oversized := detectOversizedRuleFiles(dir)
+		if isNonCodeWorkspace(dir, proj, oversized) {
+			return Emit(SessionNoOp())
+		}
+		if rt.Config.RepoHubs {
+			hotspotsLine = buildHotspotsLine(c.Cwd, db)
+		}
+		snap = buildStartupSnapshotWith(rt.Ctx, dir, omitGit, proj, oversized)
 	}
-
-	snap := buildStartupSnapshot(rt.Ctx, c.Cwd, omitGit)
 	merged := assemblePrefixStableStartup(snap, hotspotsLine, omitGit)
 	if merged == "" {
 		return Emit(SessionNoOp())
@@ -130,17 +205,21 @@ func buildHotspotsLine(root pathutil.Abs, db *store.DB) string {
 
 func buildStartupSnapshot(ctx context.Context, root pathutil.Abs, omitGit bool) string {
 	dir := string(root)
+	return buildStartupSnapshotWith(ctx, dir, omitGit, detectProjectSummary(dir), detectOversizedRuleFiles(dir))
+}
+
+func buildStartupSnapshotWith(ctx context.Context, dir string, omitGit bool, proj []string, oversized []oversizedRuleFile) string {
 	info, err := os.Stat(dir)
 	if err != nil || !info.IsDir() {
 		return ""
 	}
 
-	ruleWarning := formatRuleSizeWarning(detectOversizedRuleFiles(dir))
+	ruleWarning := formatRuleSizeWarning(oversized)
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "[agy-dart startup snapshot] Workspace: %s\n", dir)
 
-	if proj := detectProjectSummary(dir); len(proj) > 0 {
+	if len(proj) > 0 {
 		b.WriteString("Project:\n")
 		for _, p := range proj {
 			fmt.Fprintf(&b, "  - %s\n", p)
@@ -149,7 +228,7 @@ func buildStartupSnapshot(ctx context.Context, root pathutil.Abs, omitGit bool) 
 
 	layoutLine := ""
 	if layout := topLevelLayout(dir); layout != "" {
-		layoutLine = fmt.Sprintf("Layout (top level): %s\n", layout)
+		layoutLine = layoutLabel + layout + "\n"
 	}
 
 	gitBlock := ""
@@ -445,6 +524,39 @@ func parseCargoSummary(raw string) string {
 	}
 }
 
+func isNonCodeWorkspace(dir string, proj []string, oversized []oversizedRuleFile) bool {
+	if len(proj) > 0 || len(oversized) > 0 {
+		return false
+	}
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return true
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return true
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() {
+			if _, ok := codeSubdirs[name]; ok {
+				return false
+			}
+			continue
+		}
+		if _, ok := codeBuildFiles[name]; ok {
+			return false
+		}
+		if _, ok := codeFileExts[strings.ToLower(filepath.Ext(name))]; ok {
+			return false
+		}
+	}
+	return true
+}
+
 func topLevelLayout(dir string) string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -454,8 +566,7 @@ func topLevelLayout(dir string) string {
 	var dirs, files []string
 	for _, e := range entries {
 		name := e.Name()
-		_, isPruned := pruned[name]
-		if isPruned || (strings.HasPrefix(name, ".") && name != ".gitignore" && name != ".gitattributes") {
+		if _, isPruned := pruned[name]; isPruned || strings.HasPrefix(name, ".") {
 			continue
 		}
 		if e.IsDir() {
@@ -467,10 +578,37 @@ func topLevelLayout(dir string) string {
 	sort.Strings(dirs)
 	sort.Strings(files)
 	all := append(dirs, files...)
-	if len(all) > 20 {
-		all = append(all[:20], fmt.Sprintf("... (+%d more)", len(all)-20))
+	if len(all) == 0 {
+		return ""
 	}
-	return strings.Join(all, ", ")
+
+	budget := layoutMaxLineLen - len(layoutLabel)
+	limit := layoutMaxItems
+	if len(all) < limit {
+		limit = len(all)
+	}
+	var chosen []string
+	used := 0
+	for i := 0; i < limit; i++ {
+		item := all[i]
+		addLen := len(item)
+		if len(chosen) > 0 {
+			addLen += 2
+		}
+		moreSuffix := ""
+		if i+1 < len(all) {
+			moreSuffix = fmt.Sprintf(", ... (+%d more)", len(all)-(i+1))
+		}
+		if len(chosen) > 0 && used+addLen+len(moreSuffix) > budget && (i+1 < len(all) || addLen > len(", ... (+1 more)")) {
+			break
+		}
+		chosen = append(chosen, item)
+		used += addLen
+	}
+	if len(chosen) < len(all) {
+		chosen = append(chosen, fmt.Sprintf("... (+%d more)", len(all)-len(chosen)))
+	}
+	return strings.Join(chosen, ", ")
 }
 
 type gitRunner func(ctx context.Context, spec proc.Spec) (proc.Result, error)
@@ -544,10 +682,7 @@ func readGitSnapshotWithRunner(ctx context.Context, dir, gitBin string, run gitR
 
 func assemblePrefixStableStartup(snapshotText, hotspotsLine string, omitVolatileGit bool) string {
 	if snapshotText == "" {
-		if hotspotsLine == "" {
-			return ""
-		}
-		return staticCoopNote + "\n" + hotspotsLine
+		return hotspotsLine
 	}
 
 	lines := strings.Split(strings.ReplaceAll(snapshotText, "\r\n", "\n"), "\n")
@@ -564,7 +699,7 @@ func assemblePrefixStableStartup(snapshotText, hotspotsLine string, omitVolatile
 		case strings.HasPrefix(line, "Project:"):
 			section = "project"
 			projectLines = append(projectLines, line)
-		case strings.HasPrefix(line, "Layout ("):
+		case strings.HasPrefix(line, "Layout:") || strings.HasPrefix(line, "Layout ("):
 			section = "layout"
 			layoutLines = append(layoutLines, line)
 		case section == "git":
@@ -580,8 +715,7 @@ func assemblePrefixStableStartup(snapshotText, hotspotsLine string, omitVolatile
 		}
 	}
 
-	ordered := make([]string, 0, len(lines)+2)
-	ordered = append(ordered, staticCoopNote)
+	ordered := make([]string, 0, len(lines)+1)
 	ordered = append(ordered, headerLines...)
 	ordered = append(ordered, projectLines...)
 	ordered = append(ordered, layoutLines...)
