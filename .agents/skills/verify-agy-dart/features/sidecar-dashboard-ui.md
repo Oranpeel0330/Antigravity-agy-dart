@@ -1,11 +1,11 @@
 # Sidecar Dashboard UI (`sidecars/dashboard/`)
 
-`agy-dart sidecar` serves an embedded pure-HTML/CSS/JS Context Inspector and Dynamic Island web dashboard (`sidecars/dashboard/index.html` and `/ui/*`) in both Standalone HTTP mode and SidecarApp iframe mode, backed by authenticated `/api/*` JSON endpoints and `/api/island-stream` SSE.
+`agy-dart sidecar` serves an embedded pure-HTML/CSS/JS Context Inspector and Dynamic Island web dashboard (`sidecars/dashboard/index.html` and `/ui/*`) in both Standalone HTTP mode (with `/api/island-stream` SSE) and SidecarApp iframe mode (no SSE; serves `/_sidecar/*` HostRPC instead), backed by authenticated `/api/*` JSON endpoints.
 
 ## Sub-features
 
 - `ui-standalone-load`: Serves `GET /` (`200`), `/preload.js`, and `/ui/*` (`styles.css`, `theme-init.js`, `i18n.js`, `search-state.js`, `theme-nav.js`, `handoff-prompt.js`, `app.js`), injects `<meta name="agy-dart-token">` and `#dashboard-version`, and hydrates `#doctor-status` and `#last-updated-text` via `/api/stats`, `/api/doctor`, `/api/cache-diag`, `/api/watchdog`, and `/api/resume`.
-- `ui-sidecar-app-auth`: Serves `GET /?token=<uiToken>` in SidecarApp mode (when all four `ANTIGRAVITY_LS_ADDRESS`, `ANTIGRAVITY_CSRF_TOKEN`, `ANTIGRAVITY_SIDECAR_WEB_PORT`, and `ANTIGRAVITY_SIDECAR_UI_TOKEN` are set), passes `X-Sidecar-Token` via `window.apiFetch`, and allows `POST /api/*` without `X-Frame-Options: DENY`.
+- `ui-sidecar-app-auth`: Serves `GET /` (all `GET` and `/preload.js` exempt from token checks; `/?token=<uiToken>` supplies the token client-side to `window.apiFetch` for `X-Sidecar-Token` on `POST /api/*`, without `X-Frame-Options: DENY` and without `/api/island-stream` SSE). Note: `drive-ui.go` verifies `POST /api/stats` returns `200` with `?token=`, not missing-token rejection or `/api/island-stream` `404`.
 - `ui-language-toggle`: Toggles `#lang-zh-btn` (`中文`) and `#lang-en-btn` (`EN`), updating `localStorage['agy-dart-ui-lang']`, `.is-active`, and all `[data-i18n]` labels.
 - `ui-appearance-menu`: Opens `#appearance-menu-btn`, selects palette (`[data-palette-option="sakura"]`, etc.) and theme (`[data-theme-option="mocha"]`, etc.), and updates `html[data-palette]` and `html[data-theme]`.
 - `ui-section-jump-nav`: Clicks section chips (`[data-nav-target="gates-health-accordion"]`), sets `aria-current="true"`, expands target `<details>`, and scrolls into view.
@@ -41,3 +41,4 @@ Preconditions:
 - On Chinese (`zh-CN`) OS locales, `i18n.js` defaults to `zh` when `localStorage['agy-dart-ui-lang']` is empty; do not assume the initial UI language is English.
 - `search-state.js` displays `"Searching SQLite FTS5..."` / `"正在检索 SQLite FTS5..."` while `POST /api/search` is in flight; wait until that placeholder disappears before reading `#search-results`.
 - `context/ui/diagnostics.html` is **not** served by `agy-dart sidecar` (any HTTP route for it returns `404`); it is an MCP App resource (`ui://agy-dart/diagnostics.html`).
+- Additional dashboard surfaces not directly exercised by `drive-ui.go`: Dynamic Island / popout companion controls, cutoff/exemptions, safety audit card, stall watchdog/keepalive controls, savings breakdown / recent sources / purge, storage maintenance (`Compact DB` / `Prune & Vacuum`), scope switcher, update/star banners, quota refresh, remote notify, and handoff greeting/copy controls (`service.go`, `service_part2.go`, `sidecars/dashboard/index.html`).
