@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"agy-dart/internal/checkid"
+	"agy-dart/internal/security"
 	"agy-dart/internal/utf8cap"
 )
 
@@ -935,6 +936,19 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 		cp := rec
 		if cp.Command != "" {
 			cp.Command = formatCheckPreviewCommand(cp.Command, cp.CheckKey)
+		}
+		if cp.Name != "" {
+			redacted, _ := security.Redact(cp.Name)
+			cp.Name = utf8cap.Truncate(redacted, 80)
+		}
+		if cp.FirstErrorLine != "" {
+			cp.FirstErrorLine, _ = security.Redact(cp.FirstErrorLine)
+		}
+		if cp.ErrorExcerpt != "" {
+			cp.ErrorExcerpt, _ = security.Redact(cp.ErrorExcerpt)
+		}
+		if cp.SummaryHeader != "" {
+			cp.SummaryHeader, _ = security.Redact(cp.SummaryHeader)
 		}
 		return cp
 	}

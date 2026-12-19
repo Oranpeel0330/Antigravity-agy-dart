@@ -1307,11 +1307,13 @@ func formatCheckPreviewCommand(cmd, checkKey string) string {
 func formatCheckDisplayName(name, cmd string) string {
 	clean := strings.TrimSpace(name)
 	if clean != "" {
-		return utf8cap.Truncate(clean, 80)
+		redacted, _ := security.Redact(clean)
+		return utf8cap.Truncate(redacted, 80)
 	}
 	flat := strings.Join(strings.Fields(cmd), " ")
 	if flat != "" {
-		return utf8cap.Truncate(flat, 80)
+		redacted, _ := security.Redact(flat)
+		return utf8cap.Truncate(redacted, 80)
 	}
 	return "check"
 }

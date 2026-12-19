@@ -463,12 +463,14 @@ func TestCheckStatusOversizedCompactionAndMiddleWindowExtraction(t *testing.T) {
 		})
 	}
 
-	// G2-7: secrets redacted and long command preview capped at 140 bytes.
+	// G2-7: secrets redacted across all serialized CheckStatus fields (command, name, excerpts) and command preview capped at 140 bytes.
 	longCmd := "node --test --test-name-pattern=" + strings.Repeat("q", 145) + "ADMIN tests/pay.js"
-	secretCmd := "TOKEN=sk-proj-1234567890abcdefghijklmnop " + longCmd
+	cmdSecret := "sk-proj-1234567890abcdefghijklmnop"
+	errSecret := "sk-ant-api03-SECRETTOKEN1234567890abcdef"
+	secretCmd := "TOKEN=" + cmdSecret + " " + longCmd
 	st := AnalyzeCheckStatus([]json.RawMessage{
 		makeTurnStep(1, 0, []map[string]any{{"id": "s1", "name": "run_command", "args": map[string]any{"CommandLine": secretCmd}}}, ""),
-		makeRawStep(map[string]any{"type": "TOOL_RESULT", "tool_call_id": "s1", "exit_code": 1, "content": "AssertionError: boom"}),
+		makeRawStep(map[string]any{"type": "TOOL_RESULT", "tool_call_id": "s1", "exit_code": 1, "content": "AssertionError: boom with " + errSecret}),
 	}, "")
 	if st.LatestRealFailure == nil {
 		t.Fatal("expected failure")
@@ -476,7 +478,14 @@ func TestCheckStatusOversizedCompactionAndMiddleWindowExtraction(t *testing.T) {
 	if len(st.LatestRealFailure.Command) > 140 {
 		t.Fatalf("preview command exceeded 140 bytes: len=%d cmd=%q", len(st.LatestRealFailure.Command), st.LatestRealFailure.Command)
 	}
-	if strings.Contains(st.LatestRealFailure.Command, "sk-proj-1234567890abcdefghijklmnop") {
-		t.Fatalf("secret leaked into check preview command: %q", st.LatestRealFailure.Command)
+	rawJSON, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("marshal CheckStatus: %v", err)
+	}
+	serialized := string(rawJSON)
+	for _, secret := range []string{cmdSecret, errSecret} {
+		if strings.Contains(serialized, secret) {
+			t.Fatalf("secret %q leaked into serialized CheckStatus: %s", secret, serialized)
+		}
 	}
 }
