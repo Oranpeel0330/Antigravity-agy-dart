@@ -28,10 +28,11 @@ const (
 var customRuleIDRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$`)
 
 type FilterOptions struct {
-	Command  string
-	MaxBytes int
-	SourceID string
-	Notes    []string
+	Command       string
+	MaxBytes      int
+	SourceID      string
+	PartialOutput bool
+	Notes         []string
 }
 
 type Rule struct {
@@ -451,7 +452,11 @@ func ApplyWithOptions(r Rule, out []byte, exitCode int, b utf8cap.Budget, inOpts
 	sourceID := strings.TrimSpace(inOpts.SourceID)
 	sourceHint := ""
 	if sourceID != "" {
-		sourceHint = fmt.Sprintf(" full output indexed as %s (query via agy-dart_context ctx_search)", sourceID)
+		adj := "full"
+		if inOpts.PartialOutput {
+			adj = "partial"
+		}
+		sourceHint = fmt.Sprintf(" %s output indexed as %s (query via agy-dart_context ctx_search)", adj, sourceID)
 	}
 
 	reserveFooter := 240
@@ -832,7 +837,7 @@ func parseFilterFile(absPath string) parsedFilterFile {
 		if os.IsNotExist(err) {
 			return parsedFilterFile{exists: false}
 		}
-		return parsedFilterFile{exists: false}
+		return parsedFilterFile{exists: false, fileErr: "stat_error"}
 	}
 	if !st.Mode().IsRegular() {
 		return parsedFilterFile{exists: true, stat: st, fileErr: "not_a_file"}

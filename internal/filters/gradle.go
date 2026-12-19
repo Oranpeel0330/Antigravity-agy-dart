@@ -67,6 +67,11 @@ func isGradleReportTask(taskArgs string) bool {
 	return false
 }
 
+// StripGradleCommandPrefix removes a leading gradle/gradlew executable token.
+func StripGradleCommandPrefix(cmd string) string {
+	return gradleLeadStripRE.ReplaceAllString(cmd, "")
+}
+
 func extractGradleTaskArgs(command string) string {
 	trimmed := strings.TrimSpace(command)
 	if trimmed == "" {
@@ -76,7 +81,7 @@ func extractGradleTaskArgs(command string) string {
 	if _, unwrappedInner, _, ok := security.UnwrapSafeCompoundCommand(trimmed); ok && unwrappedInner != "" {
 		inner = unwrappedInner
 	}
-	return gradleLeadStripRE.ReplaceAllString(inner, "")
+	return StripGradleCommandPrefix(inner)
 }
 
 func stripGradleNoiseLines(text string) (rawLineCount int, lines []string) {
@@ -287,9 +292,12 @@ func filterGradle(combined string, exitCode int, opts *FilterOptions) string {
 	}
 	compacted := strings.TrimSpace(strings.Join(compactGradleFailureOverflow(deduped), "\n"))
 	if compacted != "" {
+		if len(compacted) > maxBytes {
+			return fitBuildOutputEndsWithChars(compacted, maxBytes, maxBytes)
+		}
 		return compacted
 	}
-	return candidate
+	return fitBuildOutputEndsWithChars(candidate, maxBytes, maxBytes)
 }
 
 func truncateRunesHead(s string, maxRunes int) string {

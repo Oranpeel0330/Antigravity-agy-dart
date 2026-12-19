@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -218,10 +219,10 @@ func Main(args []string, ioStreams proc.Stdio, env config.Env) int {
 		}
 	}
 
-	ctx, stopSignals := signalContext(context.Background())
+	ctx, lastSig, stopSignals := signalContext(context.Background())
 	defer stopSignals()
 
-	res, merged, sigCode, runErr := runChild(ctx, execCmd, execCwd, cfg.ExecTimeoutMs, mergeStderr)
+	res, merged, sigCode, runErr := runChild(ctx, execCmd, execCwd, cfg.ExecTimeoutMs, mergeStderr, lastSig)
 	if sigCode != 0 {
 		return sigCode
 	}
@@ -284,18 +285,12 @@ func Main(args []string, ioStreams proc.Stdio, env config.Env) int {
 	}
 
 	budget := utf8cap.Budget(utf8cap.MaxWireBytes - 1)
-	applyBudget := budget
-	if missingTail && sourceID != "" && applyBudget > 64 {
-		applyBudget -= 16
-	}
-	filtered := filters.ApplyWithOptions(rule, []byte(rawCombined), res.ExitCode, applyBudget, filters.FilterOptions{
-		Command:  inv.Command,
-		SourceID: sourceID,
-		Notes:    notes,
+	filtered := filters.ApplyWithOptions(rule, []byte(rawCombined), res.ExitCode, budget, filters.FilterOptions{
+		Command:       inv.Command,
+		SourceID:      sourceID,
+		PartialOutput: missingTail,
+		Notes:         notes,
 	})
-	if missingTail && sourceID != "" {
-		filtered = strings.ReplaceAll(filtered, "full output indexed as ", "partial output indexed as ")
-	}
 	if drainNote != "" && !strings.Contains(filtered, drainNote) {
 		footer := "\n[agy-dart cli-filter: " + drainNote
 		if sourceID != "" && !strings.Contains(filtered, sourceID) {
@@ -322,26 +317,33 @@ func Main(args []string, ioStreams proc.Stdio, env config.Env) int {
 	return res.ExitCode
 }
 
-func signalContext(parent context.Context) (context.Context, func()) {
+func signalContext(parent context.Context) (context.Context, func() int, func()) {
 	ctx, cancel := context.WithCancel(parent)
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	var caughtCode atomic.Int64
 	done := make(chan struct{})
 	go func() {
 		select {
-		case <-sigCh:
+		case sig := <-sigCh:
+			if sig == syscall.SIGTERM {
+				caughtCode.Store(143)
+			} else {
+				caughtCode.Store(130)
+			}
 			cancel()
 		case <-done:
 		}
 	}()
-	return ctx, func() {
+	lastSig := func() int { return int(caughtCode.Load()) }
+	return ctx, lastSig, func() {
 		close(done)
 		signal.Stop(sigCh)
 		cancel()
 	}
 }
 
-func runChild(ctx context.Context, cmdStr, cwd string, timeoutMs int, mergeStderr bool) (proc.Result, proc.Captured, int, error) {
+func runChild(ctx context.Context, cmdStr, cwd string, timeoutMs int, mergeStderr bool, lastSig func() int) (proc.Result, proc.Captured, int, error) {
 	capture := proc.Capture{
 		HeadMax: headCaptureMaxBytes,
 		TailMax: tailCaptureMaxBytes,
@@ -387,24 +389,17 @@ func runChild(ctx context.Context, cmdStr, cwd string, timeoutMs int, mergeStder
 		spec.OnStderr = appendMerged
 	}
 
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(sigCh)
-
 	res, runErr := proc.Run(ctx, spec)
 	var merged proc.Captured
 	if mergedBuf != nil {
 		merged = mergedBuf.Snapshot()
 	}
-	select {
-	case sig := <-sigCh:
-		if sig == syscall.SIGTERM {
-			return res, merged, 143, runErr
-		}
-		return res, merged, 130, runErr
-	default:
-	}
 	if ctx.Err() != nil {
+		if lastSig != nil {
+			if code := lastSig(); code != 0 {
+				return res, merged, code, runErr
+			}
+		}
 		return res, merged, 130, runErr
 	}
 	return res, merged, 0, runErr
@@ -495,7 +490,6 @@ func resolveRule(ruleID, cmd, execCwd, callerCwd string, env config.Env) filters
 }
 
 var (
-	gradleLeadCmdRE     = regexp.MustCompile(`(?i)^(?:\.[\\/])?(?:gradlew|gradle)(?:\.bat|\.cmd|\.exe)?(?:\s+|$)`)
 	gradleProjectDirRE  = regexp.MustCompile(`(?i)(?:^|\s)(?:-p|--project-dir)(?:=|\s+)(?:"[^"]*"|'[^']*'|\S+)`)
 	gradleTestSegmentRE = regexp.MustCompile(`^[a-z0-9_-]*tests?[a-z0-9_-]*$`)
 	passPriorityRE      = regexp.MustCompile(`(?i)(?:pass|passed|tests\s+\d+|ok\b|built|compiled|0\s+errors|succeeded|build\s+successful|actionable\s+tasks|done)`)
@@ -514,7 +508,7 @@ func isGradleTestCommand(cmd string) bool {
 	if _, unwrappedInner, _, ok := security.UnwrapSafeCompoundCommand(trimmed); ok && unwrappedInner != "" {
 		inner = unwrappedInner
 	}
-	args := gradleLeadCmdRE.ReplaceAllString(inner, "")
+	args := filters.StripGradleCommandPrefix(inner)
 	args = gradleProjectDirRE.ReplaceAllString(args, " ")
 	for _, tok := range strings.Fields(args) {
 		seg := tok
