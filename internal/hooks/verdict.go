@@ -224,8 +224,6 @@ const (
 	preInvUIAlert
 )
 
-// PreInvocationVerdict represents the outcome of a PreInvocation hook.
-// Constructors enforce that model-facing text and UI metadata are never mixed in one step.
 type PreInvocationVerdict struct {
 	kind     preInvKind
 	text     string

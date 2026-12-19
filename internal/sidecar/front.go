@@ -43,8 +43,6 @@ func (m Mode) String() string {
 	return "standalone"
 }
 
-// DetectMode returns ModeSidecarApp only when all four ANTIGRAVITY_* variables
-// including a non-empty UI token are set and SIDECAR_FORCE_HTTP != "1".
 func DetectMode(env config.Env) Mode {
 	if env == nil {
 		env = config.OSEnv()

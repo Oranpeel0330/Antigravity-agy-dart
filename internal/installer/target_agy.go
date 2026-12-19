@@ -65,8 +65,6 @@ func hookCommandString(binPath, event string) string {
 	return quoteShellArg(binPath) + " hook " + event
 }
 
-// BuildAgyHooksJSON returns the exact Antigravity hooks.json structure with the
-// "agy-dart-lifecycle" outer wrapper and nested "hooks" arrays on PreToolUse/PostToolUse.
 func BuildAgyHooksJSON(binPath string, mode ReadMode) ([]byte, error) {
 	readHook := mode != ModeNoReadHook
 	preMatcher := "run_command|read_file|view_file"
@@ -141,8 +139,6 @@ func buildEagerToolsMap(names []string) map[string]map[string]bool {
 	return m
 }
 
-// BuildAgyMCPConfigJSON returns the exact Antigravity mcp_config.json structure
-// preserving "fast" and "context" keys, timeoutSeconds: 310, and eager tools map.
 func BuildAgyMCPConfigJSON(binPath string, loading ToolLoading) ([]byte, error) {
 	norm := NormalizeToolLoading(string(loading))
 	if norm == "" {
@@ -179,8 +175,6 @@ func BuildAgyMCPConfigJSON(binPath string, loading ToolLoading) ([]byte, error) 
 	return append(out, '\n'), nil
 }
 
-// BuildAgySidecarJSON returns the exact Antigravity sidecars/dashboard/sidecar.json
-// manifest preserving all metadata, permissions, and AUX_PANE UI view fields.
 func BuildAgySidecarJSON(binPath string) ([]byte, error) {
 	doc := map[string]any{
 		"command":        binPath,

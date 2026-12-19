@@ -82,9 +82,6 @@ func (r Role) String() string {
 	}
 }
 
-// SilentStderr reports whether stderr must be redirected to the null device at
-// process startup. Only hook and mcp silence stderr; cli-filter preserves stderr
-// for its missing --b64 and error diagnostics (Interrogate F8).
 func (r Role) SilentStderr() bool {
 	return r == RoleHook || r == RoleMCP
 }

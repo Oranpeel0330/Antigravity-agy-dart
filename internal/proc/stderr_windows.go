@@ -6,7 +6,7 @@ import (
 	"syscall"
 )
 
-const stdErrorHandle = ^uintptr(12 - 1) // STD_ERROR_HANDLE = (DWORD)-12
+const stdErrorHandle = ^uintptr(12 - 1)
 
 var (
 	silenceOnce sync.Once
@@ -14,7 +14,6 @@ var (
 	procSetStd  = kernel32.NewProc("SetStdHandle")
 )
 
-// SilenceStderr redirects both os.Stderr and Windows STD_ERROR_HANDLE to NUL.
 func SilenceStderr() {
 	silenceOnce.Do(func() {
 		f, err := os.OpenFile("NUL", os.O_WRONLY, 0)

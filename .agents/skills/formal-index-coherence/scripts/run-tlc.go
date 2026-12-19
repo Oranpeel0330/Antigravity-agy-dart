@@ -1,11 +1,3 @@
-// Runs TLC on spec/IndexCoherence.tla from a scratch copy so TLC's state
-// directories never land in the repository.
-//
-// Usage:
-//
-//	go run .agents/skills/formal-index-coherence/scripts/run-tlc.go [--jar <tla2tools.jar>] [--mutants | --break <Guard>]
-//
-// Exit codes: 0 expected outcome, 1 unexpected outcome, 2 could not run.
 package main
 
 import (

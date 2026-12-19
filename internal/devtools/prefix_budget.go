@@ -46,8 +46,6 @@ type PrefixBudgetReport struct {
 	WithinBudget       bool                  `json:"withinBudget"`
 }
 
-// BuildPrefixBudget computes Turn-0 prefix sizes, token estimates, and deterministic
-// SHA-256 tool schema fingerprints.
 func BuildPrefixBudget(in PrefixBudgetInput) (PrefixBudgetReport, error) {
 	limit := in.BudgetLimitTokens
 	if limit <= 0 {
@@ -135,7 +133,6 @@ func BuildPrefixBudget(in PrefixBudgetInput) (PrefixBudgetReport, error) {
 	}, nil
 }
 
-// RunPrefixBudget formats the Turn-0 prefix budget report as JSON or Markdown.
 func RunPrefixBudget(in PrefixBudgetInput) (string, error) {
 	rep, err := BuildPrefixBudget(in)
 	if err != nil {

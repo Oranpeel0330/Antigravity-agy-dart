@@ -134,8 +134,6 @@ func (b *endpointBackoff) mark(key string, now time.Time, d time.Duration) {
 	b.until[key] = now.Add(d)
 }
 
-// ParseLoopbackLSAddress strictly validates host:port allowing ONLY loopback hosts
-// (127.0.0.1, localhost, [::1]) so x-antigravity-csrf-token never leaves the host.
 func ParseLoopbackLSAddress(raw string) (hostHeader string, hostname string, ok bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || len(trimmed) > 128 || strings.ContainsAny(trimmed, "/?#@\\ \t\r\n") {

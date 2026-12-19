@@ -174,8 +174,6 @@ func (r ConfirmedRoot) ResolveSafe(relOrAbs string) (SafePath, error) {
 	}, nil
 }
 
-// StripNTFS strips \\?\UNC\, \\?\, \\.\, NTFS ADS :stream suffixes, and per-segment
-// trailing dots/spaces without breaking a leading Windows drive colon (e.g. C:).
 func StripNTFS(p string) string {
 	if p == "" {
 		return ""
@@ -269,8 +267,6 @@ func InsideInstalledPlugin(p Abs, extraRoots ...Abs) bool {
 	return false
 }
 
-// UnshimScoop resolves a Scoop .exe shim to its underlying binary path via the sibling .shim file.
-// If binPath is not a valid Scoop shim or specifies extra args, binPath is returned unchanged.
 func UnshimScoop(binPath string) string {
 	if !strings.HasSuffix(strings.ToLower(binPath), ".exe") {
 		return binPath

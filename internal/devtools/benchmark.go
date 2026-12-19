@@ -54,8 +54,6 @@ type BenchmarkReport struct {
 	Sessions              []BenchmarkSession `json:"sessions"`
 }
 
-// Benchmark scans up to opts.Recent local transcripts via internal/transcript and
-// aggregates KV-cache hit rate and wasted refill tokens.
 func Benchmark(_ context.Context, env config.Env, opts BenchmarkOptions) (BenchmarkReport, error) {
 	if env == nil {
 		env = config.OSEnv()
@@ -138,7 +136,6 @@ func Benchmark(_ context.Context, env config.Env, opts BenchmarkOptions) (Benchm
 	return rep, nil
 }
 
-// RunBenchmark formats the benchmark report as JSON or Markdown.
 func RunBenchmark(ctx context.Context, env config.Env, opts BenchmarkOptions) (string, error) {
 	rep, err := Benchmark(ctx, env, opts)
 	if err != nil {

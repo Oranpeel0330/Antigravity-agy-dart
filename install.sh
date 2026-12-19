@@ -1,5 +1,4 @@
 #!/usr/bin/env sh
-# One-command pure-Go installer for agy-dart (supports both `curl -fsSL .../install.sh | sh` and local repo runs)
 set -eu
 
 if ! command -v go >/dev/null 2>&1; then

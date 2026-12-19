@@ -43,9 +43,9 @@ func TestRunPrefixBudgetDeterministicAndJSON(t *testing.T) {
 	in1 := PrefixBudgetInput{
 		FastTools:           fast,
 		ContextTools:        ctxTools,
-		RulesMarkdown:       []byte("12345"), // 5 bytes -> ceil(5/4) = 2 tokens
-		SkillMarkdown:       []byte("1234"),  // 4 bytes -> 1 token
-		ContextInstructions: "use ctx",       // 7 bytes -> 2 tokens
+		RulesMarkdown:       []byte("12345"),
+		SkillMarkdown:       []byte("1234"),
+		ContextInstructions: "use ctx",
 		JSON:                true,
 	}
 
@@ -84,7 +84,6 @@ func TestRunPrefixBudgetDeterministicAndJSON(t *testing.T) {
 		t.Fatalf("unexpected token estimates: %+v", secByName)
 	}
 
-	// Unsorted tools must be flagged.
 	unsortedIn := in1
 	unsortedIn.FastTools = []mcp.Tool{fast[1], fast[0]}
 	unsortedIn.JSON = false
@@ -196,7 +195,6 @@ func TestRunMemoryAuditAndConsolidate(t *testing.T) {
 		t.Fatalf("expected 1 topic with 1 duplicate entry, got %+v", rep.Topics)
 	}
 
-	// Consolidate and verify duplicate removed.
 	out2, err := RunMemoryAudit(context.Background(), env, MemoryAuditOptions{
 		WorkspaceDir: ws,
 		MemoryDir:    memDir,
@@ -225,7 +223,6 @@ func TestRunBenchmarkWithFixtureAndEmpty(t *testing.T) {
 		CwdDir:  tmp,
 	}
 
-	// Empty case: 0 transcripts, clean exit.
 	emptyOut, err := RunBenchmark(context.Background(), emptyEnv, BenchmarkOptions{
 		Local:  true,
 		Recent: 5,
@@ -242,7 +239,6 @@ func TestRunBenchmarkWithFixtureAndEmpty(t *testing.T) {
 		t.Fatalf("expected 0 sessions scanned, got %d", emptyRep.SessionsScanned)
 	}
 
-	// Fixture transcript under brain root.
 	convLogDir := filepath.Join(tmp, ".gemini", "antigravity", "brain", "conv-1", ".system_generated", "logs")
 	if err := os.MkdirAll(convLogDir, 0o755); err != nil {
 		t.Fatal(err)

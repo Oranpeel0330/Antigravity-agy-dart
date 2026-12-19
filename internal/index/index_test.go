@@ -424,7 +424,6 @@ func TestWorkspaceIDMonotonicAcrossRebuildsAndSnapshots(t *testing.T) {
 		t.Fatalf("unexpected initial ws1 identity: id=%d gen=%d rev=%d", ws1.ID(), ws1.Generation(), pool.Revision(d1))
 	}
 
-	// Evict d1 by building d2 in a 1-slot pool, then rebuild d1.
 	ws2, err := pool.GetOrBuild(d2)
 	if err != nil {
 		t.Fatal(err)

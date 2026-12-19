@@ -38,8 +38,6 @@ func (o Ordered) MarshalJSON() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Marshal encodes v as deterministic JSON with all object keys recursively sorted
-// lexicographically and HTML escaping disabled (<, >, & preserved verbatim).
 func Marshal(v any) ([]byte, error) {
 	switch tv := v.(type) {
 	case Ordered:
@@ -149,7 +147,6 @@ func writeCanonical(buf *bytes.Buffer, v any) error {
 		if err := enc.Encode(tv); err != nil {
 			return err
 		}
-		// Remove trailing newline added by json.Encoder.Encode.
 		if buf.Len() > 0 && buf.Bytes()[buf.Len()-1] == '\n' {
 			buf.Truncate(buf.Len() - 1)
 		}

@@ -1284,7 +1284,7 @@ func TestE2EHookContract(t *testing.T) {
 	_ = os.WriteFile(agentsFile, []byte("# rules\n"), 0o644)
 	envFile := filepath.Join(ws, ".env")
 	_ = os.WriteFile(envFile, []byte("SECRET=1\n"), 0o644)
-	bigPayload := bytes.Repeat([]byte("log entry line 1234567890\n"), 1400) // >32KB
+	bigPayload := bytes.Repeat([]byte("log entry line 1234567890\n"), 1400)
 	_ = os.WriteFile(filepath.Join(ws, "big.log"), bigPayload, 0o644)
 	_ = os.WriteFile(filepath.Join(subDir, "big.log"), bigPayload, 0o644)
 
@@ -1325,7 +1325,6 @@ func TestE2EHookContract(t *testing.T) {
 		args     map[string]any
 		wantNoDB bool
 	}{
-		// Judge v2 N1: 6 compound/nested shell dump deny cases
 		{
 			name:     "n1_semicolon_cat",
 			wantDec:  "deny",
@@ -1362,7 +1361,6 @@ func TestE2EHookContract(t *testing.T) {
 			toolName: "run_command",
 			args:     map[string]any{"CommandLine": "echo $(cat big.log)"},
 		},
-		// Direct dump & wildcard deny
 		{
 			name:     "cat_32kb_file",
 			wantDec:  "deny",
@@ -1375,7 +1373,6 @@ func TestE2EHookContract(t *testing.T) {
 			toolName: "run_command",
 			args:     map[string]any{"CommandLine": "cat *.log"},
 		},
-		// Bounded head allow
 		{
 			name:     "and_cat_head_allow",
 			wantDec:  "allow",
@@ -1388,14 +1385,12 @@ func TestE2EHookContract(t *testing.T) {
 			toolName: "run_command",
 			args:     map[string]any{"CommandLine": "cat big.log | head -n 50"},
 		},
-		// AGENTS.md allow
 		{
 			name:     "read_AGENTS_md_allow",
 			wantDec:  "allow",
 			toolName: "read_file",
 			args:     map[string]any{"Path": agentsFile},
 		},
-		// Sensitive .env deny
 		{
 			name:     "read_sensitive_env_deny",
 			wantDec:  "deny",

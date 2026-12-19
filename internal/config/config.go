@@ -63,8 +63,6 @@ type sandboxEnv struct {
 	dbPath     string
 }
 
-// WithSandboxTmp wraps env so unset AGY_DART_CONFIG_PATH and AGY_DART_DB_PATH
-// resolve inside os.TempDir() when enabled is true.
 func WithSandboxTmp(env Env, enabled bool) Env {
 	if env == nil {
 		env = OSEnv()
