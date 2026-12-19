@@ -14,33 +14,40 @@ func mustJSON(v any) json.RawMessage {
 	return json.RawMessage(b)
 }
 
-func batchSearchSchema() mcp.Schema {
-	compactProps := map[string]any{
-		"cwd": map[string]any{"type": "string"},
-		"queries": map[string]any{
-			"type": "array",
-			"items": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"type":          map[string]any{"type": "string", "enum": []string{"text", "regex", "glob", "fuzzy", "git", "symbol", "related"}},
-					"pattern":       map[string]any{"type": "string"},
-					"path":          map[string]any{"type": "string"},
-					"glob":          map[string]any{"type": "string"},
-					"caseSensitive": map[string]any{"type": "boolean"},
-					"fileType":      map[string]any{"type": "string"},
-					"multiline":     map[string]any{"type": "boolean"},
-					"enclosing":     map[string]any{"type": "boolean"},
-					"outputMode":    map[string]any{"type": "string", "enum": []string{"content", "files_with_matches", "count"}},
-					"sortBy":        map[string]any{"type": "string", "enum": []string{"path", "mtime"}},
-					"contextLines":  map[string]any{"type": "integer"},
-					"maxResults":    map[string]any{"type": "integer"},
-				},
-				"required": []string{"type", "pattern"},
-			},
-		},
-		"maxChars": map[string]any{"type": "integer"},
+func deriveCompactSchema(v any, isTopProps bool) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			if isTopProps {
+				if k == "toolSummary" {
+					continue
+				}
+			} else {
+				switch k {
+				case "description", "minimum", "maximum", "minItems", "maxItems":
+					continue
+				}
+			}
+			out[k] = deriveCompactSchema(val, k == "properties" && !isTopProps)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, elem := range x {
+			out[i] = deriveCompactSchema(elem, false)
+		}
+		return out
+	default:
+		return v
 	}
+}
 
+func deriveCompactProps(fullProps map[string]any) map[string]any {
+	return deriveCompactSchema(fullProps, true).(map[string]any)
+}
+
+func batchSearchSchema() mcp.Schema {
 	fullProps := map[string]any{
 		"cwd": map[string]any{
 			"type":        "string",
@@ -129,7 +136,7 @@ func batchSearchSchema() mcp.Schema {
 	return mcp.Schema{
 		Compact: mustJSON(map[string]any{
 			"type":       "object",
-			"properties": compactProps,
+			"properties": deriveCompactProps(fullProps),
 			"required":   req,
 		}),
 		Full: mustJSON(map[string]any{
@@ -148,42 +155,6 @@ func batchSearchSchema() mcp.Schema {
 }
 
 func applyEditsSchema() mcp.Schema {
-	compactProps := map[string]any{
-		"cwd": map[string]any{"type": "string"},
-		"edits": map[string]any{
-			"type": "array",
-			"items": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"path": map[string]any{"type": "string"},
-					"hunks": map[string]any{
-						"type": "array",
-						"items": map[string]any{
-							"type": "object",
-							"properties": map[string]any{
-								"target":      map[string]any{"type": "string"},
-								"replacement": map[string]any{"type": "string"},
-								"startLine":   map[string]any{"type": "integer"},
-								"endLine":     map[string]any{"type": "integer"},
-								"replaceAll":  map[string]any{"type": "boolean"},
-							},
-							"required": []string{"target", "replacement"},
-						},
-					},
-					"create":    map[string]any{"type": "string"},
-					"overwrite": map[string]any{"type": "boolean"},
-				},
-				"required": []string{"path"},
-			},
-		},
-		"dryRun":           map[string]any{"type": "boolean"},
-		"bestEffort":       map[string]any{"type": "boolean"},
-		"diff":             map[string]any{"type": "boolean"},
-		"verify":           map[string]any{"type": "string"},
-		"verifyTimeoutSec": map[string]any{"type": "integer"},
-		"maxVerifyChars":   map[string]any{"type": "integer"},
-	}
-
 	fullProps := map[string]any{
 		"cwd": map[string]any{
 			"type":        "string",
@@ -284,7 +255,7 @@ func applyEditsSchema() mcp.Schema {
 	return mcp.Schema{
 		Compact: mustJSON(map[string]any{
 			"type":       "object",
-			"properties": compactProps,
+			"properties": deriveCompactProps(fullProps),
 			"required":   req,
 		}),
 		Full: mustJSON(map[string]any{
@@ -297,50 +268,12 @@ func applyEditsSchema() mcp.Schema {
 			"readOnlyHint":    false,
 			"destructiveHint": true,
 			"idempotentHint":  false,
-			"openWorldHint":   false,
+			"openWorldHint":   true,
 		}),
 	}
 }
 
 func readSlicesSchema() mcp.Schema {
-	compactProps := map[string]any{
-		"cwd": map[string]any{"type": "string"},
-		"outlines": map[string]any{
-			"type":  "array",
-			"items": map[string]any{"type": "string"},
-		},
-		"slices": map[string]any{
-			"type": "array",
-			"items": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"path": map[string]any{"type": "string"},
-					"ranges": map[string]any{
-						"type": "array",
-						"items": map[string]any{
-							"type":  "array",
-							"items": map[string]any{"type": "integer"},
-						},
-					},
-				},
-				"required": []string{"path", "ranges"},
-			},
-		},
-		"lineRanges": map[string]any{
-			"type":  "array",
-			"items": map[string]any{"type": "string"},
-		},
-		"mode": map[string]any{
-			"type": "string",
-			"enum": []string{"outline", "skeleton"},
-		},
-		"symbols": map[string]any{
-			"type":  "array",
-			"items": map[string]any{"type": "string"},
-		},
-		"maxChars": map[string]any{"type": "integer"},
-	}
-
 	fullProps := map[string]any{
 		"cwd": map[string]any{
 			"type":        "string",
@@ -424,7 +357,7 @@ func readSlicesSchema() mcp.Schema {
 	return mcp.Schema{
 		Compact: mustJSON(map[string]any{
 			"type":       "object",
-			"properties": compactProps,
+			"properties": deriveCompactProps(fullProps),
 		}),
 		Full: mustJSON(map[string]any{
 			"type":       "object",
@@ -441,28 +374,6 @@ func readSlicesSchema() mcp.Schema {
 }
 
 func runChecksSchema() mcp.Schema {
-	compactProps := map[string]any{
-		"cwd": map[string]any{"type": "string"},
-		"commands": map[string]any{
-			"type": "array",
-			"items": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"name":       map[string]any{"type": "string"},
-					"command":    map[string]any{"type": "string"},
-					"cwd":        map[string]any{"type": "string"},
-					"timeoutSec": map[string]any{"type": "integer"},
-				},
-				"required": []string{"command"},
-			},
-		},
-		"concurrency": map[string]any{"type": "integer"},
-		"failFast":    map[string]any{"type": "boolean"},
-		"timeoutSec":  map[string]any{"type": "integer"},
-		"outputMode":  map[string]any{"type": "string", "enum": []string{"compact", "full"}},
-		"maxChars":    map[string]any{"type": "integer"},
-	}
-
 	fullProps := map[string]any{
 		"cwd": map[string]any{
 			"type":        "string",
@@ -535,7 +446,7 @@ func runChecksSchema() mcp.Schema {
 	return mcp.Schema{
 		Compact: mustJSON(map[string]any{
 			"type":       "object",
-			"properties": compactProps,
+			"properties": deriveCompactProps(fullProps),
 			"required":   req,
 		}),
 		Full: mustJSON(map[string]any{
