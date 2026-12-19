@@ -41,13 +41,13 @@ Two checks, both needed:
 
 ## Does your change touch it
 
-Run both checks when a diff touches any of these. Sync commit: `359f661` (audited through `25b6346`; open `MonotonicEpisodeHistory` regression introduced in `75252ad` — see below; do not advance sync commit until fixed)
+Run both checks when a diff touches any of these. Sync commit: `010c338`
 
 Only advance the sync commit after confirming `spec/CompactionRecovery.tla` and `scripts/check-compaction.go` still faithfully describe the new commit's code.
 
 | Code | Model step or check |
 |---|---|
-| `internal/hooks/pre_invocation.go` (`isGuardOnlyConfig`, `Gate`, `Fast`, `Slow`, `buildAnchorForSession`, `computeEpisodeKey`, `compactEpisodeHistory`, `encodeAnchorTimedMeta`, `canonicalEpisodeSig`, `matchesEquivalentEpisode`, `isValidAnchorInvocation`, `isPendingSlashCompact`, `isPrimaryConv`, `isKeepaliveTurn`, `KeyCompactInvalidated`, `KeyCompactAnchorInjected`, `ClearSessionReads`, `Sealed`, `Anchor`, `UIAlert`, `NoOp`) | `PreInvStart`, `PreInvDelayedInvalidate`, `PreInvSealAndEmit`; `StaleEpisodeGate`, `ResumeSuppressesAnchor`, `SlashCompactDeferGate`, `PrimarySessionGate`, `SealedAnchorDedup`, `InvalidateOnCompact`, `GateRespectsReadDedup`, `AtomicInvalidateAndMark`, `StableEpisodeKey`, `MonotonicEpisodeHistory`; checker |
+| `internal/hooks/pre_invocation.go` (`isGuardOnlyConfig`, `Gate`, `Fast`, `Slow`, `buildAnchorForSession`, `computeEpisodeKey`, `compactEpisodeHistory`, `encodeAnchorTimedMeta`, `parseCompactEpisodeHistory`, `canonicalEpisodeSig`, `matchesEquivalentEpisode`, `isValidAnchorInvocation`, `isPendingSlashCompact`, `isPrimaryConv`, `isKeepaliveTurn`, `KeyCompactInvalidated`, `KeyCompactAnchorInjected`, `ClearSessionReads`, `Sealed`, `Anchor`, `UIAlert`, `NoOp`) | `PreInvStart`, `PreInvDelayedInvalidate`, `PreInvSealAndEmit`; `StaleEpisodeGate`, `ResumeSuppressesAnchor`, `SlashCompactDeferGate`, `PrimarySessionGate`, `SealedAnchorDedup`, `InvalidateOnCompact`, `GateRespectsReadDedup`, `AtomicInvalidateAndMark`, `StableEpisodeKey`, `MonotonicEpisodeHistory`; checker |
 | `internal/hooks/runner.go` (`runHandler`, `UpdateOnce`, `emitOnce`), `internal/store/store.go` (`runImmediateOnce`, `COMMIT`/`ROLLBACK`) | `PreInvSealAndEmit`, `PreInvEmitThenCommitFails`; `CommitBeforeEmit`; checker |
 | `internal/hooks/verdict.go` (`PreInvocationVerdict.render`, `Anchor`, `UIAlert`, `StopVerdict.render`, `RewriteRunCommandFields`), `internal/hooks/stop.go` (`runMemoryAutoDistill` calling `handoff.RestoreLegacyCheckpoint` + `memorybank.DistillSession`) | Wire checks in `check-compaction.go` (`stop-hook-wire-invariant`, `uialert-vs-anchor-separation`, 0-metadata anchor) |
 | `internal/transcript/tail.go` (`ReadTail` 256 KiB window), `internal/transcript/usage.go` (`ExtractCompactionSignal`, `buildCompactionSignal`, `CompactionEpisodeStale`, `CtxResumeDeliveredAfterCompact`, `isCtxResumeSuccessStep`, `detectExplicitCompactionStep`, `extractStepCreatedAt`), `internal/transcript/analyzer.go`, `internal/transcript/history.go` (`RecoverUserInstructions`), `internal/transcript/rehydrate.go` (`ScanActiveSegment`, `ProbeHotFilesOnDisk`, `ProbeActiveSkillsOnDisk`, `BuildInlineRehydration`) | `GrowPastTailWindow`, `HotTurnTailShift`, `MarkEpisodeStale`, `ObservedEp`, `ComputedKey`; `TailSeekGuard`, `StableEpisodeKey`, `StaleEpisodeGate`, `ResumeSuppressesAnchor`; checker (`large-transcript-tail-seek`, `rewind-same-step-invalidation`, `stale-episode-and-ctx-resume-suppression`) and `rehydrate_test.go` |
@@ -72,8 +72,8 @@ go run .agents/skills/formal-compaction-recovery/scripts/check-compaction.go
 |---|---|---|
 | `run-tlc.go` | last line is `PASS: TLC found no violation in any configuration`. `CompactionRecovery.cfg`: 20,931 distinct states (211,733 generated, depth 17); `CompactionRecoveryDeep.cfg`: 326,766 distinct states (3,429,691 generated, depth 22). | 3 s |
 | `run-tlc.go --mutants` | thirteen `CAUGHT` lines. Each sets one guard to `FALSE` and must violate the exact property that guards it. | 13 s |
-| `run-tlc.go --current` | runs `CompactionRecoveryCurrent.cfg` (aligned to `25b6346`, `MonotonicEpisodeHistory = FALSE` reflecting the open `75252ad` regression). Currently exits `1` reporting `NoStaleEpisodeReplay` violated until `75252ad` is fixed. | 1 s |
-| `check-compaction.go` | last line starts with `PASS:` and exit code 0 (11/11 checks, including `stale-episode-and-ctx-resume-suppression`). At `25b6346`, fails 1/11 (`rewind-no-stale-replay`, exit 1) due to `75252ad`. | 4 s |
+| `run-tlc.go --current` | runs `CompactionRecoveryCurrent.cfg` (aligned to `010c338`, all 13 guards `TRUE`). Last line is `PASS: TLC found no violation in CompactionRecoveryCurrent.cfg` (20,931 distinct states, exit 0). | 1 s |
+| `check-compaction.go` | last line starts with `PASS:` and exit code 0 (11/11 checks, including `rewind-no-stale-replay` and `stale-episode-and-ctx-resume-suppression`). | 4 s |
 
 The TLC state counts change only when `CompactionRecovery.tla` or a `.cfg` changes; a different count with unchanged files means a different TLC version.
 
@@ -84,7 +84,7 @@ It redirects `HOME`, `USERPROFILE`, `AGY_DART_DB_PATH`, and `AGY_DART_CONFIG_PAT
 
 Guards are constants in `CompactionRecovery.cfg`, all `TRUE` in the target design. Each is a rule the implementation must keep.
 
-| Guard | Rule for the code | What happens without it | Status at `359f661` |
+| Guard | Rule for the code | What happens without it | Status at `010c338` |
 |---|---|---|---|
 | `StaleEpisodeGate` | When `sig.CompactionEpisodeStale` is `TRUE`, seal `KeyCompactAnchorInjected` and emit `NoOp` without injecting an anchor. | Hot post-compaction turns inject a stale anchor and bust KV-cache. | Enforced (`pre_invocation.go:265-277`, `usage.go:ExtractCompactionSignal`) |
 | `ResumeSuppressesAnchor` | When `sig.CtxResumeDeliveredAfterCompact` is `TRUE`, seal `KeyCompactAnchorInjected` and emit `NoOp` without emitting a duplicate anchor. | Both `ctx_resume` and `PreInvocation` deliver recovery for the same compaction. | Enforced (`pre_invocation.go:265-277`, `usage.go:isCtxResumeSuccessStep`) |
@@ -97,7 +97,7 @@ Guards are constants in `CompactionRecovery.cfg`, all `TRUE` in the target desig
 | `AtomicInvalidateAndMark` | Check `KeyCompactInvalidated`, run `ClearSessionReads`, and write `KeyCompactInvalidated` in one `BEGIN IMMEDIATE` transaction (handling errors). | A lagging concurrent `PreInvocation` wipes fresh post-compact `file_reads` recorded after recovery; or a failed `ClearSessionReads` followed by `SetMeta` permanently strands stale reads. | Enforced (`pre_invocation.go`: single `db.Update` tx) |
 | `TailSeekGuard` | `transcript.ReadTail` must seek to the tail offset (`start`) before reading when file size exceeds `maxBytes` (256 KiB). | `io.ReadFull` reads bytes `[0..256 KiB]` (the head) instead of the tail, missing every compaction appended past 256 KiB. | Enforced (`transcript/tail.go`: `f.Seek(start, io.SeekStart)`) |
 | `StableEpisodeKey` | `episodeKey` must not depend on the sliding-window slice index `idx` when a transcript step lacks an explicit `step_index`, and `buildCompactionSignal` must read `metadata.createdAt`. | Once `ReadTail` slides past 256 KiB, each hot turn shifts `idx`, mutating `episodeKey` and re-injecting anchors on hot turns. | Enforced (`pre_invocation.go`: `computeEpisodeKey`, `usage.go`: `extractStepCreatedAt`) |
-| `MonotonicEpisodeHistory` | Deduplication must remember seen episodes (and reject older episodes after a newer one is anchored) rather than comparing a single overwritten scalar string. | Rewinding `ep2 -> ep1` re-injects `ep1`; or a lagging `ep1` hook overwrites scalar `KeyCompactAnchorInjected` backward from `ep2` to `ep1`, triggering a duplicate `ep2` anchor. | **REGRESSED in `75252ad` (BUG)** (`pre_invocation.go:277,294` writes scalar `encodeAnchorTimedMeta` instead of `hist.encode()`, dropping `seen`/`maxStep`/`maxAt`; `parseCompactEpisodeHistory` decodes it as a 1-element set; `check-compaction.go` fails `rewind-no-stale-replay`) |
+| `MonotonicEpisodeHistory` | Deduplication must remember seen episodes (and reject older episodes after a newer one is anchored) rather than comparing a single overwritten scalar string. | Rewinding `ep2 -> ep1` re-injects `ep1`; or a lagging `ep1` hook overwrites scalar `KeyCompactAnchorInjected` backward from `ep2` to `ep1`, triggering a duplicate `ep2` anchor. | Enforced (`pre_invocation.go`: `encodeAnchorTimedMeta` and `parseCompactEpisodeHistory` preserve `seen`/`maxStep`/`hasMaxStep`/`maxAt` inside the Node-compatible `{"v":string,"ts":int64}` envelope; `75252ad` regression fixed in `010c338`) |
 | `ResumeClearsSessionReads` | `ctx_resume` (`callResume`) must call `tx.ClearSessionReads(...)`, not `tx.InvalidateReads(sid, nil)`. | `InvalidateReads` with `nil` paths is a no-op; `read_file` after MCP `ctx_resume` is falsely denied as a duplicate whenever `PostToolUse` does not clear the same session. | Enforced (`resume_stats.go`: `tx.ClearSessionReads`) |
 
 ## Segment rehydration & resolved findings
@@ -105,6 +105,8 @@ Guards are constants in `CompactionRecovery.cfg`, all `TRUE` in the target desig
 All 6 pre-existing findings from baseline `a5323ea` (`ReadTail` missing seek, `ctx_resume` no-op `InvalidateReads(nil)`, scalar `KeyCompactAnchorInjected` rewind replay, `metadata.createdAt` + `ReadStep` rollback omission, `Gate` short-circuiting `ReadDedup`, and non-atomic invalidation / emit-before-`COMMIT`) were fixed in `30836b9`.
 
 Commit `b2f11c1` (upstream `v1.21.17`–`v1.21.23` parity, verified in `internal/hooks/v1_21_17_recovery_test.go`) deliberately replaced the Turn-0-only `Turn0Gate` (`NoMidTurnAnchorPollution`) contract with mid-turn cold-boundary single-shot injection guarded by `StaleEpisodeGate` (`CompactionEpisodeStale`), `ResumeSuppressesAnchor` (`CtxResumeDeliveredAfterCompact`), `SlashCompactDeferGate` (`isPendingSlashCompact`), and `PrimarySessionGate` (`isPrimaryConv && !isKeepaliveTurn`). `CompactionRecovery.tla`, `run-tlc.go`, and `check-compaction.go` (scenario 11 `stale-episode-and-ctx-resume-suppression`) were updated at sync commit `8e0e2ae`.
+
+Commit `75252ad` briefly regressed `MonotonicEpisodeHistory` by replacing `hist.encode()` on `KeyCompactAnchorInjected` with a scalar `{"v":string,"ts":int64}` envelope; commit `010c338` fixed it by keeping top-level `v` and `ts` for Node v156 `getTimedMeta` compatibility while carrying `seen`, `maxStep`, `hasMaxStep`, and `maxAt` in the same JSON object.
 
 ## Reading a result
 
