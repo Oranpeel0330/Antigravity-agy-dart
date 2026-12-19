@@ -88,20 +88,6 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 			tPath = located
 		}
 	}
-	var rhHint string
-	if directConvID != "" && cr.Logical() != "" {
-		rhAvail, rhIncomplete := indexReadHistory(db, directConvID, string(cr.Logical()), d.BrainRoots, includeDefault)
-		if rhAvail || rhIncomplete {
-			var parts []string
-			if rhIncomplete {
-				parts = append(parts, "Pre-compaction read history is incomplete. Check the original conversation for missing excerpts.")
-			}
-			if rhAvail {
-				parts = append(parts, "Use ctx_search with a known term to recover pre-compaction file excerpts or delivered subagent reports from this session.")
-			}
-			rhHint = strings.Join(parts, " ")
-		}
-	}
 	brief := handoff.BuildBrief(ctx, db.Q, handoff.BriefOptions{
 		SessionID:          sessionID,
 		Workspace:          string(cr.Logical()),
@@ -122,6 +108,20 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 	fullRules := rec.FullUserConstraints
 	if len(fullRules) == 0 && directConvID == "" {
 		fullRules = brief.UserConstraints
+	}
+	var rhHint string
+	if directConvID != "" && cr.Logical() != "" {
+		rhAvail, rhIncomplete := indexReadHistory(db, directConvID, string(cr.Logical()), d.BrainRoots, includeDefault, len(rec.FullUserConstraints) > 0)
+		if rhAvail || rhIncomplete {
+			var parts []string
+			if rhIncomplete {
+				parts = append(parts, "Pre-compaction read history is incomplete. Check the original conversation for missing excerpts.")
+			}
+			if rhAvail {
+				parts = append(parts, "Use ctx_search with a known term to recover pre-compaction file excerpts or delivered subagent reports from this session.")
+			}
+			rhHint = strings.Join(parts, " ")
+		}
 	}
 	effOpenTasks := rec.OpenTasks
 	effOpenTasksOmitted := rec.OpenTasksOmitted
@@ -155,12 +155,14 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 		if omitted {
 			fields = append(fields, stablejson.Field{Key: "userConstraintsOmitted", Value: true})
 		}
-		src := handoff.BuildInstructionSource(string(sessionID), string(cr.Logical()), fullRules, omitted)
+		incomplete := rec.UserConstraintsIncomplete
+		wsKey := rhWorkspaceKey(string(cr.Logical()))
+		src := handoff.BuildInstructionSource(string(sessionID), wsKey, fullRules, incomplete)
 		if d.issuedInstructions != nil {
 			d.issuedInstructions.Put(src, directConvID, d.now())
 		}
 		hint := "Pass sessionId, sourceId and ord to ctx_search. Read successive ordinals before acting."
-		if omitted {
+		if incomplete {
 			hint += " Evidence is incomplete. Confirm missing instructions with the user."
 		}
 		lookup := stablejson.Ordered{

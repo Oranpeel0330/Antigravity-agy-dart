@@ -108,6 +108,15 @@ func normCheckpointFileKey(p string) string {
 	return slashed
 }
 
+func normalizeSlotUnresolvedCount(slot *VerificationSlot) {
+	if slot == nil || len(slot.UnresolvedFailures) == 0 {
+		return
+	}
+	if slot.UnresolvedCount < len(slot.UnresolvedFailures) {
+		slot.UnresolvedCount = len(slot.UnresolvedFailures)
+	}
+}
+
 func (q Q) Checkpoint(sess identity.SessionID) (SessionCheckpoint, error) {
 	sid := normSessionID(sess)
 	var row *sql.Row
@@ -140,12 +149,14 @@ func (q Q) Checkpoint(sess identity.SessionID) (SessionCheckpoint, error) {
 	if testJSON.Valid && testJSON.String != "" {
 		var slot VerificationSlot
 		if json.Unmarshal([]byte(testJSON.String), &slot) == nil {
+			normalizeSlotUnresolvedCount(&slot)
 			lastTest = &slot
 		}
 	}
 	if buildJSON.Valid && buildJSON.String != "" {
 		var slot VerificationSlot
 		if json.Unmarshal([]byte(buildJSON.String), &slot) == nil {
+			normalizeSlotUnresolvedCount(&slot)
 			lastBuild = &slot
 		}
 	}
@@ -269,37 +280,6 @@ func cloneIntPtr(p *int) *int {
 	return &v
 }
 
-func normCheckDirKey(cwd, worktree string) string {
-	dir := strings.TrimSpace(cwd)
-	if dir == "" {
-		dir = strings.TrimSpace(worktree)
-	} else if worktree != "" && !filepath.IsAbs(dir) {
-		dir = filepath.Join(worktree, dir)
-	}
-	if dir == "" {
-		return ""
-	}
-	slashed := filepath.ToSlash(filepath.Clean(dir))
-	if runtime.GOOS == "windows" {
-		slashed = strings.ToLower(slashed)
-	}
-	return slashed
-}
-
-func buildCheckKey(kind, name, cmd, cwd, worktree string) string {
-	normCmd := strings.Join(strings.Fields(strings.TrimSpace(cmd)), " ")
-	normName := strings.TrimSpace(name)
-	dirKey := normCheckDirKey(cwd, worktree)
-	label := normCmd
-	if label == "" {
-		label = "name:" + normName
-	}
-	if dirKey != "" {
-		return kind + "|" + dirKey + "|" + label
-	}
-	return kind + "|" + label
-}
-
 func extractPriorFailures(raw sql.NullString, fallbackKind string) (VerificationSlot, []UnresolvedFailure, bool) {
 	if !raw.Valid || raw.String == "" {
 		return VerificationSlot{}, nil, false
@@ -314,16 +294,11 @@ func extractPriorFailures(raw sql.NullString, fallbackKind string) (Verification
 			if f.Kind == "" {
 				f.Kind = fallbackKind
 			}
-			if f.CheckKey == "" && (f.Command != "" || f.Name != "") {
-				f.CheckKey = buildCheckKey(f.Kind, f.Name, f.Command, "", "")
-			}
+			f.CheckKey = canonicalizeCheckKey(f.CheckKey, f.Kind, f.Name, f.Command, "", "")
 			failures = append(failures, f)
 		}
 	} else if !s.OK && !s.TimedOut && s.Command != "" {
-		ck := s.CheckKey
-		if ck == "" {
-			ck = buildCheckKey(fallbackKind, s.Name, s.Command, "", "")
-		}
+		ck := canonicalizeCheckKey(s.CheckKey, fallbackKind, s.Name, s.Command, "", "")
 		failures = append(failures, UnresolvedFailure{
 			Kind:           fallbackKind,
 			Name:           s.Name,
@@ -420,9 +395,10 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 	prevSlot, existingFailures, hasPrev := extractPriorFailures(prevJSON, kindName)
 	prevByKey := make(map[string]UnresolvedFailure, len(existingFailures))
 	for _, pf := range existingFailures {
-		if pf.CheckKey != "" {
-			if _, exists := prevByKey[pf.CheckKey]; !exists {
-				prevByKey[pf.CheckKey] = pf
+		pk := canonicalizeCheckKey(pf.CheckKey, pf.Kind, pf.Name, pf.Command, "", "")
+		if pk != "" {
+			if _, exists := prevByKey[pk]; !exists {
+				prevByKey[pk] = pf
 			}
 		}
 	}
@@ -451,7 +427,8 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 
 	remainingPrior := make([]UnresolvedFailure, 0, len(existingFailures))
 	for _, f := range existingFailures {
-		if f.CheckKey != "" && passKeys[f.CheckKey] {
+		fk := canonicalizeCheckKey(f.CheckKey, f.Kind, f.Name, f.Command, "", "")
+		if fk != "" && passKeys[fk] {
 			continue
 		}
 		remainingPrior = append(remainingPrior, f)

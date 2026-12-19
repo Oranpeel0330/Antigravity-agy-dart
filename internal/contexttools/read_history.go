@@ -207,6 +207,18 @@ func rhSourceID(v any) string {
 	return "read-history:" + rhDigestJSON(v)
 }
 
+func rhRawWorkspaceKey(cwd string) string {
+	resolved, err := filepath.Abs(cwd)
+	if err != nil {
+		resolved = cwd
+	}
+	norm := filepath.ToSlash(filepath.Clean(resolved))
+	if runtime.GOOS == "windows" {
+		norm = strings.ToLower(norm)
+	}
+	return rhSha256Hex([]byte(norm))
+}
+
 func rhWorkspaceKey(cwd string) string {
 	resolved, err := filepath.Abs(cwd)
 	if err != nil {
@@ -1989,11 +2001,19 @@ func resolveTranscriptLocations(convID identity.ConvID, extraRoots []pathutil.Ab
 }
 
 func prepareReadHistory(db *store.DB, convID identity.ConvID, cwd string, extraRoots []pathutil.Abs, includeDefault bool) bool {
-	avail, _ := indexReadHistory(db, convID, cwd, extraRoots, includeDefault)
+	preserve := false
+	if db != nil && !convID.IsDefaultOrEmpty() {
+		if rawOld, ok := db.Q.GetReadHistoryMeta(string(convID)); ok {
+			if oldMeta, decOK := decodeReadHistoryMeta(rawOld); decOK {
+				preserve = oldMeta.HasUserInstructions
+			}
+		}
+	}
+	avail, _ := indexReadHistory(db, convID, cwd, extraRoots, includeDefault, preserve)
 	return avail
 }
 
-func indexReadHistory(db *store.DB, convID identity.ConvID, cwd string, extraRoots []pathutil.Abs, includeDefault bool) (available bool, incomplete bool) {
+func indexReadHistory(db *store.DB, convID identity.ConvID, cwd string, extraRoots []pathutil.Abs, includeDefault, hasUserInstructions bool) (available bool, incomplete bool) {
 	if db == nil || convID.IsDefaultOrEmpty() || cwd == "" {
 		return false, false
 	}
@@ -2120,12 +2140,13 @@ func indexReadHistory(db *store.DB, convID identity.ConvID, cwd string, extraRoo
 		finalLogs = append(finalLogs, lm)
 	}
 
-	if len(finalLogs) > 0 || hasOld || ambiguousWorkspace {
+	if len(finalLogs) > 0 || hasOld || ambiguousWorkspace || hasUserInstructions {
 		meta := readHistoryMeta{
-			Ws:                 wsKey,
-			AmbiguousWorkspace: ambiguousWorkspace,
-			FileIdentity:       "fstat",
-			Logs:               finalLogs,
+			Ws:                  wsKey,
+			AmbiguousWorkspace:  ambiguousWorkspace,
+			HasUserInstructions: hasUserInstructions,
+			FileIdentity:        "fstat",
+			Logs:                finalLogs,
 		}
 		if encoded, err := encodeReadHistoryMeta(meta, time.Now().UnixMilli()); err == nil {
 			_ = db.Q.SetReadHistoryMeta(string(convID), encoded)

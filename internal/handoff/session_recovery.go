@@ -458,6 +458,29 @@ func isNonHumanSourceMap(m map[string]any) bool {
 	return transcript.IsNonHumanSourceStep(m)
 }
 
+func joinUserInputFragments(parts []string) string {
+	if len(parts) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(parts[0])
+	for i := 1; i < len(parts); i++ {
+		prev := parts[i-1]
+		cur := parts[i]
+		if prev != "" && cur != "" {
+			lp := prev[len(prev)-1]
+			rc := cur[0]
+			if lp == ' ' || lp == '\t' || rc == ' ' || rc == '\t' {
+				b.WriteString(cur)
+				continue
+			}
+		}
+		b.WriteByte('\n')
+		b.WriteString(cur)
+	}
+	return b.String()
+}
+
 func extractUserInputText(input any, convID string) string {
 	m, ok := input.(map[string]any)
 	if !ok {
@@ -470,8 +493,9 @@ func extractUserInputText(input any, convID string) string {
 	if !stepBelongsToConv(m, convID) || isNonHumanSourceMap(m) {
 		return ""
 	}
+	topText := ""
 	if t, ok := m["text"].(string); ok && strings.TrimSpace(t) != "" {
-		return t
+		topText = t
 	}
 	var parts []string
 	for _, item := range items {
@@ -495,7 +519,17 @@ func extractUserInputText(input any, convID string) string {
 			parts = append(parts, t)
 		}
 	}
-	return strings.Join(parts, "\n")
+	itemsJoined := joinUserInputFragments(parts)
+	if topText == "" {
+		return itemsJoined
+	}
+	if itemsJoined == "" {
+		return topText
+	}
+	if strings.Contains(itemsJoined, strings.TrimSpace(topText)) {
+		return itemsJoined
+	}
+	return topText + "\n" + itemsJoined
 }
 
 func readRecoveryStepsFromFile(txPath pathutil.Abs, convID string) (steps []recoveryStep, incomplete bool, corrupt bool) {
@@ -654,9 +688,6 @@ func reconcileMirroredTranscripts(primary, full pathutil.Abs, convID string) rec
 
 	if full == "" || full == primary {
 		for _, st := range live {
-			if st.isCompact {
-				out.incomplete = true
-			}
 			if st.hasUser {
 				out.texts = append(out.texts, st.userText)
 			}
@@ -733,9 +764,6 @@ func reconcileMirroredTranscripts(primary, full pathutil.Abs, convID string) rec
 
 	var revTexts []string
 	emitStep := func(st recoveryStep) {
-		if st.isCompact {
-			out.incomplete = true
-		}
 		if st.hasUser {
 			revTexts = append(revTexts, st.userText)
 		}
@@ -864,15 +892,16 @@ type RecoverSessionOptions struct {
 }
 
 type RecoverSessionResult struct {
-	UserConstraints        []string
-	FullUserConstraints    []string
-	UserConstraintsOmitted bool
-	HasUserDecision        bool
-	OpenTasks              []string
-	OpenTasksOmitted       bool
-	OpenTasksResolved      bool
-	Checkpoint             store.SessionCheckpoint
-	AuthorityUnverified    bool
+	UserConstraints           []string
+	FullUserConstraints       []string
+	UserConstraintsOmitted    bool
+	UserConstraintsIncomplete bool
+	HasUserDecision           bool
+	OpenTasks                 []string
+	OpenTasksOmitted          bool
+	OpenTasksResolved         bool
+	Checkpoint                store.SessionCheckpoint
+	AuthorityUnverified       bool
 }
 
 func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
@@ -922,7 +951,8 @@ func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 			res.UserConstraints = cRes.Rules
 		}
 	}
-	res.UserConstraintsOmitted = reconciled.incomplete || cRes.Incomplete || previewOmitted || len(res.FullUserConstraints) > len(res.UserConstraints)
+	res.UserConstraintsIncomplete = reconciled.incomplete || cRes.Incomplete
+	res.UserConstraintsOmitted = res.UserConstraintsIncomplete || previewOmitted || len(res.FullUserConstraints) > len(res.UserConstraints)
 	res.HasUserDecision = cRes.HasUserDecision
 	res.AuthorityUnverified = reconciled.disputed || reconciled.corrupt || cRes.AuthorityUnverified
 

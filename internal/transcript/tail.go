@@ -336,10 +336,22 @@ func extractTrailingStepText(st map[string]any) string {
 		}
 	}
 	if ui := mapField(st, "userInput"); ui != nil {
+		topText := strings.TrimSpace(extractStepText(ui["text"]))
+		itemsText := ""
 		if items, ok := ui["items"]; ok {
-			if s := strings.TrimSpace(extractStepText(items)); s != "" {
-				return s
+			itemsText = strings.TrimSpace(extractStepText(items))
+		}
+		if topText != "" && itemsText != "" {
+			if strings.Contains(itemsText, topText) {
+				return itemsText
 			}
+			return topText + "\n" + itemsText
+		}
+		if topText != "" {
+			return topText
+		}
+		if itemsText != "" {
+			return itemsText
 		}
 	}
 	return ""

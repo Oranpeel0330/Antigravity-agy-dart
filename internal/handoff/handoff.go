@@ -1527,15 +1527,29 @@ func extractStepAnyText(v any) string {
 				parts = append(parts, s)
 			}
 		}
-		return strings.Join(parts, "\n")
+		return joinUserInputFragments(parts)
 	case map[string]any:
+		topText := ""
 		if s, ok := x["text"].(string); ok && strings.TrimSpace(s) != "" {
-			return s
+			topText = s
 		}
+		itemsText := ""
 		if items, ok := x["items"]; ok {
 			if s := extractStepAnyText(items); strings.TrimSpace(s) != "" {
-				return s
+				itemsText = s
 			}
+		}
+		if topText != "" && itemsText != "" {
+			if strings.Contains(itemsText, strings.TrimSpace(topText)) {
+				return itemsText
+			}
+			return topText + "\n" + itemsText
+		}
+		if topText != "" {
+			return topText
+		}
+		if itemsText != "" {
+			return itemsText
 		}
 		if parts, ok := x["parts"]; ok {
 			if s := extractStepAnyText(parts); strings.TrimSpace(s) != "" {
