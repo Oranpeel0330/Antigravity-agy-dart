@@ -192,6 +192,12 @@ func AuditCache(_ context.Context, env config.Env, opts CacheAuditOptions) (Cach
 		ExecPath:     execPath,
 	})
 	coexistenceWarnings := coexist.ScanDirs(pluginDirs...)
+	toolLoading := snap.ToolLoading
+	if snap.SourceOf("toolLoading") == config.SourceDefault {
+		if detected, ok := coexist.DetectToolLoadingFromMCPConfigs(pluginDirs); ok {
+			toolLoading = detected
+		}
+	}
 
 	rep := CacheAuditReport{
 		ConfigPath:                   snap.ConfigPath,
@@ -199,7 +205,7 @@ func AuditCache(_ context.Context, env config.Env, opts CacheAuditOptions) (Cach
 		ConfigError:                  snap.ConfigError,
 		StablePrefixOnly:             snap.StablePrefixOnly,
 		CacheWatch:                   snap.CacheWatch,
-		ToolLoading:                  snap.ToolLoading,
+		ToolLoading:                  toolLoading,
 		WorkspaceDir:                 wsDir,
 		RulesStatus:                  rulesStatus,
 		SkillsStatus:                 skillsStatus,

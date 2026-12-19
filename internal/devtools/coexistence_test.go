@@ -229,3 +229,78 @@ func TestAuditCacheDiscoversSyncedHostsAndWorkspacePlugins(t *testing.T) {
 		t.Fatalf("expected 2 discovered coexistence warnings, got %+v", rep.CoexistenceWarnings)
 	}
 }
+
+func TestAuditCacheDetectsToolLoadingFromMCPConfig(t *testing.T) {
+	runCase := func(t *testing.T, mcpCfgJSON string, extraVars map[string]string, want string) {
+		t.Helper()
+		home := t.TempDir()
+		ws := t.TempDir()
+		homeCfg := filepath.Join(home, ".gemini", "config")
+		writeAuditPluginFixture(t, filepath.Join(homeCfg, "plugins"), "agy-dart", map[string]string{
+			"plugin.json":     `{"name":"agy-dart"}`,
+			"mcp_config.json": mcpCfgJSON,
+		})
+		vars := map[string]string{
+			"AGY_DART_CONFIG_PATH": filepath.Join(home, "missing.json"),
+		}
+		for k, v := range extraVars {
+			vars[k] = v
+		}
+		env := config.MapEnv{HomeDir: home, CwdDir: ws, Vars: vars}
+		rep, err := AuditCache(context.Background(), env, CacheAuditOptions{
+			WorkspaceDir: ws,
+			ConfigDir:    homeCfg,
+			NoLive:       true,
+		})
+		if err != nil {
+			t.Fatalf("AuditCache: %v", err)
+		}
+		if rep.ToolLoading != want {
+			t.Fatalf("ToolLoading=%q, want %q", rep.ToolLoading, want)
+		}
+	}
+
+	t.Run("auto-detects lazy", func(t *testing.T) {
+		runCase(t, `{"mcpServers":{"fast":{"command":"agy-dart"},"context":{"command":"agy-dart"}}}`, nil, "lazy")
+	})
+	t.Run("auto-detects eager", func(t *testing.T) {
+		runCase(t, `{"mcpServers":{"fast":{"tools":{"batch_search":{"eager":true}}},"context":{"tools":{"ctx_search":{"eager":true}}}}}`, nil, "eager")
+	})
+	t.Run("explicit env override wins over mcp_config", func(t *testing.T) {
+		runCase(
+			t,
+			`{"mcpServers":{"fast":{"command":"agy-dart"},"context":{"command":"agy-dart"}}}`,
+			map[string]string{"AGY_DART_TOOL_LOADING": "eager"},
+			"eager",
+		)
+	})
+	t.Run("explicit config file override wins over mcp_config", func(t *testing.T) {
+		home := t.TempDir()
+		ws := t.TempDir()
+		homeCfg := filepath.Join(home, ".gemini", "config")
+		cfgFile := filepath.Join(home, "config.json")
+		if err := os.WriteFile(cfgFile, []byte(`{"toolLoading":"fast-eager"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writeAuditPluginFixture(t, filepath.Join(homeCfg, "plugins"), "agy-dart", map[string]string{
+			"plugin.json":     `{"name":"agy-dart"}`,
+			"mcp_config.json": `{"mcpServers":{"fast":{"command":"agy-dart"},"context":{"command":"agy-dart"}}}`,
+		})
+		env := config.MapEnv{
+			HomeDir: home,
+			CwdDir:  ws,
+			Vars:    map[string]string{"AGY_DART_CONFIG_PATH": cfgFile},
+		}
+		rep, err := AuditCache(context.Background(), env, CacheAuditOptions{
+			WorkspaceDir: ws,
+			ConfigDir:    homeCfg,
+			NoLive:       true,
+		})
+		if err != nil {
+			t.Fatalf("AuditCache: %v", err)
+		}
+		if rep.ToolLoading != "fast-eager" {
+			t.Fatalf("ToolLoading=%q, want %q", rep.ToolLoading, "fast-eager")
+		}
+	})
+}
