@@ -52,14 +52,14 @@ func (e FileError) Error() string {
 }
 
 type PlannedFile struct {
-	SafePath        pathutil.SafePath
-	RelPath         string
-	Created         bool
-	Existed         bool
-	Overwrite       bool
-	HunkCount       int
-	LineDelta       int
-	ShiftedHunks    []string
+	SafePath              pathutil.SafePath
+	RelPath               string
+	Created               bool
+	Existed               bool
+	Overwrite             bool
+	HunkCount             int
+	LineDelta             int
+	ShiftedHunks          []string
 	OriginalContent       []byte
 	OriginalMode          os.FileMode
 	OriginalIsSymlink     bool
