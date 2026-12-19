@@ -50,8 +50,10 @@ BIN_PATH="$TMP_DIR/agy-dart"
 echo "[agy-dart] Building pure Go binary..."
 (cd "$SRC_DIR" && CGO_ENABLED=0 go build -ldflags="-s -w" -o "$BIN_PATH" ./cmd/agy-dart)
 
+rc=0
 if [ "$#" -eq 0 ]; then
-  exec "$BIN_PATH" install
+  "$BIN_PATH" install || rc=$?
 else
-  exec "$BIN_PATH" "$@"
+  "$BIN_PATH" "$@" || rc=$?
 fi
+exit "$rc"

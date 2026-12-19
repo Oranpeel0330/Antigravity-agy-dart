@@ -82,13 +82,31 @@ try {
   } elseif ($Command -eq "doctor" -or $Command -eq "status") {
     if ($Json) { $cliArgs += "--json" }
   }
-  if ($Project) {
+  $projectDir = ""
+  if ($PSBoundParameters.ContainsKey("Project") -and -not [string]::IsNullOrWhiteSpace($Project)) {
+    if (-not (Test-Path -LiteralPath $Project -PathType Container)) {
+      $msg = "Project directory not found: $Project"
+      if ($ScriptPath) { Write-Error $msg; exit 1 } else { throw $msg }
+    }
+    $projectDir = (Resolve-Path -LiteralPath $Project).Path
     $cliArgs += "--project"
   }
 
-  & $BinPath @cliArgs
-  if ($LASTEXITCODE -ne 0) {
-    if ($ScriptPath) { exit $LASTEXITCODE } else { throw "agy-dart installer failed with exit code $LASTEXITCODE" }
+  $runCode = 0
+  if ($projectDir) {
+    Push-Location -LiteralPath $projectDir
+    try {
+      & $BinPath @cliArgs
+      $runCode = $LASTEXITCODE
+    } finally {
+      Pop-Location
+    }
+  } else {
+    & $BinPath @cliArgs
+    $runCode = $LASTEXITCODE
+  }
+  if ($runCode -ne 0) {
+    if ($ScriptPath) { exit $runCode } else { throw "agy-dart installer failed with exit code $runCode" }
   }
 } finally {
   if ($TempWorkDir -and (Test-Path -LiteralPath $TempWorkDir)) {
