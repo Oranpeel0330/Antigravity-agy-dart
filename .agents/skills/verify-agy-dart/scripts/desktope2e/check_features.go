@@ -39,6 +39,13 @@ func runCheckFeatures(workspace string) error {
 		checkSkillFileGuards(skillDir, maintPath, b, &errs)
 	}
 
+	playbookPath := filepath.Join(skillDir, "DESKTOP-PLAYBOOK.md")
+	if b, err := os.ReadFile(playbookPath); err != nil {
+		errs = append(errs, fmt.Sprintf("missing DESKTOP-PLAYBOOK.md: %v", err))
+	} else {
+		checkSkillFileGuards(skillDir, playbookPath, b, &errs)
+	}
+
 	indexBytes, err := os.ReadFile(indexPath)
 	if err != nil {
 		return fmt.Errorf("read features/index.md: %w", err)
@@ -90,6 +97,30 @@ func runCheckFeatures(workspace string) error {
 		checkSkillFileGuards(skillDir, full, b, &errs)
 		validateFeatureStructure(name, string(b), &errs)
 	}
+
+	_ = filepath.WalkDir(skillDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return nil
+		}
+		if !strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
+			return nil
+		}
+		rel, err := filepath.Rel(skillDir, path)
+		if err != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == "SKILL.md" || rel == "MAINTAINING.md" || rel == "DESKTOP-PLAYBOOK.md" || rel == "features/index.md" || strings.HasPrefix(rel, "features/") {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("read %s: %v", rel, err))
+			return nil
+		}
+		checkSkillFileGuards(skillDir, path, b, &errs)
+		return nil
+	})
 
 	desktopDir := filepath.Join(skillDir, "scripts", "desktope2e")
 	goEntries, err := os.ReadDir(desktopDir)

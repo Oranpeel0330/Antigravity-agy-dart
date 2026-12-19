@@ -59,6 +59,10 @@ func pixelLuma(c color.Color) float64 {
 }
 
 func inspectPNG(label, path string) ScreenshotMetric {
+	return inspectPNGWithThresholds(label, path, 1.5, 8.0)
+}
+
+func inspectPNGWithThresholds(label, path string, minStd, minP99 float64) ScreenshotMetric {
 	m := ScreenshotMetric{Label: label, Path: path}
 	img, size, err := loadPNG(path)
 	if err != nil {
@@ -125,8 +129,8 @@ func inspectPNG(label, path string) ScreenshotMetric {
 		m.P99Grad = round2(percentile(grads, 0.99))
 	}
 
-	m.Blank = m.StdLuma < 1.5
-	m.Blurry = m.P99Grad < 8.0
+	m.Blank = m.StdLuma < minStd
+	m.Blurry = m.P99Grad < minP99
 	return m
 }
 

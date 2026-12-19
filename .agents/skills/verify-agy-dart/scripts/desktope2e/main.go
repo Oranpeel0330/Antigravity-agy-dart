@@ -21,21 +21,46 @@ import (
 )
 
 type options struct {
-	evidenceDir   string
-	workspace     string
-	prefix        string
-	bin           string
-	hookFastBin   string
-	browser       string
-	browserDriver string
-	playwrightCLI string
-	desktopDriver string
-	cuaDriver     string
-	monitor       string
-	windowPos     string
-	noForeground  bool
-	noClipboard   bool
-	checkFeatures bool
+	evidenceDir     string
+	workspace       string
+	prefix          string
+	bin             string
+	hookFastBin     string
+	browser         string
+	browserDriver   string
+	playwrightCLI   string
+	desktopDriver   string
+	cuaDriver       string
+	monitor         string
+	windowPos       string
+	noForeground    bool
+	noClipboard     bool
+	checkFeatures   bool
+	inspectPNGArg   string
+	inspectExtra    []string
+	comparePNGArg   string
+	compareSpec     string
+	roiCropArg      string
+	roiSpec         string
+	gridSpec        string
+	backdropCapture bool
+	outPath         string
+	title           string
+	beforeLabel     string
+	afterLabel      string
+	cols            int
+	width           int
+	scale           int
+	noBrowser       bool
+	caption         string
+	badge           string
+	tone            string
+	minStd          float64
+	minP99          float64
+	targetPID       int
+	windowClass     string
+	pad             int
+	bgHex           string
 }
 
 type MonitorRect struct {
@@ -132,7 +157,32 @@ func parseFlags() (options, error) {
 	flag.BoolVar(&o.noForeground, "no-foreground", false, "skip steps requiring brief foreground focus")
 	flag.BoolVar(&o.noClipboard, "no-clipboard", false, "skip clipboard write verification step")
 	flag.BoolVar(&o.checkFeatures, "check-features", false, "validate verify-agy-dart feature map structure and exit (no --evidence-dir required)")
+	flag.StringVar(&o.inspectPNGArg, "inspect-png", "", "standalone: inspect comma-separated PNG path(s) for blank/blurry metrics")
+	flag.StringVar(&o.comparePNGArg, "compare-png", "", "standalone: compare before.png,after.png side-by-side")
+	flag.StringVar(&o.compareSpec, "compare-spec", "", "standalone: JSON spec for side-by-side before/after comparison sheet")
+	flag.StringVar(&o.roiCropArg, "roi-crop", "", "standalone: crop fractional region src.png:x,y,w,h")
+	flag.StringVar(&o.roiSpec, "roi-spec", "", "standalone: JSON spec for fractional ROI crop zoom sheet")
+	flag.StringVar(&o.gridSpec, "grid-spec", "", "standalone: JSON spec for multi-column contact sheet")
+	flag.BoolVar(&o.backdropCapture, "backdrop-capture", false, "standalone (Windows): capture visible window over solid neutral backdrop")
+	flag.StringVar(&o.outPath, "out", "", "standalone: output PNG path")
+	flag.StringVar(&o.title, "title", "", "standalone: sheet title override")
+	flag.StringVar(&o.beforeLabel, "before-label", "", "standalone: label for before image in --compare-png")
+	flag.StringVar(&o.afterLabel, "after-label", "", "standalone: label for after image in --compare-png")
+	flag.IntVar(&o.cols, "cols", 0, "standalone: grid/ROI column count override")
+	flag.IntVar(&o.width, "width", 0, "standalone: sheet logical width override")
+	flag.IntVar(&o.scale, "scale", 0, "standalone: sheet device scale factor override")
+	flag.BoolVar(&o.noBrowser, "no-browser", false, "standalone: force pure-Go fallback renderer instead of headless browser")
+	flag.StringVar(&o.caption, "caption", "", "standalone: caption override for --compare-png or --roi-crop")
+	flag.StringVar(&o.badge, "badge", "", "standalone: optional badge label for --roi-crop")
+	flag.StringVar(&o.tone, "tone", "", "standalone: optional badge tone (bad|good|info) for --roi-crop")
+	flag.Float64Var(&o.minStd, "min-std", 1.5, "standalone: minimum luminance std-dev before PNG is flagged blank")
+	flag.Float64Var(&o.minP99, "min-p99", 8.0, "standalone: minimum 99th-percentile gradient before PNG is flagged blurry")
+	flag.IntVar(&o.targetPID, "pid", 0, "standalone (--backdrop-capture): target window process ID")
+	flag.StringVar(&o.windowClass, "window-class", "", "standalone (--backdrop-capture): target Win32 window class name")
+	flag.IntVar(&o.pad, "pad", 16, "standalone (--backdrop-capture): neutral backdrop padding in pixels")
+	flag.StringVar(&o.bgHex, "bg", "808080", "standalone (--backdrop-capture): neutral backdrop hex color RRGGBB")
 	flag.Parse()
+	o.inspectExtra = flag.Args()
 
 	if strings.TrimSpace(o.workspace) == "" {
 		wd, err := os.Getwd()
@@ -146,7 +196,9 @@ func parseFlags() (options, error) {
 		return o, err
 	}
 	o.workspace = absWS
-	if o.checkFeatures {
+	if mode, err := validateStandaloneMode(o); err != nil {
+		return o, err
+	} else if mode != "" {
 		return o, nil
 	}
 
@@ -523,6 +575,9 @@ func run() error {
 	}
 	if opts.checkFeatures {
 		return runCheckFeatures(opts.workspace)
+	}
+	if handled, err := maybeRunStandaloneVisualTool(opts); handled {
+		return err
 	}
 	if err := os.MkdirAll(opts.evidenceDir, 0o755); err != nil {
 		return err

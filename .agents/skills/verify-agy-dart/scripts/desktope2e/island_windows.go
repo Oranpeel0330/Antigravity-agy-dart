@@ -71,6 +71,8 @@ var (
 	pFindWindowExW         = modUser32.NewProc("FindWindowExW")
 	pGetClassNameW         = modUser32.NewProc("GetClassNameW")
 	pGetWindowRect         = modUser32.NewProc("GetWindowRect")
+	pGetClientRect         = modUser32.NewProc("GetClientRect")
+	pFillRect              = modUser32.NewProc("FillRect")
 	pGetWindowLongPtrW     = modUser32.NewProc("GetWindowLongPtrW")
 	pGetWindowThreadProcID = modUser32.NewProc("GetWindowThreadProcessId")
 	pIsWindowVisible       = modUser32.NewProc("IsWindowVisible")
@@ -177,10 +179,19 @@ type bitmapInfo struct {
 }
 
 var (
+	backdropMu              sync.Mutex
 	backdropClassRegistered bool
-	backdropBrush           uintptr
+	backdropActiveBrush     uintptr
 	backdropClassName       = "AgyDartE2EBackdropWnd"
 	backdropWndProcCB       = syscall.NewCallback(func(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+		const wmEraseBkgnd = 0x0014
+		if msg == wmEraseBkgnd && backdropActiveBrush != 0 {
+			var cr winRect
+			if ok, _, _ := pGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&cr))); ok != 0 {
+				_, _, _ = pFillRect.Call(wParam, uintptr(unsafe.Pointer(&cr)), backdropActiveBrush)
+				return 1
+			}
+		}
 		r, _, _ := pDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
 		return r
 	})
@@ -401,21 +412,30 @@ func captureWithNeutralBackdrop(targetHwnd uintptr, pad int, bg color.RGBA, outP
 		return rc, fmt.Errorf("empty target window rect %+v", rc)
 	}
 
+	backdropMu.Lock()
+	defer backdropMu.Unlock()
+
 	hinst, _, _ := pGetModuleHandleW.Call(0)
 	if !backdropClassRegistered {
-		// Keep the class brush alive for every subsequent backdrop window.
-		brushColor := uintptr(bg.R) | uintptr(bg.G)<<8 | uintptr(bg.B)<<16
-		backdropBrush, _, _ = pCreateSolidBrush.Call(brushColor)
 		wc := wndClassExW{
 			CbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
 			LpfnWndProc:   backdropWndProcCB,
 			HInstance:     hinst,
-			HbrBackground: backdropBrush,
+			HbrBackground: 0,
 			LpszClassName: utf16Ptr(backdropClassName),
 		}
 		_, _, _ = pRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 		backdropClassRegistered = true
 	}
+	brushColor := uintptr(bg.R) | uintptr(bg.G)<<8 | uintptr(bg.B)<<16
+	brush, _, _ := pCreateSolidBrush.Call(brushColor)
+	backdropActiveBrush = brush
+	defer func() {
+		backdropActiveBrush = 0
+		if brush != 0 {
+			_, _, _ = pDeleteObject.Call(brush)
+		}
+	}()
 
 	backdrop, _, _ := pCreateWindowExW.Call(
 		wsExToolWindow|wsExNoActivate|wsExTopmost,

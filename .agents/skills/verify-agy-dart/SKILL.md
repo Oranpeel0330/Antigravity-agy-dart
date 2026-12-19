@@ -73,6 +73,8 @@ Run these read-only checks whenever anything looks wrong or before driving a ful
 
 ## Drive
 
+For ad-hoc interactive browser/desktop debugging, manual visual proof layouts, or extending E2E drivers, load [DESKTOP-PLAYBOOK.md](./DESKTOP-PLAYBOOK.md) (skip it for routine fixed regressions).
+
 Follow [features/index.md](./features/index.md) for baseline preconditions, conventions, and per-feature driving steps:
 
 - [MCP Fast Server (`agy-dart mcp fast`)](./features/mcp-fast.md): `initialize`, `tools/list` (4 sorted tools), `batch_search`, `read_slices`, `apply_edits`, `run_checks`, 0-byte `stderr`, and `<= 8,800 B` UTF-8 `tools/call` wire cap.
@@ -108,6 +110,7 @@ Every verification run must produce concrete evidence in `--evidence-dir` (outsi
 - Headless UI (`drive-ui.go`): `<prefix>--ui-before-action.png`, `<prefix>--ui-before-aria.txt`, `<prefix>--ui-appearance-menu.png`, `<prefix>--ui-after-action.png`, `<prefix>--ui-after-aria.txt`, `<prefix>--ui-popout.png`, and `<prefix>--ui-runtime.json`.
 - Real-Computer Desktop E2E (`scripts/desktope2e`): `<prefix>--desktop-e2e.json` (`ok`, `env`, `drivers`, `window_bounds`, `steps`, `screenshots`, `clipboard_guard`, `focus_guard`, `cleanup`), `<prefix>--browser-*.png`, `<prefix>--browser-*-aria.txt`, `<prefix>--island-*.png` (captured over a neutral solid-gray backdrop to prevent desktop wallpaper/window leakage), and `<prefix>--contact-sheet.png` (2-column contact sheet).
 - Confirm all evidence files remain in `--evidence-dir` after cleanup completes.
+- Always open and visually inspect captured PNGs (never rely solely on JSON metrics or ARIA snapshots), choosing task-matched proof layouts (before/after comparison, contact sheet, numbered sequence, or ROI zoom) per [DESKTOP-PLAYBOOK.md](./DESKTOP-PLAYBOOK.md).
 
 ## Cleanup
 
@@ -142,7 +145,14 @@ Additional `desktope2e` flags:
 - `--window-pos <x,y>`: optional explicit browser window pixel origin override.
 - `--no-foreground`: skip brief-foreground steps (such as Win32 `#32768` popup menu tracking), marking them `skipped-by-flag`.
 - `--no-clipboard`: skip clipboard write verification step, marking it `skipped-by-flag`.
-- `--check-features`: validate `SKILL.md`, `MAINTAINING.md`, `features/index.md` bidirectional links, 4-H2 feature structure, file-size budget, and absence of hardcoded machine-specific paths without needing `--evidence-dir` or external tools.
+- `--check-features`: validate `SKILL.md`, `MAINTAINING.md`, `DESKTOP-PLAYBOOK.md`, `features/index.md` bidirectional links, 4-H2 feature structure, file-size budget, and absence of hardcoded machine-specific paths without needing `--evidence-dir` or external tools.
+
+Standalone visual proof flags (no `--evidence-dir` or full E2E run required; print indented JSON to stdout and exit `0` on pass or non-zero on failure; see [DESKTOP-PLAYBOOK.md](./DESKTOP-PLAYBOOK.md)):
+- `--inspect-png <path1[,path2,...]>` (optional positional paths, `--min-std` default `1.5`, `--min-p99` default `8.0`): pure-Go blank/blurry check.
+- `--compare-png <before.png,after.png>` / `--compare-spec <spec.json>` (requires `--out <png>`; optional `--title`, `--before-label`, `--after-label`, `--width`, `--scale`, `--no-browser`): side-by-side comparison with pixel diff stats (2x HiDPI browser sheet with pure-Go fallback).
+- `--roi-crop <src.png:x,y,w,h>` / `--roi-spec <spec.json>` (requires `--out <png>`; optional `--title`, `--cols`, `--width`, `--scale`, `--no-browser`, `--caption`, `--badge`, `--tone`): fractional ROI cropped zoom sheet with pixel coordinates and status badge.
+- `--grid-spec <spec.json>` (requires `--out <png>`; optional `--title`, `--cols`, `--width`, `--scale`, `--no-browser`): multi-column contact sheet (array or object spec).
+- `--backdrop-capture` (Windows only; requires `--out <png>` and `--pid <int>` or `--window-class <string>`; optional `--pad` default `16`, `--bg` default `808080`, `--min-std`, `--min-p99`): capture a visible window over a non-activating solid neutral backdrop.
 
 ## Maintaining
 

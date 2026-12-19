@@ -16,6 +16,8 @@ Run a maintenance pass whenever a change adds, renames, or removes:
 - Edit only files inside `.agents/skills/verify-agy-dart/` (`SKILL.md`, `MAINTAINING.md`, `features/*.md`, and `scripts/`).
 - Never modify product code silently during a maintenance pass, and never relax assertions to hide a regression.
 
+For ad-hoc interactive browser/desktop debugging, manual visual proof layouts, and standalone visual proof flags (`--inspect-png`, `--compare-png`, `--roi-crop`, `--grid-spec`, `--backdrop-capture`), follow [DESKTOP-PLAYBOOK.md](./DESKTOP-PLAYBOOK.md).
+
 ## Maintenance Loop
 
 ### 1. Structural Check
@@ -79,8 +81,10 @@ Before committing verified maintenance updates:
 go run ./.agents/skills/verify-agy-dart/scripts/desktope2e --check-features
 gofmt -l .agents/skills cmd internal embed.go embed_test.go
 $env:CGO_ENABLED = '0'
-go vet ./...
+go vet ./... ./.agents/skills/verify-agy-dart/scripts/desktope2e
 go test -count=1 ./...
+# Note: `go test ./...` skips dot-prefixed `.agents/`, so run the desktope2e unit tests explicitly.
+go test -count=1 ./.agents/skills/verify-agy-dart/scripts/desktope2e
 foreach ($target in 'windows/amd64','windows/arm64','darwin/arm64','linux/amd64') {
   $p = $target.Split('/')
   $env:GOOS = $p[0]; $env:GOARCH = $p[1]
