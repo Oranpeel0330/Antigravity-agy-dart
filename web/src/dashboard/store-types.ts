@@ -51,7 +51,8 @@ import {
   postFramelessIslandMessage,
 } from './macos-bridge';
 
-export type EffectiveTheme = 'light' | 'mocha';
+import type { EffectiveTheme } from '../generated/api-contract';
+export type { EffectiveTheme };
 export type UpdateSourceMode = 'auto' | 'official' | 'cn';
 
 export type SectionId =

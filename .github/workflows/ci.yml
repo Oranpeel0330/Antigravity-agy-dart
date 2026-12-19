@@ -374,4 +374,10 @@ jobs:
 
       - name: Enforce zero drift on generated and embedded UI outputs
         shell: bash
-        run: git diff --exit-code -- web/src/generated/api-contract.d.ts sidecars/dashboard/index.html sidecars/dashboard/ui context/ui/diagnostics.html
+        run: |
+          status=$(git status --porcelain -- web/src/generated/api-contract.d.ts sidecars/dashboard/index.html sidecars/dashboard/ui context/ui/diagnostics.html)
+          if [ -n "$status" ]; then
+            echo "Generated or embedded UI outputs are out of date or contain untracked files:" >&2
+            echo "$status" >&2
+            exit 1
+          fi

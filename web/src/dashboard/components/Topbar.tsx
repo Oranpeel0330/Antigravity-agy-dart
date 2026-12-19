@@ -15,6 +15,21 @@ interface TopbarProps {
   store: DashboardStore;
 }
 
+function safeReleaseUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.href;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 const SECTION_ITEMS: ReadonlyArray<{ id: SectionId; fullKey: I18nKey; shortKey: I18nKey }> = [
   { id: 'kv-cache-card', fullKey: 'navCtxOverview', shortKey: 'navCtxShort' },
   { id: 'safety-audit-card', fullKey: 'navSafetyMonitor', shortKey: 'navSafetyShort' },
@@ -391,7 +406,7 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
           <a
             id="github-star-link"
             class="btn btn-sm"
-            href="https://github.com/Oranpeel/agy-dart"
+            href="https://github.com/zou172866/Antigravity-agy-dart"
             target="_blank"
             rel="noopener noreferrer"
             title={t(locale, 'starHeaderTip')}
@@ -519,10 +534,10 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
                 {t(locale, state.versionInstalling ? 'versionUpdatingBtn' : 'versionUpdateBtn')}
               </button>
             )}
-            {verInfo && verInfo.ok && 'releaseUrl' in verInfo && verInfo.releaseUrl && (
+            {verInfo && verInfo.ok && 'releaseUrl' in verInfo && safeReleaseUrl(verInfo.releaseUrl) && (
               <a
                 class="btn btn-sm"
-                href={verInfo.releaseUrl}
+                href={safeReleaseUrl(verInfo.releaseUrl)!}
                 target="_blank"
                 rel="noopener noreferrer"
               >
