@@ -65,7 +65,7 @@ func TestSensitiveFileGuardFailClosedAndDirWalkConsistency(t *testing.T) {
 		return mcp.Payload{}
 	}
 
-	// Under explicit "off", both indexDirectory and jitIndexTargets allow .env (with redaction).
+	// Directory walks always skip sensitive files even under explicit "off".
 	dirOff := callTool(h.deps, "ctx_index", map[string]any{"cwd": h.wsDir, "path": "."})
 	if dirOff.IsError {
 		t.Fatalf("ctx_index dir (off) failed: %s", dirOff.Text)
@@ -77,16 +77,25 @@ func TestSensitiveFileGuardFailClosedAndDirWalkConsistency(t *testing.T) {
 	if err := json.Unmarshal([]byte(dirOff.Text), &idxResp); err != nil {
 		t.Fatalf("decode ctx_index (off) json: %v\n%s", err, dirOff.Text)
 	}
-	if idxResp.Skipped["sensitive"] != 0 {
-		t.Fatalf("expected skipped.sensitive=0 when sensitiveFileGuard=off, got %v", idxResp.Skipped)
+	wantOffSkip := 1
+	if runtime.GOOS != "windows" {
+		wantOffSkip = 2
+	}
+	if idxResp.Skipped["sensitive"] < wantOffSkip {
+		t.Fatalf("expected skipped.sensitive>=%d even when sensitiveFileGuard=off, got %v", wantOffSkip, idxResp.Skipped)
 	}
 	jitOff := callTool(h.deps, "ctx_search", map[string]any{
 		"cwd":     h.wsDir,
 		"path":    ".",
 		"queries": []string{"ENV_NEEDLE"},
 	})
-	if jitOff.IsError || !strings.Contains(jitOff.Text, "ENV_NEEDLE") {
-		t.Fatalf("expected jitIndexTargets to index .env when sensitiveFileGuard=off, got (err=%v): %s", jitOff.IsError, jitOff.Text)
+	if jitOff.IsError || strings.Contains(jitOff.Text, "top_secret_val") || !strings.Contains(jitOff.Text, `"totalMatches":0`) {
+		t.Fatalf("expected jitIndexTargets dir walk to skip .env even when sensitiveFileGuard=off, got (err=%v): %s", jitOff.IsError, jitOff.Text)
+	}
+	// Explicit single-file target still honors sensitiveFileGuard=off (with redaction).
+	singleOff := callTool(h.deps, "ctx_index", map[string]any{"cwd": h.wsDir, "path": ".env"})
+	if singleOff.IsError {
+		t.Fatalf("expected explicit single-file ctx_index(.env) to succeed when sensitiveFileGuard=off, got: %s", singleOff.Text)
 	}
 
 	// Under "deny", indexDirectory skips .env AND symlink alias.txt -> .env via realTarget check.

@@ -452,7 +452,7 @@ func (d Deps) indexDirectory(
 		if globPattern != "" && !ignore.GlobMatch(globPattern, relPosix) {
 			return nil
 		}
-		if denySensitiveFor(cfgSnap) && (security.IsSensitivePath(relPosix) || security.IsSensitivePath(realTarget)) {
+		if security.IsSensitivePath(relPosix) || security.IsSensitivePath(realTarget) {
 			skipped["sensitive"]++
 			return nil
 		}
@@ -1170,7 +1170,7 @@ func (d Deps) jitIndexTargets(
 				if matcher.Ignored(relPosix, false) {
 					return nil
 				}
-				if denySensitiveFor(snap) && (security.IsSensitivePath(relPosix) || security.IsSensitivePath(realTarget)) {
+				if security.IsSensitivePath(relPosix) || security.IsSensitivePath(realTarget) {
 					return nil
 				}
 				info, iErr := entry.Info()

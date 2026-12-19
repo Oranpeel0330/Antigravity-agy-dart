@@ -974,6 +974,9 @@ func resolveSnapshot(env Env, cfgPath string, rawCfg map[string]any, exists bool
 				if parsed, valid := spec.parse(fileRaw, false); valid {
 					val = parsed
 					src = SourceFile
+				} else if spec.name == "sensitiveFileGuard" {
+					val = "deny"
+					src = SourceFile
 				}
 			} else if spec.name == "ttlKeepalive" {
 				if maxRaw, ok := rawCfg["ttlKeepaliveMaxCount"]; ok {
@@ -1007,6 +1010,9 @@ func resolveSnapshot(env Env, cfgPath string, rawCfg map[string]any, exists bool
 			if raw, ok := env.Lookup(spec.envKey); ok {
 				if parsed, valid := spec.parse(raw, true); valid {
 					val = parsed
+					src = SourceEnv
+				} else if spec.name == "sensitiveFileGuard" && strings.TrimSpace(raw) != "" {
+					val = "deny"
 					src = SourceEnv
 				}
 			}
