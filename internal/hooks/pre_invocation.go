@@ -277,7 +277,7 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 							return store.SetMeta(tx.Q, anchorKey, encodeAnchorTimedMeta(hist, canonicalEpisodeSig(sig, episodeKey), nowMs))
 						})
 					} else {
-						anchorText := buildAnchorForSession(db, c, txPath, rt.Config.PostCompactAnchorMaxBytes, rt.Config.PostCompactInlineMaxTokens, snapshotHashes)
+						anchorText := buildAnchorForSessionWithEnv(db, c, txPath, rt.Config.PostCompactAnchorMaxBytes, rt.Config.PostCompactInlineMaxTokens, snapshotHashes, rt.Env)
 						if anchorText != "" {
 							return Outcome[PreInvocationVerdict]{
 								Verdict: Anchor(anchorText),
@@ -322,6 +322,32 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 }
 
 func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, inlineMaxTokens int, snapshotHashes map[string]string) string {
+	return buildAnchorForSessionWithEnv(db, c, txPath, maxBytes, inlineMaxTokens, snapshotHashes, nil)
+}
+
+func envLookupFunc(env config.Env) func(string) (string, bool) {
+	if env != nil {
+		return env.Lookup
+	}
+	return os.LookupEnv
+}
+
+func envBrainRootsAndDefault(env config.Env, inferred []pathutil.Abs) ([]pathutil.Abs, bool, func(string) (string, bool)) {
+	lookup := envLookupFunc(env)
+	roots := inferred
+	if envRoots, ok := lookup("AGY_DART_TEST_BRAIN_ROOTS"); ok && strings.TrimSpace(envRoots) != "" {
+		for _, part := range strings.Split(envRoots, string(filepath.ListSeparator)) {
+			if tr := strings.TrimSpace(part); tr != "" {
+				roots = append(roots, pathutil.Abs(tr))
+			}
+		}
+	}
+	dis, ok := lookup("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS")
+	includeDefault := !(ok && dis == "1")
+	return roots, includeDefault, lookup
+}
+
+func buildAnchorForSessionWithEnv(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, inlineMaxTokens int, snapshotHashes map[string]string, env config.Env) string {
 	if maxBytes < 400 {
 		maxBytes = defaultAnchorMaxBytes
 	}
@@ -360,6 +386,9 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 		dbQ = db.Q
 	}
 	inferredRoots := inferBrainRootsFromTranscriptPath(txPath, c.ID.Direct)
+	lookupEnv := envLookupFunc(env)
+	disVal, _ := lookupEnv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS")
+	includeDefaultRoots := disVal != "1"
 	rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
 		ConvID:              c.ID.Direct,
 		Store:               dbQ,
@@ -367,7 +396,8 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 		CheckpointSessionID: checkpointSessionID,
 		TranscriptPath:      txPath,
 		BrainRoots:          inferredRoots,
-		IncludeDefaultRoots: os.Getenv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS") != "1",
+		IncludeDefaultRoots: includeDefaultRoots,
+		LookupEnv:           lookupEnv,
 	})
 	if hasCP {
 		cp = rec.Checkpoint
@@ -574,7 +604,7 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 	var openTasksOmittedLine string
 	rawOpenTasks := segReport.OpenTasks
 	rawOpenOmitted := segReport.OpenTasksOmitted
-	if dir, ok := handoff.ResolveConversationBrainDir(c.ID.Direct, inferredRoots, os.Getenv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS") != "1"); ok {
+	if dir, ok := handoff.ResolveConversationBrainDirWithEnv(c.ID.Direct, inferredRoots, includeDefaultRoots, lookupEnv); ok {
 		if _, statErr := os.Stat(filepath.Join(string(dir.RealConvDir), "task.md")); statErr == nil {
 			rawOpenTasks = rec.OpenTasks
 			rawOpenOmitted = rec.OpenTasksOmitted
@@ -686,12 +716,20 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 	}
 	anchor := header + "\n" + strings.Join(bodyParts, "\n") + "\n" + footer
 	if len(anchor) > maxBytes {
-		anchor = utf8cap.Truncate(anchor, maxBytes)
+		if availBody := maxBytes - len(header) - len(footer) - 2; availBody > 0 {
+			anchor = header + "\n" + utf8cap.Truncate(strings.Join(bodyParts, "\n"), availBody) + "\n" + footer
+		} else {
+			anchor = utf8cap.Truncate(anchor, maxBytes)
+		}
 	}
 
 	if inlineMaxTokens > 0 {
-		if inlineBlock := transcript.BuildInlineRehydration(hotFiles, segReport.ActiveArtifact, inlineMaxTokens); inlineBlock != "" {
-			anchor = anchor + "\n" + inlineBlock
+		// Fit optional inline rehydration strictly inside the remaining maxBytes budget.
+		if avail := maxBytes - len(anchor) - 1; avail >= 128 {
+			inlineBudgetTokens := min(inlineMaxTokens, avail/4)
+			if inlineBlock := transcript.BuildInlineRehydration(hotFiles, segReport.ActiveArtifact, inlineBudgetTokens); inlineBlock != "" && len(inlineBlock) <= avail {
+				anchor = anchor + "\n" + inlineBlock
+			}
 		}
 	}
 	return anchor

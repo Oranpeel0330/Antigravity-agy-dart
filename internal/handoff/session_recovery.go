@@ -44,6 +44,15 @@ type BrainDirInfo struct {
 // ResolveConversationBrainDir resolves the conversation's brain directory under extraRoots
 // and (optionally) default ~/.gemini/*/brain roots while guarding against symlink escapes.
 func ResolveConversationBrainDir(convID identity.ConvID, extraRoots []pathutil.Abs, includeDefaultRoots bool) (BrainDirInfo, bool) {
+	return ResolveConversationBrainDirWithEnv(convID, extraRoots, includeDefaultRoots, nil)
+}
+
+// ResolveConversationBrainDirWithEnv resolves the conversation's brain directory using lookupEnv
+// (falling back to os.LookupEnv when nil) instead of reading process env directly.
+func ResolveConversationBrainDirWithEnv(convID identity.ConvID, extraRoots []pathutil.Abs, includeDefaultRoots bool, lookupEnv func(string) (string, bool)) (BrainDirInfo, bool) {
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
 	safeID := identity.SanitizeConvID(string(convID))
 	if safeID == "" || safeID.IsDefaultOrEmpty() {
 		return BrainDirInfo{}, false
@@ -58,10 +67,11 @@ func ResolveConversationBrainDir(convID identity.ConvID, extraRoots []pathutil.A
 			rawRoots = append(rawRoots, string(r))
 		}
 	}
-	if includeDefaultRoots && os.Getenv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS") != "1" {
-		if envDir := strings.TrimSpace(os.Getenv("ANTIGRAVITY_GEMINI_DIR")); envDir != "" {
+	disVal, _ := lookupEnv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS")
+	if includeDefaultRoots && disVal != "1" {
+		if envDir, _ := lookupEnv("ANTIGRAVITY_GEMINI_DIR"); strings.TrimSpace(envDir) != "" {
 			for _, sub := range []string{"antigravity", "antigravity-ide", "antigravity-cli"} {
-				rawRoots = append(rawRoots, filepath.Join(envDir, sub, "brain"))
+				rawRoots = append(rawRoots, filepath.Join(strings.TrimSpace(envDir), sub, "brain"))
 			}
 		}
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -1134,6 +1144,7 @@ type RecoverSessionOptions struct {
 	BrainRoots          []pathutil.Abs
 	IncludeDefaultRoots bool
 	ConstraintDetail    bool
+	LookupEnv           func(string) (string, bool)
 }
 
 // RecoverSessionResult holds recovered user decisions, open tasks, and filtered checkpoint view.
@@ -1161,7 +1172,7 @@ func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 		return res
 	}
 
-	dir, hasDir := ResolveConversationBrainDir(safeID, opts.BrainRoots, opts.IncludeDefaultRoots)
+	dir, hasDir := ResolveConversationBrainDirWithEnv(safeID, opts.BrainRoots, opts.IncludeDefaultRoots, opts.LookupEnv)
 	var primary, full pathutil.Abs
 	var verifiedFiles []pathutil.Abs
 	if hasDir {
@@ -1232,6 +1243,7 @@ func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 			TranscriptPath:      opts.TranscriptPath,
 			BrainRoots:          opts.BrainRoots,
 			IncludeDefaultRoots: opts.IncludeDefaultRoots,
+			LookupEnv:           opts.LookupEnv,
 		})
 	}
 	stripPrivateCheckpointMarkers(&res.Checkpoint)
@@ -1274,6 +1286,7 @@ type LegacyCheckEvidenceOptions struct {
 	TranscriptPath      pathutil.Abs
 	BrainRoots          []pathutil.Abs
 	IncludeDefaultRoots bool
+	LookupEnv           func(string) (string, bool)
 }
 
 type legacyFailureRec struct {
@@ -1341,21 +1354,26 @@ func isConfirmedConvID(id identity.ConvID) bool {
 }
 
 func legacyEvidenceFiles(id identity.ConvID, opts LegacyCheckEvidenceOptions) []pathutil.Abs {
+	lookup := opts.LookupEnv
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
 	roots := opts.BrainRoots
 	includeDefault := opts.IncludeDefaultRoots
 	if opts.ForRetry && len(roots) == 0 {
-		if envRoots := strings.TrimSpace(os.Getenv("AGY_DART_TEST_BRAIN_ROOTS")); envRoots != "" {
-			for _, part := range strings.Split(envRoots, string(os.PathListSeparator)) {
+		if envRoots, _ := lookup("AGY_DART_TEST_BRAIN_ROOTS"); strings.TrimSpace(envRoots) != "" {
+			for _, part := range strings.Split(strings.TrimSpace(envRoots), string(os.PathListSeparator)) {
 				if tr := strings.TrimSpace(part); tr != "" {
 					roots = append(roots, pathutil.Abs(tr))
 				}
 			}
 		}
 		if !includeDefault {
-			includeDefault = os.Getenv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS") != "1"
+			disVal, _ := lookup("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS")
+			includeDefault = disVal != "1"
 		}
 	}
-	dir, ok := ResolveConversationBrainDir(id, roots, includeDefault)
+	dir, ok := ResolveConversationBrainDirWithEnv(id, roots, includeDefault, lookup)
 	if !ok {
 		return nil
 	}

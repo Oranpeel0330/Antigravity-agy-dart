@@ -428,8 +428,7 @@ func expandShellDumpPath(rt *Runtime, raw string) string {
 			if v, ok := rt.Env.Lookup("LOCALAPPDATA"); ok && v != "" {
 				return v
 			}
-		}
-		if v := os.Getenv("LOCALAPPDATA"); v != "" {
+		} else if v := os.Getenv("LOCALAPPDATA"); v != "" {
 			return v
 		}
 		if h := homeDir(); h != "" {

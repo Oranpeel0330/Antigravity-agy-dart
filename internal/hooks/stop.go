@@ -72,8 +72,10 @@ func (h stopHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[StopVerdict
 		}
 	}
 
-	sumDBEnv, _ := rt.Env.Lookup("AGY_DART_SUMMARY_DB_PATH")
-	if sumDBEnv == "" {
+	var sumDBEnv string
+	if rt != nil && rt.Env != nil {
+		sumDBEnv, _ = rt.Env.Lookup("AGY_DART_SUMMARY_DB_PATH")
+	} else {
 		sumDBEnv = os.Getenv("AGY_DART_SUMMARY_DB_PATH")
 	}
 	allowDefaultSummaryDB := strings.TrimSpace(sumDBEnv) != "" || rt.Config.SourceOf("dbPath") == config.SourceDefault
@@ -354,25 +356,13 @@ func (h stopHandler) runMemoryAutoDistill(rt *Runtime, c Call, db *store.DB, exi
 	}
 
 	if cp.ModifiedFileCount > 0 || cp.LastTest != nil || cp.LastBuild != nil {
-		roots := inferBrainRootsFromTranscriptPath(c.Transcript, c.ID.Direct)
-		includeDefault := true
-		if rt != nil && rt.Env != nil {
-			if envRoots, ok := rt.Env.Lookup("AGY_DART_TEST_BRAIN_ROOTS"); ok && strings.TrimSpace(envRoots) != "" {
-				for _, part := range strings.Split(envRoots, string(filepath.ListSeparator)) {
-					if tr := strings.TrimSpace(part); tr != "" {
-						roots = append(roots, pathutil.Abs(tr))
-					}
-				}
-			}
-			if dis, ok := rt.Env.Lookup("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS"); ok && dis == "1" {
-				includeDefault = false
-			}
-		}
+		roots, includeDefault, lookupEnv := envBrainRootsAndDefault(rt.Env, inferBrainRootsFromTranscriptPath(c.Transcript, c.ID.Direct))
 		restoredCP := handoff.RestoreLegacyCheckpoint(c.ID.Direct, cp, handoff.LegacyCheckEvidenceOptions{
 			CheckpointSessionID: string(cpSessionID),
 			TranscriptPath:      c.Transcript,
 			BrainRoots:          roots,
 			IncludeDefaultRoots: includeDefault,
+			LookupEnv:           lookupEnv,
 		})
 
 		_, dErr := bank.DistillSession(rt.Ctx, db, memorybank.DistillInput{

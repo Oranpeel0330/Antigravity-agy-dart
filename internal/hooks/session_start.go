@@ -169,8 +169,19 @@ func (sessionStartHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[Sessi
 	omitGit := rt.Config.StablePrefixOnly || (isSubagent && !rt.Config.SubagentIncludeGit)
 	nowMs := rt.Now()
 
+	var dir string
+	var proj []string
+	var oversized []oversizedRuleFile
+	var nonCode bool
+	if c.Cwd != "" {
+		dir = string(c.Cwd)
+		proj = detectProjectSummary(dir)
+		oversized = detectOversizedRuleFiles(dir)
+		nonCode = isNonCodeWorkspace(dir, proj, oversized)
+	}
+
 	_ = db.Update(rt.Ctx, func(tx *store.Tx) error {
-		if !isSubagent {
+		if !isSubagent && !nonCode {
 			if c.ID.Direct != "" && c.ID.Direct != "default" {
 				_ = store.SetMeta(tx.Q, store.KeyLastPrimaryTurn(), store.LastPrimaryTurn{
 					ConversationID: string(c.ID.Direct),
@@ -208,15 +219,13 @@ func (sessionStartHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[Sessi
 		return nil
 	})
 
+	if nonCode {
+		return Emit(SessionNoOp())
+	}
+
 	var hotspotsLine string
 	var snap string
 	if c.Cwd != "" {
-		dir := string(c.Cwd)
-		proj := detectProjectSummary(dir)
-		oversized := detectOversizedRuleFiles(dir)
-		if isNonCodeWorkspace(dir, proj, oversized) {
-			return Emit(SessionNoOp())
-		}
 		if rt.Config.RepoHubs {
 			hotspotsLine = buildHotspotsLine(c.Cwd, db)
 		}
