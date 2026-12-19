@@ -169,8 +169,7 @@ func (c *CopyActionController) Trigger(btn FlashButtonID, state *IslandState, ha
 
 	if state.IsDemoMode {
 		if c.pending {
-			c.pending = false
-			c.activeOpSeq = 0
+			c.clearActive()
 			eff.StopDeadlineTimer = true
 		}
 		c.nextOpSeq++
