@@ -248,12 +248,12 @@ func TestPostCompactInlineRehydrationRespectsMaxBytes(t *testing.T) {
 
 	env := config.MapEnv{
 		Vars: map[string]string{
-			"AGY_DART_DB_PATH":                        dbPath,
-			"AGY_DART_POST_COMPACT_AUTO_INJECT":       "1",
-			"AGY_DART_POST_COMPACT_ANCHOR_MAX_BYTES":  "1400",
-			"AGY_DART_POST_COMPACT_INLINE_MAX_TOKENS": "2000",
-			"AGY_DART_IDLE_WAKEUP_GUARD":              "off",
-			"AGY_DART_DISABLE_STALL_WATCHDOG":         "1",
+			"AGY_DART_DB_PATH":                          dbPath,
+			"AGY_DART_POST_COMPACT_AUTO_INJECT":         "1",
+			"AGY_DART_POST_COMPACT_ANCHOR_MAX_BYTES":    "1400",
+			"AGY_DART_POST_COMPACT_INLINE_MAX_TOKENS":   "2000",
+			"AGY_DART_IDLE_WAKEUP_GUARD":                "off",
+			"AGY_DART_DISABLE_STALL_WATCHDOG":           "1",
 			"AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS": "1",
 		},
 		HomeDir: ws,
