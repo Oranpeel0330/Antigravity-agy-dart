@@ -122,6 +122,14 @@ type DoctorInfo struct {
 	Health        StorageHealth `json:"health"`
 }
 
+var (
+	effectiveRawBytesSQL = fmt.Sprintf(
+		"CASE WHEN tool IN ('read_file', 'view_file') AND kind IN ('interception', 'dedup') THEN MIN(%d, MAX(sandbox_bytes, bytes, returned_bytes)) ELSE MAX(sandbox_bytes, bytes, returned_bytes) END",
+		DefaultCutoffBytes,
+	)
+	effectiveSavedBytesSQL = fmt.Sprintf("MAX(0, (%s) - returned_bytes)", effectiveRawBytesSQL)
+)
+
 func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
 	sid := normSessionID(sess)
 	isAll := sid == "all" || sid == "lifetime"
@@ -133,31 +141,19 @@ func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
 
 	var calls, rawBytes, retBytes, keptBytes int64
 	var err error
+	statsSelect := fmt.Sprintf(`
+		SELECT COUNT(*),
+		       COALESCE(SUM(%s), 0),
+		       COALESCE(SUM(returned_bytes), 0),
+		       COALESCE(SUM(%s), 0)
+		FROM events`, effectiveRawBytesSQL, effectiveSavedBytesSQL)
 	switch {
 	case isAll:
-		err = q.qe.QueryRow(`
-			SELECT COUNT(*),
-			       COALESCE(SUM(MAX(sandbox_bytes, bytes, returned_bytes)), 0),
-			       COALESCE(SUM(returned_bytes), 0),
-			       COALESCE(SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)), 0)
-			FROM events WHERE COALESCE(key, '') != 'dedup_bypass'
-		`).Scan(&calls, &rawBytes, &retBytes, &keptBytes)
+		err = q.qe.QueryRow(statsSelect+` WHERE COALESCE(key, '') != 'dedup_bypass'`).Scan(&calls, &rawBytes, &retBytes, &keptBytes)
 	case isApp:
-		err = q.qe.QueryRow(`
-			SELECT COUNT(*),
-			       COALESCE(SUM(MAX(sandbox_bytes, bytes, returned_bytes)), 0),
-			       COALESCE(SUM(returned_bytes), 0),
-			       COALESCE(SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)), 0)
-			FROM events WHERE created_at >= ? AND COALESCE(key, '') != 'dedup_bypass'
-		`, sinceIso).Scan(&calls, &rawBytes, &retBytes, &keptBytes)
+		err = q.qe.QueryRow(statsSelect+` WHERE created_at >= ? AND COALESCE(key, '') != 'dedup_bypass'`, sinceIso).Scan(&calls, &rawBytes, &retBytes, &keptBytes)
 	default:
-		err = q.qe.QueryRow(`
-			SELECT COUNT(*),
-			       COALESCE(SUM(MAX(sandbox_bytes, bytes, returned_bytes)), 0),
-			       COALESCE(SUM(returned_bytes), 0),
-			       COALESCE(SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)), 0)
-			FROM events WHERE session_id = ? AND COALESCE(key, '') != 'dedup_bypass'
-		`, sid).Scan(&calls, &rawBytes, &retBytes, &keptBytes)
+		err = q.qe.QueryRow(statsSelect+` WHERE session_id = ? AND COALESCE(key, '') != 'dedup_bypass'`, sid).Scan(&calls, &rawBytes, &retBytes, &keptBytes)
 	}
 	if err != nil {
 		return DBStats{}, err
@@ -197,13 +193,14 @@ func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
 	}
 
 	var bRows *sql.Rows
+	breakdownSelect := fmt.Sprintf("SELECT kind, COUNT(*), COALESCE(SUM(%s), 0) FROM events", effectiveSavedBytesSQL)
 	switch {
 	case isAll:
-		bRows, err = q.qe.Query("SELECT kind, COUNT(*), COALESCE(SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)), 0) FROM events WHERE COALESCE(key, '') != 'dedup_bypass' GROUP BY kind")
+		bRows, err = q.qe.Query(breakdownSelect + " WHERE COALESCE(key, '') != 'dedup_bypass' GROUP BY kind")
 	case isApp:
-		bRows, err = q.qe.Query("SELECT kind, COUNT(*), COALESCE(SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)), 0) FROM events WHERE created_at >= ? AND COALESCE(key, '') != 'dedup_bypass' GROUP BY kind", sinceIso)
+		bRows, err = q.qe.Query(breakdownSelect+" WHERE created_at >= ? AND COALESCE(key, '') != 'dedup_bypass' GROUP BY kind", sinceIso)
 	default:
-		bRows, err = q.qe.Query("SELECT kind, COUNT(*), COALESCE(SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)), 0) FROM events WHERE session_id = ? AND COALESCE(key, '') != 'dedup_bypass' GROUP BY kind", sid)
+		bRows, err = q.qe.Query(breakdownSelect+" WHERE session_id = ? AND COALESCE(key, '') != 'dedup_bypass' GROUP BY kind", sid)
 	}
 	var bd StatsBreakdown
 	if err == nil {
@@ -225,7 +222,7 @@ func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
 					bd.Executions += cnt
 				case "index":
 					bd.Indexes = cnt
-				case "fast_slice", "fast_check", "fast_search":
+				case "fast_slice", "fast_read", "fast_check", "fast_search", "fast_edit":
 					bd.FastTools += cnt
 					bd.FastToolSavedBytes += saved
 				}
@@ -249,13 +246,13 @@ func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
 
 func (q Q) FeatureROI(sess identity.SessionID, sinceTs int64) (ROIReport, error) {
 	sid := normSessionID(sess)
-	const baseSQL = `
+	baseSQL := fmt.Sprintf(`
 		SELECT kind, COALESCE(key, '') AS key, COUNT(*) AS cnt,
-		       COALESCE(SUM(MAX(sandbox_bytes, bytes, returned_bytes)), 0) AS raw_bytes,
+		       COALESCE(SUM(%s), 0) AS raw_bytes,
 		       COALESCE(SUM(returned_bytes), 0) AS returned_bytes,
-		       COALESCE(SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)), 0) AS saved_bytes
+		       COALESCE(SUM(%s), 0) AS saved_bytes
 		FROM events
-	`
+	`, effectiveRawBytesSQL, effectiveSavedBytesSQL)
 	var rows *sql.Rows
 	var err error
 	switch {
@@ -296,7 +293,7 @@ func (q Q) FeatureROI(sess identity.SessionID, sinceTs int64) (ROIReport, error)
 			target = "cli_filter"
 		case kind == "dedup" && key == "dedup_bypass":
 			dedupBypasses += cnt
-		case kind == "dedup" && key == "modified_diff":
+		case kind == "dedup" && (key == "modified_diff" || key == "diff_read"):
 			target = "diff_read"
 		case kind == "dedup":
 			target = "read_dedup"
@@ -306,7 +303,7 @@ func (q Q) FeatureROI(sess identity.SessionID, sinceTs int64) (ROIReport, error)
 			target = "sandbox_execute"
 		case kind == "index":
 			target = "fts_index"
-		case kind == "fast_slice" || kind == "fast_check" || kind == "fast_search":
+		case kind == "fast_slice" || kind == "fast_read" || kind == "fast_check" || kind == "fast_search" || kind == "fast_edit":
 			target = "fast_tools"
 		}
 		if b, ok := buckets[target]; ok {

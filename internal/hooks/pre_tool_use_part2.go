@@ -7,9 +7,11 @@ import (
 	"agy-dart/internal/store"
 	"agy-dart/internal/textdiff"
 	"agy-dart/internal/utf8cap"
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -372,11 +374,12 @@ func checkReadDedup(rc readCtx) (PreToolVerdict, bool) {
 		return PreToolVerdict{}, false
 	}
 	if hit.BypassArmed {
+		recordHookEvent(rc.db, rc.call, "dedup", rc.call.Tool.Name, "dedup_bypass", string(rc.abs), true, 0, 0)
 		return PreToolVerdict{}, false
 	}
 	_ = rc.db.ArmReadBypass(rk)
 	reason := fmt.Sprintf("Duplicate read blocked for %s (lines %d..%d unchanged in context). Re-run the exact same read to bypass.", rc.relPosix, rc.startLine, rc.endLine)
-	recordHookEvent(rc.db, rc.call, "dedup", rc.call.Tool.Name, "read_dedup", string(rc.abs), true, rc.info.Size(), int64(len(reason)))
+	recordHookEvent(rc.db, rc.call, "dedup", rc.call.Tool.Name, "read_dedup", string(rc.abs), true, nativeReadRawBytes(rc, nil), int64(len(reason)))
 	return Deny(reason), true
 }
 
@@ -435,7 +438,7 @@ func checkDiffRead(rc readCtx) (PreToolVerdict, bool) {
 		UpdatedTs: rc.nowMs,
 	})
 	reason := fmt.Sprintf("File %s changed since last read (compact unified diff):\n%s", rc.relPosix, diff)
-	recordHookEvent(rc.db, rc.call, "dedup", rc.call.Tool.Name, "diff_read", string(rc.abs), true, rc.info.Size(), int64(len(reason)))
+	recordHookEvent(rc.db, rc.call, "dedup", rc.call.Tool.Name, "modified_diff", string(rc.abs), true, nativeReadRawBytes(rc, data), int64(len(reason)))
 	return Deny(reason), true
 }
 
@@ -476,7 +479,7 @@ func checkReadSizeGuard(rc readCtx) (PreToolVerdict, bool) {
 		"Read size guard: %s is %d bytes (%d lines), exceeding %d byte tier limit. Read a bounded range (e.g. StartLine=1, EndLine=%d) or use read_slices.\n%s",
 		rc.relPosix, rc.info.Size(), lineCount, limit, headEnd, rendered,
 	)
-	recordHookEvent(rc.db, rc.call, "interception", rc.call.Tool.Name, "read_size_guard", string(rc.abs), false, rc.info.Size(), int64(len(msg)))
+	recordHookEvent(rc.db, rc.call, "interception", rc.call.Tool.Name, "read_size_guard", string(rc.abs), false, nativeReadRawBytes(rc, data), int64(len(msg)))
 	_ = rc.db.RecordGhostInterception(store.GhostInterception{
 		SessionID:   rc.call.ID.Session,
 		FilePath:    rc.abs,
@@ -485,6 +488,104 @@ func checkReadSizeGuard(rc readCtx) (PreToolVerdict, bool) {
 		NowMs:       rc.nowMs,
 	})
 	return Deny(msg), true
+}
+
+func capNativeReadBytes(n int64) int64 {
+	if n < 0 {
+		return 0
+	}
+	if n > int64(store.DefaultCutoffBytes) {
+		return int64(store.DefaultCutoffBytes)
+	}
+	return n
+}
+
+func nativeReadRawBytes(rc readCtx, loadedData []byte) int64 {
+	size := rc.info.Size()
+	if rc.hasRange && rc.endLine > 0 {
+		if loadedData != nil {
+			return capNativeReadBytes(sliceRangeBytes(loadedData, rc.startLine, rc.endLine))
+		}
+		n, err := sliceRangeBytesFile(string(rc.abs), rc.startLine, rc.endLine, int64(store.DefaultCutoffBytes))
+		if err != nil {
+			return capNativeReadBytes(size)
+		}
+		return capNativeReadBytes(n)
+	}
+	return capNativeReadBytes(size)
+}
+
+func sliceRangeBytes(data []byte, startLine, endLine int) int64 {
+	if startLine < 1 {
+		startLine = 1
+	}
+	if endLine < startLine || len(data) == 0 {
+		return 0
+	}
+	line := 1
+	start := -1
+	end := len(data)
+	if startLine == 1 {
+		start = 0
+	}
+	for i, b := range data {
+		if b == '\n' {
+			if line == endLine {
+				end = i + 1
+				break
+			}
+			line++
+			if line == startLine {
+				start = i + 1
+			}
+		}
+	}
+	if start < 0 || start >= end {
+		return 0
+	}
+	return int64(end - start)
+}
+
+func sliceRangeBytesFile(path string, startLine, endLine int, capBytes int64) (int64, error) {
+	if startLine < 1 {
+		startLine = 1
+	}
+	if endLine < startLine || capBytes <= 0 {
+		return 0, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = f.Close() }()
+
+	r := bufio.NewReader(f)
+	var total int64
+	line := 1
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if len(chunk) > 0 && line >= startLine && line <= endLine {
+			total += int64(len(chunk))
+			if total >= capBytes {
+				return capBytes, nil
+			}
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err == nil {
+			if line == endLine {
+				break
+			}
+			line++
+			continue
+		}
+		if err == io.EOF {
+			break
+		}
+		return 0, err
+	}
+	return total, nil
 }
 
 func readTierLimit(rc readCtx) int {

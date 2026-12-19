@@ -264,11 +264,21 @@ func (d Deps) callStats(ctx context.Context, c mcp.Call) mcp.Reply {
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_stats): %v", err)
 	}
+	rawSess := strings.ToLower(strings.TrimSpace(args.SessionID))
+	isAggregate := rawSess == "all" || rawSess == "lifetime"
+	if isAggregate && args.Reset {
+		return mcp.Errorf("Tool error (ctx_stats): cannot reset aggregate sessionId %q; use ctx_purge(scope: \"all\") instead", rawSess)
+	}
 	cr, _, err := d.resolveCwd(ctx, c, args.Cwd, false)
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_stats): %v", err)
 	}
-	sessionID, _ := d.resolveSession(c, cr, false, args.SessionID, "")
+	var sessionID identity.SessionID
+	if isAggregate {
+		sessionID = identity.SessionID(rawSess)
+	} else {
+		sessionID, _ = d.resolveSession(c, cr, false, args.SessionID, "")
+	}
 
 	db, err := d.openStore()
 	if err != nil {
