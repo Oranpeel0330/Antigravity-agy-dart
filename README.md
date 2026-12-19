@@ -126,6 +126,8 @@ Restart or reload Antigravity after installing and open a new chat. Your own `ru
 
 Saved document indexes and usage history live locally in `~/.agy-dart/context.db` and stay intact on uninstall. To clear the current chat's index before uninstalling, call `ctx_purge` (when the host omits a session ID, this clears unattributed data for the current workspace); pass `scope: "all"` to wipe all projects. Global uninstall also removes installer-tracked Gemini/T3 copies and lists any older untracked copies with a dedicated removal command instead of deleting blindly.
 
+**Checking results after compaction.** A Git commit leaves failures open. In `ctx_resume`, check `unresolvedFailures` even if the latest test passed. Rerun failures in the same directory with the original file, shard, configuration and case-sensitive test name. Long commands show both ends and a short identifier between ellipses. Use the original command from the tool receipt to rerun. If an older clipped selector cannot be verified against the conversation, its failure stays open. Rerun any checks a previous version may have incorrectly marked as passed.
+
 ---
 
 ## Settings
