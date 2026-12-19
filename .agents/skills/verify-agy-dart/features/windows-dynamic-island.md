@@ -33,6 +33,7 @@ Preconditions:
 
 ## Gotchas
 
+- Maintainers without `cua-driver` installed are recommended to install `cua-driver` (`https://github.com/trycua/cua`, cross-platform, on-demand only without autostart) for full Tier 1 OS window inspection/control; when missing (and not forced to `builtin`), `desktope2e` automatically falls back to the built-in pure-Go Win32/OS driver and records an install recommendation in `report.recommendations` plus a concise stderr note.
 - Always pass `PostMessageW(WM_RBUTTONUP)` (never `SendMessageW`) when opening `#32768` popup menus because `TrackPopupMenuEx` runs a modal message loop on the island UI thread.
 - Open a process handle (`OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE)`) to the island PID **before** terminating the sidecar so Windows preserves the exact exit code (`10`) for `GetExitCodeProcess`.
 - Never test against the default mutex name (`Local\AgyDartCompanionIsland`); always pass a unique `AGY_DART_ISLAND_MUTEX_SUFFIX` so a live user island is never blocked or touched.

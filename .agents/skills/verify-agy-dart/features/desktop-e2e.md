@@ -33,7 +33,8 @@ Preconditions:
 
 ## Gotchas
 
-- Never install global npm packages or download Playwright browsers when testing Tier 1; pass `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` with system Edge/Chrome (`--browser=msedge` or `chrome`).
+- Maintainers without `playwright-cli` or `cua-driver` installed are recommended to install them for full Tier 1 fidelity — `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install -g @playwright/cli` (reuses system Chrome/Edge on Windows/macOS/Linux) and `cua-driver` (`https://github.com/trycua/cua`, run on-demand only without autostart). When missing (and not forced to `builtin`), `desktope2e` automatically falls back to Tier 2 and records actionable entries in `report.recommendations` plus concise stderr notes.
+- Never install global npm packages or download Playwright browsers automatically during verification runs; pass `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` with system Edge/Chrome (`--browser=msedge` or `chrome`).
 - On Windows `.cmd` wrappers, `pwInvoke` prefers running the underlying `@playwright/cli` JS entrypoint via `node` directly so JavaScript `eval` quotes are not mangled by `cmd.exe`.
 - Headless Linux SSH sessions without `DISPLAY`/`WAYLAND_DISPLAY` and Windows Session 0 cannot render visible windows; the driver records `verified-unreachable` with the exact precondition instead of faking a pass.
 - Do not assume `native/hook-fast-win/agy-dart-hook.exe` exists in a clean checkout; when absent (and `--hook-fast-bin` is unset), that sub-step reports `verified-unreachable`.

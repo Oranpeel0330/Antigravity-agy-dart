@@ -35,6 +35,7 @@ type options struct {
 	windowPos     string
 	noForeground  bool
 	noClipboard   bool
+	checkFeatures bool
 }
 
 type MonitorRect struct {
@@ -96,21 +97,22 @@ type IslandE2EResult struct {
 }
 
 type DesktopE2EReport struct {
-	OK             bool                 `json:"ok"`
-	GeneratedAtUTC string               `json:"generated_at_utc"`
-	Prefix         string               `json:"prefix"`
-	Env            map[string]any       `json:"env"`
-	Drivers        map[string]any       `json:"drivers"`
-	WindowBounds   map[string]any       `json:"window_bounds"`
-	InstallFlow    *InstallFlowResult   `json:"install_flow,omitempty"`
-	Browser        *BrowserRunResult    `json:"browser,omitempty"`
-	Island         *IslandE2EResult     `json:"island,omitempty"`
-	Steps          []StepResult         `json:"steps"`
-	Screenshots    []ScreenshotMetric   `json:"screenshots"`
-	ContactSheet   string               `json:"contact_sheet,omitempty"`
-	ClipboardGuard ClipboardGuardReport `json:"clipboard_guard"`
-	FocusGuard     FocusGuardReport     `json:"focus_guard"`
-	Cleanup        map[string]any       `json:"cleanup"`
+	OK              bool                 `json:"ok"`
+	GeneratedAtUTC  string               `json:"generated_at_utc"`
+	Prefix          string               `json:"prefix"`
+	Env             map[string]any       `json:"env"`
+	Drivers         map[string]any       `json:"drivers"`
+	WindowBounds    map[string]any       `json:"window_bounds"`
+	InstallFlow     *InstallFlowResult   `json:"install_flow,omitempty"`
+	Browser         *BrowserRunResult    `json:"browser,omitempty"`
+	Island          *IslandE2EResult     `json:"island,omitempty"`
+	Steps           []StepResult         `json:"steps"`
+	Screenshots     []ScreenshotMetric   `json:"screenshots"`
+	ContactSheet    string               `json:"contact_sheet,omitempty"`
+	ClipboardGuard  ClipboardGuardReport `json:"clipboard_guard"`
+	FocusGuard      FocusGuardReport     `json:"focus_guard"`
+	Recommendations []string             `json:"recommendations,omitempty"`
+	Cleanup         map[string]any       `json:"cleanup"`
 }
 
 func parseFlags() (options, error) {
@@ -129,7 +131,24 @@ func parseFlags() (options, error) {
 	flag.StringVar(&o.windowPos, "window-pos", "", "optional explicit x,y pixel position for visible browser window")
 	flag.BoolVar(&o.noForeground, "no-foreground", false, "skip steps requiring brief foreground focus")
 	flag.BoolVar(&o.noClipboard, "no-clipboard", false, "skip clipboard write verification step")
+	flag.BoolVar(&o.checkFeatures, "check-features", false, "validate verify-agy-dart feature map structure and exit (no --evidence-dir required)")
 	flag.Parse()
+
+	if strings.TrimSpace(o.workspace) == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return o, err
+		}
+		o.workspace = wd
+	}
+	absWS, err := filepath.Abs(o.workspace)
+	if err != nil {
+		return o, err
+	}
+	o.workspace = absWS
+	if o.checkFeatures {
+		return o, nil
+	}
 
 	if strings.TrimSpace(o.evidenceDir) == "" {
 		return o, errors.New("missing required --evidence-dir <dir>")
@@ -170,18 +189,6 @@ func parseFlags() (options, error) {
 			return o, fmt.Errorf("invalid --browser %q: %w", o.browser, err)
 		}
 	}
-	if strings.TrimSpace(o.workspace) == "" {
-		wd, err := os.Getwd()
-		if err != nil {
-			return o, err
-		}
-		o.workspace = wd
-	}
-	absWS, err := filepath.Abs(o.workspace)
-	if err != nil {
-		return o, err
-	}
-	o.workspace = absWS
 	o.prefix = sanitizePrefix(o.prefix)
 	return o, nil
 }
@@ -498,10 +505,24 @@ func envValue(env []string, key string) string {
 	return ""
 }
 
+func missingDriverRecommendations(opts options, pwFound string, cuaAvailable bool) []string {
+	var recs []string
+	if opts.browserDriver != "builtin" && pwFound == "" {
+		recs = append(recs, "playwright-cli not detected: install @playwright/cli (e.g. `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install -g @playwright/cli` to reuse system Chrome/Edge without downloading extra browsers) for full Tier 1 visible-browser E2E; fell back automatically to the built-in pure-Go visible CDP driver.")
+	}
+	if opts.desktopDriver != "builtin" && !cuaAvailable {
+		recs = append(recs, "cua-driver not detected: install cua-driver (https://github.com/trycua/cua) for full Tier 1 cross-platform OS window inspection/control; fell back automatically to the built-in pure-Go OS driver.")
+	}
+	return recs
+}
+
 func run() error {
 	opts, err := parseFlags()
 	if err != nil {
 		return err
+	}
+	if opts.checkFeatures {
+		return runCheckFeatures(opts.workspace)
 	}
 	if err := os.MkdirAll(opts.evidenceDir, 0o755); err != nil {
 		return err
@@ -550,9 +571,15 @@ func run() error {
 		}
 	}
 
+	recs := missingDriverRecommendations(opts, pwFound, cua.available)
+	for _, rec := range recs {
+		fmt.Fprintf(os.Stderr, "[desktope2e] recommendation: %s\n", rec)
+	}
+
 	report := DesktopE2EReport{
-		GeneratedAtUTC: time.Now().UTC().Format(time.RFC3339),
-		Prefix:         opts.prefix,
+		GeneratedAtUTC:  time.Now().UTC().Format(time.RFC3339),
+		Prefix:          opts.prefix,
+		Recommendations: recs,
 		Env: map[string]any{
 			"os":                  runtime.GOOS,
 			"arch":                runtime.GOARCH,

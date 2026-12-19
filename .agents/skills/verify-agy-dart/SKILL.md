@@ -91,6 +91,9 @@ Follow [features/index.md](./features/index.md) for baseline preconditions, conv
 - **Real-Computer Desktop E2E (`scripts/desktope2e`)**:
   - **Tier 1 (Preferred when installed)**: `playwright-cli` (`@playwright/cli` headed browser against system Edge/Chrome with `--profile=<TMP_DIR>/pwcli-profile`) + `cua-driver` CLI (`status` -> on-demand `serve --no-overlay` -> `list_windows` / `debug_window_info` / `double_click` / `right_click` / `set_window_frame` -> `stop` if started).
   - **Tier 2 (Zero-Dependency Maintainer Fallback)**: pure-Go built-in visible Chromium/Edge CDP driver + pure-Go Win32/OS window, neutral-backdrop `BitBlt(SRCCOPY|CAPTUREBLT)` capture, clipboard guard, PNG blank/blurry inspector, and 2-column contact sheet renderer (`CGO_ENABLED=0`).
+  - **Install Recommendations**: Maintainers who do not have `playwright-cli` or `cua-driver` installed are recommended to install them for full Tier 1 fidelity (while Tier 2 fallback still runs automatically and records missing tools in `recommendations` plus stderr notes):
+    - `playwright-cli`: `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install -g @playwright/cli` (macOS/Linux/Windows; reuses system Chrome/Edge without downloading extra browsers).
+    - `cua-driver`: install `cua-driver` from `https://github.com/trycua/cua` (macOS/Linux/Windows; keep strictly on-demand, do not enable autostart).
 - **Missing Display / Platform Limits**: Report `verified-unreachable` with the exact unmet precondition (for example headless SSH/CI without `DISPLAY`/`WAYLAND_DISPLAY`, Windows Session 0, missing prebuilt `agy-dart-hook.exe`, or non-Windows host for Windows native island GUI).
 
 Target selection rules (browser):
@@ -139,3 +142,12 @@ Additional `desktope2e` flags:
 - `--window-pos <x,y>`: optional explicit browser window pixel origin override.
 - `--no-foreground`: skip brief-foreground steps (such as Win32 `#32768` popup menu tracking), marking them `skipped-by-flag`.
 - `--no-clipboard`: skip clipboard write verification step, marking it `skipped-by-flag`.
+- `--check-features`: validate `SKILL.md`, `MAINTAINING.md`, `features/index.md` bidirectional links, 4-H2 feature structure, file-size budget, and absence of hardcoded machine-specific paths without needing `--evidence-dir` or external tools.
+
+## Maintaining
+
+Whenever `agy-dart` changes routes, tools, hooks, UI handles, or island behavior, follow the self-contained maintenance loop in [MAINTAINING.md](./MAINTAINING.md) and run:
+
+```powershell
+go run ./.agents/skills/verify-agy-dart/scripts/desktope2e --check-features
+```
