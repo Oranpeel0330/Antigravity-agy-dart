@@ -46,6 +46,7 @@ export const EN_MESSAGES = {
     disconnected: 'Disconnected',
     updating: 'Updating...',
     updatedAt: 'Updated {t}',
+    partialRefreshError: 'Partial refresh failed ({endpoints}): {err}',
     errorPrefix: 'Error: {msg}',
     refreshBtn: 'Refresh',
     refreshingBtn: 'Refreshing…',

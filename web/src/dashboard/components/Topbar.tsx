@@ -621,6 +621,11 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
             <span id="last-updated-text" class="tabular">
               {freshnessText}
             </span>
+            {!state.disconnected && state.lastError && (
+              <span id="refresh-error-text" class="ver-banner-text is-err" role="status" title={state.lastError}>
+                {state.lastError}
+              </span>
+            )}
             <button
               id="refresh-now-btn"
               type="button"

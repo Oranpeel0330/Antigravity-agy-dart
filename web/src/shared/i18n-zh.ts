@@ -46,6 +46,7 @@ export const ZH_MESSAGES = {
     disconnected: '连接已断开',
     updating: '更新中...',
     updatedAt: '更新于 {t}',
+    partialRefreshError: '部分数据刷新失败（{endpoints}）：{err}',
     errorPrefix: '错误：{msg}',
     refreshBtn: '刷新',
     refreshingBtn: '刷新中…',

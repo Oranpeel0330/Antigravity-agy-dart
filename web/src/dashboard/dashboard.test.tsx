@@ -852,4 +852,38 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
     expect(document.getElementById('net-roi-zero-trigger')?.textContent).toBe('83.3%');
     expect(document.getElementById('net-roi-recommendation')?.textContent).toContain('tool-loading lazy');
   });
+
+  it('surfaces partial refresh error when /api/stats returns 500 while /api/version succeeds', async () => {
+    const calls: CallRecord[] = [];
+    const baseFetch = createMockBackend(calls);
+    let failStats = true;
+    const wrappedFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (failStats && url.includes('/api/stats')) {
+        return jsonResp({ ok: false, error: 'stats boom' }, 500);
+      }
+      return baseFetch(input, init);
+    };
+
+    const client = new ApiClient({ fetchImpl: wrappedFetch, doc: document });
+    const store = createDashboardStore({ api: client, doc: document, storage: localStorage, pollIntervalMs: 60_000 });
+    const container = document.createElement('div');
+    container.id = 'app';
+    document.body.appendChild(container);
+    root = container;
+    activeStore = store;
+    render(<App store={store} />, container);
+    store.start();
+    await flushUi();
+
+    expect(store.getState().disconnected).toBe(false);
+    expect(store.getState().lastError).toContain('stats');
+    expect(document.getElementById('refresh-error-text')?.textContent).toContain('stats');
+
+    failStats = false;
+    await store.refreshAll(true);
+    await flushUi();
+    expect(store.getState().lastError).toBe('');
+    expect(document.getElementById('refresh-error-text')).toBeNull();
+  });
 });

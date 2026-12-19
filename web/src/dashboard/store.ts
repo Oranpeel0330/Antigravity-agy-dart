@@ -420,6 +420,13 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
 
     let anySuccess = false;
     let firstErr = '';
+    const failedEndpoints: string[] = [];
+    const recordFailure = (name: string, reason: unknown): void => {
+      failedEndpoints.push(name);
+      if (!firstErr) {
+        firstErr = reason instanceof Error ? reason.message : String(reason);
+      }
+    };
 
     if (statsRes.status === 'fulfilled') {
       next.stats = statsRes.value;
@@ -431,20 +438,22 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
           ? statsRes.value.version
           : `v${statsRes.value.version}`;
       }
-    } else if (!firstErr) {
-      firstErr = statsRes.reason instanceof Error ? statsRes.reason.message : String(statsRes.reason);
+    } else {
+      recordFailure('stats', statsRes.reason);
     }
 
     if (doctorRes.status === 'fulfilled') {
       next.doctor = doctorRes.value;
       anySuccess = true;
-    } else if (!firstErr) {
-      firstErr = doctorRes.reason instanceof Error ? doctorRes.reason.message : String(doctorRes.reason);
+    } else {
+      recordFailure('doctor', doctorRes.reason);
     }
 
     if (cacheDiagRes.status === 'fulfilled') {
       next.cacheDiag = cacheDiagRes.value;
       anySuccess = true;
+    } else {
+      recordFailure('cache-diag', cacheDiagRes.reason);
     }
 
     if (watchdogRes.status === 'fulfilled') {
@@ -460,26 +469,40 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
         next.globalKeepaliveMax = Math.max(0, Math.min(20, Math.floor(rawGlobalMax)));
       }
       anySuccess = true;
+    } else {
+      recordFailure('watchdog', watchdogRes.reason);
     }
 
     if (resumeRes.status === 'fulfilled') {
       next.resume = resumeRes.value;
       anySuccess = true;
+    } else {
+      recordFailure('resume', resumeRes.reason);
     }
 
     if (safetyRes.status === 'fulfilled') {
       next.safety = safetyRes.value;
       anySuccess = true;
+    } else {
+      recordFailure('safety', safetyRes.reason);
     }
 
     if (versionRes.status === 'fulfilled') {
       next.versionStatus = versionRes.value;
       anySuccess = true;
+    } else {
+      recordFailure('version', versionRes.reason);
     }
 
     if (anySuccess) {
       next.disconnected = false;
-      next.lastError = '';
+      next.lastError =
+        failedEndpoints.length > 0
+          ? t(state.locale, 'partialRefreshError', {
+              endpoints: failedEndpoints.join(', '),
+              err: firstErr || 'unknown error',
+            })
+          : '';
       next.lastUpdatedMs = Date.now();
     } else {
       next.disconnected = true;
