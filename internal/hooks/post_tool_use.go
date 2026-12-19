@@ -362,11 +362,11 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 		ruleID = "apply_edits_verify"
 	}
 	exitCode := c.Result.ExitCode
-	if exitCode == nil && len(failedCmds) == 1 && failedCmds[0].ExitCode != nil {
+	if exitCode == nil && len(failedCmds) > 0 && failedCmds[0].ExitCode != nil {
 		exitVal := *failedCmds[0].ExitCode
 		exitCode = &exitVal
 	}
-	if failureExcerpt == "" && len(failedCmds) == 1 && failedCmds[0].FailureExcerpt != "" {
+	if failureExcerpt == "" && len(failedCmds) > 0 && failedCmds[0].FailureExcerpt != "" {
 		failureExcerpt = failedCmds[0].FailureExcerpt
 	}
 	summary, _ = security.Redact(summary)

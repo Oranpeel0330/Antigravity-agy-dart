@@ -934,7 +934,9 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 				if len(rec.FullUserConstraints) > 0 || rec.UserConstraintsOmitted {
 					_, prevOmitted := handoff.BuildInstructionPreview(rec.FullUserConstraints, nil)
 					src := handoff.BuildInstructionSource(string(directConvID), string(cr.Logical()), rec.FullUserConstraints, prevOmitted || rec.UserConstraintsOmitted)
-					matched = handoff.MatchInstructionSource(src, queries, len(src.Chunks))
+					if !isInstructionSource || sourceID == "user-instructions:"+string(directConvID) || src.SourceID == sourceID {
+						matched = handoff.MatchInstructionSource(src, queries, len(src.Chunks))
+					}
 				}
 			}
 			priorMatches := res.TotalMatches

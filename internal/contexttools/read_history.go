@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -35,24 +36,25 @@ const (
 )
 
 var (
-	reNativeReadHeader  = regexp.MustCompile(`^Created At: ([^\r\n]+)\r?\nCompleted At: ([^\r\n]+)\r?\n(?:Showing lines (\d+)-(\d+) of (\d+)|Partial read \(lines (\d+)-(\d+) of (\d+)\)\. Showing bytes [^\r\n]*)\r?\n\s*(\d+): `)
-	reTruncatedGap      = regexp.MustCompile(`\r?\n<truncated ([1-9]\d*) bytes>\r?\n`)
-	reRHDeliveryHeader  = regexp.MustCompile(`^\[Message\][ \t]+timestamp=(\S+)[ \t]+sender=([A-Za-z0-9._-]+)[ \t]+(?:priority=\S+[ \t]+)?content=([\s\S]+)$`)
-	reCompactionStep    = regexp.MustCompile(`^(?:CHECKPOINT|CONTEXT_(?:COMPACTION|RESET|SUMMARY)|CONVERSATION_SUMMARY)$`)
-	reRHFailedStatus    = regexp.MustCompile(`(?i)^(?:error|failed|failure|cancelled|canceled|aborted|denied|rejected|interrupted)$`)
-	reRHFailedNative    = regexp.MustCompile(`(?i)^\s*(?:error(?:\s+in\b|:)|ENOENT\b|EACCES\b|permission denied\b|no such file:|file not found:|open\s+[^:\r\n]+:\s*(?:no such file|permission denied)\b|(?:tool|read|operation)\s+(?:was\s+)?(?:failed|cancelled|canceled|denied)\b)`)
-	reRHSliceSection    = regexp.MustCompile(`(?m)^## (?:Slice|Outline): ([^\r\n]+?) \(\d+ lines\)(?: \[[^\r\n]+\])?\r?$`)
-	reRHSliceLineHead   = regexp.MustCompile(`^## (Slice|Outline): (.+?) \((\d+) lines\)(?: \[[^\r\n]+\])?$`)
-	reRHErrorLineHead   = regexp.MustCompile(`^## (Slice|Outline): (.+)$`)
-	reRHRangeHeader     = regexp.MustCompile(`^--- L(\d+)-L(\d+) \(of (\d+)\) ---$`)
-	reRHNumberedFirst   = regexp.MustCompile(`^\s*(\d+): `)
-	reRHLineRange       = regexp.MustCompile(`^(.*):\s*[Ll]?\d+(?:\s*[-,]\s*[Ll]?\d+)*\s*$`)
-	reRHSliceError      = regexp.MustCompile(`(?im)^## (?:Slice|Outline): [^\n]+\r?\nERROR:`)
-	reRHSliceNumbered   = regexp.MustCompile(`(?m)^--- L(\d+)-L\d+ \(of \d+\) ---\r?\n[ \t]*\d+: `)
-	reRHDotSecretDir    = regexp.MustCompile(`(?i)(?:^|/)\.(?:git|gemini|ssh|gnupg|aws)(?:/|$)`)
-	reRHSubagentChildID = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-	reRHReservedChildID = regexp.MustCompile(`(?i)^(?:system|user|default|all|none|null|unknown|__unbound__)$`)
-	reRHCatEnvelope     = regexp.MustCompile(`\n[ \t]*\[Message\][ \t]+timestamp=`)
+	reNativeReadHeader      = regexp.MustCompile(`^Created At: ([^\r\n]+)\r?\nCompleted At: ([^\r\n]+)\r?\n(?:Showing lines (\d+)-(\d+) of (\d+)|Partial read \(lines (\d+)-(\d+) of (\d+)\)\. Showing bytes [^\r\n]*)\r?\n\s*(\d+): `)
+	reTruncatedGap          = regexp.MustCompile(`\r?\n<truncated ([1-9]\d*) bytes>\r?\n`)
+	reRHDeliveryHeader      = regexp.MustCompile(`^\[Message\][ \t]+timestamp=(\S+)[ \t]+sender=([A-Za-z0-9._-]+)[ \t]+(?:priority=\S+[ \t]+)?content=([\s\S]+)$`)
+	reCompactionStep        = regexp.MustCompile(`^(?:CHECKPOINT|CONTEXT_(?:COMPACTION|RESET|SUMMARY)|CONVERSATION_SUMMARY)$`)
+	reRHFailedStatus        = regexp.MustCompile(`(?i)^(?:error|failed|failure|cancelled|canceled|aborted|denied|rejected|interrupted)$`)
+	reRHFailedNative        = regexp.MustCompile(`(?i)^\s*(?:error(?:\s+in\b|:)|ENOENT\b|EACCES\b|permission denied\b|(?:tool|read|operation)\s+(?:was\s+)?(?:failed|cancelled|canceled|denied)\b)`)
+	reRHUnconfirmedNotFound = regexp.MustCompile(`(?i)^\s*(?:no such file:|file not found:|open\s+[^:\r\n]+:\s*(?:no such file|permission denied)\b)`)
+	reRHSliceSection        = regexp.MustCompile(`(?m)^## (?:Slice|Outline): ([^\r\n]+?) \(\d+ lines\)(?: \[[^\r\n]+\])?\r?$`)
+	reRHSliceLineHead       = regexp.MustCompile(`^## (Slice|Outline): (.+?) \((\d+) lines\)(?: \[[^\r\n]+\])?$`)
+	reRHErrorLineHead       = regexp.MustCompile(`^## (Slice|Outline): (.+)$`)
+	reRHRangeHeader         = regexp.MustCompile(`^--- L(\d+)-L(\d+) \(of (\d+)\) ---$`)
+	reRHNumberedFirst       = regexp.MustCompile(`^\s*(\d+): `)
+	reRHLineRange           = regexp.MustCompile(`^(.*):\s*[Ll]?\d+(?:\s*[-,]\s*[Ll]?\d+)*\s*$`)
+	reRHSliceError          = regexp.MustCompile(`(?im)^## (?:Slice|Outline): [^\n]+\r?\nERROR:`)
+	reRHSliceNumbered       = regexp.MustCompile(`(?m)^--- L(\d+)-L\d+ \(of \d+\) ---\r?\n[ \t]*\d+: `)
+	reRHDotSecretDir        = regexp.MustCompile(`(?i)(?:^|/)\.(?:git|gemini|ssh|gnupg|aws)(?:/|$)`)
+	reRHSubagentChildID     = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	reRHReservedChildID     = regexp.MustCompile(`(?i)^(?:system|user|default|all|none|null|unknown|__unbound__)$`)
+	reRHCatEnvelope         = regexp.MustCompile(`\n[ \t]*\[Message\][ \t]+timestamp=`)
 )
 
 type readHistoryMeta struct {
@@ -321,6 +323,33 @@ type rhDeclaredTarget struct {
 	encoded string
 }
 
+func rhFastPath(raw string) (string, bool) {
+	value := strings.TrimSpace(raw)
+	if len(value) < 7 || !strings.EqualFold(value[:7], "file://") {
+		return value, true
+	}
+	u, err := url.Parse(value)
+	if err != nil || !strings.EqualFold(u.Scheme, "file") || u.RawQuery != "" || u.Fragment != "" {
+		return "", false
+	}
+	if u.Host != "" && !(runtime.GOOS == "windows" && strings.EqualFold(u.Host, "localhost")) {
+		return "", false
+	}
+	esc := strings.ToLower(u.EscapedPath())
+	if strings.Contains(esc, "%2f") || strings.Contains(esc, "%5c") {
+		return "", false
+	}
+	p := u.Path
+	if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' &&
+		((p[1] >= 'a' && p[1] <= 'z') || (p[1] >= 'A' && p[1] <= 'Z')) && p[2] == ':' {
+		p = p[1:]
+	}
+	if p == "" || strings.ContainsRune(p, 0) {
+		return "", false
+	}
+	return filepath.FromSlash(p), true
+}
+
 func rhDeclaredTargets(call map[string]any) *rhDeclaredTarget {
 	name := rhNormalizeCallName(call)
 	args := rhObjectArgs(call["args"])
@@ -403,10 +432,24 @@ func rhDeclaredTargets(call map[string]any) *rhDeclaredTarget {
 	if len(paths) == 0 {
 		return nil
 	}
+	rawCwd := strMapStr(args, "cwd")
+	cwd, cwdOK := rhFastPath(rawCwd)
+	if rawCwd != "" && (!cwdOK || cwd == "") {
+		return nil
+	}
+	normPaths := make([]string, len(paths))
+	for i, p := range paths {
+		np, ok := rhFastPath(p)
+		if !ok {
+			normPaths[i] = ""
+			continue
+		}
+		normPaths[i] = np
+	}
 	return &rhDeclaredTarget{
 		name:  "read_slices",
-		cwd:   strMapStr(args, "cwd"),
-		paths: paths,
+		cwd:   cwd,
+		paths: normPaths,
 	}
 }
 
@@ -1061,7 +1104,8 @@ func rhDeliveredBody(step map[string]any, target *rhTarget, cwd string) string {
 				txt = strings.Join(successful, "\n\n")
 			}
 		} else {
-			if reRHFailedNative.MatchString(txt) {
+			explicitSuccess, _ := step["success"].(bool)
+			if reRHFailedNative.MatchString(txt) || (!explicitSuccess && reRHUnconfirmedNotFound.MatchString(txt)) {
 				return ""
 			}
 		}
@@ -1080,6 +1124,7 @@ type rhBatch struct {
 	calls         []map[string]any
 	pending       map[int]bool
 	grouped       bool
+	requireID     bool
 	receipts      []*rhPair
 	stepsSeen     map[int]bool
 }
@@ -1229,7 +1274,38 @@ func rhHasControlOrBackslash(s string) bool {
 	return false
 }
 
+type rhCallMatch int
+
+const (
+	rhCallNotFound rhCallMatch = iota
+	rhCallUnique
+	rhCallAmbiguous
+)
+
+// rhUniqueCallIndex checks all original declarations in planner.tool_calls so
+// consuming one call anonymously never makes a reused ID unique.
+func rhUniqueCallIndex(calls []map[string]any, id string) (int, rhCallMatch) {
+	found := -1
+	for i, c := range calls {
+		if cid, ok := rhCallID(c); ok && cid == id {
+			if found >= 0 {
+				return -1, rhCallAmbiguous
+			}
+			found = i
+		}
+	}
+	if found < 0 {
+		return -1, rhCallNotFound
+	}
+	return found, rhCallUnique
+}
+
 func rhMatchReply(b *rhBatch, step map[string]any, cwd string) (idx int, matched bool, clearBatch bool) {
+	rid, hasID := rhResultID(step)
+	// Only a unique call ID can span an intervening verified child notification.
+	if b.requireID && !hasID {
+		return 0, false, false
+	}
 	if b.grouped {
 		if sIdx, ok := rhStepIndex(step); ok {
 			if b.stepsSeen[sIdx] {
@@ -1239,20 +1315,19 @@ func rhMatchReply(b *rhBatch, step map[string]any, cwd string) (idx int, matched
 		}
 		return groupBatchIndex, true, false
 	}
-	if rid, hasID := rhResultID(step); hasID {
-		found := -1
-		for idx := range b.pending {
-			if cid, ok := rhCallID(b.calls[idx]); ok && cid == rid {
-				if found >= 0 {
-					return 0, false, true
-				}
-				found = idx
-			}
-		}
-		if found < 0 {
+	if hasID {
+		i, state := rhUniqueCallIndex(b.calls, rid)
+		switch state {
+		case rhCallNotFound:
 			return 0, false, true
+		case rhCallAmbiguous:
+			return 0, false, false
+		default:
+			if !b.pending[i] {
+				return 0, false, false
+			}
+			return i, true, false
 		}
-		return found, true, false
 	}
 	if len(b.calls) > 1 {
 		if i := rhAnonymousFastCall(step, b.calls, cwd); i >= 0 && b.pending[i] {
@@ -1749,9 +1824,10 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 							}
 							batch = newRHBatch(offset, rawTrim, step)
 						case tUpper == "SYSTEM_MESSAGE":
-							batch = nil
+							verified := false
 							if dChild, _, dOk := rhHostDelivery(step, convID); dOk {
-								if launch := pendingLaunches[dChild]; launch != nil {
+								if launch := pendingLaunches[dChild]; launch != nil && rhSameCwd(cwd, strMapStr(step, "cwd")) {
+									verified = true
 									rec := buildReadReceipt(launch.planner, launch.callIdx, launch.result, convID, wsKey, cwd, ig, step)
 									if rec != nil {
 										proof := rhSha256Hex(launch.plannerRaw, launch.resultRaw)
@@ -1779,6 +1855,11 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 										})
 									}
 								}
+							}
+							if verified && batch != nil && !batch.grouped {
+								batch.requireID = true
+							} else {
+								batch = nil
 							}
 						case batch != nil && (tUpper == "GENERIC" || tUpper == "TOOL_RESULT"):
 							idx, matched, clear := rhMatchReply(batch, step, cwd)
@@ -2295,6 +2376,17 @@ func loadDeliveredReads(db *store.DB, convID identity.ConvID, cwd, requestedSour
 		var planner, result, message map[string]any
 		if json.Unmarshal(rawCall, &planner) != nil || json.Unmarshal(rawReply, &result) != nil {
 			continue
+		}
+		if rid, hasID := rhResultID(result); hasID {
+			rawCalls, _ := planner["tool_calls"].([]any)
+			calls := make([]map[string]any, 0, len(rawCalls))
+			for _, c := range rawCalls {
+				cm, _ := c.(map[string]any)
+				calls = append(calls, cm)
+			}
+			if idx, state := rhUniqueCallIndex(calls, rid); state != rhCallUnique || idx != int(callIdx64) {
+				continue
+			}
 		}
 		if len(it.ref) >= 9 {
 			startMsg, okM1 := refInt64(it.ref[6])

@@ -431,6 +431,12 @@ func IsNonHumanSourceStep(m map[string]any) bool {
 	if m == nil {
 		return false
 	}
+	if r, ok := m["role"].(string); ok {
+		switch strings.ToLower(strings.TrimSpace(r)) {
+		case "assistant", "model", "system", "tool":
+			return true
+		}
+	}
 	switch src := m["source"].(type) {
 	case string:
 		low := strings.ToLower(strings.TrimSpace(src))

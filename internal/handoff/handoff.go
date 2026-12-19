@@ -1574,27 +1574,36 @@ func isSubagentStepMap(step map[string]any) bool {
 func extractStepAnyText(v any) string {
 	switch x := v.(type) {
 	case string:
+		if strings.TrimSpace(x) == "" {
+			return ""
+		}
 		return x
 	case []any:
 		var parts []string
 		for _, item := range x {
-			if s := extractStepAnyText(item); s != "" {
+			if s := extractStepAnyText(item); strings.TrimSpace(s) != "" {
 				parts = append(parts, s)
 			}
 		}
 		return strings.Join(parts, "\n")
 	case map[string]any:
-		if s, ok := x["text"].(string); ok && s != "" {
+		if s, ok := x["text"].(string); ok && strings.TrimSpace(s) != "" {
 			return s
 		}
 		if c, ok := x["content"]; ok {
-			return extractStepAnyText(c)
+			if s := extractStepAnyText(c); strings.TrimSpace(s) != "" {
+				return s
+			}
 		}
 		if items, ok := x["items"]; ok {
-			return extractStepAnyText(items)
+			if s := extractStepAnyText(items); strings.TrimSpace(s) != "" {
+				return s
+			}
 		}
 		if parts, ok := x["parts"]; ok {
-			return extractStepAnyText(parts)
+			if s := extractStepAnyText(parts); strings.TrimSpace(s) != "" {
+				return s
+			}
 		}
 	}
 	return ""

@@ -300,17 +300,8 @@ func probeStepTail(txPath pathutil.Abs, convID string) (map[string]agedProbeProo
 		role := strings.ToLower(strAny(m["role"]))
 		stepTime, hasTime := parseStepTimeMs(m)
 
-		if tUpper == "USER_INPUT" || (tUpper == "" && role == "user") {
-			txt := extractStepAnyText(m["content"])
-			if txt == "" {
-				txt = extractStepAnyText(m["user_input"])
-			}
-			if txt == "" {
-				txt = extractStepAnyText(m["userInput"])
-			}
-			if txt == "" {
-				txt = extractStepAnyText(m["text"])
-			}
+		if !transcript.IsNonHumanSourceStep(m) && (tUpper == "USER_INPUT" || (tUpper == "" && role == "user")) {
+			txt := extractUserMessageRawText(m, convID)
 			unwrapped := strings.TrimSpace(transcript.UnwrapUserRequestText(txt))
 			if unwrapped == "" || reKeepaliveBody.MatchString(unwrapped) || transcript.IsSlashCompactText(unwrapped) || !hasTime {
 				continue
@@ -723,6 +714,68 @@ func detectExplicitCompactionMap(m map[string]any) bool {
 	return tUpper == "CHECKPOINT" || tUpper == "COMPACTION" || tUpper == "COMPACT"
 }
 
+func extractUserInputText(v any, convID string) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return extractStepAnyText(v)
+	}
+	items, hasItems := m["items"].([]any)
+	if !hasItems {
+		return extractStepAnyText(v)
+	}
+	if !stepBelongsToConv(m, convID) || transcript.IsNonHumanSourceStep(m) {
+		return ""
+	}
+	if s, ok := m["text"].(string); ok && strings.TrimSpace(s) != "" {
+		return s
+	}
+	var parts []string
+	for _, item := range items {
+		switch it := item.(type) {
+		case string:
+			if strings.TrimSpace(it) != "" {
+				parts = append(parts, it)
+			}
+		case map[string]any:
+			s, ok := it["text"].(string)
+			if !ok || strings.TrimSpace(s) == "" {
+				continue
+			}
+			if rawType, hasType := it["type"]; hasType && rawType != nil {
+				ts, isStr := rawType.(string)
+				if !isStr {
+					continue
+				}
+				t := strings.ToLower(strings.TrimSpace(ts))
+				if t != "" && t != "text" && t != "input_text" {
+					continue
+				}
+			}
+			if !stepBelongsToConv(it, convID) || transcript.IsNonHumanSourceStep(it) {
+				continue
+			}
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func extractUserMessageRawText(m map[string]any, convID string) string {
+	if s := extractUserInputText(m["user_input"], convID); strings.TrimSpace(s) != "" {
+		return s
+	}
+	if s := extractUserInputText(m["userInput"], convID); strings.TrimSpace(s) != "" {
+		return s
+	}
+	if s := extractStepAnyText(m["content"]); strings.TrimSpace(s) != "" {
+		return s
+	}
+	if s := extractStepAnyText(m["text"]); strings.TrimSpace(s) != "" {
+		return s
+	}
+	return ""
+}
+
 func readRecoveryStepsFromFile(txPath pathutil.Abs, convID string) (steps []recoveryStep, incomplete bool, scanTruncated bool) {
 	if txPath == "" {
 		return nil, false, false
@@ -758,16 +811,7 @@ func readRecoveryStepsFromFile(txPath pathutil.Abs, convID string) (steps []reco
 						var userText, normKey string
 						if !transcript.IsNonHumanSourceStep(m) &&
 							(tUpper == "USER_INPUT" || tUpper == "USER" || tUpper == "USER_MESSAGE" || (tUpper == "" && role == "user")) {
-							rawTxt := extractStepAnyText(m["content"])
-							if rawTxt == "" {
-								rawTxt = extractStepAnyText(m["user_input"])
-							}
-							if rawTxt == "" {
-								rawTxt = extractStepAnyText(m["userInput"])
-							}
-							if rawTxt == "" {
-								rawTxt = extractStepAnyText(m["text"])
-							}
+							rawTxt := extractUserMessageRawText(m, convID)
 							unwrapped := strings.TrimSpace(transcript.UnwrapUserRequestText(rawTxt))
 							if transcript.IsSlashCompactText(unwrapped) {
 								isCompact = true
