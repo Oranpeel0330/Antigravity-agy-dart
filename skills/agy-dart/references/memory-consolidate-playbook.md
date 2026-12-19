@@ -26,9 +26,9 @@ Inspect the returned JSON:
 - `duplicateCandidates`: same-topic entry pairs with Jaccard similarity `>= 0.55`.
 - `datedCandidates`: entries in `sessions.md` / `decisions.md` older than 30 days with one-off milestone traits.
 
-### Step 2: Read & Distill Target Topic Files
+### Step 2: Read Flagged Topic Files & Draft Recommendations
 
-Read only the flagged `topics/<slug>.md` files (using ranged `read_file`). Rewrite each target topic in a temporary scratch Markdown file following these **4 Consolidation Rules**:
+Read only the flagged `topics/<slug>.md` files (using ranged `read_file`). Do **not** write rewritten scratch Markdown files that cannot be applied automatically; instead, prepare a concise recommendation list for the user using these **4 Consolidation Rules**:
 
 1. **Separate Durable Knowledge from Ephemeral Tasks**
    - Keep enduring preferences, architectural invariants, verified gotchas, and recurring root causes.
