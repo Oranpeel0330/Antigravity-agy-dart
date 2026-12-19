@@ -135,12 +135,14 @@ function getTempDir() {
   if (raw && raw.charAt(0) === "/") {
     return raw.replace(/\/+$/, "");
   }
-  return "/tmp";
+  return "";
 }
 
 function resolveSafeLogPath(raw) {
   if (isSafePosixAbsPath(raw)) return raw.trim();
-  return getTempDir() + "/agy-dart-island-crash.log";
+  var dir = getTempDir();
+  if (!dir) return "";
+  return dir + "/agy-dart-island-crash.log";
 }
 
 function logCrash(source, detail) {
@@ -183,18 +185,32 @@ function logCrash(source, detail) {
   } catch (e) {}
 }
 
+// Note: open(..., O_NOFOLLOW) is variadic and unsafe to bind via ObjC.bindFunction on arm64 Darwin,
+// so lock/log paths stay in per-user NSTemporaryDirectory() (or explicit env paths) and check symlink state.
 function acquireSingleInstanceLock(lockPath) {
-  if (!_flockBound || !isSafePosixAbsPath(lockPath)) return true;
+  if (!_flockBound || !isSafePosixAbsPath(lockPath)) return false;
   if (isPathSymlink(lockPath)) return false;
   try {
     var fm = $.NSFileManager.defaultManager;
     var nsPath = $(lockPath);
     var dir = unwrapStr(nsPath.stringByDeletingLastPathComponent);
     if (dir && !fm.fileExistsAtPath($(dir))) {
-      fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError($(dir), true, $(), $());
+      var dirAttrs = $.NSDictionary.dictionaryWithObjectForKey(
+        $.NSNumber.numberWithUnsignedLong(448),
+        $.NSFilePosixPermissions
+      );
+      if (!fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError($(dir), true, dirAttrs, $())) {
+        return false;
+      }
     }
     if (!fm.fileExistsAtPath(nsPath)) {
-      fm.createFileAtPathContentsAttributes(nsPath, $.NSData.data, $());
+      var fileAttrs = $.NSDictionary.dictionaryWithObjectForKey(
+        $.NSNumber.numberWithUnsignedLong(384),
+        $.NSFilePosixPermissions
+      );
+      if (!fm.createFileAtPathContentsAttributes(nsPath, $.NSData.data, fileAttrs)) {
+        return false;
+      }
     }
     if (isPathSymlink(lockPath)) return false;
     var fh = $.NSFileHandle.fileHandleForUpdatingAtPath(nsPath);
@@ -223,7 +239,7 @@ function acquireSingleInstanceLock(lockPath) {
     return true;
   } catch (e) {
     logCrash("lock", String(e));
-    return true;
+    return false;
   }
 }
 
@@ -343,7 +359,8 @@ function run() {
 
   var defaultLockName = isDemoMode ? "agy-dart-island-demo.lock" : "agy-dart-island.lock";
   var rawLockPath = readEnv("AGY_DART_ISLAND_LOCK_PATH", "");
-  var lockPath = isSafePosixAbsPath(rawLockPath) ? rawLockPath : getTempDir() + "/" + defaultLockName;
+  var lockDir = getTempDir();
+  var lockPath = isSafePosixAbsPath(rawLockPath) ? rawLockPath : lockDir ? lockDir + "/" + defaultLockName : "";
   if (!acquireSingleInstanceLock(lockPath)) {
     $.exit(11);
     return;
@@ -694,6 +711,9 @@ function run() {
           }
         }
       },
+      // JXA bridges Objective-C NSBlock params as opaque objects rather than callable JS functions,
+      // so decidePolicyForNavigationAction:decisionHandler: cannot safely invoke its handler without
+      // risking NSInternalInconsistencyException; enforce origin across all three navigation callbacks.
       "webView:didStartProvisionalNavigation:": {
         types: ["void", ["id", "id"]],
         implementation: function (wv, _nav) {

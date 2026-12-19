@@ -5,6 +5,8 @@ import (
 	"go/build/constraint"
 	"go/parser"
 	"go/token"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -261,7 +263,7 @@ func TestBuildMacOSIslandEnv_MatchesJXAContract(t *testing.T) {
 		Lang:        "en",
 		HostOnly:    false,
 	}
-	env := buildMacOSIslandEnv("http://127.0.0.1:54321/", "tok-mac-999", st, PopoutRequest{}, 7777)
+	env := buildMacOSIslandEnv("http://127.0.0.1:54321/", st, PopoutRequest{}, 7777)
 	emitted := envSliceToMap(env)
 
 	for k := range emitted {
@@ -269,15 +271,73 @@ func TestBuildMacOSIslandEnv_MatchesJXAContract(t *testing.T) {
 			t.Errorf("buildMacOSIslandEnv emitted key %q not read by sidecars/dashboard/popout-island-mac.js", k)
 		}
 	}
+	if _, hasTok := emitted["AGY_DART_ISLAND_TOKEN"]; hasTok {
+		t.Errorf("buildMacOSIslandEnv must not emit unused AGY_DART_ISLAND_TOKEN")
+	}
 	u := emitted["AGY_DART_ISLAND_URL"]
 	if !strings.HasPrefix(u, "http://127.0.0.1:54321/?") || !strings.Contains(u, "frameless=1") || !strings.Contains(u, "popout=1") {
 		t.Errorf("unexpected macOS AGY_DART_ISLAND_URL = %q", u)
+	}
+	if strings.Contains(u, "token=") {
+		t.Errorf("AGY_DART_ISLAND_URL must not embed ?token= (causes api-client sidecar-app misclassification): %q", u)
 	}
 	if emitted["AGY_DART_ISLAND_HOST_ONLY"] != "0" {
 		t.Errorf("AGY_DART_ISLAND_HOST_ONLY = %q, want 0", emitted["AGY_DART_ISLAND_HOST_ONLY"])
 	}
 	if emitted["AGY_DART_ISLAND_PARENT_PID"] != "7777" {
 		t.Errorf("AGY_DART_ISLAND_PARENT_PID = %q, want 7777", emitted["AGY_DART_ISLAND_PARENT_PID"])
+	}
+}
+
+func TestWriteTempMacOSIslandScript_ExclusivePrivateAndCleanup(t *testing.T) {
+	payload := []byte("// test-island-script\n")
+	p1, c1, err := writeTempMacOSIslandScript(payload)
+	if err != nil {
+		t.Fatalf("first writeTempMacOSIslandScript: %v", err)
+	}
+	defer c1()
+	p2, c2, err := writeTempMacOSIslandScript(payload)
+	if err != nil {
+		t.Fatalf("second writeTempMacOSIslandScript: %v", err)
+	}
+	defer c2()
+	if p1 == p2 {
+		t.Fatalf("expected distinct unpredictable script paths, both were %q", p1)
+	}
+	predictable := filepath.Join(os.TempDir(), "agy-dart-island-"+strconv.Itoa(os.Getpid())+".js")
+	if p1 == predictable || p2 == predictable {
+		t.Fatalf("temp script path must not match predictable pid path %q", predictable)
+	}
+	info, err := os.Stat(p1)
+	if err != nil {
+		t.Fatalf("stat %s: %v", p1, err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("temp script mode = %o, want 0600", info.Mode().Perm())
+	}
+	got, err := os.ReadFile(p1)
+	if err != nil || string(got) != string(payload) {
+		t.Fatalf("temp script content = %q (err=%v), want %q", got, err, payload)
+	}
+	c1()
+	if _, err := os.Stat(p1); !os.IsNotExist(err) {
+		t.Fatalf("expected cleanup to remove %s, stat err=%v", p1, err)
+	}
+}
+
+func TestPageAndAssetResponsesSetReferrerPolicyNoReferrer(t *testing.T) {
+	h, _, _, _ := newTestSetup(t, ModeStandalone, "tok-ref-policy-test")
+	for _, path := range []string{"/", "/preload.js", "/ui/favicon.svg"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Host = "127.0.0.1:8765"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d, want 200", path, rec.Code)
+		}
+		if got := rec.Header().Get("Referrer-Policy"); got != "no-referrer" {
+			t.Fatalf("GET %s: Referrer-Policy=%q, want no-referrer", path, got)
+		}
 	}
 }
 

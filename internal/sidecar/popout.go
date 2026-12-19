@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -547,7 +546,10 @@ func buildWindowsIslandEnv(baseURL, token string, st PopoutStatus, req PopoutReq
 
 // buildMacOSIslandEnv produces the exact environment contract read by sidecars/dashboard/popout-island-mac.js.
 // Target URL and preferences are passed strictly via process environment, never CLI argv.
-func buildMacOSIslandEnv(baseURL, token string, st PopoutStatus, req PopoutRequest, parentPID int) []string {
+// The standalone CSRF token is intentionally omitted: StandaloneFront's PageRenderer injects
+// <meta name="agy-dart-token"> into HTML, and ?token= would make api-client.ts misclassify
+// the island as sidecar-app (skipping SSE and sending dual auth headers).
+func buildMacOSIslandEnv(baseURL string, st PopoutStatus, req PopoutRequest, parentPID int) []string {
 	theme := st.Theme
 	if t := strings.ToLower(strings.TrimSpace(req.Theme)); validEffectiveThemes[t] {
 		theme = t
@@ -581,9 +583,6 @@ func buildMacOSIslandEnv(baseURL, token string, st PopoutStatus, req PopoutReque
 	if lang != "" {
 		q.Set("lang", lang)
 	}
-	if token != "" {
-		q.Set("token", token)
-	}
 	islandURL := strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/?" + q.Encode()
 
 	env := []string{
@@ -595,6 +594,26 @@ func buildMacOSIslandEnv(baseURL, token string, st PopoutStatus, req PopoutReque
 		env = append(env, "AGY_DART_ISLAND_PARENT_PID="+strconv.Itoa(parentPID))
 	}
 	return env
+}
+
+// writeTempMacOSIslandScript creates a 0600, O_EXCL temp file with an unpredictable name.
+func writeTempMacOSIslandScript(script []byte) (string, func(), error) {
+	f, err := os.CreateTemp("", "agy-dart-island-*.js")
+	if err != nil {
+		return "", nil, err
+	}
+	path := f.Name()
+	cleanup := func() { _ = os.Remove(path) }
+	if _, err := f.Write(script); err != nil {
+		_ = f.Close()
+		cleanup()
+		return "", nil, err
+	}
+	if err := f.Close(); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return path, cleanup, nil
 }
 
 // nativeWindowsIslandSupported mirrors the build constraint of
@@ -630,14 +649,17 @@ func (m *PopoutManager) launchCompanionProcess(baseURL, popURL, token string, re
 
 	if runtime.GOOS == "darwin" && strings.ToLower(req.Browser) != "browser" {
 		if script := agydart.PopoutIslandMacScript(); len(script) > 0 {
-			tmpScript := filepath.Join(os.TempDir(), fmt.Sprintf("agy-dart-island-%d.js", parentPID))
-			if err := os.WriteFile(tmpScript, script, 0o600); err == nil {
-				// Never pass target URL or token via CLI argv; popout-island-mac.js reads AGY_DART_ISLAND_URL env var.
+			if tmpScript, cleanup, err := writeTempMacOSIslandScript(script); err == nil {
 				cmd := exec.Command("osascript", "-l", "JavaScript", tmpScript)
-				cmd.Env = append(os.Environ(), buildMacOSIslandEnv(baseURL, token, st, req, parentPID)...)
+				cmd.Env = append(os.Environ(), buildMacOSIslandEnv(baseURL, st, req, parentPID)...)
 				if err := cmd.Start(); err == nil {
+					go func() {
+						_ = cmd.Wait()
+						cleanup()
+					}()
 					return "macos-wkwebview", nil
 				}
+				cleanup()
 			}
 		}
 	}

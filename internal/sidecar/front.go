@@ -522,6 +522,7 @@ func NewHandler(
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Referrer-Policy", "no-referrer")
 			if f.PageCSP != "" {
 				w.Header().Set("Content-Security-Policy", f.PageCSP)
 			}
@@ -541,6 +542,7 @@ func NewHandler(
 			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Referrer-Policy", "no-referrer")
 			w.WriteHeader(http.StatusOK)
 			if f.Preload != nil {
 				_, _ = w.Write(f.Preload())
@@ -566,6 +568,7 @@ func NewHandler(
 			w.Header().Set("Content-Type", assetContentType(cleanRel))
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Referrer-Policy", "no-referrer")
 			if f.AssetHeaders != nil {
 				for k, v := range f.AssetHeaders(reqPath) {
 					w.Header().Set(k, v)
