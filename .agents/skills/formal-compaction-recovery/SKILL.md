@@ -72,7 +72,7 @@ go run .agents/skills/formal-compaction-recovery/scripts/check-compaction.go
 |---|---|---|
 | `run-tlc.go` | last line is `PASS: TLC found no violation in any configuration`. `CompactionRecovery.cfg`: 20,931 distinct states (211,733 generated, depth 17); `CompactionRecoveryDeep.cfg`: 326,766 distinct states (3,429,691 generated, depth 22). | 3 s |
 | `run-tlc.go --mutants` | thirteen `CAUGHT` lines. Each sets one guard to `FALSE` and must violate the exact property that guards it. | 13 s |
-| `run-tlc.go --current` | runs `CompactionRecoveryCurrent.cfg` (aligned to `010c338`, all 13 guards `TRUE`). Last line is `PASS: TLC found no violation in CompactionRecoveryCurrent.cfg` (20,931 distinct states, exit 0). | 1 s |
+| `run-tlc.go --current` | runs `CompactionRecoveryCurrent.cfg` (aligned to `6165b31`, all 13 guards `TRUE`). Last line is `PASS: TLC found no violation in CompactionRecoveryCurrent.cfg` (20,931 distinct states, exit 0). | 1 s |
 | `check-compaction.go` | last line starts with `PASS:` and exit code 0 (11/11 checks, including `rewind-no-stale-replay` and `stale-episode-and-ctx-resume-suppression`). | 4 s |
 
 The TLC state counts change only when `CompactionRecovery.tla` or a `.cfg` changes; a different count with unchanged files means a different TLC version.

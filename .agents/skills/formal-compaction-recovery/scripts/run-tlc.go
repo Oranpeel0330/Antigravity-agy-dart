@@ -128,7 +128,7 @@ func main() {
 	flag.StringVar(&jarPath, "jar", defaultJarPath(), "path to tla2tools.jar (or set TLA2TOOLS_JAR / TLA2TOOLS)")
 	flag.BoolVar(&mutants, "mutants", false, "check every broken variant; each must violate its property")
 	flag.StringVar(&breakGuard, "break", "", "check one broken variant (Guard = FALSE) and print its trace")
-	flag.BoolVar(&current, "current", false, "run CompactionRecoveryCurrent.cfg aligned to current sync commit 8e0e2ae")
+	flag.BoolVar(&current, "current", false, "run CompactionRecoveryCurrent.cfg aligned to current sync commit 6165b31")
 	flag.StringVar(&specDir, "spec-dir", filepath.Join(".agents", "skills", "formal-compaction-recovery", "spec"), "directory containing CompactionRecovery.tla and .cfg files")
 	flag.Parse()
 
@@ -172,7 +172,7 @@ func main() {
 	code := 0
 	switch {
 	case current:
-		fmt.Println("=== CompactionRecoveryCurrent.cfg (aligned to sync commit 8e0e2ae)")
+		fmt.Println("=== CompactionRecoveryCurrent.cfg (aligned to sync commit 6165b31)")
 		res := runTLC(workDir, absJar, "CompactionRecoveryCurrent.cfg", "1")
 		fmt.Println(strings.TrimRight(res.out, "\r\n"))
 		if !res.passed {

@@ -25,7 +25,7 @@ Two checks, both needed:
 
 ## Does your change touch it
 
-Run both checks when a diff touches any of these. Sync commit: `25b6346` (audited through `6165b31`; not advanced because `3de703a` exhibits a live Windows `StatSweep` race in `check-coherence.go`, see "Known bugs & limits" below)
+Run both checks when a diff touches any of these. Sync commit: `3c37da4`
 
 | Code | Model step or check |
 |---|---|
@@ -105,7 +105,7 @@ Never weaken a property, drop a mutant or add a wait between the write and the q
 - A content version stands for any change: create, edit, delete. Path-level effects (renames, directory moves, ignore files, symlinks) are not modelled.
 - Assumed, not verified: the OS reports every dropped watcher event as an overflow or error that reaches the process; stat signatures are never reused for different content.
 - Known gap: an external same-size write that also keeps the mtime is invisible to `stat`. The model does not promise freshness for it until its watcher event arrives. `check-coherence.go --stealth` exercises this case.
-- **Known live bug (Windows `3de703a`, Batch 4 only)**: `ws.Sync()` in `internal/index/index.go` returns `nil` immediately when `ws.watcher != nil` and `w.Drain()` yields `(nil, false)`, skipping `syncFullWalk()` / `StatSweep`. Because `watch_windows.go` delivers `ReadDirectoryChangesW` IOCP events asynchronously, under load `check-coherence.go` (seed `1467949216`, `plain-workspace` step 50 `delete lib/g.txt`) observed `batch_search` returning deleted lines (`lib/g.txt:2:row39`, `lib/g.txt:3:row41`), while an idle replay passed. Additionally, `StartWatch()` calls `w.Drain()` after `ws.syncFullWalk()`, which can drop events arriving between the two calls. Batches 1–3 lack `watch_windows.go` and are unaffected.
+- **Resolved Windows `3de703a` `StatSweep` race (`3c37da4`)**: Previously `ws.Sync()` returned `nil` immediately when `ws.watcher != nil` and `w.Drain()` yielded `(nil, false)`, skipping `syncFullWalk()` / `StatSweep` and letting `check-coherence.go` (seed `1467949216`, `plain-workspace` step 50 `delete lib/g.txt`) observe deleted lines under load; `StartWatch()` also drained after `syncFullWalk()`. Commit `3c37da4` removed the watcher early-return and `syncDirtyRels`, drains before `syncFullWalk()` in `StartWatch()`, and always runs `syncFullWalk()` in `Sync()`.
 - `check-coherence.go` runs steps one after another in one process on workspaces of at most 8 small text files (plus `bin/sample.bin` for binary/text transitions and a 5-workspace `Pool` eviction check). It does not interleave a query concurrently with a write, does not exercise watcher timing, and does not touch SQLite.
 - Not covered at all: incremental transcript reading, outline caches (`outlineL1` and SQLite outline cache), `sliceL1` same-mtime-tick cache, `index-snapshots` (`AGYFST04` in `snapshot_v4.go`, auto-upgrading legacy `AGYFST02`/`AGYFST03`) disk persistence/pruning (`PruneSnapshots`), async fast telemetry (`evCh`), `run_checks` (beyond its `d.Cache.Clear()`), `batch_search` `related` query bypass (`bypassCache = true`), and `.worktrees` ignore-rule pruning (`internal/ignore/ignore.go`).
 
