@@ -1233,3 +1233,19 @@ func TestMCPApplyEditsRelativeCwdInsidePluginDir(t *testing.T) {
 		t.Fatalf("expected projectA/dot.txt, err=%v data=%q", err, string(data))
 	}
 }
+
+func TestToolsRegisteredInLexicographicalOrder(t *testing.T) {
+	tools := fasttools.Tools(fasttools.Deps{})
+	if len(tools) != 4 {
+		t.Fatalf("expected 4 fast tools, got %d", len(tools))
+	}
+	want := []string{"apply_edits", "batch_search", "read_slices", "run_checks"}
+	for i, w := range want {
+		if tools[i].Name != w {
+			t.Fatalf("tools[%d].Name = %q, want %q", i, tools[i].Name, w)
+		}
+		if i > 0 && tools[i-1].Name >= tools[i].Name {
+			t.Fatalf("tools not strictly sorted: %q >= %q", tools[i-1].Name, tools[i].Name)
+		}
+	}
+}

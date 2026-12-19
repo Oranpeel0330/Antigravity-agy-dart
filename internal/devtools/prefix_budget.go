@@ -30,20 +30,39 @@ type PrefixBudgetSection struct {
 	Tokens int    `json:"tokens"`
 }
 
+type ConfiguredStartupBudget struct {
+	RulesBytes                int `json:"rulesBytes"`
+	RulesTokens               int `json:"rulesTokens"`
+	SkillFrontmatterBytes     int `json:"skillFrontmatterBytes"`
+	SkillFrontmatterTokens    int `json:"skillFrontmatterTokens"`
+	ContextInstructionsBytes  int `json:"contextInstructionsBytes"`
+	ContextInstructionsTokens int `json:"contextInstructionsTokens"`
+	FastEagerBytes            int `json:"fastEagerBytes"`
+	FastEagerTokens           int `json:"fastEagerTokens"`
+	LazyBytes                 int `json:"lazyBytes"`
+	LazyTokens                int `json:"lazyTokens"`
+	EagerBytes                int `json:"eagerBytes"`
+	EagerTokens               int `json:"eagerTokens"`
+	LazySavingsTokens         int `json:"lazySavingsTokens"`
+}
+
 type PrefixBudgetReport struct {
-	FastFingerprint    string                `json:"fastFingerprint"`
-	ContextFingerprint string                `json:"contextFingerprint"`
-	ToolsFingerprint   string                `json:"toolsFingerprint"`
-	FastSorted         bool                  `json:"fastSorted"`
-	ContextSorted      bool                  `json:"contextSorted"`
-	CanonicalSorted    bool                  `json:"canonicalSorted"`
-	FastToolCount      int                   `json:"fastToolCount"`
-	ContextToolCount   int                   `json:"contextToolCount"`
-	Sections           []PrefixBudgetSection `json:"sections"`
-	TotalBytes         int                   `json:"totalBytes"`
-	TotalTokens        int                   `json:"totalTokens"`
-	BudgetLimitTokens  int                   `json:"budgetLimitTokens"`
-	WithinBudget       bool                  `json:"withinBudget"`
+	FastFingerprint    string                   `json:"fastFingerprint"`
+	ContextFingerprint string                   `json:"contextFingerprint"`
+	ToolsFingerprint   string                   `json:"toolsFingerprint"`
+	FastSorted         bool                     `json:"fastSorted"`
+	ContextSorted      bool                     `json:"contextSorted"`
+	CanonicalSorted    bool                     `json:"canonicalSorted"`
+	FastToolCount      int                      `json:"fastToolCount"`
+	ContextToolCount   int                      `json:"contextToolCount"`
+	Sections           []PrefixBudgetSection    `json:"sections"`
+	TotalBytes         int                      `json:"totalBytes"`
+	TotalTokens        int                      `json:"totalTokens"`
+	SkillBodyBytes     int                      `json:"skillBodyBytes"`
+	SkillBodyTokens    int                      `json:"skillBodyTokens"`
+	ConfiguredStartup  *ConfiguredStartupBudget `json:"configuredStartup,omitempty"`
+	BudgetLimitTokens  int                      `json:"budgetLimitTokens"`
+	WithinBudget       bool                     `json:"withinBudget"`
 }
 
 func BuildPrefixBudget(in PrefixBudgetInput) (PrefixBudgetReport, error) {
@@ -101,19 +120,49 @@ func BuildPrefixBudget(in PrefixBudgetInput) (PrefixBudgetReport, error) {
 		ctxLen = 0
 	}
 
+	skillFM, skillBody, _ := splitSkillFrontmatter(string(skillMD))
+	rulesLen := len(rulesMD)
+	skillFMLen := len(skillFM)
+	skillBodyLen := len(skillBody)
+	ctxInstLen := len(in.ContextInstructions)
+
+	fastTokens := estimateTokens(fastLen)
+	ctxTokens := estimateTokens(ctxLen)
+	rulesTokens := estimateTokens(rulesLen)
+	skillFMTokens := estimateTokens(skillFMLen)
+	skillBodyTokens := estimateTokens(skillBodyLen)
+	ctxInstTokens := estimateTokens(ctxInstLen)
+
 	sections := []PrefixBudgetSection{
-		{Name: "fastTools", Bytes: fastLen, Tokens: estimateTokens(fastLen)},
-		{Name: "contextTools", Bytes: ctxLen, Tokens: estimateTokens(ctxLen)},
-		{Name: "rulesMarkdown", Bytes: len(rulesMD), Tokens: estimateTokens(len(rulesMD))},
+		{Name: "fastTools", Bytes: fastLen, Tokens: fastTokens},
+		{Name: "contextTools", Bytes: ctxLen, Tokens: ctxTokens},
+		{Name: "rulesMarkdown", Bytes: rulesLen, Tokens: rulesTokens},
+		{Name: "skillFrontmatter", Bytes: skillFMLen, Tokens: skillFMTokens},
 		{Name: "skillMarkdown", Bytes: len(skillMD), Tokens: estimateTokens(len(skillMD))},
-		{Name: "contextInstructions", Bytes: len(in.ContextInstructions), Tokens: estimateTokens(len(in.ContextInstructions))},
+		{Name: "contextInstructions", Bytes: ctxInstLen, Tokens: ctxInstTokens},
 	}
 
-	totalBytes := 0
-	totalTokens := 0
-	for _, s := range sections {
-		totalBytes += s.Bytes
-		totalTokens += s.Tokens
+	lazyBytes := rulesLen + skillFMLen + ctxInstLen
+	lazyTokens := rulesTokens + skillFMTokens + ctxInstTokens
+	fastEagerBytes := lazyBytes + fastLen
+	fastEagerTokens := lazyTokens + fastTokens
+	eagerBytes := fastEagerBytes + ctxLen
+	eagerTokens := fastEagerTokens + ctxTokens
+
+	startup := &ConfiguredStartupBudget{
+		RulesBytes:                rulesLen,
+		RulesTokens:               rulesTokens,
+		SkillFrontmatterBytes:     skillFMLen,
+		SkillFrontmatterTokens:    skillFMTokens,
+		ContextInstructionsBytes:  ctxInstLen,
+		ContextInstructionsTokens: ctxInstTokens,
+		FastEagerBytes:            fastEagerBytes,
+		FastEagerTokens:           fastEagerTokens,
+		LazyBytes:                 lazyBytes,
+		LazyTokens:                lazyTokens,
+		EagerBytes:                eagerBytes,
+		EagerTokens:               eagerTokens,
+		LazySavingsTokens:         fastEagerTokens - lazyTokens,
 	}
 
 	return PrefixBudgetReport{
@@ -126,10 +175,13 @@ func BuildPrefixBudget(in PrefixBudgetInput) (PrefixBudgetReport, error) {
 		FastToolCount:      len(in.FastTools),
 		ContextToolCount:   len(in.ContextTools),
 		Sections:           sections,
-		TotalBytes:         totalBytes,
-		TotalTokens:        totalTokens,
+		TotalBytes:         eagerBytes,
+		TotalTokens:        eagerTokens,
+		SkillBodyBytes:     skillBodyLen,
+		SkillBodyTokens:    skillBodyTokens,
+		ConfiguredStartup:  startup,
 		BudgetLimitTokens:  limit,
-		WithinBudget:       totalTokens <= limit,
+		WithinBudget:       eagerTokens <= limit,
 	}, nil
 }
 
@@ -153,7 +205,9 @@ func canonicalizeTools(tools []mcp.Tool) ([]stablejson.Ordered, bool, error) {
 		}
 		fields := stablejson.Ordered{
 			{Key: "name", Value: t.Name},
-			{Key: "description", Value: t.Description},
+		}
+		if t.Description != "" {
+			fields = append(fields, stablejson.Field{Key: "description", Value: t.Description})
 		}
 		rawSchema := t.Schema.Compact
 		if len(bytes.TrimSpace(rawSchema)) == 0 {
@@ -165,13 +219,6 @@ func canonicalizeTools(tools []mcp.Tool) ([]stablejson.Ordered, bool, error) {
 				return nil, false, fmt.Errorf("tool %q schema: %w", t.Name, err)
 			}
 			fields = append(fields, stablejson.Field{Key: "inputSchema", Value: v})
-		}
-		if len(bytes.TrimSpace(t.Schema.Annotations)) > 0 {
-			v, err := decodeJSONValue(t.Schema.Annotations)
-			if err != nil {
-				return nil, false, fmt.Errorf("tool %q annotations: %w", t.Name, err)
-			}
-			fields = append(fields, stablejson.Field{Key: "annotations", Value: v})
 		}
 		out = append(out, fields)
 	}
@@ -244,7 +291,18 @@ func formatPrefixBudgetMarkdown(rep PrefixBudgetReport) string {
 	for _, s := range rep.Sections {
 		fmt.Fprintf(&b, "| %s | %d | %d |\n", s.Name, s.Bytes, s.Tokens)
 	}
-	fmt.Fprintf(&b, "| **Total** | **%d** | **%d** |\n", rep.TotalBytes, rep.TotalTokens)
+	fmt.Fprintf(&b, "| **Total (Turn-0 upper bound)** | **%d** | **%d** |\n", rep.TotalBytes, rep.TotalTokens)
+	if rep.SkillBodyBytes > 0 {
+		fmt.Fprintf(&b, "\n> On-demand `SKILL.md` body (%d B / %d tok) is excluded from Turn-0 Total; only `skillFrontmatter` is counted as standing tax.\n", rep.SkillBodyBytes, rep.SkillBodyTokens)
+	}
+	if cs := rep.ConfiguredStartup; cs != nil {
+		b.WriteString("\n## Configured Startup Standing Tax (fast-eager vs lazy vs eager)\n\n")
+		b.WriteString("| Mode | Bytes | Est. Tokens | Notes |\n")
+		b.WriteString("| :--- | ---: | ---: | :--- |\n")
+		fmt.Fprintf(&b, "| lazy | %d | %d | rules + skillFrontmatter + contextInstructions (saves %d tok vs fast-eager) |\n", cs.LazyBytes, cs.LazyTokens, cs.LazySavingsTokens)
+		fmt.Fprintf(&b, "| fast-eager | %d | %d | lazy + fastTools |\n", cs.FastEagerBytes, cs.FastEagerTokens)
+		fmt.Fprintf(&b, "| eager | %d | %d | fast-eager + contextTools (Turn-0 upper bound) |\n", cs.EagerBytes, cs.EagerTokens)
+	}
 	return b.String()
 }
 

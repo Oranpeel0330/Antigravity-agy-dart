@@ -49,8 +49,8 @@ func Tools(d Deps) []mcp.Tool {
 		d.Workspace = workspace.NewResolver(d.Config, nil)
 	}
 	return []mcp.Tool{
-		newBatchSearchTool(d),
 		newApplyEditsTool(d),
+		newBatchSearchTool(d),
 		newReadSlicesTool(d),
 		newRunChecksTool(d),
 	}
