@@ -69,12 +69,18 @@ type SseParser struct {
 	MaxLineBytes  int
 	MaxEventBytes int
 
-	lineBuf      []byte
-	dataBuf      []byte
-	hasData      bool
-	overflow     bool
-	lineOverflow bool
-	eventDropped bool
+	lineBuf       []byte
+	dataBuf       []byte
+	hasData       bool
+	overflow      bool
+	lineOverflow  bool
+	eventDropped  bool
+	droppedEvents int64
+}
+
+// DroppedEvents returns the cumulative count of SSE events dropped due to line or event size caps.
+func (p *SseParser) DroppedEvents() int64 {
+	return p.droppedEvents
 }
 
 func (p *SseParser) lineCap() int {
@@ -154,6 +160,9 @@ func (p *SseParser) processLine(line []byte, lineOverflow bool, out []string) []
 		return out
 	}
 	if lineOverflow {
+		if !p.eventDropped && !p.overflow {
+			p.droppedEvents++
+		}
 		p.hasData = true
 		p.overflow = true
 		p.eventDropped = true
@@ -165,6 +174,9 @@ func (p *SseParser) processLine(line []byte, lineOverflow bool, out []string) []
 		part = part[1:]
 	}
 	if len(part) > p.lineCap() {
+		if !p.eventDropped && !p.overflow {
+			p.droppedEvents++
+		}
 		p.hasData = true
 		p.overflow = true
 		p.eventDropped = true
@@ -182,6 +194,7 @@ func (p *SseParser) processLine(line []byte, lineOverflow bool, out []string) []
 	if len(p.dataBuf)+sep+len(part) > p.eventCap() {
 		// Keep data lines contiguous: once one line does not fit, drop the rest
 		// of this event instead of appending later, shorter lines out of order.
+		p.droppedEvents++
 		p.overflow = true
 		return out
 	}
@@ -293,8 +306,14 @@ type NetClient struct {
 	streamStarted       bool
 	streamHealthyWindow time.Duration
 
-	eventMu sync.Mutex
-	events  []NetEvent
+	eventMu       sync.Mutex
+	events        []NetEvent
+	droppedEvents atomic.Int64
+}
+
+// DroppedEvents returns the cumulative count of oversized SSE events dropped by the stream parser.
+func (c *NetClient) DroppedEvents() int64 {
+	return c.droppedEvents.Load()
 }
 
 // NewNetClient builds a client for http://host:port. An empty host or a zero
@@ -730,12 +749,18 @@ func (c *NetClient) runStream(ctx context.Context, cancel context.CancelFunc, my
 	connected = true
 	openedAt := time.Now()
 	var parser SseParser
+	var lastDrops int64
 	buf := make([]byte, streamReadChunkBytes)
 	for live() {
 		watchdog.Reset(streamIdleTimeout)
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
-			for _, ev := range parser.FeedBytes(buf[:n]) {
+			events := parser.FeedBytes(buf[:n])
+			if curDrops := parser.DroppedEvents(); curDrops > lastDrops {
+				c.droppedEvents.Add(curDrops - lastDrops)
+				lastDrops = curDrops
+			}
+			for _, ev := range events {
 				if !live() {
 					break
 				}

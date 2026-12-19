@@ -188,8 +188,18 @@ function logCrash(source, detail) {
 // Note: open(..., O_NOFOLLOW) is variadic and unsafe to bind via ObjC.bindFunction on arm64 Darwin,
 // so lock/log paths stay in per-user NSTemporaryDirectory() (or explicit env paths) and check symlink state.
 function acquireSingleInstanceLock(lockPath) {
-  if (!_flockBound || !isSafePosixAbsPath(lockPath)) return false;
-  if (isPathSymlink(lockPath)) return false;
+  if (!_flockBound) {
+    logCrash("lock", "flock_unbound");
+    return false;
+  }
+  if (!isSafePosixAbsPath(lockPath)) {
+    logCrash("lock", "invalid_lock_path:" + (lockPath || "<empty>"));
+    return false;
+  }
+  if (isPathSymlink(lockPath)) {
+    logCrash("lock", "symlink_refused");
+    return false;
+  }
   try {
     var fm = $.NSFileManager.defaultManager;
     var nsPath = $(lockPath);
@@ -200,6 +210,7 @@ function acquireSingleInstanceLock(lockPath) {
         $.NSFilePosixPermissions
       );
       if (!fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError($(dir), true, dirAttrs, $())) {
+        logCrash("lock", "mkdir_failed");
         return false;
       }
     }
@@ -209,20 +220,29 @@ function acquireSingleInstanceLock(lockPath) {
         $.NSFilePosixPermissions
       );
       if (!fm.createFileAtPathContentsAttributes(nsPath, $.NSData.data, fileAttrs)) {
+        logCrash("lock", "create_failed");
         return false;
       }
     }
-    if (isPathSymlink(lockPath)) return false;
+    if (isPathSymlink(lockPath)) {
+      logCrash("lock", "symlink_refused_after_create");
+      return false;
+    }
     var fh = $.NSFileHandle.fileHandleForUpdatingAtPath(nsPath);
-    if (isObjCNil(fh)) return false;
+    if (isObjCNil(fh)) {
+      logCrash("lock", "open_failed");
+      return false;
+    }
     var fd = fh.fileDescriptor;
     if (typeof fd !== "number" || fd <= 2) {
       fh.closeFile;
+      logCrash("lock", "invalid_fd:" + String(fd));
       return false;
     }
     var rc = $.flock(fd, LOCK_EX | LOCK_NB);
     if (rc !== 0) {
       fh.closeFile;
+      logCrash("lock", "flock_busy_or_failed");
       return false;
     }
     try {

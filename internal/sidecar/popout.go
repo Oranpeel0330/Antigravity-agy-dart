@@ -3,6 +3,7 @@ package sidecar
 import (
 	"context"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -654,7 +655,9 @@ func (m *PopoutManager) launchCompanionProcess(baseURL, popURL, token string, re
 				cmd.Env = append(os.Environ(), buildMacOSIslandEnv(baseURL, st, req, parentPID)...)
 				if err := cmd.Start(); err == nil {
 					go func() {
-						_ = cmd.Wait()
+						if wErr := cmd.Wait(); wErr != nil {
+							log.Printf("agy-dart popout: macOS island exited with error: %v", wErr)
+						}
 						cleanup()
 					}()
 					return "macos-wkwebview", nil
