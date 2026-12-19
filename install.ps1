@@ -25,6 +25,15 @@ if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
   if ($ScriptPath) { Write-Error $msg; exit 1 } else { throw $msg }
 }
 
+$projectDir = ""
+if ($PSBoundParameters.ContainsKey("Project") -and -not [string]::IsNullOrWhiteSpace($Project)) {
+  if (-not (Test-Path -LiteralPath $Project -PathType Container)) {
+    $msg = "Project directory not found: $Project"
+    if ($ScriptPath) { Write-Error $msg; exit 1 } else { throw $msg }
+  }
+  $projectDir = (Resolve-Path -LiteralPath $Project).Path
+}
+
 $ScriptDir = if ($ScriptPath) { Split-Path -Parent $ScriptPath } else { "" }
 $TempWorkDir = Join-Path ([System.IO.Path]::GetTempPath()) ("agy-dart-bootstrap-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $TempWorkDir | Out-Null
@@ -82,13 +91,7 @@ try {
   } elseif ($Command -eq "doctor" -or $Command -eq "status") {
     if ($Json) { $cliArgs += "--json" }
   }
-  $projectDir = ""
-  if ($PSBoundParameters.ContainsKey("Project") -and -not [string]::IsNullOrWhiteSpace($Project)) {
-    if (-not (Test-Path -LiteralPath $Project -PathType Container)) {
-      $msg = "Project directory not found: $Project"
-      if ($ScriptPath) { Write-Error $msg; exit 1 } else { throw $msg }
-    }
-    $projectDir = (Resolve-Path -LiteralPath $Project).Path
+  if ($projectDir) {
     $cliArgs += "--project"
   }
 
