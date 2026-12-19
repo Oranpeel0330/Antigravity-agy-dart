@@ -217,6 +217,20 @@ describe('MCP App Diagnostics UI', () => {
                   read_slices: { calls: 8, savedBytes: 24000, status: 'high_roi' },
                 },
               },
+              netRoi: {
+                sessionId: 'all',
+                currentToolLoading: 'fast-eager',
+                trackedSessions: 6,
+                activeSessions: 1,
+                zeroTriggerSessions: 5,
+                zeroTriggerPct: 83.3,
+                standingTaxTokensPerSession: 1127,
+                totalStandingTaxTokens: 6762,
+                honestTokensSaved: 1000,
+                netTokensSingleTurn: -5762,
+                recommendedToolLoading: 'lazy',
+                recommendation: 'run agy-dart tool-loading lazy to save ~706 tokens/window',
+              },
             }),
           },
         ],
@@ -228,6 +242,10 @@ describe('MCP App Diagnostics UI', () => {
     expect(container.textContent).toContain('72% saved');
     expect(container.textContent).toContain('Context Footprint');
     expect(container.textContent).toContain('read_slices');
+    expect(container.textContent).toContain('Net ROI');
+    expect(container.textContent).toContain('fast-eager');
+    expect(container.textContent).toContain('5/6 zero-trigger (83.3%)');
+    expect(container.textContent).toContain('tool-loading lazy');
 
     // Host sends ping -> replies with empty result
     dispatchHostMsg({ jsonrpc: '2.0', id: 99, method: 'ping', params: {} });

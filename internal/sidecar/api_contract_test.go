@@ -310,7 +310,7 @@ func TestAPIContractCharacterizationAllRoutes(t *testing.T) {
 
 	// Read routes (10)
 	statsObj := checkRoute("POST", "/api/stats", `{"scope":"conversation","conversationId":"conv-contract-1"}`, []string{
-		"ok", "scope", "sessionId", "version", "stats", "featureRoi", "quota", "paused", "cliFilter", "readDedup",
+		"ok", "scope", "sessionId", "version", "stats", "featureRoi", "netRoi", "quota", "paused", "cliFilter", "readDedup",
 	})
 	if statsObj["ok"] != true || statsObj["scope"] != "conversation" {
 		t.Fatalf("unexpected /api/stats: %v", statsObj)

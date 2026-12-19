@@ -267,7 +267,7 @@ func (d Deps) callStats(ctx context.Context, c mcp.Call) mcp.Reply {
 		return mcp.Errorf("Tool error (ctx_stats): %v", err)
 	}
 	rawSess := strings.ToLower(strings.TrimSpace(args.SessionID))
-	isAggregate := rawSess == "all" || rawSess == "lifetime"
+	isAggregate := rawSess == "all" || rawSess == "lifetime" || rawSess == "app"
 	if isAggregate && args.Reset {
 		return mcp.Errorf("Tool error (ctx_stats): cannot reset aggregate sessionId %q; use ctx_purge(scope: \"all\") instead", rawSess)
 	}
@@ -280,8 +280,12 @@ func (d Deps) callStats(ctx context.Context, c mcp.Call) mcp.Reply {
 		snap = d.snapshotFor(string(cr.Logical()))
 	}
 	var sessionID identity.SessionID
+	var sinceTs int64
 	if isAggregate {
 		sessionID = identity.SessionID(rawSess)
+		if rawSess == "app" {
+			sinceTs = d.appStartTs()
+		}
 	} else {
 		sessionID, _ = d.resolveSession(c, cr, false, args.SessionID, "")
 	}
@@ -303,12 +307,12 @@ func (d Deps) callStats(ctx context.Context, c mcp.Call) mcp.Reply {
 		}
 	}
 
-	s, err := db.Stats(sessionID, 0)
+	s, err := db.Stats(sessionID, sinceTs)
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_stats): %v", err)
 	}
-	ghost, _ := db.GhostStats(sessionID, 0)
-	featureROI, _ := db.FeatureROI(sessionID, 0)
+	ghost, _ := db.GhostStats(sessionID, sinceTs)
+	featureROI, _ := db.FeatureROI(sessionID, sinceTs)
 	toolLoading := "fast-eager"
 	if snap.SourceOf("toolLoading") != config.SourceDefault && strings.TrimSpace(snap.ToolLoading) != "" {
 		toolLoading = snap.ToolLoading
@@ -318,7 +322,7 @@ func (d Deps) callStats(ctx context.Context, c mcp.Call) mcp.Reply {
 			toolLoading = detected
 		}
 	}
-	netROI, _ := db.NetROIWithOptions(sessionID, 0, store.NetROIOptions{
+	netROI, _ := db.NetROIWithOptions(sessionID, sinceTs, store.NetROIOptions{
 		CurrentToolLoading: toolLoading,
 	})
 

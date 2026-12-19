@@ -81,6 +81,18 @@ function StatsView({ data, canRefresh, isRefreshing, onRefresh }: StatsViewProps
   const bd = asRecord(s.breakdown);
   const ghost = asRecord(data.ghost);
   const roi = asRecord(data.featureRoi);
+  const netRoi = asRecord(data.netRoi);
+  const netTracked = Number(netRoi.trackedSessions || 0);
+  const netZeroTrigger = Number(netRoi.zeroTriggerSessions || 0);
+  const netZeroPct = Number(netRoi.zeroTriggerPct || 0);
+  const netCurrentMode = String(netRoi.currentToolLoading || 'fast-eager');
+  const netRecMode = String(netRoi.recommendedToolLoading || '');
+  const netStandingTax = Number(netRoi.totalStandingTaxTokens || 0);
+  const netStandingPerSess = Number(netRoi.standingTaxTokensPerSession || 0);
+  const netHonestSaved = Number(netRoi.honestTokensSaved || 0);
+  const netSingleTurn = Number(netRoi.netTokensSingleTurn || 0);
+  const netShowLazyCallout =
+    netRecMode === 'lazy' && netCurrentMode !== 'lazy' && Boolean(netRoi.recommendation);
 
   const savingsPct = Number(s.savingsPercent || 0);
   const totalRawBytes = Number(s.totalRawBytes || 0);
@@ -176,6 +188,40 @@ function StatsView({ data, canRefresh, isRefreshing, onRefresh }: StatsViewProps
       </div>
 
       {ghost.recommendation ? <div class="callout">{String(ghost.recommendation)}</div> : null}
+
+      {netTracked > 0 ? (
+        <div class="panel">
+          <div class="hdr">
+            <div class="sec-title">Net ROI</div>
+            <div class="hdr-left">
+              <span class={`badge ${netCurrentMode === 'lazy' ? 'ok' : 'info'} mono`}>
+                {netCurrentMode}
+              </span>
+              <span class="badge">
+                {`${fmtNum(netZeroTrigger)}/${fmtNum(netTracked)} zero-trigger (${netZeroPct}%)`}
+              </span>
+            </div>
+          </div>
+          <div class="grid">
+            <div class="kpi">
+              <div class="kpi-label">Standing Tax</div>
+              <div class="kpi-val">{`${fmtNum(netStandingTax)} tok`}</div>
+              <div class="kpi-sub">{`${fmtNum(netStandingPerSess)} tok/window`}</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Honest Saved</div>
+              <div class="kpi-val">{`${fmtNum(netHonestSaved)} tok`}</div>
+              <div class="kpi-sub">{`${fmtNum(netRoi.activeSessions || 0)} active sessions`}</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">Net (1-turn)</div>
+              <div class="kpi-val">{`${netSingleTurn >= 0 ? '+' : ''}${fmtNum(netSingleTurn)} tok`}</div>
+              <div class="kpi-sub">{`rec: ${netRecMode || netCurrentMode}`}</div>
+            </div>
+          </div>
+          {netShowLazyCallout ? <div class="callout">{String(netRoi.recommendation)}</div> : null}
+        </div>
+      ) : null}
 
       {roiEntries.length > 0 ? (
         <div class="panel">

@@ -2,6 +2,7 @@ package sidecar
 
 import (
 	"agy-dart/internal/buildinfo"
+	"agy-dart/internal/coexist"
 	"agy-dart/internal/config"
 	"agy-dart/internal/handoff"
 	"agy-dart/internal/hostapi"
@@ -21,6 +22,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -366,19 +368,66 @@ func (s *Service) handleHostGetMetadata(ctx context.Context, _ *http.Request, da
 	return hostConversationMetaFromDomain(meta), nil
 }
 
+func (s *Service) resolveToolLoading() string {
+	var snap config.Snapshot
+	if s.deps.Config != nil {
+		snap = s.deps.Config.Current()
+	} else {
+		snap = config.Load(s.deps.Env)
+	}
+	if snap.SourceOf("toolLoading") != config.SourceDefault && strings.TrimSpace(snap.ToolLoading) != "" {
+		return snap.ToolLoading
+	}
+	cfgDir := ""
+	if v, ok := s.deps.Env.Lookup("ANTIGRAVITY_CONFIG_DIR"); ok && strings.TrimSpace(v) != "" {
+		cfgDir = strings.TrimSpace(v)
+	} else if v, ok := s.deps.Env.Lookup("GEMINI_CONFIG_DIR"); ok && strings.TrimSpace(v) != "" {
+		cfgDir = strings.TrimSpace(v)
+	}
+	execPath, _ := os.Executable()
+	pluginDirs := coexist.DiscoverPluginDirs(coexist.DiscoverOptions{
+		HomeDir:   strings.TrimSpace(s.deps.Env.Home()),
+		ConfigDir: cfgDir,
+		ExecPath:  execPath,
+	})
+	if detected, ok := coexist.DetectToolLoadingFromMCPConfigs(pluginDirs); ok {
+		return detected
+	}
+	if strings.TrimSpace(snap.ToolLoading) != "" {
+		return snap.ToolLoading
+	}
+	return "fast-eager"
+}
+
 func (s *Service) handleStats(ctx context.Context, _ *http.Request, data map[string]any) (any, error) {
 	if err := validateStringFields(data, "scope", "conversationId", "sessionId", "cwd"); err != nil {
 		return nil, err
 	}
 	scope, sess := resolveSessionScope(data)
+	var sinceTs int64
+	if scope == "app" {
+		sinceTs = s.startedTs
+	}
+	toolLoading := s.resolveToolLoading()
 	var stats store.DBStats
 	var roi store.ROIReport
+	var netROI store.NetROIReport
 	if s.deps.DB != nil {
-		if st, err := s.deps.DB.Q.Stats(sess, 0); err == nil {
+		if st, err := s.deps.DB.Q.Stats(sess, sinceTs); err == nil {
 			stats = st
 		}
-		if r, err := s.deps.DB.Q.FeatureROI(sess, 0); err == nil {
+		if r, err := s.deps.DB.Q.FeatureROI(sess, sinceTs); err == nil {
 			roi = r
+		}
+		if nr, err := s.deps.DB.Q.NetROIWithOptions(sess, sinceTs, store.NetROIOptions{
+			CurrentToolLoading: toolLoading,
+		}); err == nil {
+			netROI = nr
+		}
+	} else {
+		netROI = store.NetROIReport{
+			SessionID:          sess,
+			CurrentToolLoading: toolLoading,
 		}
 	}
 	if roi.Features == nil {
@@ -400,6 +449,7 @@ func (s *Service) handleStats(ctx context.Context, _ *http.Request, data map[str
 		Version:    buildinfo.Version,
 		Stats:      stats,
 		FeatureROI: roi,
+		NetROI:     netROI,
 		Quota:      qSnap,
 		Paused:     paused,
 		CLIFilter:  cliFilter,

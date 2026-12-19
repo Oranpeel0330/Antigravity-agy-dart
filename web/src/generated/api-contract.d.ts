@@ -335,6 +335,23 @@ export interface MaintenanceUIAppearanceResponse {
   appearance: UIAppearance;
 }
 
+export interface NetROIReport {
+  sessionId: string;
+  currentToolLoading?: string;
+  trackedSessions: number;
+  activeSessions: number;
+  zeroTriggerSessions: number;
+  zeroTriggerPct: number;
+  breakEvenSessions: number;
+  standingTaxTokensPerSession: number;
+  lazyStandingTaxTokensPerSession: number;
+  totalStandingTaxTokens: number;
+  honestTokensSaved: number;
+  netTokensSingleTurn: number;
+  recommendedToolLoading: string;
+  recommendation: string;
+}
+
 export interface OkResponse {
   ok: boolean;
 }
@@ -617,6 +634,7 @@ export interface StatsResponse {
   version: string;
   stats: DBStats;
   featureRoi: ROIReport;
+  netRoi: NetROIReport;
   quota: QuotaSnapshot;
   paused: boolean;
   cliFilter: boolean;

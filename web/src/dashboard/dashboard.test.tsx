@@ -806,4 +806,50 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
     await inflight;
     expect(store.getState().globalKeepaliveMax).toBe(10);
   });
+
+  it('renders Net ROI section and lazy recommendation in SavingsBand when trackedSessions > 0', async () => {
+    const calls: CallRecord[] = [];
+    const baseFetch = createMockBackend(calls);
+    const wrappedFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/stats')) {
+        const res = await baseFetch(input, init);
+        const body = (await res.json()) as Record<string, unknown>;
+        body.netRoi = {
+          sessionId: 'app',
+          currentToolLoading: 'fast-eager',
+          trackedSessions: 6,
+          activeSessions: 1,
+          zeroTriggerSessions: 5,
+          zeroTriggerPct: 83.3,
+          breakEvenSessions: 0,
+          standingTaxTokensPerSession: 1127,
+          lazyStandingTaxTokensPerSession: 421,
+          totalStandingTaxTokens: 6762,
+          honestTokensSaved: 1000,
+          netTokensSingleTurn: -5762,
+          recommendedToolLoading: 'lazy',
+          recommendation: 'run agy-dart tool-loading lazy to save ~706 tokens/window',
+        };
+        return jsonResp(body);
+      }
+      return baseFetch(input, init);
+    };
+
+    const client = new ApiClient({ fetchImpl: wrappedFetch, doc: document });
+    const store = createDashboardStore({ api: client, doc: document, storage: localStorage, pollIntervalMs: 60_000 });
+    const container = document.createElement('div');
+    container.id = 'app';
+    document.body.appendChild(container);
+    root = container;
+    activeStore = store;
+    render(<App store={store} />, container);
+    store.start();
+    await flushUi();
+
+    expect(document.getElementById('net-roi-section')).not.toBeNull();
+    expect(document.getElementById('net-roi-mode-badge')?.textContent).toBe('fast-eager');
+    expect(document.getElementById('net-roi-zero-trigger')?.textContent).toBe('83.3%');
+    expect(document.getElementById('net-roi-recommendation')?.textContent).toContain('tool-loading lazy');
+  });
 });

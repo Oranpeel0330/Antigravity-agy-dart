@@ -1,0 +1,139 @@
+package sidecar
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"agy-dart/internal/config"
+	"agy-dart/internal/identity"
+	"agy-dart/internal/pathutil"
+	"agy-dart/internal/sqlite"
+	"agy-dart/internal/store"
+)
+
+func TestSidecarStatsIncludesNetROIAndAppScope(t *testing.T) {
+	writeMCP := func(t *testing.T, home, body string) {
+		t.Helper()
+		p := filepath.Join(home, ".gemini", "config", "plugins", "agy-dart", "mcp_config.json")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	makeSvc := func(t *testing.T, home string, vars map[string]string) (*Service, *store.DB) {
+		t.Helper()
+		dbPath := filepath.Join(home, "context.db")
+		db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		allVars := map[string]string{"AGY_DART_CONFIG_PATH": filepath.Join(home, "missing.json")}
+		for k, v := range vars {
+			allVars[k] = v
+		}
+		env := config.MapEnv{HomeDir: home, Vars: allVars}
+		svc := NewService(ServiceDeps{
+			DB:     db,
+			Config: config.NewProvider(env),
+			Env:    env,
+		})
+		return svc, db
+	}
+
+	t.Run("app_scope_and_lazy_mcp_config", func(t *testing.T) {
+		home := t.TempDir()
+		writeMCP(t, home, `{"mcpServers":{"fast":{"command":"agy-dart"},"context":{"command":"agy-dart"}}}`)
+		svc, db := makeSvc(t, home, nil)
+		oldTs := time.Now().Add(-10 * time.Minute).UTC()
+		newTs := time.Now().Add(1 * time.Second).UTC()
+
+		oldSeq, err := db.RecordEvent(store.Event{
+			SessionID:     identity.SessionID("sess-old"),
+			Kind:          "cli_filter",
+			Tool:          "run_command",
+			OK:            true,
+			Bytes:         12000,
+			SandboxBytes:  12000,
+			ReturnedBytes: 500,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		newSeq, err := db.RecordEvent(store.Event{
+			SessionID:     identity.SessionID("sess-new"),
+			Kind:          "cli_filter",
+			Tool:          "run_command",
+			OK:            true,
+			Bytes:         4000,
+			SandboxBytes:  4000,
+			ReturnedBytes: 800,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawSQL, err := sqlite.Open(db.DBPath(), sqlite.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rawSQL.Close() }()
+		if _, err := rawSQL.Exec(`UPDATE events SET created_at = ? WHERE seq = ?`, oldTs.Format(time.RFC3339Nano), oldSeq); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rawSQL.Exec(`UPDATE events SET created_at = ? WHERE seq = ?`, newTs.Format(time.RFC3339Nano), newSeq); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetMeta(db.Q, store.KeyTurnSeq(identity.ConvID("idle-old")), store.Timed[int64]{V: 1, Ts: oldTs.UnixMilli()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.SetMeta(db.Q, store.KeyTurnSeq(identity.ConvID("idle-new")), store.Timed[int64]{V: 1, Ts: newTs.UnixMilli()}); err != nil {
+			t.Fatal(err)
+		}
+
+		resAny, err := svc.handleStats(t.Context(), nil, map[string]any{"scope": "app"})
+		if err != nil {
+			t.Fatalf("handleStats(app): %v", err)
+		}
+		resp := resAny.(StatsResponse)
+		if resp.Scope != "app" || resp.SessionID != "app" {
+			t.Fatalf("unexpected scope/session: %+v", resp)
+		}
+		if resp.Stats.Calls != 1 || resp.Stats.KeptOutBytes != 3200 {
+			t.Fatalf("app stats leaked pre-start rows: %+v", resp.Stats)
+		}
+		if resp.FeatureROI.Features["cli_filter"].Calls != 1 {
+			t.Fatalf("app featureRoi leaked pre-start rows: %+v", resp.FeatureROI)
+		}
+		if resp.NetROI.CurrentToolLoading != "lazy" {
+			t.Fatalf("NetROI.CurrentToolLoading=%q, want lazy", resp.NetROI.CurrentToolLoading)
+		}
+		if resp.NetROI.TrackedSessions != 2 || resp.NetROI.ActiveSessions != 1 || resp.NetROI.ZeroTriggerSessions != 1 {
+			t.Fatalf("unexpected app NetROI counts: %+v", resp.NetROI)
+		}
+		if resp.NetROI.StandingTaxTokensPerSession != store.DefaultLazyStandingTaxTokens {
+			t.Fatalf("StandingTaxTokensPerSession=%d, want %d", resp.NetROI.StandingTaxTokensPerSession, store.DefaultLazyStandingTaxTokens)
+		}
+	})
+
+	t.Run("explicit_override_wins_over_mcp_config", func(t *testing.T) {
+		home := t.TempDir()
+		writeMCP(t, home, `{"mcpServers":{"fast":{"command":"agy-dart"},"context":{"command":"agy-dart"}}}`)
+		svc, db := makeSvc(t, home, map[string]string{"AGY_DART_TOOL_LOADING": "eager"})
+		if err := store.SetMeta(db.Q, store.KeyTurnSeq(identity.ConvID("ov-1")), store.Timed[int64]{V: 1, Ts: time.Now().UnixMilli()}); err != nil {
+			t.Fatal(err)
+		}
+		resAny, err := svc.handleStats(t.Context(), nil, map[string]any{"scope": "all"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp := resAny.(StatsResponse)
+		if resp.NetROI.CurrentToolLoading != "eager" || resp.NetROI.StandingTaxTokensPerSession != store.DefaultEagerStandingTaxTokens {
+			t.Fatalf("expected explicit eager override, got %+v", resp.NetROI)
+		}
+	})
+}

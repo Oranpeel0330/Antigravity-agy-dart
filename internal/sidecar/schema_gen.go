@@ -67,6 +67,7 @@ func newSchemaGen() *schemaGen {
 			reflect.TypeOf(store.StatsBreakdown{}):    "StatsBreakdown",
 			reflect.TypeOf(store.ROIReport{}):         "ROIReport",
 			reflect.TypeOf(store.FeatureROIMetric{}):  "FeatureROIMetric",
+			reflect.TypeOf(store.NetROIReport{}):      "NetROIReport",
 			reflect.TypeOf(store.DoctorInfo{}):        "DoctorInfo",
 			reflect.TypeOf(store.StorageHealth{}):     "StorageHealth",
 			reflect.TypeOf(store.SessionCheckpoint{}): "SessionCheckpoint",

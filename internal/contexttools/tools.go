@@ -41,6 +41,8 @@ type Deps struct {
 	Now                      func() time.Time
 	BrainRoots               []pathutil.Abs
 	DisableDefaultBrainRoots bool
+	AppStartTs               int64
+	startedTs                int64
 	issuedInstructions       *issuedInstructionCache
 }
 
@@ -75,6 +77,16 @@ func (d Deps) now() time.Time {
 	return time.Now()
 }
 
+func (d Deps) appStartTs() int64 {
+	if d.AppStartTs > 0 {
+		return d.AppStartTs
+	}
+	if d.startedTs > 0 {
+		return d.startedTs
+	}
+	return d.now().UnixMilli()
+}
+
 func (d Deps) fetchText(ctx context.Context, rawURL string, lim security.FetchLimits) (string, error) {
 	if d.FetchText != nil {
 		return d.FetchText(ctx, rawURL, lim)
@@ -92,6 +104,9 @@ func (d Deps) openStore() (*store.DB, error) {
 func Tools(d Deps) []mcp.Tool {
 	if d.issuedInstructions == nil {
 		d.issuedInstructions = newIssuedInstructionCache()
+	}
+	if d.startedTs <= 0 {
+		d.startedTs = d.now().UnixMilli()
 	}
 	tools := make([]mcp.Tool, 0, len(toolSpecs))
 	for _, spec := range toolSpecs {

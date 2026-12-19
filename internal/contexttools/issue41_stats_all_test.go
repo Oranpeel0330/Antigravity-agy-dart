@@ -8,6 +8,7 @@ import (
 
 	"agy-dart/internal/identity"
 	"agy-dart/internal/mcp"
+	"agy-dart/internal/sqlite"
 	"agy-dart/internal/store"
 	"agy-dart/internal/utf8cap"
 )
@@ -369,5 +370,133 @@ func TestDoctorCoexistenceWarningsAndWireCap(t *testing.T) {
 	scCW, ok := uiRawRes["structuredContent"].(map[string]any)["coexistenceWarnings"].([]any)
 	if !ok || len(scCW) != 3 {
 		t.Fatalf("expected 3 coexistenceWarnings in UI structuredContent, got %v", uiRawRes["structuredContent"])
+	}
+}
+
+func TestIssue41CtxStatsAppScopeAndResetGuard(t *testing.T) {
+	h := newTestHarness(t, mcp.Compact, nil)
+	db, err := h.deps.openStore()
+	if err != nil {
+		t.Fatalf("openStore: %v", err)
+	}
+	const startTs int64 = 1700000000000
+	h.deps.AppStartTs = startTs
+
+	oldSeq, err := db.RecordEvent(store.Event{
+		SessionID:     identity.SessionID("sess-old"),
+		Worktree:      h.wsDir,
+		Kind:          "cli_filter",
+		Tool:          "run_command",
+		OK:            true,
+		Bytes:         9000,
+		SandboxBytes:  9000,
+		ReturnedBytes: 500,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newSeq, err := db.RecordEvent(store.Event{
+		SessionID:     identity.SessionID("sess-new"),
+		Worktree:      h.wsDir,
+		Kind:          "cli_filter",
+		Tool:          "run_command",
+		OK:            true,
+		Bytes:         5000,
+		SandboxBytes:  5000,
+		ReturnedBytes: 1000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawSQL, err := sqlite.Open(db.DBPath(), sqlite.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rawSQL.Close() }()
+	if _, err := rawSQL.Exec(`UPDATE events SET created_at = ? WHERE seq = ?`, "2023-11-14T22:13:19.000Z", oldSeq); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawSQL.Exec(`UPDATE events SET created_at = ? WHERE seq = ?`, "2023-11-14T22:13:21.000Z", newSeq); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetMeta(db.Q, store.KeyTurnSeq(identity.ConvID("old-idle")), store.Timed[int64]{V: 1, Ts: startTs - 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetMeta(db.Q, store.KeyTurnSeq(identity.ConvID("new-idle")), store.Timed[int64]{V: 1, Ts: startTs + 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RecordGhostInterception(store.GhostInterception{
+		SessionID:   identity.SessionID("sess-old"),
+		FilePath:    "/tmp/old.txt",
+		FileSize:    20000,
+		CutoffBytes: 10000,
+		NowMs:       startTs - 1000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RecordGhostInterception(store.GhostInterception{
+		SessionID:   identity.SessionID("sess-new"),
+		FilePath:    "/tmp/new.txt",
+		FileSize:    20000,
+		CutoffBytes: 10000,
+		NowMs:       startTs + 1000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	pc := startPipeServer(t, h, "9.9.9-test")
+
+	for _, sid := range []string{"app", "APP", " app "} {
+		parsed, rawRes, _ := pc.callTool("ctx_stats", map[string]any{
+			"cwd":       h.wsDir,
+			"sessionId": sid,
+		}, nil)
+		statsMap, ok := parsed["stats"].(map[string]any)
+		if !ok {
+			t.Fatalf("ctx_stats(%q) missing stats: %v", sid, rawRes)
+		}
+		if statsMap["sessionId"] != "app" {
+			t.Fatalf("ctx_stats(%q) sessionId=%v, want app", sid, statsMap["sessionId"])
+		}
+		if got := int64(statsMap["calls"].(float64)); got != 1 {
+			t.Fatalf("ctx_stats(%q) calls=%d, want 1", sid, got)
+		}
+		if got := int64(statsMap["keptOutBytes"].(float64)); got != 4000 {
+			t.Fatalf("ctx_stats(%q) keptOutBytes=%d, want 4000", sid, got)
+		}
+		ghostMap, _ := parsed["ghost"].(map[string]any)
+		if got := int64(ghostMap["totalBlocked"].(float64)); got != 1 {
+			t.Fatalf("ctx_stats(%q) ghost.totalBlocked=%d, want 1", sid, got)
+		}
+		roiMap, _ := parsed["featureRoi"].(map[string]any)
+		featuresMap, _ := roiMap["features"].(map[string]any)
+		cliROI, _ := featuresMap["cli_filter"].(map[string]any)
+		if got := int64(cliROI["calls"].(float64)); got != 1 {
+			t.Fatalf("ctx_stats(%q) featureRoi.cli_filter.calls=%d, want 1", sid, got)
+		}
+		netMap, _ := parsed["netRoi"].(map[string]any)
+		if got := int64(netMap["trackedSessions"].(float64)); got != 2 {
+			t.Fatalf("ctx_stats(%q) netRoi.trackedSessions=%d, want 2", sid, got)
+		}
+		if got := int64(netMap["activeSessions"].(float64)); got != 1 {
+			t.Fatalf("ctx_stats(%q) netRoi.activeSessions=%d, want 1", sid, got)
+		}
+	}
+
+	resp, rawLine := pc.call("tools/call", map[string]any{
+		"name": "ctx_stats",
+		"arguments": map[string]any{
+			"cwd":       h.wsDir,
+			"sessionId": "app",
+			"reset":     true,
+		},
+	})
+	res := resp["result"].(map[string]any)
+	if isErr, _ := res["isError"].(bool); !isErr {
+		t.Fatalf("ctx_stats(app, reset:true) expected isError=true, got %s", rawLine)
+	}
+	text := res["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(text, `ctx_purge(scope: "all")`) {
+		t.Fatalf("ctx_stats(app, reset:true) error missing ctx_purge(scope: \"all\"): %q", text)
 	}
 }

@@ -353,16 +353,17 @@ func hostConversationMetaFromDomain(m hostapi.ConversationMeta) HostConversation
 }
 
 type StatsResponse struct {
-	OK         bool            `json:"ok"`
-	Scope      string          `json:"scope"`
-	SessionID  string          `json:"sessionId"`
-	Version    string          `json:"version"`
-	Stats      store.DBStats   `json:"stats"`
-	FeatureROI store.ROIReport `json:"featureRoi"`
-	Quota      quota.Snapshot  `json:"quota"`
-	Paused     bool            `json:"paused"`
-	CLIFilter  bool            `json:"cliFilter"`
-	ReadDedup  bool            `json:"readDedup"`
+	OK         bool               `json:"ok"`
+	Scope      string             `json:"scope"`
+	SessionID  string             `json:"sessionId"`
+	Version    string             `json:"version"`
+	Stats      store.DBStats      `json:"stats"`
+	FeatureROI store.ROIReport    `json:"featureRoi"`
+	NetROI     store.NetROIReport `json:"netRoi"`
+	Quota      quota.Snapshot     `json:"quota"`
+	Paused     bool               `json:"paused"`
+	CLIFilter  bool               `json:"cliFilter"`
+	ReadDedup  bool               `json:"readDedup"`
 }
 
 type DoctorResponse struct {
