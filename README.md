@@ -77,7 +77,7 @@ Antigravity can occasionally re-review long chats in the background and quietly 
 
 Built as a **100% pure-Go (`CGO_ENABLED=0`) single binary** with an embedded SQLite FTS5 (Porter + Trigram) engine — zero Node.js runtime required. Requires **Go 1.27.1+** to build from source (or download a prebuilt binary from GitHub Releases).
 
-> **Beta note**: `2.0.0-beta.1` is not tagged yet. Until the pure-Go rewrite merges into `main`, clone or build from a checkout of the Go v2 branch.
+> **Beta note**: `2.0.0-beta.1` is not tagged yet. Options 1–3 below pull from `main` once the pure-Go rewrite is merged; before that merge, build and install from your local pure-Go checkout with `./install.sh`, `.\install.ps1`, or `CGO_ENABLED=0 go build -ldflags="-s -w" -o agy-dart ./cmd/agy-dart`.
 
 ### Option 1: One-line terminal install (no clone needed)
 

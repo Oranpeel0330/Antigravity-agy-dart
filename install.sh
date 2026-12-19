@@ -30,14 +30,14 @@ elif [ -f "./go.mod" ] && [ -d "./cmd/agy-dart" ]; then
 else
   SRC_DIR="$TMP_DIR/repo"
   if command -v git >/dev/null 2>&1; then
-    echo "[agy-dart] Fetching latest release from GitHub..."
+    echo "[agy-dart] Fetching source from GitHub (main)..."
     git clone --depth 1 --quiet "https://github.com/zou172866/Antigravity-agy-dart.git" "$SRC_DIR"
   elif command -v curl >/dev/null 2>&1; then
-    echo "[agy-dart] Downloading archive from GitHub..."
+    echo "[agy-dart] Downloading source archive from GitHub (main)..."
     mkdir -p "$SRC_DIR"
     curl -fsSL "https://github.com/zou172866/Antigravity-agy-dart/archive/refs/heads/main.tar.gz" | tar -xz --strip-components=1 -C "$SRC_DIR"
   elif command -v wget >/dev/null 2>&1; then
-    echo "[agy-dart] Downloading archive from GitHub..."
+    echo "[agy-dart] Downloading source archive from GitHub (main)..."
     mkdir -p "$SRC_DIR"
     wget -qO- "https://github.com/zou172866/Antigravity-agy-dart/archive/refs/heads/main.tar.gz" | tar -xz --strip-components=1 -C "$SRC_DIR"
   else

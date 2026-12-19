@@ -47,11 +47,11 @@ try {
   } else {
     $RepoDir = Join-Path $TempWorkDir "repo"
     if (Get-Command git -ErrorAction SilentlyContinue) {
-      Write-Host "[agy-dart] Fetching latest release from GitHub..."
+      Write-Host "[agy-dart] Fetching source from GitHub (main)..."
       & git clone --depth 1 --quiet "https://github.com/zou172866/Antigravity-agy-dart.git" $RepoDir
       if ($LASTEXITCODE -ne 0) { throw "git clone failed with exit code $LASTEXITCODE" }
     } else {
-      Write-Host "[agy-dart] Downloading archive from GitHub..."
+      Write-Host "[agy-dart] Downloading source archive from GitHub (main)..."
       $ZipFile = Join-Path $TempWorkDir "agy-dart.zip"
       Invoke-WebRequest -Uri "https://github.com/zou172866/Antigravity-agy-dart/archive/refs/heads/main.zip" -OutFile $ZipFile -UseBasicParsing
       Expand-Archive -Path $ZipFile -DestinationPath $TempWorkDir -Force

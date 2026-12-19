@@ -77,7 +77,7 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 
 采用 **100% 纯 Go（`CGO_ENABLED=0`）单一可执行文件** 架构，内置纯 Go SQLite FTS5（Porter + Trigram）搜索引擎，零 Node.js 运行期依赖。从源码编译需要 **Go 1.27.1+**（也可直接从 GitHub Releases 下载预编译二进制）。
 
-> **Beta 说明**：`2.0.0-beta.1` 尚未打 tag。在纯 Go 重写合并到 `main` 之前，请先从 Go v2 分支源码编译安装。
+> **Beta 说明**：`2.0.0-beta.1` 尚未打 tag。下方方式一至三在纯 Go 重写合并到 `main` 后直接拉取 `main` 源码安装；合并前请在你本地的纯 Go 分支检出目录中运行 `./install.sh`、`.\install.ps1` 或 `CGO_ENABLED=0 go build -ldflags="-s -w" -o agy-dart ./cmd/agy-dart` 进行编译安装。
 
 ### 方法一：终端一行命令直装（免手动克隆）
 
