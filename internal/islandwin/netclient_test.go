@@ -387,6 +387,45 @@ func TestSseCapAndCancel(t *testing.T) {
 		}
 	})
 
+	t.Run("PushEventCoalescingAndCap", func(t *testing.T) {
+		c := NewNetClient("127.0.0.1", 8765, "", nil)
+		defer c.Stop()
+
+		for i := 0; i < 20; i++ {
+			c.pushEvent(NetEvent{Kind: NetEventSnapshot, OK: true, Payload: fmt.Sprintf(`{"n":%d}`, i)})
+		}
+		c.pushEvent(NetEvent{Kind: NetEventError})
+		c.pushEvent(NetEvent{Kind: NetEventError})
+		c.pushEvent(NetEvent{Kind: NetEventLegacyFallback})
+		c.pushEvent(NetEvent{Kind: NetEventLegacyFallback})
+		c.pushEvent(NetEvent{Kind: NetEventPostResult, ReqID: 1, OK: true, Payload: "p1"})
+		c.pushEvent(NetEvent{Kind: NetEventSnapshot, OK: true, Payload: `{"n":99}`})
+		c.pushEvent(NetEvent{Kind: NetEventPostResult, ReqID: 2, OK: true, Payload: "p2"})
+
+		evs := c.DrainEvents()
+		want := []NetEvent{
+			{Kind: NetEventError},
+			{Kind: NetEventLegacyFallback},
+			{Kind: NetEventPostResult, ReqID: 1, OK: true, Payload: "p1"},
+			{Kind: NetEventSnapshot, OK: true, Payload: `{"n":99}`},
+			{Kind: NetEventPostResult, ReqID: 2, OK: true, Payload: "p2"},
+		}
+		if fmt.Sprint(evs) != fmt.Sprint(want) {
+			t.Fatalf("coalesced events = %+v, want %+v", evs, want)
+		}
+
+		for i := 1; i <= maxPendingPostResults+10; i++ {
+			c.pushEvent(NetEvent{Kind: NetEventPostResult, ReqID: i, OK: true})
+		}
+		evs = c.DrainEvents()
+		if len(evs) != maxPendingPostResults {
+			t.Fatalf("post-result queue len = %d, want %d", len(evs), maxPendingPostResults)
+		}
+		if evs[0].ReqID != 11 || evs[len(evs)-1].ReqID != maxPendingPostResults+10 {
+			t.Fatalf("post-result window = [%d..%d], want [11..%d]", evs[0].ReqID, evs[len(evs)-1].ReqID, maxPendingPostResults+10)
+		}
+	})
+
 	t.Run("IPv6Host", func(t *testing.T) {
 		c := NewNetClient("::1", 8765, "", nil)
 		defer c.Stop()

@@ -35,7 +35,8 @@ const (
 	minPostTimeoutMs     = 500
 	streamConnectTimeout = 5 * time.Second
 	streamIdleTimeout    = 35 * time.Second
-	streamReadChunkBytes = 4096
+	streamReadChunkBytes  = 4096
+	maxPendingPostResults = 64
 )
 
 // URLEncodeComponent percent-encodes every byte outside the RFC 3986
@@ -367,11 +368,41 @@ func (c *NetClient) spawn(fn func()) bool {
 	return true
 }
 
+func (c *NetClient) removeEventAt(i int) {
+	copy(c.events[i:], c.events[i+1:])
+	last := len(c.events) - 1
+	c.events[last] = NetEvent{}
+	c.events = c.events[:last]
+}
+
 func (c *NetClient) pushEvent(ev NetEvent) {
 	if c.stopped.Load() {
 		return
 	}
 	c.eventMu.Lock()
+	if ev.Kind == NetEventPostResult {
+		postCount := 0
+		oldestPost := -1
+		for i := range c.events {
+			if c.events[i].Kind == NetEventPostResult {
+				if oldestPost < 0 {
+					oldestPost = i
+				}
+				postCount++
+			}
+		}
+		if postCount >= maxPendingPostResults && oldestPost >= 0 {
+			c.removeEventAt(oldestPost)
+		}
+	} else {
+		// Coalesce superseded snapshots/status events so modal UI loops cannot
+		// pile up 1 MiB payloads while waiting to drain.
+		for i := len(c.events) - 1; i >= 0; i-- {
+			if c.events[i].Kind == ev.Kind {
+				c.removeEventAt(i)
+			}
+		}
+	}
 	c.events = append(c.events, ev)
 	c.eventMu.Unlock()
 	if c.onNotify != nil {
