@@ -16,7 +16,7 @@ import (
 
 var (
 	applyPatchPathRE          = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
-	runChecksHeaderRE         = regexp.MustCompile(`(?m)^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
+	runChecksHeaderRE         = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
 	runChecksBlockRE          = regexp.MustCompile(`(?m)^(?:##|-)[ \t]+\[(PASS|FAIL|ERROR|TIMEOUT|SKIPPED|CANCELLED)\b[^\]]*\][ \t]+(.+?)\s*$`)
 	runChecksExitRE           = regexp.MustCompile(`(?i)\bexit\s+(\d+)\b`)
 	runChecksCompactTailRE    = regexp.MustCompile("^(.+?)\\s+\\(`([^`]+)`\\):(?:\\s|$)")
@@ -294,6 +294,8 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 			headerTotalCnt > 0 &&
 			headerPassedCnt == headerTotalCnt &&
 			headerFailedCnt == 0 &&
+			len(batchCmds) > 0 &&
+			len(batchCmds) == headerTotalCnt &&
 			len(failedCmds) == 0 &&
 			timeoutCount == 0 &&
 			skippedOrCancelledCount == 0 &&
@@ -305,7 +307,7 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 				return
 			}
 		}
-		if isFullHeaderPass && len(passedCmds) == 0 && len(batchCmds) == headerTotalCnt {
+		if isFullHeaderPass && len(passedCmds) == 0 {
 			passedCmds = batchCmds
 		}
 	}
@@ -337,7 +339,7 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 				}
 			}
 		}
-		if !matchedBanner && !c.Result.IsError && c.Result.ExitCode == nil {
+		if !matchedBanner && !c.Result.IsError && (c.Result.ExitCode == nil || *c.Result.ExitCode == 0) {
 			return
 		}
 	}

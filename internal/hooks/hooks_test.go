@@ -501,7 +501,7 @@ func TestPostToolUseReceiptInvalidationAndVerification(t *testing.T) {
 			},
 		},
 		"toolResult": map[string]any{
-			"output":   rec.Markdown(),
+			"output":   rec.Markdown() + "\nVerify [PASS] go test ./...: ok",
 			"exitCode": 0,
 		},
 	}, env)
