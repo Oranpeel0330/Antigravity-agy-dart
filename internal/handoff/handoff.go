@@ -1539,17 +1539,8 @@ func extractStepAnyText(v any) string {
 				itemsText = s
 			}
 		}
-		if topText != "" && itemsText != "" {
-			if strings.Contains(itemsText, strings.TrimSpace(topText)) {
-				return itemsText
-			}
-			return topText + "\n" + itemsText
-		}
-		if topText != "" {
-			return topText
-		}
-		if itemsText != "" {
-			return itemsText
+		if merged := transcript.MergeUserInputText(topText, itemsText); merged != "" {
+			return merged
 		}
 		if parts, ok := x["parts"]; ok {
 			if s := extractStepAnyText(parts); strings.TrimSpace(s) != "" {

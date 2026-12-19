@@ -329,6 +329,19 @@ type IdleWakeupResult struct {
 	PendingUndelivered bool
 }
 
+func MergeUserInputText(topText, itemsText string) string {
+	if topText == "" {
+		return itemsText
+	}
+	if itemsText == "" {
+		return topText
+	}
+	if strings.Contains(itemsText, strings.TrimSpace(topText)) {
+		return itemsText
+	}
+	return topText + "\n" + itemsText
+}
+
 func extractTrailingStepText(st map[string]any) string {
 	for _, key := range []string{"user_input", "content", "text"} {
 		if s := strings.TrimSpace(extractStepText(st[key])); s != "" {
@@ -341,18 +354,7 @@ func extractTrailingStepText(st map[string]any) string {
 		if items, ok := ui["items"]; ok {
 			itemsText = strings.TrimSpace(extractStepText(items))
 		}
-		if topText != "" && itemsText != "" {
-			if strings.Contains(itemsText, topText) {
-				return itemsText
-			}
-			return topText + "\n" + itemsText
-		}
-		if topText != "" {
-			return topText
-		}
-		if itemsText != "" {
-			return itemsText
-		}
+		return MergeUserInputText(topText, itemsText)
 	}
 	return ""
 }

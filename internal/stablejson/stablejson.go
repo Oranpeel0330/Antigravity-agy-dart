@@ -147,7 +147,6 @@ func writeCanonical(buf *bytes.Buffer, v any) error {
 		if err := enc.Encode(tv); err != nil {
 			return err
 		}
-		// Remove trailing newline added by json.Encoder.Encode.
 		if buf.Len() > 0 && buf.Bytes()[buf.Len()-1] == '\n' {
 			buf.Truncate(buf.Len() - 1)
 		}

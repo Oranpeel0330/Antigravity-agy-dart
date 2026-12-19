@@ -158,6 +158,35 @@ func sortedUnique(items []string) []string {
 	return out
 }
 
+func formatTargets(rest []string, skip func(string) bool) string {
+	var targets []string
+	for _, t := range rest {
+		if skip != nil && skip(t) {
+			continue
+		}
+		if nt := normalizeTargetToken(t); nt != "" {
+			targets = append(targets, nt)
+		}
+	}
+	if u := sortedUnique(targets); len(u) > 0 {
+		return strings.Join(u, "|")
+	}
+	return "*"
+}
+
+func splitLegacyLabel(label, fallbackName, fallbackCmd string) (string, string) {
+	lCmd := label
+	lName := fallbackName
+	if strings.HasPrefix(label, "name:") {
+		lName = strings.TrimPrefix(label, "name:")
+		lCmd = ""
+	}
+	if lCmd == "" {
+		lCmd = fallbackCmd
+	}
+	return lName, lCmd
+}
+
 func buildCheckKey(kind, name, cmd, cwd, worktree string) string {
 	normCmd := strings.Join(strings.Fields(strings.TrimSpace(cmd)), " ")
 	normName := strings.TrimSpace(name)
@@ -181,43 +210,22 @@ func buildCheckKey(kind, name, cmd, cwd, worktree string) string {
 
 		switch head {
 		case "node":
-			hasTest := false
-			var targets []string
+			tool = "node"
 			for _, t := range rest {
 				if t == "--test" {
-					hasTest = true
-					continue
-				}
-				if strings.HasPrefix(t, "-") {
-					continue
-				}
-				if nt := normalizeTargetToken(t); nt != "" {
-					targets = append(targets, nt)
+					tool = "node-test"
+					break
 				}
 			}
-			if hasTest {
-				tool = "node-test"
-			} else {
-				tool = "node"
-			}
-			if u := sortedUnique(targets); len(u) > 0 {
-				selection = strings.Join(u, "|")
-			}
+			selection = formatTargets(rest, func(t string) bool {
+				return t == "--test" || strings.HasPrefix(t, "-")
+			})
 		case "go":
 			if len(rest) > 0 && (rest[0] == "test" || rest[0] == "build" || rest[0] == "vet") {
 				tool = "go-" + rest[0]
-				var targets []string
-				for _, t := range rest[1:] {
-					if strings.HasPrefix(t, "-") || t == "./..." || t == "." {
-						continue
-					}
-					if nt := normalizeTargetToken(t); nt != "" {
-						targets = append(targets, nt)
-					}
-				}
-				if u := sortedUnique(targets); len(u) > 0 {
-					selection = strings.Join(u, "|")
-				}
+				selection = formatTargets(rest[1:], func(t string) bool {
+					return strings.HasPrefix(t, "-") || t == "./..." || t == "."
+				})
 			}
 		case "npm", "pnpm", "yarn", "bun":
 			sub := ""
@@ -239,18 +247,9 @@ func buildCheckKey(kind, name, cmd, cwd, worktree string) string {
 			}
 		case "pytest":
 			tool = "pytest"
-			var targets []string
-			for _, t := range rest {
-				if strings.HasPrefix(t, "-") {
-					continue
-				}
-				if nt := normalizeTargetToken(t); nt != "" {
-					targets = append(targets, nt)
-				}
-			}
-			if u := sortedUnique(targets); len(u) > 0 {
-				selection = strings.Join(u, "|")
-			}
+			selection = formatTargets(rest, func(t string) bool {
+				return strings.HasPrefix(t, "-")
+			})
 		}
 
 		if tool == "" {
@@ -277,28 +276,12 @@ func canonicalizeCheckKey(existingKey, fallbackKind, name, cmd, cwd, worktree st
 	if parts := strings.SplitN(k, "|", 3); len(parts) == 3 {
 		legacyKind, legacyDir, legacyLabel := parts[0], parts[1], parts[2]
 		if legacyKind == "test" || legacyKind == "build" || legacyKind == "check" {
-			lCmd := legacyLabel
-			lName := name
-			if strings.HasPrefix(legacyLabel, "name:") {
-				lName = strings.TrimPrefix(legacyLabel, "name:")
-				lCmd = ""
-			}
-			if lCmd == "" {
-				lCmd = cmd
-			}
+			lName, lCmd := splitLegacyLabel(legacyLabel, name, cmd)
 			return buildCheckKey(legacyKind, lName, lCmd, legacyDir, "")
 		}
 	}
 	if parts := strings.SplitN(k, "|", 2); len(parts) == 2 && (parts[0] == "test" || parts[0] == "build" || parts[0] == "check") {
-		lCmd := parts[1]
-		lName := name
-		if strings.HasPrefix(parts[1], "name:") {
-			lName = strings.TrimPrefix(parts[1], "name:")
-			lCmd = ""
-		}
-		if lCmd == "" {
-			lCmd = cmd
-		}
+		lName, lCmd := splitLegacyLabel(parts[1], name, cmd)
 		return buildCheckKey(parts[0], lName, lCmd, cwd, worktree)
 	}
 	if cmd != "" || name != "" {

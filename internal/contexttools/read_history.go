@@ -198,10 +198,15 @@ func rhSourceID(v any) string {
 	return "read-history:" + rhDigestJSON(v)
 }
 
-func rhRawWorkspaceKey(cwd string) string {
+func rhHashWorkspaceKey(cwd string, evalSymlinks bool) string {
 	resolved, err := filepath.Abs(cwd)
 	if err != nil {
 		resolved = cwd
+	}
+	if evalSymlinks {
+		if realP, err := filepath.EvalSymlinks(resolved); err == nil {
+			resolved = realP
+		}
 	}
 	norm := filepath.ToSlash(filepath.Clean(resolved))
 	if runtime.GOOS == "windows" {
@@ -210,19 +215,12 @@ func rhRawWorkspaceKey(cwd string) string {
 	return rhSha256Hex([]byte(norm))
 }
 
+func rhRawWorkspaceKey(cwd string) string {
+	return rhHashWorkspaceKey(cwd, false)
+}
+
 func rhWorkspaceKey(cwd string) string {
-	resolved, err := filepath.Abs(cwd)
-	if err != nil {
-		resolved = cwd
-	}
-	if realP, err := filepath.EvalSymlinks(resolved); err == nil {
-		resolved = realP
-	}
-	norm := filepath.ToSlash(filepath.Clean(resolved))
-	if runtime.GOOS == "windows" {
-		norm = strings.ToLower(norm)
-	}
-	return rhSha256Hex([]byte(norm))
+	return rhHashWorkspaceKey(cwd, true)
 }
 
 func rhStripDefaultAPI(name string) string {

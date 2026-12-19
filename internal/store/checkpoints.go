@@ -395,10 +395,9 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 	prevSlot, existingFailures, hasPrev := extractPriorFailures(prevJSON, kindName)
 	prevByKey := make(map[string]UnresolvedFailure, len(existingFailures))
 	for _, pf := range existingFailures {
-		pk := canonicalizeCheckKey(pf.CheckKey, pf.Kind, pf.Name, pf.Command, "", "")
-		if pk != "" {
-			if _, exists := prevByKey[pk]; !exists {
-				prevByKey[pk] = pf
+		if pf.CheckKey != "" {
+			if _, exists := prevByKey[pf.CheckKey]; !exists {
+				prevByKey[pf.CheckKey] = pf
 			}
 		}
 	}
@@ -427,8 +426,7 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 
 	remainingPrior := make([]UnresolvedFailure, 0, len(existingFailures))
 	for _, f := range existingFailures {
-		fk := canonicalizeCheckKey(f.CheckKey, f.Kind, f.Name, f.Command, "", "")
-		if fk != "" && passKeys[fk] {
+		if f.CheckKey != "" && passKeys[f.CheckKey] {
 			continue
 		}
 		remainingPrior = append(remainingPrior, f)

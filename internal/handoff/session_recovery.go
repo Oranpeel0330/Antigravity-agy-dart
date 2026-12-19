@@ -520,16 +520,7 @@ func extractUserInputText(input any, convID string) string {
 		}
 	}
 	itemsJoined := joinUserInputFragments(parts)
-	if topText == "" {
-		return itemsJoined
-	}
-	if itemsJoined == "" {
-		return topText
-	}
-	if strings.Contains(itemsJoined, strings.TrimSpace(topText)) {
-		return itemsJoined
-	}
-	return topText + "\n" + itemsJoined
+	return transcript.MergeUserInputText(topText, itemsJoined)
 }
 
 func readRecoveryStepsFromFile(txPath pathutil.Abs, convID string) (steps []recoveryStep, incomplete bool, corrupt bool) {
