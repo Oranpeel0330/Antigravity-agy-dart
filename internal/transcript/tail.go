@@ -375,6 +375,19 @@ func isUIOnlySystemStep(st map[string]any) bool {
 	return md != ""
 }
 
+func MergeUserInputText(topText, itemsText string) string {
+	if topText == "" {
+		return itemsText
+	}
+	if itemsText == "" {
+		return topText
+	}
+	if strings.Contains(itemsText, strings.TrimSpace(topText)) {
+		return itemsText
+	}
+	return topText + "\n" + itemsText
+}
+
 func extractTrailingStepText(st map[string]any) string {
 	for _, key := range []string{"user_input", "content", "text"} {
 		if s := strings.TrimSpace(extractStepText(st[key])); s != "" {
@@ -382,11 +395,12 @@ func extractTrailingStepText(st map[string]any) string {
 		}
 	}
 	if ui := mapField(st, "userInput"); ui != nil {
+		topText := strings.TrimSpace(extractStepText(ui["text"]))
+		itemsText := ""
 		if items, ok := ui["items"]; ok {
-			if s := strings.TrimSpace(extractStepText(items)); s != "" {
-				return s
-			}
+			itemsText = strings.TrimSpace(extractStepText(items))
 		}
+		return MergeUserInputText(topText, itemsText)
 	}
 	return ""
 }

@@ -95,6 +95,27 @@ func ClassifyVerificationKind(cmd string) string {
 	return "test"
 }
 
+var (
+	nodeCheckTestCmdRE    = regexp.MustCompile(`(?i)\b(?:vitest|jest|pytest|mocha|ava|playwright|cypress|unittest|rspec|phpunit|ctest|node\s+--test|cargo\s+test|go\s+test|dotnet\s+test|bun\s+test|npm\s+(?:t|test|run\s+[a-z0-9_.:/-]*test[a-z0-9_.:/-]*)|pnpm\s+(?:run\s+)?[a-z0-9_.:/-]*test[a-z0-9_.:/-]*|yarn\s+(?:run\s+)?[a-z0-9_.:/-]*test[a-z0-9_.:/-]*)\b`)
+	nodeCheckBuildKindRE  = regexp.MustCompile(`(?i)\b(?:build|bundle|compile|tsc|vue-tsc|svelte-check|typecheck|type-check|lint|eslint|oxlint|biome|ruff|flake8|mypy|pyright|basedpyright|pylint|stylelint|shellcheck|clippy|vet|webpack|rollup|tsup|esbuild|vite\s+build|electron-vite\s+build|next\s+build|nuxt\s+build|astro\s+build|cargo\s+(?:build|check|clippy)|go\s+(?:build|vet)|dotnet\s+build|gradle\s+build|mvn\s+(?:compile|package))\b`)
+	nodeCheckTestOverride = regexp.MustCompile(`(?i)\b(?:vitest|jest|pytest|mocha|ava|playwright|cypress|unittest|rspec|phpunit|node\s+--test|npm\s+(?:t|test))\b`)
+)
+
+// ClassifyCheckKind matches Node v1.22.7 classifyCheckKind ("test", "build", or "check").
+func ClassifyCheckKind(name, cmd string) string {
+	combined := strings.TrimSpace(name + " " + cmd)
+	if combined == "" {
+		return "check"
+	}
+	if nodeCheckTestCmdRE.MatchString(cmd) {
+		return "test"
+	}
+	if nodeCheckBuildKindRE.MatchString(combined) && !nodeCheckTestOverride.MatchString(combined) {
+		return "build"
+	}
+	return "check"
+}
+
 // StripCheckDurationSuffix trims a trailing "(123ms)" or "(1.2s)" duration annotation.
 func StripCheckDurationSuffix(s string) string {
 	return strings.TrimSpace(durationSuffixRE.ReplaceAllString(strings.TrimSpace(s), ""))

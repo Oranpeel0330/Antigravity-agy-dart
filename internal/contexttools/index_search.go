@@ -621,6 +621,38 @@ func (d Deps) indexDirectory(
 	return newShedReply(fields)
 }
 
+func matchInstructionSourceCandidates(sourceID, convID, boundWorkspace string, rules []string, incomplete bool, allowBareConv bool) *handoff.UserInstructionSource {
+	wsKey := rhWorkspaceKey(boundWorkspace)
+	rawKey := rhRawWorkspaceKey(boundWorkspace)
+	srcNode := handoff.BuildInstructionSource(convID, wsKey, rules, incomplete)
+	if srcNode.SourceID == sourceID {
+		return &srcNode
+	}
+	if rawKey != wsKey {
+		srcRaw := handoff.BuildInstructionSource(convID, rawKey, rules, incomplete)
+		if srcRaw.SourceID == sourceID {
+			return &srcRaw
+		}
+	}
+	srcLegacy := handoff.BuildInstructionSource(convID, boundWorkspace, rules, incomplete)
+	if srcLegacy.SourceID == sourceID || (allowBareConv && sourceID == "user-instructions:"+convID) {
+		return &srcLegacy
+	}
+	return nil
+}
+
+func instructionWorkspaceMatches(cachedCwdKey, boundWorkspace string) bool {
+	if cachedCwdKey == "" || boundWorkspace == "" {
+		return false
+	}
+	wsKey := rhWorkspaceKey(boundWorkspace)
+	rawKey := rhRawWorkspaceKey(boundWorkspace)
+	if cachedCwdKey == wsKey || cachedCwdKey == rawKey || cachedCwdKey == boundWorkspace {
+		return true
+	}
+	return rhWorkspaceKey(cachedCwdKey) == wsKey
+}
+
 func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 	args, err := parseArgs[searchArgs](c.Args)
 	if err != nil {
@@ -750,7 +782,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 			if canUseBoundWorkspace {
 				boundWorkspace = ent.src.CwdKey
 			}
-			wsMatches := ent != nil && ent.src.CwdKey == boundWorkspace
+			wsMatches := ent != nil && instructionWorkspaceMatches(ent.src.CwdKey, boundWorkspace)
 
 			if !identityMismatch && directConvID != "" {
 				var tPath pathutil.Abs
@@ -768,10 +800,8 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 						ConstraintDetail:    true,
 					})
 					if len(rec.FullUserConstraints) > 0 || rec.UserConstraintsOmitted {
-						_, prevOmitted := handoff.BuildInstructionPreview(rec.FullUserConstraints, nil)
-						src := handoff.BuildInstructionSource(string(directConvID), boundWorkspace, rec.FullUserConstraints, prevOmitted || rec.UserConstraintsOmitted)
-						if src.SourceID == sourceID || sourceID == "user-instructions:"+string(directConvID) {
-							resolvedSrc = &src
+						if matchedSrc := matchInstructionSourceCandidates(sourceID, string(directConvID), boundWorkspace, rec.FullUserConstraints, rec.UserConstraintsIncomplete, true); matchedSrc != nil {
+							resolvedSrc = matchedSrc
 						}
 					}
 				} else if wsMatches {
@@ -925,10 +955,12 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 					ConstraintDetail:    true,
 				})
 				if len(rec.FullUserConstraints) > 0 || rec.UserConstraintsOmitted {
-					_, prevOmitted := handoff.BuildInstructionPreview(rec.FullUserConstraints, nil)
-					src := handoff.BuildInstructionSource(string(directConvID), string(cr.Logical()), rec.FullUserConstraints, prevOmitted || rec.UserConstraintsOmitted)
-					if !isInstructionSource || sourceID == "user-instructions:"+string(directConvID) || src.SourceID == sourceID {
+					incomplete := rec.UserConstraintsIncomplete
+					if !isInstructionSource {
+						src := handoff.BuildInstructionSource(string(directConvID), rhWorkspaceKey(string(cr.Logical())), rec.FullUserConstraints, incomplete)
 						matched = handoff.MatchInstructionSource(src, queries, len(src.Chunks))
+					} else if matchedSrc := matchInstructionSourceCandidates(sourceID, string(directConvID), string(cr.Logical()), rec.FullUserConstraints, incomplete, true); matchedSrc != nil {
+						matched = handoff.MatchInstructionSource(*matchedSrc, queries, len(matchedSrc.Chunks))
 					}
 				}
 			}

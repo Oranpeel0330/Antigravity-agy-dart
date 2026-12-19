@@ -1614,18 +1614,23 @@ func extractStepAnyText(v any) string {
 				parts = append(parts, s)
 			}
 		}
-		return strings.Join(parts, "\n")
+		return joinUserInputFragments(parts)
 	case map[string]any:
+		topText := ""
 		if s, ok := x["text"].(string); ok && strings.TrimSpace(s) != "" {
-			return s
+			topText = s
+		}
+		itemsText := ""
+		if items, ok := x["items"]; ok {
+			if s := extractStepAnyText(items); strings.TrimSpace(s) != "" {
+				itemsText = s
+			}
+		}
+		if merged := transcript.MergeUserInputText(topText, itemsText); merged != "" {
+			return merged
 		}
 		if c, ok := x["content"]; ok {
 			if s := extractStepAnyText(c); strings.TrimSpace(s) != "" {
-				return s
-			}
-		}
-		if items, ok := x["items"]; ok {
-			if s := extractStepAnyText(items); strings.TrimSpace(s) != "" {
 				return s
 			}
 		}

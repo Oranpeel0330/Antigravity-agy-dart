@@ -108,9 +108,19 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 			tPath = located
 		}
 	}
+	rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
+		ConvID:              directConvID,
+		Store:               db.Q,
+		Checkpoint:          cp,
+		CheckpointSessionID: string(sessionID),
+		TranscriptPath:      tPath,
+		BrainRoots:          d.BrainRoots,
+		IncludeDefaultRoots: includeDefault,
+		ConstraintDetail:    true,
+	})
 	var rhHint string
 	if directConvID != "" && cr.Logical() != "" {
-		rhAvail, rhIncomplete := indexReadHistory(db, directConvID, string(cr.Logical()), d.BrainRoots, includeDefault)
+		rhAvail, rhIncomplete := indexReadHistory(db, directConvID, string(cr.Logical()), d.BrainRoots, includeDefault, len(rec.FullUserConstraints) > 0)
 		if rhAvail || rhIncomplete {
 			var parts []string
 			if rhIncomplete {
@@ -171,16 +181,6 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 		RecentSourcesLimit: 5,
 	})
 
-	rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
-		ConvID:              directConvID,
-		Store:               db.Q,
-		Checkpoint:          cp,
-		CheckpointSessionID: string(sessionID),
-		TranscriptPath:      tPath,
-		BrainRoots:          d.BrainRoots,
-		IncludeDefaultRoots: includeDefault,
-		ConstraintDetail:    true,
-	})
 	cp = store.RedactSessionCheckpoint(rec.Checkpoint)
 	if db != nil {
 		ensureUnresolvedFailuresSourceID(ctx, db, sessionID, string(cr.Logical()), &cp)
@@ -219,12 +219,14 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 		if omitted {
 			fields = append(fields, stablejson.Field{Key: "userConstraintsOmitted", Value: true})
 		}
-		src := handoff.BuildInstructionSource(string(sessionID), string(cr.Logical()), fullRules, omitted)
+		incomplete := rec.UserConstraintsIncomplete
+		wsKey := rhWorkspaceKey(string(cr.Logical()))
+		src := handoff.BuildInstructionSource(string(sessionID), wsKey, fullRules, incomplete)
 		if d.issuedInstructions != nil {
 			d.issuedInstructions.Put(src, directConvID, d.now())
 		}
 		hint := "Pass sessionId, sourceId and ord to ctx_search. Read successive ordinals before acting."
-		if omitted {
+		if incomplete {
 			hint += " Evidence is incomplete. Confirm missing instructions with the user."
 		}
 		lookup := stablejson.Ordered{

@@ -343,7 +343,7 @@ func probeStepTail(txPath pathutil.Abs, convID string) (map[string]agedProbeProo
 						continue
 					}
 					for _, item := range extractProbeCommands(cm) {
-						id := store.ExtractCheckIdentity("test", item.Name, item.Command)
+						id := store.ExtractCheckIdentity(checkid.ClassifyCheckKind(item.Name, item.Command), item.Name, item.Command)
 						if id.CheckKey == "" {
 							continue
 						}
@@ -718,6 +718,29 @@ func detectExplicitCompactionMap(m map[string]any) bool {
 	return tUpper == "CHECKPOINT" || tUpper == "COMPACTION" || tUpper == "COMPACT"
 }
 
+func joinUserInputFragments(parts []string) string {
+	if len(parts) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(parts[0])
+	for i := 1; i < len(parts); i++ {
+		prev := parts[i-1]
+		cur := parts[i]
+		if prev != "" && cur != "" {
+			lp := prev[len(prev)-1]
+			rc := cur[0]
+			if lp == ' ' || lp == '\t' || rc == ' ' || rc == '\t' {
+				b.WriteString(cur)
+				continue
+			}
+		}
+		b.WriteByte('\n')
+		b.WriteString(cur)
+	}
+	return b.String()
+}
+
 func extractUserInputText(v any, convID string) string {
 	m, ok := v.(map[string]any)
 	if !ok {
@@ -730,8 +753,9 @@ func extractUserInputText(v any, convID string) string {
 	if !stepBelongsToConv(m, convID) || transcript.IsNonHumanSourceStep(m) {
 		return ""
 	}
+	topText := ""
 	if s, ok := m["text"].(string); ok && strings.TrimSpace(s) != "" {
-		return s
+		topText = s
 	}
 	var parts []string
 	for _, item := range items {
@@ -761,7 +785,7 @@ func extractUserInputText(v any, convID string) string {
 			parts = append(parts, s)
 		}
 	}
-	return strings.Join(parts, "\n")
+	return transcript.MergeUserInputText(topText, joinUserInputFragments(parts))
 }
 
 func extractUserMessageRawText(m map[string]any, convID string) string {
@@ -910,9 +934,6 @@ func reconcileMirroredTranscripts(primary, full pathutil.Abs, convID string) rec
 
 	if full == "" || full == primary {
 		for _, st := range live {
-			if st.isCompact {
-				out.incomplete = true
-			}
 			if st.hasUser {
 				out.texts = append(out.texts, st.userText)
 			}
@@ -989,9 +1010,6 @@ func reconcileMirroredTranscripts(primary, full pathutil.Abs, convID string) rec
 
 	var revTexts []string
 	emitStep := func(st recoveryStep) {
-		if st.isCompact {
-			out.incomplete = true
-		}
 		if st.hasUser {
 			revTexts = append(revTexts, st.userText)
 		}
@@ -1122,15 +1140,16 @@ type RecoverSessionOptions struct {
 
 // RecoverSessionResult holds recovered user decisions, open tasks, and filtered checkpoint view.
 type RecoverSessionResult struct {
-	UserConstraints        []string
-	FullUserConstraints    []string
-	UserConstraintsOmitted bool
-	HasUserDecision        bool
-	OpenTasks              []string
-	OpenTasksOmitted       bool
-	OpenTasksResolved      bool
-	Checkpoint             store.SessionCheckpoint
-	AuthorityUnverified    bool
+	UserConstraints           []string
+	FullUserConstraints       []string
+	UserConstraintsOmitted    bool
+	UserConstraintsIncomplete bool
+	HasUserDecision           bool
+	OpenTasks                 []string
+	OpenTasksOmitted          bool
+	OpenTasksResolved         bool
+	Checkpoint                store.SessionCheckpoint
+	AuthorityUnverified       bool
 }
 
 // RecoverSession performs cold-path session recovery for a confirmed conversation.
@@ -1184,7 +1203,8 @@ func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 			res.UserConstraints = cRes.Rules
 		}
 	}
-	res.UserConstraintsOmitted = reconciled.incomplete || cRes.Incomplete || previewOmitted || len(res.FullUserConstraints) > len(res.UserConstraints)
+	res.UserConstraintsIncomplete = reconciled.incomplete || cRes.Incomplete
+	res.UserConstraintsOmitted = res.UserConstraintsIncomplete || previewOmitted || len(res.FullUserConstraints) > len(res.UserConstraints)
 	res.HasUserDecision = cRes.HasUserDecision
 	res.AuthorityUnverified = reconciled.disputed || cRes.AuthorityUnverified
 

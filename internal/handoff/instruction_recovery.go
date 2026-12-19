@@ -1,6 +1,7 @@
 package handoff
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -36,7 +37,11 @@ type UserInstructionSource struct {
 // BuildInstructionSource builds a deterministic `user-instructions:<sha256>` source
 // splitting each rule into rune-safe <= 1200-byte chunks.
 func BuildInstructionSource(sessionID, cwdKey string, rules []string, incomplete bool) UserInstructionSource {
-	payload, _ := json.Marshal([]any{sessionID, cwdKey, incomplete, rules})
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode([]any{sessionID, cwdKey, incomplete, rules})
+	payload := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 	sum := sha256.Sum256(payload)
 	sourceID := "user-instructions:" + hex.EncodeToString(sum[:])
 

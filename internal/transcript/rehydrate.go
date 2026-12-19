@@ -891,8 +891,10 @@ func (r *rawStepLine) extractContentText() string {
 	if len(r.UserInputC) > 0 {
 		var ui map[string]any
 		if json.Unmarshal(r.UserInputC, &ui) == nil && ui != nil {
-			if s := extractStepText(ui["items"]); strings.TrimSpace(s) != "" {
-				return s
+			topText := strings.TrimSpace(extractStepText(ui["text"]))
+			itemsText := strings.TrimSpace(extractStepText(ui["items"]))
+			if merged := MergeUserInputText(topText, itemsText); merged != "" {
+				return merged
 			}
 		}
 	}

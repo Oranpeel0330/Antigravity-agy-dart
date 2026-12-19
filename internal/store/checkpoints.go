@@ -1282,6 +1282,9 @@ func unmarshalVerificationSlot(raw string, stripPrivate bool) *VerificationSlot 
 }
 
 func classifyBatchKind(fallback, name, cmd string) string {
+	if ck := checkid.ClassifyCheckKind(name, cmd); ck != "" {
+		return ck
+	}
 	combined := name + " " + cmd
 	if reBuildBatchCmd.MatchString(combined) {
 		return "build"
