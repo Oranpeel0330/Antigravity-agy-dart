@@ -267,6 +267,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
   let lastFocusSeq = -1;
   let lastPartialFailedEndpoints: string[] = [];
   let lastPartialErrorRaw = '';
+  let lastDisconnectedFallback = false;
 
   function emit(): void {
     for (const fn of listeners) fn();
@@ -491,6 +492,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     }
 
     if (anySuccess) {
+      lastDisconnectedFallback = false;
       next.disconnected = false;
       if (failedEndpoints.length > 0) {
         lastPartialFailedEndpoints = failedEndpoints;
@@ -508,6 +510,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     } else {
       lastPartialFailedEndpoints = [];
       lastPartialErrorRaw = '';
+      lastDisconnectedFallback = !firstErr;
       next.disconnected = true;
       next.lastError = firstErr || t(state.locale, 'disconnected');
     }
@@ -697,6 +700,8 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
           endpoints: lastPartialFailedEndpoints.join(', '),
           err: lastPartialErrorRaw || 'unknown error',
         });
+      } else if (state.disconnected && lastDisconnectedFallback) {
+        nextLocaleState.lastError = t(locale, 'disconnected');
       }
       patch(nextLocaleState);
       await Promise.allSettled([

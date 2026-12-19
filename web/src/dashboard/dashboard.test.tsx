@@ -3,7 +3,7 @@ import { render } from 'preact';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FetchLike } from '../shared/api-client';
 import { ApiClient } from '../shared/api-client';
-import { LANG_STORAGE_KEY } from '../shared/i18n';
+import { LANG_STORAGE_KEY, t } from '../shared/i18n';
 import { PALETTE_STORAGE_KEY, THEME_STORAGE_KEY } from '../shared/theme';
 import { App } from './components/App';
 import { HANDOFF_GREETING_STORAGE_KEY } from './handoff-prompt';
@@ -894,5 +894,25 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
     await flushUi();
     expect(store.getState().lastError).toBe('');
     expect(document.getElementById('refresh-error-text')).toBeNull();
+  });
+
+  it('retranslates disconnected fallback lastError when switching locale', async () => {
+    const failFetch: FetchLike = vi.fn(async () => {
+      throw new Error('');
+    });
+    const client = new ApiClient({ fetchImpl: failFetch, doc: document });
+    const store = createDashboardStore({ api: client, doc: document, storage: localStorage, pollIntervalMs: 60_000 });
+    activeStore = store;
+
+    await store.setLocale('en');
+    await store.refreshAll(false);
+    expect(store.getState().disconnected).toBe(true);
+    expect(store.getState().lastError).toBe(t('en', 'disconnected'));
+
+    await store.setLocale('zh');
+    expect(store.getState().lastError).toBe(t('zh', 'disconnected'));
+
+    await store.setLocale('en');
+    expect(store.getState().lastError).toBe(t('en', 'disconnected'));
   });
 });
