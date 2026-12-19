@@ -1205,3 +1205,79 @@ func TestSseParserCountsDroppedOversizedEvents(t *testing.T) {
 		}
 	})
 }
+
+func TestNetClientLogsSSEAnomalyRateLimited(t *testing.T) {
+	origPath := GetCrashLogPath()
+	t.Cleanup(func() {
+		defaultCrashLog.mu.Lock()
+		defaultCrashLog.path = origPath
+		defaultCrashLog.mu.Unlock()
+	})
+	logPath := filepath.Join(t.TempDir(), "crash.log")
+	ConfigureCrashLog(logPath)
+
+	oversized := "data: " + strings.Repeat("x", MaxSSELineBytes+16) + "\n\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/island-stream" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, oversized)
+		_, _ = io.WriteString(w, oversized)
+		_, _ = io.WriteString(w, "data: {\"ok\":true}\n\n")
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	host, port := hostPort(t, srv.URL)
+	w := newEventWaiter()
+	c := NewNetClient(host, port, "", w.onNotify)
+	w.client = c
+	defer c.Stop()
+
+	c.StartStream(true, "")
+	if _, _, ok := w.waitFor(2*time.Second, isKind(NetEventSnapshot)); !ok {
+		t.Fatal("timed out waiting for valid snapshot after oversized SSE events")
+	}
+	if got := c.DroppedEvents(); got != 2 {
+		t.Fatalf("DroppedEvents() = %d, want 2", got)
+	}
+
+	// Trigger additional anomalies immediately; must remain rate-limited.
+	c.truncatedEvents.Add(1)
+	c.logSSEAnomaly(0, 1)
+	c.droppedEvents.Add(1)
+	c.logSSEAnomaly(1, 0)
+
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("expected crash log to be written at %s: %v", logPath, err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("expected exactly 1 rate-limited crash log line, got %d:\n%s", len(lines), string(raw))
+	}
+	if !strings.Contains(lines[0], "[NetClient.SSE]") || !strings.Contains(lines[0], "dropped=") || !strings.Contains(lines[0], "truncated=") {
+		t.Fatalf("unexpected crash log line: %q", lines[0])
+	}
+
+	// Backdate lastSSELogNs past the 30s window; next anomaly should log again.
+	c.lastSSELogNs.Store(time.Now().Add(-sseAnomalyLogInterval - time.Second).UnixNano())
+	c.logSSEAnomaly(1, 1)
+	raw2, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read crash log after window elapsed: %v", err)
+	}
+	lines2 := strings.Split(strings.TrimSpace(string(raw2)), "\n")
+	if len(lines2) != 2 {
+		t.Fatalf("expected 2 crash log lines after rate-limit window elapsed, got %d:\n%s", len(lines2), string(raw2))
+	}
+	if !strings.Contains(lines2[1], "dropped=3") || !strings.Contains(lines2[1], "truncated=1") {
+		t.Fatalf("second log line missing cumulative counts: %q", lines2[1])
+	}
+}
