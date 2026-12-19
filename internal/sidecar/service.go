@@ -573,20 +573,48 @@ func (s *Service) handleHandoff(ctx context.Context, r *http.Request, data map[s
 	if err := validateStringFields(data, "scope", "conversationId", "sessionId", "cwd", "mode"); err != nil {
 		return nil, err
 	}
+	convConfirmed, hasConvConfirmed, err := boolField(data, "conversationConfirmed")
+	if err != nil {
+		return nil, err
+	}
+	rawConfirmed, hasConfirmed, err := boolField(data, "confirmed")
+	if err != nil {
+		return nil, err
+	}
+	includeHandoffPrompt, _, err := boolField(data, "includeHandoffPrompt")
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err := boolField(data, "fromSidecarHost"); err != nil {
+		return nil, err
+	}
+	if _, _, err := boolField(data, "includeSafety"); err != nil {
+		return nil, err
+	}
+
 	mode := strField(data, "mode")
 	if mode == "agent" && r.Method != http.MethodPost {
 		return nil, badRequest("mode=agent requires POST")
 	}
 	scope, sess := resolveSessionScope(data)
-	confirmed := scope != "conversation" || (!isReservedIslandConvID(string(sess)) && isSafeConvIDValue(string(sess)))
-	if rawConfirmed, ok, err := boolField(data, "conversationConfirmed"); err == nil && ok {
+	responseConvID := ""
+	if scope == "conversation" && !isReservedIslandConvID(string(sess)) && isSafeConvIDValue(string(sess)) {
+		responseConvID = string(sess)
+	}
+	confirmed := scope != "conversation" || responseConvID != ""
+	if hasConvConfirmed {
+		confirmed = convConfirmed
+	} else if hasConfirmed {
 		confirmed = rawConfirmed
-	} else if rawConfirmed, ok, err := boolField(data, "confirmed"); err == nil && ok {
-		confirmed = rawConfirmed
+	}
+	confirmedConv := confirmed && scope == "conversation" && responseConvID != ""
+	briefConfirmed := confirmed
+	if scope == "conversation" {
+		briefConfirmed = confirmedConv
 	}
 
 	rawCwd := strField(data, "cwd")
-	skipWorkspaceInference := scope == "conversation" && !confirmed && mode == "agent"
+	skipWorkspaceInference := scope == "conversation" && !confirmedConv && mode == "agent"
 	var sinceTs *int64
 	if scope == "app" {
 		if v, ok := parseOptionalInt64(data["sinceTs"]); ok {
@@ -613,8 +641,8 @@ func (s *Service) handleHandoff(ctx context.Context, r *http.Request, data map[s
 	}
 
 	var txPath pathutil.Abs
-	if confirmed && scope == "conversation" && !isReservedIslandConvID(string(sess)) && isSafeConvIDValue(string(sess)) {
-		if p, err := transcript.LocateTranscript(identity.ConvID(sess)); err == nil {
+	if confirmedConv {
+		if p, err := transcript.LocateTranscript(identity.ConvID(responseConvID)); err == nil {
 			txPath = p
 		}
 	}
@@ -623,14 +651,57 @@ func (s *Service) handleHandoff(ctx context.Context, r *http.Request, data map[s
 		SessionID:             sess,
 		Workspace:             effectiveCwd,
 		TranscriptPath:        txPath,
-		ConversationConfirmed: &confirmed,
+		ConversationConfirmed: &briefConfirmed,
 	})
-	return HandoffResponse{
-		OK:        true,
-		SessionID: string(sess),
-		Mode:      mode,
-		Brief:     handoffBriefFromDomain(brief),
-	}, nil
+	resp := HandoffResponse{
+		OK:             true,
+		Scope:          scope,
+		ConversationID: responseConvID,
+		SessionID:      string(sess),
+		Mode:           mode,
+		Markdown:       brief.Markdown,
+		Summary:        brief.Summary,
+		Bytes:          len(brief.Markdown),
+		Truncated:      brief.Truncated,
+		CompactCommand: buildCompactCommandLocalized(brief, briefConfirmed),
+		Brief:          handoffBriefFromDomain(brief),
+	}
+	if mode == "agent" {
+		sampledAt := time.Now().UTC().Format(time.RFC3339)
+		secretRedaction := true
+		if s.deps.Config != nil {
+			secretRedaction = s.deps.Config.CurrentForWorkspace(effectiveCwd).SecretRedaction
+		}
+		anchors := buildHandoffAnchors(brief, confirmedConv, responseConvID, sess, sampledAt)
+		resp.ConfirmedConversation = &confirmedConv
+		resp.SecretRedactionEnabled = &secretRedaction
+		resp.Anchors = anchors
+		resp.SampledAt = sampledAt
+		if includeHandoffPrompt && r.Method == http.MethodPost {
+			if confirmedConv && anchors.Confirmed {
+				greeting := handoff.NormalizeGreetingPref(handoff.GreetingPref{Raw: s.currentUIAppearance().HandoffGreeting})
+				resp.HandoffPrompt = &LocalizedTextDTO{
+					Zh: handoff.FormatSemanticPrompt(handoff.PromptInput{
+						ConfirmedConversation:  true,
+						SecretRedactionEnabled: &secretRedaction,
+						Lang:                   "zh",
+						Greeting:               greeting,
+						Anchors:                anchors,
+					}),
+					En: handoff.FormatSemanticPrompt(handoff.PromptInput{
+						ConfirmedConversation:  true,
+						SecretRedactionEnabled: &secretRedaction,
+						Lang:                   "en",
+						Greeting:               greeting,
+						Anchors:                anchors,
+					}),
+				}
+			} else {
+				resp.HandoffPrompt = &LocalizedTextDTO{Zh: "", En: ""}
+			}
+		}
+	}
+	return resp, nil
 }
 
 func (s *Service) handleWatchdog(_ context.Context, _ *http.Request, data map[string]any) (any, error) {

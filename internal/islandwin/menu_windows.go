@@ -8,6 +8,7 @@ package islandwin
 
 import (
 	"math"
+	"strings"
 	"unsafe"
 )
 
@@ -156,6 +157,10 @@ func (h *IslandHost) ensurePaletteDots() {
 	}
 }
 
+func escapeMenuAmpersands(s string) string {
+	return strings.ReplaceAll(s, "&", "&&")
+}
+
 // buildPopupMenu creates the native menu for items. The caller destroys it,
 // which also destroys its sub-menus.
 func (h *IslandHost) buildPopupMenu(items []menuItem) uintptr {
@@ -173,7 +178,7 @@ func (h *IslandHost) buildPopupMenu(items []menuItem) uintptr {
 		} else {
 			mii.Mask = miimID | miimString | miimState
 			mii.ID = it.cmd
-			mii.TypeData = mustUTF16Ptr(it.label)
+			mii.TypeData = mustUTF16Ptr(escapeMenuAmpersands(it.label))
 			if it.checked {
 				mii.State = mfsChecked
 			}

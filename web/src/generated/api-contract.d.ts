@@ -183,12 +183,29 @@ export interface HandoffRequest {
   sessionId?: string;
   cwd?: string;
   mode?: string;
+  conversationConfirmed?: boolean | null;
+  confirmed?: boolean | null;
+  includeHandoffPrompt?: boolean | null;
+  fromSidecarHost?: boolean | null;
+  includeSafety?: boolean | null;
 }
 
 export interface HandoffResponse {
   ok: boolean;
+  scope: string;
+  conversationId: string;
   sessionId: string;
   mode: string;
+  markdown: string;
+  summary: string;
+  bytes: number;
+  truncated: boolean;
+  compactCommand?: LocalizedTextDTO | null;
+  confirmedConversation?: boolean | null;
+  secretRedactionEnabled?: boolean | null;
+  anchors?: PromptAnchors | null;
+  sampledAt?: string;
+  handoffPrompt?: LocalizedTextDTO | null;
   brief: HandoffBriefDTO;
 }
 
@@ -291,6 +308,11 @@ export interface IslandStateRequest {
   autoFollow?: boolean | null;
 }
 
+export interface LocalizedTextDTO {
+  zh: string;
+  en: string;
+}
+
 export interface MaintenanceRequest {
   action?: string;
   theme?: string;
@@ -349,6 +371,46 @@ export interface PopoutStatus {
   focusSeq: number;
   suppressedInTest?: boolean;
   error?: string;
+}
+
+export interface PromptAnchors {
+  confirmed: boolean;
+  conversationId?: string;
+  sessionId?: string;
+  workspace?: string;
+  branch?: string;
+  sampledAt?: string;
+  gitHeadStatus?: string;
+  gitHead?: string;
+  gitDirtyEntries?: number | null;
+  artifacts?: PromptArtifact[];
+  nextTasks?: string[];
+  modifiedFiles?: string[];
+  modifiedFileCount?: number | null;
+  failingChecks?: PromptCheck[];
+  passingChecks?: PromptCheck[];
+  recentSources?: PromptSource[];
+  stallSummary?: string;
+  resumeSameWindow?: string;
+  resumeCrossWindow?: string;
+}
+
+export interface PromptArtifact {
+  name: string;
+  path: string;
+}
+
+export interface PromptCheck {
+  kind: string;
+  command?: string;
+  firstErrorLine?: string;
+  summary?: string;
+  sourceId?: string;
+}
+
+export interface PromptSource {
+  id: string;
+  label: string;
 }
 
 export interface PurgeRequest {

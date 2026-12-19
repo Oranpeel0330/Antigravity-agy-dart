@@ -21,6 +21,7 @@ var (
 	procFindWindowExW     = modUser32.NewProc("FindWindowExW")
 	procGetWindowLongPtrW = modUser32.NewProc("GetWindowLongPtrW")
 	procGetMenuItemCount  = modUser32.NewProc("GetMenuItemCount")
+	procGetMenuItemInfoW  = modUser32.NewProc("GetMenuItemInfoW")
 	procGetGuiResources   = modUser32.NewProc("GetGuiResources")
 )
 
@@ -335,6 +336,24 @@ func TestHostIdleMemoryTimers(t *testing.T) {
 	}
 }
 
+func TestEscapeMenuAmpersands(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"No Ampersand", "No Ampersand"},
+		{"Palette & Theme", "Palette && Theme"},
+		{"A & B & C", "A && B && C"},
+		{"&&", "&&&&"},
+	}
+	for _, tc := range cases {
+		if got := escapeMenuAmpersands(tc.in); got != tc.want {
+			t.Errorf("escapeMenuAmpersands(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestHostMenusAndTooltip(t *testing.T) {
 	h := newTestHost(t)
 	if !h.createTooltipWindow() {
@@ -362,6 +381,36 @@ func TestHostMenusAndTooltip(t *testing.T) {
 			}
 			if n, _, _ := procGetMenuItemCount.Call(menu); int(n) != len(items) {
 				t.Errorf("%s %s menu has %d items, want %d", lang, name, n, len(items))
+			}
+			if lang == "en" && name == "context" {
+				var found bool
+				for idx, it := range items {
+					if it.label != "Palette & Theme" {
+						continue
+					}
+					buf := make([]uint16, 128)
+					mii := menuItemInfoW{
+						Size:     uint32(unsafe.Sizeof(menuItemInfoW{})),
+						Mask:     miimString,
+						TypeData: &buf[0],
+						Cch:      uint32(len(buf)),
+					}
+					ok, _, _ := procGetMenuItemInfoW.Call(menu, uintptr(idx), 1, uintptr(unsafe.Pointer(&mii)))
+					if ok == 0 {
+						t.Fatalf("GetMenuItemInfoW failed for index %d", idx)
+					}
+					var got string
+					for j := 0; j < int(mii.Cch) && j < len(buf) && buf[j] != 0; j++ {
+						got += string(rune(buf[j]))
+					}
+					if got != "Palette && Theme" {
+						t.Errorf("en context menu theme label = %q, want %q", got, "Palette && Theme")
+					}
+					found = true
+				}
+				if !found {
+					t.Fatal("en context menu did not contain Palette & Theme item")
+				}
 			}
 			procDestroyMenu.Call(menu)
 		}
