@@ -59,7 +59,6 @@ func TestReportedExamplesConditionsAndQuotedPaths(t *testing.T) {
 		}
 	}
 }
-
 func TestMultiFileWithdrawalsAppendScopeAndCommandLimits(t *testing.T) {
 	// Multi-file withdrawals apply to every named file while keeping unrelated grants.
 	for _, tc := range []struct {
@@ -143,7 +142,6 @@ func TestMultiFileWithdrawalsAppendScopeAndCommandLimits(t *testing.T) {
 		}
 	}
 }
-
 func TestRecoverSessionNativePlanAndVerifiedBrainRootAlias(t *testing.T) {
 	tmp := t.TempDir()
 	brainRoot := filepath.Join(tmp, "brain")
@@ -277,7 +275,6 @@ func TestRecoverSessionNativePlanAndVerifiedBrainRootAlias(t *testing.T) {
 		t.Fatalf("foreign conversation transcriptPath must NOT hide aged probe")
 	}
 }
-
 func TestInstructionPreviewUnicodeCaseFolding(t *testing.T) {
 	// U+0130 ('İ') folds in Go/JS; ensure snippets remain valid UTF-8 and extend only through matched runes.
 	expanded := strings.Repeat("İ", 599) + "xy"
@@ -295,7 +292,6 @@ func TestInstructionPreviewUnicodeCaseFolding(t *testing.T) {
 		t.Fatalf("expected snippet to end right at matched runes 'İxyİ🍀', got suffix %q", snip[max(0, len(snip)-24):])
 	}
 }
-
 func mustJSONStr(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
@@ -383,6 +379,56 @@ func TestRecoverSessionMirroredTranscriptReconciliation(t *testing.T) {
 	}
 	if !rec3.UserConstraintsOmitted || !rec3.AuthorityUnverified {
 		t.Fatalf("expected UserConstraintsOmitted=true and AuthorityUnverified=true, got omitted=%v unverified=%v", rec3.UserConstraintsOmitted, rec3.AuthorityUnverified)
+	}
+}
+
+func TestFormatVerificationLineFallsBackToMatchingUnresolvedFailureExcerpt(t *testing.T) {
+	exitOne := 1
+	slot := &store.VerificationSlot{
+		Command:  "npm test",
+		CheckKey: "test:pkg-test:a",
+		OK:       false,
+		Outcome:  "fail",
+		ExitCode: &exitOne,
+		Summary:  "Checks: 0/2 passed, 2 failed",
+		UnresolvedFailures: []store.UnresolvedFailure{
+			{
+				Kind:           "test",
+				Command:        "npm test",
+				CheckKey:       "test:pkg-test:a",
+				Summary:        "",
+				FailureExcerpt: "AssertionError: boom\nstack trace",
+			},
+			{
+				Kind:           "test",
+				Command:        "npm run other",
+				CheckKey:       "test:pkg-script:script:other",
+				Summary:        "",
+				FailureExcerpt: "WRONG_EXCERPT",
+			},
+		},
+	}
+	line := formatVerificationLine("Test", slot)
+	if !strings.Contains(line, "AssertionError: boom") {
+		t.Fatalf("G3-1: expected matching unresolvedFailure FailureExcerpt, got %q", line)
+	}
+	if strings.Contains(line, "Checks: 0/2 passed") || strings.Contains(line, "WRONG_EXCERPT") {
+		t.Fatalf("G3-1: should not show batch summary or unrelated excerpt, got %q", line)
+	}
+
+	// Fallback to slot.FailureExcerpt when slot.Summary is empty and no matching detail exists.
+	slotOnly := &store.VerificationSlot{
+		Command:        "go test ./...",
+		CheckKey:       "test:go-test:*",
+		OK:             false,
+		Outcome:        "fail",
+		ExitCode:       &exitOne,
+		Summary:        "",
+		FailureExcerpt: "FAIL TestAlpha\nmore",
+	}
+	lineOnly := formatVerificationLine("Test", slotOnly)
+	if !strings.Contains(lineOnly, "FAIL TestAlpha") {
+		t.Fatalf("expected fallback to slot.FailureExcerpt, got %q", lineOnly)
 	}
 }
 

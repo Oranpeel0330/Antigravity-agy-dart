@@ -127,12 +127,22 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 
 	var constraints []string
 	if confirmedConv && opts.TranscriptPath != "" {
+		rawCP := cp
+		if q != (store.Q{}) {
+			if gotRaw, err := q.CheckpointRaw(identity.SessionID(sid)); err == nil {
+				rawCP = gotRaw
+			}
+		}
 		rec := RecoverSession(RecoverSessionOptions{
-			ConvID:           identity.ConvID(sid),
-			TranscriptPath:   opts.TranscriptPath,
-			ConstraintDetail: false,
+			ConvID:              identity.ConvID(sid),
+			Store:               q,
+			Checkpoint:          rawCP,
+			CheckpointSessionID: sid,
+			TranscriptPath:      opts.TranscriptPath,
+			ConstraintDetail:    false,
 		})
 		constraints = rec.UserConstraints
+		cp = rec.Checkpoint
 	}
 
 	openTasks := cleanStringList(opts.OpenTasks, 8)
@@ -497,8 +507,27 @@ func formatVerificationLine(label string, slot *store.VerificationSlot) string {
 		cmdPart = fmt.Sprintf(" `%s`", sanitizeInline(slot.Command, 120))
 	}
 	summaryPart := ""
-	if slot.Summary != "" {
-		summaryPart = " — " + sanitizeInline(slot.Summary, 180)
+	errText := slot.Summary
+	if slot.CheckKey != "" {
+		for _, detail := range slot.UnresolvedFailures {
+			if detail.CheckKey == slot.CheckKey && detail.FailureExcerpt != "" && detail.Summary == "" {
+				errText = detail.FailureExcerpt
+				break
+			}
+		}
+	}
+	if strings.TrimSpace(errText) == "" && slot.FailureExcerpt != "" {
+		errText = slot.FailureExcerpt
+	}
+	if strings.TrimSpace(errText) != "" {
+		firstLine := errText
+		for _, ln := range strings.Split(strings.ReplaceAll(errText, "\r\n", "\n"), "\n") {
+			if tr := strings.TrimSpace(ln); tr != "" {
+				firstLine = tr
+				break
+			}
+		}
+		summaryPart = " — " + sanitizeInline(firstLine, 180)
 	}
 	unresolvedPart := ""
 	if n := unresolvedSlotCount(slot); n > 0 {

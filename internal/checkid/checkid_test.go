@@ -2,55 +2,6 @@ package checkid
 
 import "testing"
 
-func TestIsRealGitCommitCommand(t *testing.T) {
-	pos := []string{
-		`git commit -m "fix bug"`,
-		`git -C /repo commit -m "ok"`,
-		`git --no-pager commit -am "msg"`,
-		`cd repo && git commit -m "ok"`,
-		`Set-Location repo; git commit -m "ok"`,
-		`GIT_AUTHOR_NAME=bot git commit -m "ok"`,
-	}
-	for _, cmd := range pos {
-		if !IsRealGitCommitCommand(cmd) {
-			t.Errorf("expected IsRealGitCommitCommand(%q) == true", cmd)
-		}
-	}
-	neg := []string{
-		``,
-		`git status`,
-		`git commit --dry-run -m "x"`,
-		`git commit --short`,
-		`git commit --porcelain`,
-		`git commit --help`,
-		`git commit -h`,
-		`false || git commit -m "fallback"`,
-		`echo "git commit -m fake"`,
-	}
-	for _, cmd := range neg {
-		if IsRealGitCommitCommand(cmd) {
-			t.Errorf("expected IsRealGitCommitCommand(%q) == false", cmd)
-		}
-	}
-}
-
-func TestIsSuccessfulGitCommitOutput(t *testing.T) {
-	if !IsSuccessfulGitCommitOutput("[main 1234567] feat: add\n 1 file changed") {
-		t.Fatal("expected clean commit output to succeed")
-	}
-	for _, bad := range []string{
-		"nothing to commit, working tree clean",
-		"nothing added to commit but untracked files present",
-		"no changes added to commit",
-		"Command exited with code 1",
-		"exited with code: 128",
-	} {
-		if IsSuccessfulGitCommitOutput(bad) {
-			t.Errorf("expected %q to fail commit output check", bad)
-		}
-	}
-}
-
 func TestExtractCheckIdentityConsumeUnknownLongFlagValues(t *testing.T) {
 	id := ExtractCheckIdentity("test", "verify", "node verify.mjs --mode full")
 	if id.IsBroad {
@@ -246,6 +197,183 @@ func TestNodeEntrypointArgumentOrderDistinct(t *testing.T) {
 	}
 	if !DoesPassResolveFailure(idAB, idAB) {
 		t.Fatalf("node a.mjs b.mjs must resolve itself")
+	}
+}
+
+func TestV1227SelectionKeyAndStrictResolution(t *testing.T) {
+	// Cross-language SHA-256 parity with Node v1.22.6 check-identity.js test fixture.
+	legacyPytest := ExtractCheckIdentityWithOptions("test", "payment", "pytest -c staging.ini tests/pay.py -k premium", ExtractOptions{LegacyScope: true})
+	wantV1226 := "test:pytest:selection:9148f31262db87c1e71bf935e5e339a5c67f11bd17d1473499efaf20b21aaeb9"
+	if legacyPytest.CheckKey != wantV1226 {
+		t.Fatalf("v1.22.6 pytest selection key mismatch:\n got: %s\nwant: %s", legacyPytest.CheckKey, wantV1226)
+	}
+	curPytest := ExtractCheckIdentity("test", "payment", "pytest -c staging.ini tests/pay.py -k premium")
+	if curPytest.CheckKey == wantV1226 {
+		t.Fatalf("v1.22.7 pytest -c staging.ini must produce distinct selection key from v1.22.6")
+	}
+	if !DoesPassResolveFailure(curPytest, curPytest) {
+		t.Fatalf("expected identical pytest command to resolve itself")
+	}
+	plainPytest := ExtractCheckIdentity("test", "payment", "pytest tests/pay.py -k premium")
+	if DoesPassResolveFailure(plainPytest, curPytest) {
+		t.Fatalf("plain pytest must NOT resolve -c staging.ini pytest")
+	}
+
+	// Pre-upgrade key authentication via CheckResolution & DoesBatchPassResolveMissingFailure.
+	preUpgrade := []struct {
+		cmd      string
+		oldKey   string
+		otherCmd string
+		retryCmd string
+	}{
+		{
+			"npm run test:API",
+			"test:pkg-script:script:test:api",
+			"npm run test:api",
+			"npm run-script test:API",
+		},
+		{
+			"npx playwright test -c mobile.ts e2e/pay.spec.ts",
+			"test:playwright:e2e/pay.spec.ts",
+			"npx playwright test e2e/pay.spec.ts",
+			"npx playwright test --config=mobile.ts e2e/pay.spec.ts",
+		},
+		{
+			"pytest -c staging.ini tests/pay.py",
+			"test:pytest:tests/pay.py",
+			"pytest tests/pay.py",
+			"pytest -c=staging.ini tests/pay.py",
+		},
+		{
+			"pytest -c staging.ini tests/pay.py -k premium",
+			wantV1226,
+			"pytest tests/pay.py -k premium",
+			"pytest -c staging.ini tests/pay.py -k premium",
+		},
+		{
+			"npx vitest run --environment Custom tests/pay.js",
+			"test:vitest:tests/pay.js",
+			"npx vitest run --environment custom tests/pay.js",
+			"npx vitest run --environment=Custom tests/pay.js",
+		},
+	}
+	for _, tc := range preUpgrade {
+		ref := FailureRef{Kind: "test", Name: "payment", Command: tc.cmd, CheckKey: tc.oldKey}
+		otherID := ExtractCheckIdentity("test", "payment", tc.otherCmd)
+		retryID := ExtractCheckIdentity("test", "payment", tc.retryCmd)
+		if CheckResolution([]Identity{otherID}, false)(ref) {
+			t.Errorf("%q with oldKey %q must NOT be resolved by %q", tc.cmd, tc.oldKey, tc.otherCmd)
+		}
+		if !CheckResolution([]Identity{retryID}, false)(ref) {
+			t.Errorf("%q with oldKey %q MUST be resolved by %q", tc.cmd, tc.oldKey, tc.retryCmd)
+		}
+		batch := FailureRef{
+			Kind:            "test",
+			MissingDetails:  true,
+			ScopedBatch:     true,
+			BatchTotalCount: 1,
+			BatchKeys:       []string{tc.oldKey},
+			BatchCommands:   []BatchCommandRef{{Kind: "test", Name: "payment", Command: tc.cmd}},
+		}
+		if DoesBatchPassResolveMissingFailure([]Identity{otherID}, batch) {
+			t.Errorf("batch %q must NOT be resolved by %q", tc.cmd, tc.otherCmd)
+		}
+		if !DoesBatchPassResolveMissingFailure([]Identity{retryID}, batch) {
+			t.Errorf("batch %q MUST be resolved by %q", tc.cmd, tc.retryCmd)
+		}
+	}
+
+	// Case-sensitive filters & Vitest -t / --testNamePattern aliases.
+	vShort := ExtractCheckIdentity("test", "pay", "npx vitest run -t ADMIN tests/pay.test.js")
+	vLong := ExtractCheckIdentity("test", "pay", "npx vitest run --testNamePattern=ADMIN tests/pay.test.js")
+	vLower := ExtractCheckIdentity("test", "pay", "npx vitest run -t admin tests/pay.test.js")
+	if vShort.CheckKey != vLong.CheckKey {
+		t.Fatalf("vitest -t and --testNamePattern must share checkKey: %q vs %q", vShort.CheckKey, vLong.CheckKey)
+	}
+	if vShort.CheckKey == vLower.CheckKey || DoesPassResolveFailure(vLower, vShort) {
+		t.Fatalf("case-sensitive vitest filter must stay distinct")
+	}
+
+	// Package wrappers & discovery flags.
+	for _, tmpl := range []string{
+		"npm test -- --test-shard=@/2 a.js b.js",
+		"pnpm test --config packages/@/vitest.config.ts",
+		"npm test -- --dir packages/@",
+		"npm --prefix packages/@ test",
+		"pnpm --dir=packages/@ test",
+	} {
+		id1 := ExtractCheckIdentity("test", "pay", tmpl[:len(tmpl)])
+		_ = id1
+		var c1, c2 string
+		for i := 0; i < len(tmpl); i++ {
+			if tmpl[i] == '@' {
+				c1 = tmpl[:i] + "1" + tmpl[i+1:]
+				c2 = tmpl[:i] + "2" + tmpl[i+1:]
+				break
+			}
+		}
+		a := ExtractCheckIdentity("test", "pay", c1)
+		b := ExtractCheckIdentity("test", "pay", c2)
+		if DoesPassResolveFailure(b, a) {
+			t.Errorf("%q must NOT resolve %q", c2, c1)
+		}
+		if !DoesPassResolveFailure(a, a) {
+			t.Errorf("%q must resolve itself", c1)
+		}
+	}
+
+	// Strict workspace / project / discovery boundary before broad pass.
+	for _, tc := range [][2]string{
+		{"npm -w packages/api test", "npm test"},
+		{"pnpm --filter api test", "pnpm test"},
+		{"npm -w api -w web test", "npm -w api test"},
+		{"npx vitest run --project api --project web", "npx vitest run --project api"},
+		{"cargo test -p api", "cargo test"},
+		{"node --test packages/app/tests/pay.test.js", "node --test tests/pay.test.js"},
+		{"node --test packages/app/tests/pay.test.js", "node --test pay.test.js"},
+		{"pytest app/tests/pay.py::test_user", "pytest tests/pay.py::test_user"},
+		{"pytest tests/pay.py::test_ADMIN", "pytest tests/pay.py::test_admin"},
+	} {
+		failID := ExtractCheckIdentity("test", "check", tc[0])
+		passID := ExtractCheckIdentity("test", "check", tc[1])
+		if DoesPassResolveFailure(passID, failID) {
+			t.Errorf("%q must NOT resolve %q", tc[1], tc[0])
+		}
+	}
+
+	// Dart/Flutter strict suite scoping.
+	for _, tool := range []string{"dart", "flutter"} {
+		f := ExtractCheckIdentity("test", "", tool+" test integration_test/payment_test.dart")
+		broad := ExtractCheckIdentity("test", "", tool+" test")
+		if DoesPassResolveFailure(broad, f) {
+			t.Errorf("%s broad test/ must NOT resolve integration_test/", tool)
+		}
+		if DoesPassResolveFailure(ExtractCheckIdentity("test", "", tool+" test test/a.dart"), ExtractCheckIdentity("test", "", tool+" test integration_test/test/a.dart")) {
+			t.Errorf("%s test/a.dart must NOT resolve integration_test/test/a.dart", tool)
+		}
+		legacy := FailureRef{Kind: "test", Command: tool + " test --name=old", CheckKey: "test:" + tool + ":test"}
+		if CheckResolution([]Identity{broad}, false)(legacy) {
+			t.Errorf("%s broad must NOT resolve legacy filtered key", tool)
+		}
+		if !CheckResolution([]Identity{ExtractCheckIdentity("test", "", tool+" test --name=old")}, false)(legacy) {
+			t.Errorf("%s exact filter must resolve legacy filtered key", tool)
+		}
+	}
+
+	// Abs/rel path comparison anchored to directory key.
+	tmpRoot := t.TempDir()
+	appDir := tmpRoot + "/app"
+	otherRoot := tmpRoot + "/other"
+	dir := CheckDirectoryKey(appDir, "")
+	absFail := ExtractCheckIdentityWithCwd("test", "", `node --test "`+appDir+`/tests/pay.test.js"`, dir)
+	relPass := ExtractCheckIdentityWithCwd("test", "", "node --test tests/pay.test.js", dir)
+	if !DoesPassResolveFailure(relPass, absFail) {
+		t.Errorf("relative pass anchored to same directory must resolve abs fail (rel=%+v abs=%+v)", relPass, absFail)
+	}
+	otherDir := CheckDirectoryKey(otherRoot, "")
+	otherAbs := ExtractCheckIdentityWithCwd("test", "", `node --test "`+otherRoot+`/tests/pay.test.js"`, dir)
+	if DoesPassResolveFailure(relPass, otherAbs) || otherDir == dir {
+		t.Errorf("relative pass must NOT resolve abs fail outside directory")
 	}
 }
 

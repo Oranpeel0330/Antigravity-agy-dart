@@ -348,7 +348,7 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 	var checkpointSessionID string
 	hasCP := false
 	if db != nil && !c.ID.Direct.IsDefaultOrEmpty() && !strings.HasPrefix(strings.ToLower(string(c.ID.Direct)), "workspace:") {
-		if got, err := db.Checkpoint(identity.SessionID(c.ID.Direct)); err == nil {
+		if got, err := db.CheckpointRaw(identity.SessionID(c.ID.Direct)); err == nil {
 			cp = got
 			checkpointSessionID = string(c.ID.Direct)
 			hasCP = true
@@ -456,9 +456,21 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 		unresolved := 0
 		seenFailKeys := make(map[string]bool)
 		pushFailingItem := func(label, checkKey, cmd, name, rawErr string) {
-			c := handoff.InstructionLine(cmd, 80)
-			if c == "" {
-				c = handoff.InstructionLine(name, 80)
+			rawName := strings.TrimSpace(name)
+			rawCmd := strings.TrimSpace(cmd)
+			combined := rawCmd
+			if rawName != "" && rawCmd != "" && rawName != rawCmd {
+				combined = rawName + ": " + rawCmd
+			} else if combined == "" {
+				combined = rawName
+			}
+			if combined == "" {
+				combined = label
+			}
+			text := handoff.InstructionLine(combined, 0)
+			c := text
+			if len(c) > 80 {
+				c = utf8cap.CheckCommandPreview(text, 80, checkKey)
 			}
 			if c == "" {
 				c = label
@@ -508,10 +520,20 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 			unresolved += u
 			if !slot.OK {
 				rawErr := slot.Summary
+				slotCmd := slot.Command
+				slotName := slot.Name
 				if slot.CheckKey != "" {
 					for _, uf := range slot.UnresolvedFailures {
-						if uf.CheckKey == slot.CheckKey && uf.FailureExcerpt != "" && uf.Summary == "" {
-							rawErr = uf.FailureExcerpt
+						if uf.CheckKey == slot.CheckKey {
+							if uf.Command != "" {
+								slotCmd = uf.Command
+							}
+							if uf.Name != "" {
+								slotName = uf.Name
+							}
+							if uf.FailureExcerpt != "" && uf.Summary == "" {
+								rawErr = uf.FailureExcerpt
+							}
 							break
 						}
 					}
@@ -519,7 +541,7 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 				if rawErr == "" {
 					rawErr = slot.FailureExcerpt
 				}
-				pushFailingItem(pair.label, slot.CheckKey, slot.Command, slot.Name, rawErr)
+				pushFailingItem(pair.label, slot.CheckKey, slotCmd, slotName, rawErr)
 			}
 			for i, uf := range slot.UnresolvedFailures {
 				if i >= 2 {

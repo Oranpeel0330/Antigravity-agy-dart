@@ -41,10 +41,10 @@ func TestCheckIdentityDartSuiteNoPipeAndBatchResolution(t *testing.T) {
 	if !strings.Contains(dartTestAll.CheckKey, ":dart:suite:test") {
 		t.Fatalf("unexpected dart default suite key: %s", dartTestAll.CheckKey)
 	}
-	if !doesPassResolveFailureEnhanced(dartTestAll, dartTestA) {
+	if !checkid.DoesPassResolveFailure(dartTestAll, dartTestA) {
 		t.Fatalf("broad `dart test` should resolve `dart test test/a_test.dart`")
 	}
-	if doesPassResolveFailureEnhanced(dartFiltered, dartTestA) {
+	if checkid.DoesPassResolveFailure(dartFiltered, dartTestA) {
 		t.Fatalf("filtered `dart test --name foo` must NOT resolve `dart test test/a_test.dart`")
 	}
 
@@ -413,7 +413,7 @@ func TestCrossSlotBuildClearingAndCommitUnresolvedCount(t *testing.T) {
 		t.Fatalf("expected run_checks pass to cross-clear LastBuild, got %+v", cpCleared.LastBuild)
 	}
 
-	// 3. Record a test failure and verify ClearFailuresOnCommit zeroes UnresolvedCount.
+	// 3. Record a test failure and confirm it remains unresolved until a passing check resolves it.
 	cpTestFail, err := db.RecordVerification(sess, Verification{
 		Kind:           "test",
 		Command:        "go test ./...",
@@ -428,20 +428,6 @@ func TestCrossSlotBuildClearingAndCommitUnresolvedCount(t *testing.T) {
 	}
 	if cpTestFail.LastTest == nil || cpTestFail.LastTest.UnresolvedCount != 1 {
 		t.Fatalf("expected LastTest UnresolvedCount=1, got %+v", cpTestFail.LastTest)
-	}
-	cleared, err := db.ClearFailuresOnCommit(sess, ws)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cleared == 0 {
-		t.Fatalf("expected ClearFailuresOnCommit to clear at least 1 session")
-	}
-	cpAfterCommit, err := db.Checkpoint(sess)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cpAfterCommit.LastTest == nil || !cpAfterCommit.LastTest.OK || cpAfterCommit.LastTest.UnresolvedCount != 0 || len(cpAfterCommit.LastTest.UnresolvedFailures) != 0 {
-		t.Fatalf("expected ClearFailuresOnCommit to zero UnresolvedCount, got %+v", cpAfterCommit.LastTest)
 	}
 }
 

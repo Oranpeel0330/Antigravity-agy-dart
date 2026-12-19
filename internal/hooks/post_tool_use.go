@@ -10,6 +10,8 @@ import (
 
 	"agy-dart/internal/checkid"
 	"agy-dart/internal/edit"
+	"agy-dart/internal/handoff"
+	"agy-dart/internal/identity"
 	"agy-dart/internal/lease"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/security"
@@ -35,10 +37,9 @@ func (postToolUseHandler) Fast(rt *Runtime, c Call) Step[PostToolVerdict] {
 	hasClaudePending := c.Dialect == ClaudeCode && c.Tool.Name == "read_file" && c.Tool.ToolUseID != "" && rt.DBExists()
 	invPaths, clearAll := extractInvalidationTargets(c.Tool, c.CwdRaw)
 	needsVerify := toolNeedsVerificationCheck(c.Tool)
-	needsCommitClear := isShellRunCommandTool(c.Tool.Name) && rt.DBExists()
 	needsLease := c.ID.Direct != "" && c.ID.Direct != "default" && rt.Config.StallWatchdog && rt.DBExists()
 
-	if !hasClaudePending && !clearAll && len(invPaths) == 0 && !needsVerify && !needsCommitClear && !needsLease {
+	if !hasClaudePending && !clearAll && len(invPaths) == 0 && !needsVerify && !needsLease {
 		return Done(PostToolVerdict{})
 	}
 	return Continue[PostToolVerdict]()
@@ -107,7 +108,7 @@ func (postToolUseHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PostTo
 	}
 
 	if toolNeedsVerificationCheck(c.Tool) && c.Result != nil {
-		recordToolVerification(db, c, bare)
+		recordToolVerificationWithRuntime(rt, db, c, bare)
 	}
 
 	if c.ID.Direct != "" && c.ID.Direct != "default" && rt.Config.StallWatchdog {
@@ -132,6 +133,10 @@ func (postToolUseHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PostTo
 }
 
 func recordToolVerification(db *store.DB, c Call, bare string) {
+	recordToolVerificationWithRuntime(nil, db, c, bare)
+}
+
+func recordToolVerificationWithRuntime(rt *Runtime, db *store.DB, c Call, bare string) {
 	passed := !c.Result.IsError
 	if c.Result.ExitCode != nil {
 		passed = *c.Result.ExitCode == 0
@@ -371,6 +376,32 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 	}
 	summary, _ = security.Redact(summary)
 	failureExcerpt, _ = security.Redact(failureExcerpt)
+	var restoreLegacy store.LegacyRestoreFn
+	if !timedOut {
+		if cp, cpErr := db.CheckpointRaw(c.ID.Session); cpErr == nil && store.HasLegacyChecks(cp, true) {
+			roots := inferBrainRootsFromTranscriptPath(c.Transcript, c.ID.Direct)
+			includeDefault := true
+			if rt != nil && rt.Env != nil {
+				if envRoots, ok := rt.Env.Lookup("AGY_DART_TEST_BRAIN_ROOTS"); ok && strings.TrimSpace(envRoots) != "" {
+					for _, part := range strings.Split(envRoots, string(filepath.ListSeparator)) {
+						if tr := strings.TrimSpace(part); tr != "" {
+							roots = append(roots, pathutil.Abs(tr))
+						}
+					}
+				}
+				if dis, ok := rt.Env.Lookup("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS"); ok && dis == "1" {
+					includeDefault = false
+				}
+			}
+			restoreLegacy = handoff.LegacyCheckEvidence(identity.ConvID(c.ID.Session), cp, handoff.LegacyCheckEvidenceOptions{
+				ForRetry:            true,
+				RetryCallID:         c.Tool.ToolUseID,
+				TranscriptPath:      c.Transcript,
+				BrainRoots:          roots,
+				IncludeDefaultRoots: includeDefault,
+			})
+		}
+	}
 	_, _ = db.RecordVerification(c.ID.Session, store.Verification{
 		Kind:                kind,
 		Command:             cmdStr,
@@ -389,6 +420,7 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 		BatchTotalCount:     batchTotalCount,
 		MissingDetails:      missingDetails,
 		MissingFailureCount: missingFailureCount,
+		RestoreLegacy:       restoreLegacy,
 	})
 }
 
@@ -633,15 +665,6 @@ func cleanHookPath(raw string) string {
 		}
 	}
 	return strings.TrimSpace(p)
-}
-
-func isShellRunCommandTool(name string) bool {
-	n := strings.ToLower(strings.TrimSpace(stripHostNamespace(name)))
-	switch n {
-	case "run_command", "bash", "shell", "pwsh", "powershell", "exec_command", "execute_command":
-		return true
-	}
-	return false
 }
 
 func extractRunCommandLine(args map[string]any) string {

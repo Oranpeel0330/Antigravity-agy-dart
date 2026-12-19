@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"agy-dart/internal/filters"
+	"agy-dart/internal/handoff"
+	"agy-dart/internal/identity"
 	"agy-dart/internal/mcp"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/sandbox"
@@ -482,6 +484,16 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	} else if !allPassed {
 		outcomeStr = "fail"
 	}
+	var restoreLegacy store.LegacyRestoreFn
+	if !isPureTimeout && d.Store != nil {
+		if db, dbErr := d.Store(); dbErr == nil && db != nil {
+			if cp, cpErr := db.CheckpointRaw(sessID); cpErr == nil && store.HasLegacyChecks(cp, true) {
+				restoreLegacy = handoff.LegacyCheckEvidence(identity.ConvID(sessID), cp, handoff.LegacyCheckEvidenceOptions{
+					ForRetry: true,
+				})
+			}
+		}
+	}
 	d.recordVerification(sessID, store.Verification{
 		Kind:            "test",
 		Command:         verCmd,
@@ -497,6 +509,7 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		PassedCommands:  passedCmds,
 		FailedCommands:  failedCmds,
 		BatchTotalCount: len(specs),
+		RestoreLegacy:   restoreLegacy,
 	})
 
 	fullJoinedInline := summaryHeader + "\n\n" + strings.Join(blocks, "\n\n")
