@@ -494,6 +494,10 @@ func KeyJITSource(keyHash string) MetaKey[JITSourceMeta] {
 	return jsonOf[JITSourceMeta]("jit_idx:" + keyHash)
 }
 
+func KeyMemoryDistillFP(c identity.ConvID) MetaKey[Timed[string]] {
+	return timed[string]("memory_distill_fp:" + string(c))
+}
+
 var convScopedExact = []func(identity.ConvID) string{
 	func(c identity.ConvID) string { return "idle_wakeup:session:" + string(c) },
 	func(c identity.ConvID) string { return "idle_wakeup_guard:" + string(c) + ":last_block_ts" },

@@ -174,7 +174,7 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 			if !canSupersede(slot, epoch, stepIdx) {
 				continue
 			}
-			if doesPassResolveFailure(passID, slot.id) {
+			if checkid.DoesPassResolveFailure(passID, slot.id) {
 				delete(slots, k)
 			}
 		}
@@ -190,7 +190,7 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 			if slot.rec.CheckKey == taskID.CheckKey {
 				return true
 			}
-			if slot.rec.Outcome == "pass" && doesPassResolveFailure(slot.id, taskID) {
+			if slot.rec.Outcome == "pass" && checkid.DoesPassResolveFailure(slot.id, taskID) {
 				return true
 			}
 		}
@@ -852,10 +852,6 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 			if !info.isCheckCall || info.bareTool != "run_command" {
 				continue
 			}
-			// G2-12: do NOT clear previous check failures on git commit.
-			if checkid.IsRealGitCommitCommand(info.cmdStr) {
-				continue
-			}
 			if isZeroMatchFilterExit(info.cmdStr, rText, rm) {
 				continue
 			}
@@ -986,74 +982,6 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 		HasConfirmedResult: latestCheck != nil,
 		UnresolvedCount:    len(unresolved),
 	}
-}
-
-func doesPassResolveFailure(pass, fail checkid.Identity) bool {
-	if checkid.DoesPassResolveFailure(pass, fail) {
-		return true
-	}
-	if pass.Kind != "" && fail.Kind != "" && pass.Kind != fail.Kind {
-		return false
-	}
-	if checkid.CheckDirectory(pass.CheckKey) != checkid.CheckDirectory(fail.CheckKey) {
-		return false
-	}
-	if pass.IsBroad || fail.IsBroad {
-		return false
-	}
-	if pass.Tool != fail.Tool && pass.Tool != "named" && fail.Tool != "named" {
-		return false
-	}
-	if len(pass.Filters) > 0 {
-		if len(pass.Filters) != len(fail.Filters) {
-			return false
-		}
-		failFilters := make(map[string]bool, len(fail.Filters))
-		for _, f := range fail.Filters {
-			failFilters[f] = true
-		}
-		for _, pf := range pass.Filters {
-			if !failFilters[pf] {
-				return false
-			}
-		}
-	}
-	failSel := make(map[string]bool, len(fail.ScopeSelectors))
-	for _, s := range fail.ScopeSelectors {
-		failSel[s] = true
-	}
-	for _, ps := range pass.ScopeSelectors {
-		if !failSel[ps] {
-			return false
-		}
-	}
-	passSel := make(map[string]bool, len(pass.ScopeSelectors))
-	for _, s := range pass.ScopeSelectors {
-		passSel[s] = true
-	}
-	for _, fs := range fail.ScopeSelectors {
-		if (strings.HasPrefix(fs, "script:") || strings.HasPrefix(fs, "name:") || strings.HasPrefix(fs, "discovery:") || strings.HasPrefix(fs, "ws:") || strings.HasPrefix(fs, "project:")) && !passSel[fs] {
-			return false
-		}
-	}
-	if len(pass.PathTargets) > 0 {
-		if len(fail.PathTargets) == 0 {
-			return false
-		}
-		for _, ft := range fail.PathTargets {
-			covered := false
-			for _, pt := range pass.PathTargets {
-				if pt != "" && (pt == ft || strings.HasPrefix(ft, pt+"/")) {
-					covered = true
-					break
-				}
-			}
-			if !covered {
-				return false
-			}
-		}
-	}
-	return len(fail.PathTargets) > 0 || len(fail.ScopeSelectors) > 0 || len(fail.Filters) > 0
 }
 
 func stripTXHostNamespace(name string) string {

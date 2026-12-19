@@ -899,3 +899,90 @@ func TestV1227Byte120TrimmedPreviewAndDelayedHiddenFlagAndEarlierReceipt(t *test
 		}
 	})
 }
+
+func TestStopHookAutoDistillsCaseSensitivePitfallsAndPreservesSessionLog(t *testing.T) {
+	ws := t.TempDir()
+	dbPath := filepath.Join(ws, "ctx.db")
+	dbInit, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = dbInit.Close()
+	convID := "conv-stop-distill-1227"
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                          dbPath,
+			"AGY_DART_DISABLE_STALL_WATCHDOG":           "1",
+			"AGY_DART_MEMORY_BANK":                      "1",
+			"AGY_DART_MEMORY_AUTO_DISTILL":              "1",
+			"AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS": "1",
+		},
+		HomeDir: ws,
+		CwdDir:  ws,
+	}
+
+	// Record two case-sensitive test failures with identical error excerpt via PostToolUse run_checks.
+	cmdUpper := `npx vitest run -t "ADMIN" tests/auth.test.ts`
+	cmdLower := `npx vitest run -t "admin" tests/auth.test.ts`
+	for i, cmd := range []string{cmdUpper, cmdLower} {
+		name := fmt.Sprintf("auth-%d", i+1)
+		code, out, errStr := runHookJSON(t, PostToolUse, map[string]any{
+			"conversationId": convID,
+			"cwd":            ws,
+			"tool_name":      "run_checks",
+			"tool_input": map[string]any{
+				"cwd": ws,
+				"commands": []map[string]any{
+					{"name": name, "command": cmd},
+				},
+			},
+			"tool_response": map[string]any{
+				"output": fmt.Sprintf("Checks: 0/1 passed, 1 failed\n\n## [FAIL (exit 1)] %s\n$ %s\nAssertionError: expected 200 to equal 403", name, cmd),
+			},
+		}, env)
+		_ = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	}
+
+	cpBefore := v1227ReadCheckpoint(t, dbPath, convID)
+	if cpBefore.LastTest == nil || len(cpBefore.LastTest.UnresolvedFailures) < 2 {
+		t.Fatalf("expected 2 unresolved failures recorded before Stop, got %+v", cpBefore.LastTest)
+	}
+
+	code, out, errStr := runHookJSON(t, Stop, map[string]any{
+		"conversationId": convID,
+		"cwd":            ws,
+	}, env)
+	m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	if m["decision"] != "allow" {
+		t.Fatalf("stop expected allow, got %v", m)
+	}
+
+	pitfallsBytes, err := os.ReadFile(filepath.Join(ws, ".agy-dart", "memory", "topics", "pitfalls.md"))
+	if err != nil {
+		entries, _ := os.ReadDir(filepath.Join(ws, ".agy-dart", "memory", "topics"))
+		t.Fatalf("expected pitfalls.md after Stop auto-distill (topics=%v): %v", entries, err)
+	}
+	pitfalls := string(pitfallsBytes)
+	if !strings.Contains(pitfalls, `"ADMIN"`) || !strings.Contains(pitfalls, `"admin"`) {
+		t.Fatalf("expected both case-sensitive selections in pitfalls.md, got:\n%s", pitfalls)
+	}
+	if strings.Count(pitfalls, "slot:pitfall:") < 2 {
+		t.Fatalf("expected >=2 distinct pitfall slots in pitfalls.md, got:\n%s", pitfalls)
+	}
+
+	sessionLogBytes, err := os.ReadFile(filepath.Join(ws, ".agy-dart", "memory", "topics", "session-log.md"))
+	if err != nil || !strings.Contains(string(sessionLogBytes), "vitest") {
+		t.Fatalf("expected session-log.md preserved alongside pitfalls.md, err=%v content=%q", err, string(sessionLogBytes))
+	}
+
+	// Verify memory_distill_fp meta key was stored via store.KeyMemoryDistillFP.
+	db, err := store.Open(pathutil.Abs(dbPath), store.MustExist, store.HookProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	fp, ok, err := store.GetMeta(db.Q, store.KeyMemoryDistillFP(identity.ConvID(convID)))
+	if err != nil || !ok || fp.V == "" {
+		t.Fatalf("expected stored memory_distill_fp meta key, ok=%v fp=%+v err=%v", ok, fp, err)
+	}
+}

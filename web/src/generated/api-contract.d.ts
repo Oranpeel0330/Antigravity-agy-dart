@@ -641,9 +641,12 @@ export interface UnresolvedFailure {
   failureExcerpt?: string;
   sourceId?: string;
   missingDetails?: boolean;
+  missingFailureCount?: number;
   batchTotalCount?: number;
   batchKeys?: string[];
   batchCommands?: BatchCheckItem[];
+  _fileScope?: string;
+  _scopedBatch?: boolean;
   at?: string;
 }
 

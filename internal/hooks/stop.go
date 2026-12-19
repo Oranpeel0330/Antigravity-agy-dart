@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"agy-dart/internal/config"
+	"agy-dart/internal/handoff"
 	"agy-dart/internal/hostapi"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/keepalive"
@@ -343,38 +344,69 @@ func (h stopHandler) runMemoryAutoDistill(rt *Runtime, c Call, db *store.DB, exi
 		return
 	}
 
-	cp, cpErr := db.Checkpoint(c.ID.Session)
+	cpSessionID := c.ID.Session
+	cp, cpErr := db.CheckpointRaw(c.ID.Session)
 	if (cpErr != nil || (cp.ModifiedFileCount == 0 && cp.LastTest == nil && cp.LastBuild == nil)) && c.ID.Direct != "" {
-		if convCP, cErr := db.Checkpoint(identity.SessionID(c.ID.Direct)); cErr == nil {
+		if convCP, cErr := db.CheckpointRaw(identity.SessionID(c.ID.Direct)); cErr == nil {
 			cp = convCP
+			cpSessionID = identity.SessionID(c.ID.Direct)
 		}
 	}
 
 	if cp.ModifiedFileCount > 0 || cp.LastTest != nil || cp.LastBuild != nil {
+		roots := inferBrainRootsFromTranscriptPath(c.Transcript, c.ID.Direct)
+		includeDefault := true
+		if rt != nil && rt.Env != nil {
+			if envRoots, ok := rt.Env.Lookup("AGY_DART_TEST_BRAIN_ROOTS"); ok && strings.TrimSpace(envRoots) != "" {
+				for _, part := range strings.Split(envRoots, string(filepath.ListSeparator)) {
+					if tr := strings.TrimSpace(part); tr != "" {
+						roots = append(roots, pathutil.Abs(tr))
+					}
+				}
+			}
+			if dis, ok := rt.Env.Lookup("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS"); ok && dis == "1" {
+				includeDefault = false
+			}
+		}
+		restoredCP := handoff.RestoreLegacyCheckpoint(c.ID.Direct, cp, handoff.LegacyCheckEvidenceOptions{
+			CheckpointSessionID: string(cpSessionID),
+			TranscriptPath:      c.Transcript,
+			BrainRoots:          roots,
+			IncludeDefaultRoots: includeDefault,
+		})
+
+		_, dErr := bank.DistillSession(rt.Ctx, db, memorybank.DistillInput{
+			Trigger:        "stop",
+			ConversationID: string(c.ID.Direct),
+			Checkpoint:     &restoredCP,
+			Now:            time.UnixMilli(rt.Now()).UTC(),
+		})
+		rt.Diag.Err("stop_memory_pitfalls", dErr)
+
 		fpRaw, _ := json.Marshal(struct {
 			UpdatedAt string `json:"u"`
 			ModCount  int    `json:"m"`
 			LastTest  any    `json:"t"`
 			LastBuild any    `json:"b"`
 		}{
-			UpdatedAt: cp.UpdatedAt,
-			ModCount:  cp.ModifiedFileCount,
-			LastTest:  cp.LastTest,
-			LastBuild: cp.LastBuild,
+			UpdatedAt: restoredCP.UpdatedAt,
+			ModCount:  restoredCP.ModifiedFileCount,
+			LastTest:  restoredCP.LastTest,
+			LastBuild: restoredCP.LastBuild,
 		})
 		sum := sha256.Sum256(fpRaw)
 		fp := hex.EncodeToString(sum[:6])
 
 		var parts []string
-		if len(cp.ModifiedFiles) > 0 {
-			limit := min(6, len(cp.ModifiedFiles))
-			parts = append(parts, "modified: "+strings.Join(cp.ModifiedFiles[:limit], ", "))
+		if len(restoredCP.ModifiedFiles) > 0 {
+			limit := min(6, len(restoredCP.ModifiedFiles))
+			parts = append(parts, "modified: "+strings.Join(restoredCP.ModifiedFiles[:limit], ", "))
 		}
-		if cp.LastTest != nil {
-			parts = append(parts, fmt.Sprintf("test: %s (%s)", cp.LastTest.Command, cp.LastTest.Outcome))
+		if restoredCP.LastTest != nil {
+			parts = append(parts, fmt.Sprintf("test: %s (%s)", restoredCP.LastTest.Command, restoredCP.LastTest.Outcome))
 		}
-		if cp.LastBuild != nil {
-			parts = append(parts, fmt.Sprintf("build: %s (%s)", cp.LastBuild.Command, cp.LastBuild.Outcome))
+		if restoredCP.LastBuild != nil {
+			parts = append(parts, fmt.Sprintf("build: %s (%s)", restoredCP.LastBuild.Command, restoredCP.LastBuild.Outcome))
 		}
 		if len(parts) > 0 {
 			entry := fmt.Sprintf("<!-- fp:%s -->\n- [%s] %s", fp, time.UnixMilli(rt.Now()).UTC().Format(time.RFC3339), strings.Join(parts, "; "))

@@ -3,10 +3,8 @@ package memorybank
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -14,8 +12,8 @@ import (
 	"time"
 	"unicode"
 
+	"agy-dart/internal/identity"
 	"agy-dart/internal/security"
-	"agy-dart/internal/sqlite"
 	"agy-dart/internal/store"
 	"agy-dart/internal/utf8cap"
 )
@@ -1118,75 +1116,30 @@ func mergeEntriesIntoTopicBody(currentBody, topicName string, incoming []Distill
 	return finalBody, true
 }
 
-func isFileBackedDB(db *store.DB) bool {
-	if db == nil {
-		return false
+func readDistillFP(ctx context.Context, db *store.DB, convID string) string {
+	if convID == "" || db == nil || ctx.Err() != nil {
+		return ""
 	}
-	p := db.DBPath()
-	return p != "" && p != ":memory:" && !strings.HasPrefix(p, "file::memory:")
+	v, ok, err := store.GetMeta(db.Q, store.KeyMemoryDistillFP(identity.ConvID(convID)))
+	if err != nil || !ok {
+		return ""
+	}
+	return strings.TrimSpace(v.V)
 }
 
-func readDistillFP(ctx context.Context, db *store.DB, key string) string {
-	if key == "" || !isFileBackedDB(db) || ctx.Err() != nil {
-		return ""
-	}
-	rawDB, err := sqlite.Open(db.DBPath(), sqlite.Options{
-		ReadOnly:    true,
-		BusyTimeout: 500 * time.Millisecond,
-	})
-	if err != nil {
-		return ""
-	}
-	defer rawDB.Close()
-
-	var rawVal string
-	err = rawDB.QueryRowContext(ctx, "SELECT value FROM meta WHERE key = ?", key).Scan(&rawVal)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ""
-		}
-		return ""
-	}
-	trimmed := strings.TrimSpace(rawVal)
-	if strings.HasPrefix(trimmed, "{") {
-		var parsed struct {
-			V string `json:"v"`
-		}
-		if json.Unmarshal([]byte(trimmed), &parsed) == nil && parsed.V != "" {
-			return parsed.V
-		}
-	}
-	return trimmed
-}
-
-func writeDistillFP(ctx context.Context, db *store.DB, key, fp string, nowMs int64) error {
-	if key == "" || !isFileBackedDB(db) {
+func writeDistillFP(ctx context.Context, db *store.DB, convID, fp string, nowMs int64) error {
+	if convID == "" || db == nil {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	payload, err := json.Marshal(struct {
-		V  string `json:"v"`
-		Ts int64  `json:"ts"`
-	}{V: fp, Ts: nowMs})
-	if err != nil {
-		return err
-	}
-	rawDB, err := sqlite.Open(db.DBPath(), sqlite.Options{
-		BusyTimeout: 2 * time.Second,
+	return db.Update(ctx, func(tx *store.Tx) error {
+		return store.SetMeta(tx.Q, store.KeyMemoryDistillFP(identity.ConvID(convID)), store.Timed[string]{
+			V:  fp,
+			Ts: nowMs,
+		})
 	})
-	if err != nil {
-		return err
-	}
-	defer rawDB.Close()
-
-	_, err = rawDB.ExecContext(
-		ctx,
-		"INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-		key, string(payload),
-	)
-	return err
 }
 
 // DistillSession extracts verification pitfalls and session milestones from an
@@ -1214,12 +1167,8 @@ func (b *Bank) DistillSession(ctx context.Context, db *store.DB, in DistillInput
 	}
 
 	stateFP := ComputeDistillStateFingerprint(string(b.root), in.Checkpoint, in.BrainSig, stallCauseID)
-	fpMetaKey := ""
-	if convID != "" {
-		fpMetaKey = "memory_distill_fp:" + convID
-	}
-	if (trigger == "stop" || trigger == "handoff") && fpMetaKey != "" && db != nil {
-		if readDistillFP(ctx, db, fpMetaKey) == stateFP {
+	if (trigger == "stop" || trigger == "handoff") && convID != "" && db != nil {
+		if readDistillFP(ctx, db, convID) == stateFP {
 			return DistillResult{
 				OK:      true,
 				Skipped: true,
@@ -1247,8 +1196,8 @@ func (b *Bank) DistillSession(ctx context.Context, db *store.DB, in DistillInput
 		batches = append(batches, topicBatch{slug: "sessions", entries: entries.Sessions})
 	}
 	if len(batches) == 0 {
-		if (trigger == "stop" || trigger == "handoff") && fpMetaKey != "" && db != nil {
-			if err := writeDistillFP(ctx, db, fpMetaKey, stateFP, now.UnixMilli()); err != nil {
+		if (trigger == "stop" || trigger == "handoff") && convID != "" && db != nil {
+			if err := writeDistillFP(ctx, db, convID, stateFP, now.UnixMilli()); err != nil {
 				return DistillResult{}, err
 			}
 		}
@@ -1275,8 +1224,8 @@ func (b *Bank) DistillSession(ctx context.Context, db *store.DB, in DistillInput
 		}
 	}
 
-	if fpMetaKey != "" && db != nil {
-		if err := writeDistillFP(ctx, db, fpMetaKey, stateFP, now.UnixMilli()); err != nil {
+	if convID != "" && db != nil {
+		if err := writeDistillFP(ctx, db, convID, stateFP, now.UnixMilli()); err != nil {
 			return DistillResult{}, err
 		}
 	}
