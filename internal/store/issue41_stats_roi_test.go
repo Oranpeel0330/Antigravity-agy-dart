@@ -3,6 +3,7 @@ package store
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"agy-dart/internal/identity"
 )
@@ -346,4 +347,61 @@ func TestIssue41NetROIAppWindowIncludesZeroTriggerMeta(t *testing.T) {
 	if rep.ZeroTriggerPct != 75.0 {
 		t.Fatalf("ZeroTriggerPct=%v, want 75.0", rep.ZeroTriggerPct)
 	}
+}
+
+func TestIssue41AppScopeRFC3339NanoLexicographicBug(t *testing.T) {
+	runCase := func(t *testing.T, name string, since time.Time, eventAt time.Time, wantCount int64) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			db := openTestDB(t)
+			seq, err := db.RecordEvent(Event{
+				SessionID: "sess-rfc", Kind: "cli_filter", Tool: "run_command",
+				Bytes: 4000, SandboxBytes: 4000, ReturnedBytes: 400,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Q.qe.Exec(`UPDATE events SET created_at = ? WHERE seq = ?`, eventAt.UTC().Format(time.RFC3339Nano), seq); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Q.qe.Exec(
+				`INSERT INTO sources (id, session_id, worktree, agent, kind, label, bytes_total, chunk_count, created_ts, created_at, accessed_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				"src-rfc", "sess-rfc", ".", "antigravity", "document", "lbl", 1200, 2, 0, eventAt.UTC().Format(time.RFC3339Nano), eventAt.UnixMilli(),
+			); err != nil {
+				t.Fatal(err)
+			}
+
+			sinceMs := since.UnixMilli()
+			st, err := db.Stats("app", sinceMs)
+			if err != nil {
+				t.Fatalf("Stats(app): %v", err)
+			}
+			if st.Calls != wantCount {
+				t.Fatalf("Stats.Calls=%d, want %d (since=%s event=%s)", st.Calls, wantCount, since.UTC().Format(time.RFC3339Nano), eventAt.UTC().Format(time.RFC3339Nano))
+			}
+			if st.SourcesCount != wantCount {
+				t.Fatalf("Stats.SourcesCount=%d, want %d", st.SourcesCount, wantCount)
+			}
+
+			roi, err := db.FeatureROI("app", sinceMs)
+			if err != nil {
+				t.Fatalf("FeatureROI(app): %v", err)
+			}
+			if roi.Features["cli_filter"].Calls != wantCount {
+				t.Fatalf("FeatureROI cli_filter.Calls=%d, want %d", roi.Features["cli_filter"].Calls, wantCount)
+			}
+
+			net, err := db.NetROIWithOptions("app", sinceMs, NetROIOptions{CurrentToolLoading: "fast-eager"})
+			if err != nil {
+				t.Fatalf("NetROIWithOptions(app): %v", err)
+			}
+			if net.TrackedSessions != wantCount || net.ActiveSessions != wantCount {
+				t.Fatalf("NetROI tracked=%d active=%d, want %d", net.TrackedSessions, net.ActiveSessions, wantCount)
+			}
+		})
+	}
+
+	base := time.Date(2026, 5, 1, 12, 0, 20, 0, time.UTC)
+	runCase(t, "caseA_post_start_550ms_vs_exact_second", base, base.Add(550*time.Millisecond), 1)
+	runCase(t, "caseB_pre_start_exact_second_vs_800ms", base.Add(800*time.Millisecond), base, 0)
 }

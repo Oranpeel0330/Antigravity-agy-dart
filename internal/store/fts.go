@@ -1495,7 +1495,7 @@ func (q Q) RecentSources(sessionID identity.SessionID, limit int) ([]SourceSumma
 }
 
 func (q Q) RecordEvent(e Event) (int64, error) {
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
 	sid := string(e.SessionID)
 	if sid == "" {
 		sid = "default"

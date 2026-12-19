@@ -134,32 +134,127 @@ func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
 	sid := normSessionID(sess)
 	isAll := sid == "all" || sid == "lifetime"
 	isApp := sid == "app" && sinceTs > 0
-	sinceIso := ""
-	if isApp {
-		sinceIso = time.UnixMilli(sinceTs).UTC().Format(time.RFC3339Nano)
+	var calls, rawBytes, retBytes, keptBytes int64
+	var sourcesCount, chunksCount, unrecordedBytes int64
+	var bd StatsBreakdown
+	var err error
+	addBreakdown := func(kind string, cnt, saved int64) {
+		switch kind {
+		case "interception":
+			bd.Interceptions += cnt
+		case "cli_filter":
+			bd.CLIFilters += cnt
+			bd.CLIFilterSavedBytes += saved
+		case "dedup":
+			bd.Dedups += cnt
+			bd.DedupSavedBytes += saved
+		case "execution", "batch":
+			bd.Executions += cnt
+		case "index":
+			bd.Indexes += cnt
+		case "fast_slice", "fast_read", "fast_check", "fast_search", "fast_edit":
+			bd.FastTools += cnt
+			bd.FastToolSavedBytes += saved
+		}
 	}
 
-	var calls, rawBytes, retBytes, keptBytes int64
-	var err error
+	if isApp {
+		sinceFloor := sinceFloorISO(sinceTs)
+		evRows, qErr := q.qe.Query(fmt.Sprintf(`
+			SELECT kind, %s, returned_bytes, %s, created_at
+			FROM events
+			WHERE created_at >= ? AND COALESCE(key, '') != 'dedup_bypass'
+		`, effectiveRawBytesSQL, effectiveSavedBytesSQL), sinceFloor)
+		if qErr != nil {
+			return DBStats{}, qErr
+		}
+		for evRows.Next() {
+			var kind, createdAt string
+			var rowRaw, rowRet, rowSaved int64
+			if sErr := evRows.Scan(&kind, &rowRaw, &rowRet, &rowSaved, &createdAt); sErr != nil {
+				_ = evRows.Close()
+				return DBStats{}, sErr
+			}
+			if !createdAtOnOrAfter(createdAt, sinceTs) {
+				continue
+			}
+			calls++
+			rawBytes += rowRaw
+			retBytes += rowRet
+			keptBytes += rowSaved
+			addBreakdown(kind, 1, rowSaved)
+		}
+		if rErr := evRows.Err(); rErr != nil {
+			_ = evRows.Close()
+			return DBStats{}, rErr
+		}
+		_ = evRows.Close()
+
+		sRows, sErr := q.qe.Query(`
+			SELECT s.chunk_count, s.bytes_total, s.kind, s.created_at, s.created_ts,
+			       EXISTS (SELECT 1 FROM events e WHERE e.tool = 'ctx_index' AND (e.source_id = s.id OR e.sandbox_bytes = s.bytes_total))
+			FROM sources s
+			WHERE s.created_at >= ? OR s.created_ts >= ?
+		`, sinceFloor, sinceTs)
+		if sErr == nil {
+			for sRows.Next() {
+				var chunkCnt, bytesTotal, createdTs int64
+				var kind, createdAt string
+				var hasEvent bool
+				if sRows.Scan(&chunkCnt, &bytesTotal, &kind, &createdAt, &createdTs, &hasEvent) != nil {
+					continue
+				}
+				if createdTs < sinceTs && !createdAtOnOrAfter(createdAt, sinceTs) {
+					continue
+				}
+				sourcesCount++
+				chunksCount += chunkCnt
+				switch kind {
+				case "execution", "batch", "tool_output", "exec", "memory", "execution-snapshot":
+				default:
+					if !hasEvent {
+						unrecordedBytes += bytesTotal
+					}
+				}
+			}
+			_ = sRows.Close()
+		}
+
+		totalRaw := rawBytes + unrecordedBytes
+		kept := keptBytes + unrecordedBytes
+		var pct float64
+		if totalRaw > 0 {
+			pct = math.Round((float64(kept)/float64(totalRaw))*1000) / 10
+		}
+		return DBStats{
+			SessionID:          sid,
+			Calls:              calls,
+			TotalRawBytes:      totalRaw,
+			TotalReturnedBytes: retBytes,
+			KeptOutBytes:       kept,
+			SavingsPercent:     pct,
+			TokensKeptOut:      int64(math.Round(float64(kept) / 4.0)),
+			SourcesCount:       sourcesCount,
+			ChunksCount:        chunksCount,
+			Breakdown:          bd,
+		}, nil
+	}
+
 	statsSelect := fmt.Sprintf(`
 		SELECT COUNT(*),
 		       COALESCE(SUM(%s), 0),
 		       COALESCE(SUM(returned_bytes), 0),
 		       COALESCE(SUM(%s), 0)
 		FROM events`, effectiveRawBytesSQL, effectiveSavedBytesSQL)
-	switch {
-	case isAll:
+	if isAll {
 		err = q.qe.QueryRow(statsSelect+` WHERE COALESCE(key, '') != 'dedup_bypass'`).Scan(&calls, &rawBytes, &retBytes, &keptBytes)
-	case isApp:
-		err = q.qe.QueryRow(statsSelect+` WHERE created_at >= ? AND COALESCE(key, '') != 'dedup_bypass'`, sinceIso).Scan(&calls, &rawBytes, &retBytes, &keptBytes)
-	default:
+	} else {
 		err = q.qe.QueryRow(statsSelect+` WHERE session_id = ? AND COALESCE(key, '') != 'dedup_bypass'`, sid).Scan(&calls, &rawBytes, &retBytes, &keptBytes)
 	}
 	if err != nil {
 		return DBStats{}, err
 	}
 
-	var sourcesCount, chunksCount, unrecordedBytes int64
 	switch {
 	case isAll:
 		_ = q.qe.QueryRow("SELECT COUNT(*), COALESCE(SUM(chunk_count), 0) FROM sources").Scan(&sourcesCount, &chunksCount)
@@ -168,14 +263,6 @@ func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
 			WHERE s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec', 'memory', 'execution-snapshot')
 			  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.tool = 'ctx_index' AND (e.source_id = s.id OR e.sandbox_bytes = s.bytes_total))
 		`).Scan(&unrecordedBytes)
-	case isApp:
-		_ = q.qe.QueryRow("SELECT COUNT(*), COALESCE(SUM(chunk_count), 0) FROM sources WHERE created_at >= ? OR created_ts >= ?", sinceIso, sinceTs).Scan(&sourcesCount, &chunksCount)
-		_ = q.qe.QueryRow(`
-			SELECT COALESCE(SUM(bytes_total), 0) FROM sources s
-			WHERE (created_at >= ? OR created_ts >= ?)
-			  AND s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec', 'memory', 'execution-snapshot')
-			  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.tool = 'ctx_index' AND (e.source_id = s.id OR e.sandbox_bytes = s.bytes_total))
-		`, sinceIso, sinceTs).Scan(&unrecordedBytes)
 	default:
 		_ = q.qe.QueryRow("SELECT COUNT(*), COALESCE(SUM(chunk_count), 0) FROM sources WHERE session_id = ?", sid).Scan(&sourcesCount, &chunksCount)
 		_ = q.qe.QueryRow(`
@@ -194,15 +281,11 @@ func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
 
 	var bRows *sql.Rows
 	breakdownSelect := fmt.Sprintf("SELECT kind, COUNT(*), COALESCE(SUM(%s), 0) FROM events", effectiveSavedBytesSQL)
-	switch {
-	case isAll:
+	if isAll {
 		bRows, err = q.qe.Query(breakdownSelect + " WHERE COALESCE(key, '') != 'dedup_bypass' GROUP BY kind")
-	case isApp:
-		bRows, err = q.qe.Query(breakdownSelect+" WHERE created_at >= ? AND COALESCE(key, '') != 'dedup_bypass' GROUP BY kind", sinceIso)
-	default:
+	} else {
 		bRows, err = q.qe.Query(breakdownSelect+" WHERE session_id = ? AND COALESCE(key, '') != 'dedup_bypass' GROUP BY kind", sid)
 	}
-	var bd StatsBreakdown
 	if err == nil {
 		defer bRows.Close()
 		for bRows.Next() {
@@ -246,28 +329,7 @@ func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
 
 func (q Q) FeatureROI(sess identity.SessionID, sinceTs int64) (ROIReport, error) {
 	sid := normSessionID(sess)
-	baseSQL := fmt.Sprintf(`
-		SELECT kind, COALESCE(key, '') AS key, COUNT(*) AS cnt,
-		       COALESCE(SUM(%s), 0) AS raw_bytes,
-		       COALESCE(SUM(returned_bytes), 0) AS returned_bytes,
-		       COALESCE(SUM(%s), 0) AS saved_bytes
-		FROM events
-	`, effectiveRawBytesSQL, effectiveSavedBytesSQL)
-	var rows *sql.Rows
-	var err error
-	switch {
-	case sid == "all" || sid == "lifetime":
-		rows, err = q.qe.Query(baseSQL + " GROUP BY kind, COALESCE(key, '')")
-	case sid == "app" && sinceTs > 0:
-		rows, err = q.qe.Query(baseSQL+" WHERE created_at >= ? GROUP BY kind, COALESCE(key, '')", time.UnixMilli(sinceTs).UTC().Format(time.RFC3339Nano))
-	default:
-		rows, err = q.qe.Query(baseSQL+" WHERE session_id = ? GROUP BY kind, COALESCE(key, '')", sid)
-	}
-	if err != nil {
-		return ROIReport{}, err
-	}
-	defer rows.Close()
-
+	isApp := sid == "app" && sinceTs > 0
 	type bucket struct {
 		calls, raw, ret, saved int64
 	}
@@ -281,12 +343,7 @@ func (q Q) FeatureROI(sess identity.SessionID, sinceTs int64) (ROIReport, error)
 		"fast_tools":       {},
 	}
 	var dedupBypasses int64
-	for rows.Next() {
-		var kind, key string
-		var cnt, raw, ret, saved int64
-		if err := rows.Scan(&kind, &key, &cnt, &raw, &ret, &saved); err != nil {
-			return ROIReport{}, err
-		}
+	addMetric := func(kind, key string, cnt, raw, ret, saved int64) {
 		var target string
 		switch {
 		case kind == "cli_filter":
@@ -313,8 +370,61 @@ func (q Q) FeatureROI(sess identity.SessionID, sinceTs int64) (ROIReport, error)
 			b.saved += saved
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return ROIReport{}, err
+
+	if isApp {
+		rows, err := q.qe.Query(fmt.Sprintf(`
+			SELECT kind, COALESCE(key, ''), %s, returned_bytes, %s, created_at
+			FROM events
+			WHERE created_at >= ?
+		`, effectiveRawBytesSQL, effectiveSavedBytesSQL), sinceFloorISO(sinceTs))
+		if err != nil {
+			return ROIReport{}, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var kind, key, createdAt string
+			var raw, ret, saved int64
+			if err := rows.Scan(&kind, &key, &raw, &ret, &saved, &createdAt); err != nil {
+				return ROIReport{}, err
+			}
+			if !createdAtOnOrAfter(createdAt, sinceTs) {
+				continue
+			}
+			addMetric(kind, key, 1, raw, ret, saved)
+		}
+		if err := rows.Err(); err != nil {
+			return ROIReport{}, err
+		}
+	} else {
+		baseSQL := fmt.Sprintf(`
+			SELECT kind, COALESCE(key, '') AS key, COUNT(*) AS cnt,
+			       COALESCE(SUM(%s), 0) AS raw_bytes,
+			       COALESCE(SUM(returned_bytes), 0) AS returned_bytes,
+			       COALESCE(SUM(%s), 0) AS saved_bytes
+			FROM events
+		`, effectiveRawBytesSQL, effectiveSavedBytesSQL)
+		var rows *sql.Rows
+		var err error
+		if sid == "all" || sid == "lifetime" {
+			rows, err = q.qe.Query(baseSQL + " GROUP BY kind, COALESCE(key, '')")
+		} else {
+			rows, err = q.qe.Query(baseSQL+" WHERE session_id = ? GROUP BY kind, COALESCE(key, '')", sid)
+		}
+		if err != nil {
+			return ROIReport{}, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var kind, key string
+			var cnt, raw, ret, saved int64
+			if err := rows.Scan(&kind, &key, &cnt, &raw, &ret, &saved); err != nil {
+				return ROIReport{}, err
+			}
+			addMetric(kind, key, cnt, raw, ret, saved)
+		}
+		if err := rows.Err(); err != nil {
+			return ROIReport{}, err
+		}
 	}
 
 	ghost, err := q.GhostStats(sess, sinceTs)

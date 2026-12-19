@@ -997,10 +997,61 @@ func (q Q) QueryWorkspaceWorktrees(sessionID string, sinceTs *int64, limit int) 
 	isAll := sid == "all" || sid == "lifetime"
 	isApp := sid == "app" && sinceTs != nil
 	var sinceNum int64
-	var sinceIso string
+	var sinceFloor string
 	if isApp {
 		sinceNum = *sinceTs
-		sinceIso = time.UnixMilli(sinceNum).UTC().Format(time.RFC3339Nano)
+		sinceFloor = sinceFloorISO(sinceNum)
+	}
+
+	var out []string
+	if isApp {
+		if rows, err := q.qe.Query("SELECT DISTINCT worktree FROM session_checkpoints WHERE worktree != '' AND updated_ts >= ? ORDER BY updated_ts DESC LIMIT ?", sinceNum, limit); err == nil {
+			for rows.Next() {
+				var wt string
+				if rows.Scan(&wt) == nil && strings.TrimSpace(wt) != "" {
+					out = append(out, wt)
+				}
+			}
+			_ = rows.Close()
+		}
+		if rows, err := q.qe.Query("SELECT worktree, created_ts, created_at FROM sources WHERE worktree != '' AND (created_ts >= ? OR created_at >= ?) ORDER BY created_ts DESC", sinceNum, sinceFloor); err == nil {
+			seen := make(map[string]struct{}, limit)
+			for rows.Next() && len(seen) < limit {
+				var wt, createdAt string
+				var createdTs int64
+				if rows.Scan(&wt, &createdTs, &createdAt) != nil || strings.TrimSpace(wt) == "" {
+					continue
+				}
+				if createdTs < sinceNum && !createdAtOnOrAfter(createdAt, sinceNum) {
+					continue
+				}
+				if _, dup := seen[wt]; dup {
+					continue
+				}
+				seen[wt] = struct{}{}
+				out = append(out, wt)
+			}
+			_ = rows.Close()
+		}
+		if rows, err := q.qe.Query("SELECT worktree, created_at FROM events WHERE worktree != '' AND created_at >= ? ORDER BY seq DESC", sinceFloor); err == nil {
+			seen := make(map[string]struct{}, limit)
+			for rows.Next() && len(seen) < limit {
+				var wt, createdAt string
+				if rows.Scan(&wt, &createdAt) != nil || strings.TrimSpace(wt) == "" {
+					continue
+				}
+				if !createdAtOnOrAfter(createdAt, sinceNum) {
+					continue
+				}
+				if _, dup := seen[wt]; dup {
+					continue
+				}
+				seen[wt] = struct{}{}
+				out = append(out, wt)
+			}
+			_ = rows.Close()
+		}
+		return out
 	}
 
 	type querySpec struct {
@@ -1008,20 +1059,13 @@ func (q Q) QueryWorkspaceWorktrees(sessionID string, sinceTs *int64, limit int) 
 		args []any
 	}
 	var specs []querySpec
-	switch {
-	case isAll:
+	if isAll {
 		specs = []querySpec{
 			{sql: "SELECT DISTINCT worktree FROM session_checkpoints WHERE worktree != '' ORDER BY updated_ts DESC LIMIT ?", args: []any{limit}},
 			{sql: "SELECT DISTINCT worktree FROM sources WHERE worktree != '' ORDER BY created_ts DESC LIMIT ?", args: []any{limit}},
 			{sql: "SELECT DISTINCT worktree FROM events WHERE worktree != '' ORDER BY seq DESC LIMIT ?", args: []any{limit}},
 		}
-	case isApp:
-		specs = []querySpec{
-			{sql: "SELECT DISTINCT worktree FROM session_checkpoints WHERE worktree != '' AND updated_ts >= ? ORDER BY updated_ts DESC LIMIT ?", args: []any{sinceNum, limit}},
-			{sql: "SELECT DISTINCT worktree FROM sources WHERE worktree != '' AND (created_ts >= ? OR created_at >= ?) ORDER BY created_ts DESC LIMIT ?", args: []any{sinceNum, sinceIso, limit}},
-			{sql: "SELECT DISTINCT worktree FROM events WHERE worktree != '' AND created_at >= ? ORDER BY seq DESC LIMIT ?", args: []any{sinceIso, limit}},
-		}
-	default:
+	} else {
 		specs = []querySpec{
 			{sql: "SELECT worktree FROM session_checkpoints WHERE session_id = ? AND worktree != '' LIMIT ?", args: []any{sid, limit}},
 			{sql: "SELECT DISTINCT worktree FROM sources WHERE session_id = ? AND worktree != '' ORDER BY created_ts DESC LIMIT ?", args: []any{sid, limit}},
@@ -1029,7 +1073,6 @@ func (q Q) QueryWorkspaceWorktrees(sessionID string, sinceTs *int64, limit int) 
 		}
 	}
 
-	var out []string
 	for _, sp := range specs {
 		rows, err := q.qe.Query(sp.sql, sp.args...)
 		if err != nil {
