@@ -16,8 +16,8 @@ func TestReview5NodeCompatibleCheckKeysAndResolution(t *testing.T) {
 	alphaKey := cwdKey + "check:node:alpha.cjs"
 	betaKey := cwdKey + "check:node:beta.cjs"
 
-	if got := classifyBatchKind("test", "ALPHA", "node alpha.cjs"); got != "check" {
-		t.Fatalf("classifyBatchKind(node alpha.cjs) = %q, want check", got)
+	if got := checkid.ClassifyCheckKind("ALPHA", "node alpha.cjs"); got != "check" {
+		t.Fatalf("ClassifyCheckKind(node alpha.cjs) = %q, want check", got)
 	}
 	if got := ExtractCheckIdentityWithCwd("check", "ALPHA", "node alpha.cjs", cwdKey).CheckKey; got != alphaKey {
 		t.Fatalf("alpha key mismatch: got %q, want %q", got, alphaKey)

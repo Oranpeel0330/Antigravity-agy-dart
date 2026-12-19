@@ -55,20 +55,6 @@ func unmarshalVerificationSlot(raw string, stripPrivate bool) *VerificationSlot 
 	return &slot
 }
 
-func classifyBatchKind(fallback, name, cmd string) string {
-	if ck := checkid.ClassifyCheckKind(name, cmd); ck != "" {
-		return ck
-	}
-	combined := name + " " + cmd
-	if reBuildBatchCmd.MatchString(combined) {
-		return "build"
-	}
-	if fallback != "" {
-		return fallback
-	}
-	return "test"
-}
-
 // ExtractCheckIdentity extracts a normalized check identity including Dart/Flutter suite
 // targets and the no-pipe fast path before delegating other tools to checkid.
 func ExtractCheckIdentity(kind, name, cmd string) checkid.Identity {
@@ -238,7 +224,7 @@ func extractCompoundFailUnresolved(kind string, slot VerificationSlot, cmd, cwd,
 		if stage == "" || isSetupStageSimple(stage) || !isRealVerifyStageOrCommand(stage) {
 			continue
 		}
-		fKind := classifyBatchKind(kind, "", stage)
+		fKind := checkid.ClassifyCheckKind("", stage)
 		cwdKey := checkid.CheckDirectoryKey(item.Cwd, baseWorktree)
 		id := ExtractCheckIdentityWithCwd(fKind, "", stage, cwdKey)
 		if id.CheckKey == "" || seen[id.CheckKey] {
@@ -301,7 +287,7 @@ func extractBatchCheckIdentities(commands []BatchCheckItem, passing bool, baseWo
 		if name == "" && cmd == "" {
 			continue
 		}
-		kind := classifyBatchKind("test", name, cmd)
+		kind := checkid.ClassifyCheckKind(name, cmd)
 		if passing {
 			for _, id := range extractCompoundPassIdentitiesWithRawCwd(kind, name, cmd, item.Cwd, baseWorktree) {
 				if !seenKey[id.CheckKey] {

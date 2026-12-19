@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -292,7 +291,7 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 	if v.RuleID == "run_checks" && (len(v.FailedCommands) > 0 || len(v.PassedCommands) > 0) {
 		var testFails, buildFails []BatchCheckItem
 		for _, fc := range v.FailedCommands {
-			if classifyBatchKind("test", fc.Name, fc.Command) == "build" {
+			if checkid.ClassifyCheckKind(fc.Name, fc.Command) == "build" {
 				buildFails = append(buildFails, fc)
 			} else {
 				testFails = append(testFails, fc)
@@ -300,7 +299,7 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 		}
 		var testPasses, buildPasses []BatchCheckItem
 		for _, pc := range v.PassedCommands {
-			if classifyBatchKind("test", pc.Name, pc.Command) == "build" {
+			if checkid.ClassifyCheckKind(pc.Name, pc.Command) == "build" {
 				buildPasses = append(buildPasses, pc)
 			} else {
 				testPasses = append(testPasses, pc)
@@ -503,7 +502,7 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 			for _, fc := range v.FailedCommands {
 				fCmd := strings.TrimSpace(fc.Command)
 				fName := strings.TrimSpace(fc.Name)
-				fKind := classifyBatchKind(kindName, fName, fCmd)
+				fKind := checkid.ClassifyCheckKind(fName, fCmd)
 				fCwd := fc.Cwd
 				if fCwd == "" {
 					fCwd = effBase
@@ -596,7 +595,7 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 				for _, bc := range v.BatchCommands {
 					bCmd := strings.TrimSpace(bc.Command)
 					bName := strings.TrimSpace(bc.Name)
-					bKind := classifyBatchKind(kindName, bName, bCmd)
+					bKind := checkid.ClassifyCheckKind(bName, bCmd)
 					bCwd := bc.Cwd
 					if bCwd == "" {
 						bCwd = effBase
@@ -1032,10 +1031,7 @@ func (q Q) QueryWorkspaceWorktrees(sessionID string, sinceTs *int64, limit int) 
 	return out
 }
 
-var reBuildBatchCmd = regexp.MustCompile(`(?i)\b(?:build|compile|tsc|typecheck|check-types|lint|eslint|oxlint|biome|ruff|flake8|mypy|clippy|vite\s+build|next\s+build|go\s+build|cargo\s+build|mvn\s+(?:compile|package))\b`)
-
 func firstPipeStageFast(clause string) string {
-	// Fast path (a3a6360): a stage without a pipe needs no quote-aware pipeline scan.
 	if !strings.ContainsRune(clause, '|') {
 		return strings.TrimSpace(clause)
 	}
@@ -1198,7 +1194,7 @@ func toFailureRef(f UnresolvedFailure) checkid.FailureRef {
 	cmds := make([]checkid.BatchCommandRef, 0, len(f.BatchCommands))
 	for _, bc := range f.BatchCommands {
 		cmds = append(cmds, checkid.BatchCommandRef{
-			Kind:    classifyBatchKind(f.Kind, bc.Name, bc.Command),
+			Kind:    checkid.ClassifyCheckKind(bc.Name, bc.Command),
 			Name:    bc.Name,
 			Command: bc.Command,
 			CwdKey:  checkid.CheckDirectoryKey(bc.Cwd, ""),

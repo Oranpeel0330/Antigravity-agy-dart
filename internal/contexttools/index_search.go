@@ -621,7 +621,7 @@ func (d Deps) indexDirectory(
 	return newShedReply(fields)
 }
 
-func matchInstructionSourceCandidates(sourceID, convID, boundWorkspace string, rules []string, incomplete bool, allowBareConv bool) *handoff.UserInstructionSource {
+func matchInstructionSourceCandidates(sourceID, convID, boundWorkspace string, rules []string, incomplete bool) *handoff.UserInstructionSource {
 	wsKey := rhWorkspaceKey(boundWorkspace)
 	rawKey := rhRawWorkspaceKey(boundWorkspace)
 	srcNode := handoff.BuildInstructionSource(convID, wsKey, rules, incomplete)
@@ -635,7 +635,7 @@ func matchInstructionSourceCandidates(sourceID, convID, boundWorkspace string, r
 		}
 	}
 	srcLegacy := handoff.BuildInstructionSource(convID, boundWorkspace, rules, incomplete)
-	if srcLegacy.SourceID == sourceID || (allowBareConv && sourceID == "user-instructions:"+convID) {
+	if srcLegacy.SourceID == sourceID || sourceID == "user-instructions:"+convID {
 		return &srcLegacy
 	}
 	return nil
@@ -800,7 +800,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 						ConstraintDetail:    true,
 					})
 					if len(rec.FullUserConstraints) > 0 || rec.UserConstraintsOmitted {
-						if matchedSrc := matchInstructionSourceCandidates(sourceID, string(directConvID), boundWorkspace, rec.FullUserConstraints, rec.UserConstraintsIncomplete, true); matchedSrc != nil {
+						if matchedSrc := matchInstructionSourceCandidates(sourceID, string(directConvID), boundWorkspace, rec.FullUserConstraints, rec.UserConstraintsIncomplete); matchedSrc != nil {
 							resolvedSrc = matchedSrc
 						}
 					}
@@ -959,7 +959,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 					if !isInstructionSource {
 						src := handoff.BuildInstructionSource(string(directConvID), rhWorkspaceKey(string(cr.Logical())), rec.FullUserConstraints, incomplete)
 						matched = handoff.MatchInstructionSource(src, queries, len(src.Chunks))
-					} else if matchedSrc := matchInstructionSourceCandidates(sourceID, string(directConvID), string(cr.Logical()), rec.FullUserConstraints, incomplete, true); matchedSrc != nil {
+					} else if matchedSrc := matchInstructionSourceCandidates(sourceID, string(directConvID), string(cr.Logical()), rec.FullUserConstraints, incomplete); matchedSrc != nil {
 						matched = handoff.MatchInstructionSource(*matchedSrc, queries, len(matchedSrc.Chunks))
 					}
 				}

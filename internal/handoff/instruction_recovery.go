@@ -250,7 +250,6 @@ func MatchRecoveryBody(body, fullText string, startByte int, lowTerms []string, 
 		if end > len(fullText) {
 			end = len(fullText)
 		}
-		// Ensure end lands on a UTF-8 rune boundary.
 		for end < len(fullText) && (fullText[end]&0xc0) == 0x80 {
 			end++
 		}

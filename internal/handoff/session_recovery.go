@@ -321,7 +321,6 @@ func probeStepTail(txPath pathutil.Abs, convID string) (map[string]agedProbeProo
 
 		if tUpper == "PLANNER_RESPONSE" || (tUpper == "" && role == "assistant") {
 			status := strings.ToUpper(strAny(m["status"]))
-			// Complete pending turn counts on valid non-error planner response.
 			if status == "" || (status != "ERROR" && status != "FAILED" && status != "CANCELED" && status != "CANCELLED") {
 				for _, p := range probes {
 					if p.awaiting && !p.retired {
