@@ -69,18 +69,24 @@ type SseParser struct {
 	MaxLineBytes  int
 	MaxEventBytes int
 
-	lineBuf       []byte
-	dataBuf       []byte
-	hasData       bool
-	overflow      bool
-	lineOverflow  bool
-	eventDropped  bool
-	droppedEvents int64
+	lineBuf         []byte
+	dataBuf         []byte
+	hasData         bool
+	overflow        bool
+	lineOverflow    bool
+	eventDropped    bool
+	droppedEvents   int64
+	truncatedEvents int64
 }
 
-// DroppedEvents returns the cumulative count of SSE events dropped due to line or event size caps.
+// DroppedEvents returns the cumulative count of SSE events completely dropped due to oversized data lines.
 func (p *SseParser) DroppedEvents() int64 {
 	return p.droppedEvents
+}
+
+// TruncatedEvents returns the cumulative count of multi-line SSE events truncated at MaxEventBytes.
+func (p *SseParser) TruncatedEvents() int64 {
+	return p.truncatedEvents
 }
 
 func (p *SseParser) lineCap() int {
@@ -194,7 +200,7 @@ func (p *SseParser) processLine(line []byte, lineOverflow bool, out []string) []
 	if len(p.dataBuf)+sep+len(part) > p.eventCap() {
 		// Keep data lines contiguous: once one line does not fit, drop the rest
 		// of this event instead of appending later, shorter lines out of order.
-		p.droppedEvents++
+		p.truncatedEvents++
 		p.overflow = true
 		return out
 	}
@@ -306,14 +312,20 @@ type NetClient struct {
 	streamStarted       bool
 	streamHealthyWindow time.Duration
 
-	eventMu       sync.Mutex
-	events        []NetEvent
-	droppedEvents atomic.Int64
+	eventMu         sync.Mutex
+	events          []NetEvent
+	droppedEvents   atomic.Int64
+	truncatedEvents atomic.Int64
 }
 
-// DroppedEvents returns the cumulative count of oversized SSE events dropped by the stream parser.
+// DroppedEvents returns the cumulative count of oversized SSE events completely dropped by the stream parser.
 func (c *NetClient) DroppedEvents() int64 {
 	return c.droppedEvents.Load()
+}
+
+// TruncatedEvents returns the cumulative count of multi-line SSE events truncated at MaxEventBytes by the stream parser.
+func (c *NetClient) TruncatedEvents() int64 {
+	return c.truncatedEvents.Load()
 }
 
 // NewNetClient builds a client for http://host:port. An empty host or a zero
@@ -750,6 +762,7 @@ func (c *NetClient) runStream(ctx context.Context, cancel context.CancelFunc, my
 	openedAt := time.Now()
 	var parser SseParser
 	var lastDrops int64
+	var lastTruncated int64
 	buf := make([]byte, streamReadChunkBytes)
 	for live() {
 		watchdog.Reset(streamIdleTimeout)
@@ -759,6 +772,10 @@ func (c *NetClient) runStream(ctx context.Context, cancel context.CancelFunc, my
 			if curDrops := parser.DroppedEvents(); curDrops > lastDrops {
 				c.droppedEvents.Add(curDrops - lastDrops)
 				lastDrops = curDrops
+			}
+			if curTrunc := parser.TruncatedEvents(); curTrunc > lastTruncated {
+				c.truncatedEvents.Add(curTrunc - lastTruncated)
+				lastTruncated = curTrunc
 			}
 			for _, ev := range events {
 				if !live() {

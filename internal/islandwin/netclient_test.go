@@ -1124,19 +1124,20 @@ func TestSseParserCountsDroppedOversizedEvents(t *testing.T) {
 	valid := "data: {\"ok\":true}\n\n"
 
 	got := p.FeedBytes([]byte(oversizedLine + valid))
-	if p.DroppedEvents() != 1 {
-		t.Fatalf("expected DroppedEvents() == 1 after oversized line, got %d", p.DroppedEvents())
+	if p.DroppedEvents() != 1 || p.TruncatedEvents() != 0 {
+		t.Fatalf("expected DroppedEvents() == 1 and TruncatedEvents() == 0 after oversized line, got dropped=%d truncated=%d", p.DroppedEvents(), p.TruncatedEvents())
 	}
 	if len(got) != 1 || got[0] != `{"ok":true}` {
 		t.Fatalf("expected valid event after drop, got %v", got)
 	}
 
-	// Event cap overflow across multiple valid-length lines increments count once
-	// and still delivers the subsequent valid event intact.
+	// Event cap overflow across multiple valid-length lines emits the truncated
+	// prefix, increments TruncatedEvents (not DroppedEvents) once, and still
+	// delivers the subsequent valid event intact.
 	multiLine := "data: " + strings.Repeat("a", 50) + "\ndata: " + strings.Repeat("b", 50) + "\ndata: " + strings.Repeat("c", 50) + "\n\n"
 	got2 := p.FeedBytes([]byte(multiLine + valid))
-	if p.DroppedEvents() != 2 {
-		t.Fatalf("expected DroppedEvents() == 2 after event overflow, got %d", p.DroppedEvents())
+	if p.DroppedEvents() != 1 || p.TruncatedEvents() != 1 {
+		t.Fatalf("expected DroppedEvents() == 1 and TruncatedEvents() == 1 after event overflow, got dropped=%d truncated=%d", p.DroppedEvents(), p.TruncatedEvents())
 	}
 	if len(got2) == 0 || got2[len(got2)-1] != `{"ok":true}` {
 		t.Fatalf("expected trailing valid event after event overflow, got %v", got2)
