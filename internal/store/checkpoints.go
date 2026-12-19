@@ -47,22 +47,23 @@ type UnresolvedFailure struct {
 }
 
 type VerificationSlot struct {
-	Command            string              `json:"command"`
-	Name               string              `json:"name,omitempty"`
-	RuleID             string              `json:"ruleId,omitempty"`
-	CheckKey           string              `json:"checkKey,omitempty"`
-	OK                 bool                `json:"ok"`
-	Outcome            string              `json:"outcome"`
-	ExitCode           *int                `json:"exitCode"`
-	Summary            string              `json:"summary,omitempty"`
-	FailureExcerpt     string              `json:"failureExcerpt,omitempty"`
-	SourceID           string              `json:"sourceId,omitempty"`
-	TimedOut           bool                `json:"timedOut,omitempty"`
-	BatchTotalCount    int                 `json:"batchTotalCount,omitempty"`
-	BatchCommands      []BatchCheckItem    `json:"batchCommands,omitempty"`
-	UnresolvedCount    int                 `json:"unresolvedCount,omitempty"`
-	UnresolvedFailures []UnresolvedFailure `json:"unresolvedFailures,omitempty"`
-	At                 string              `json:"at"`
+	Command                   string              `json:"command"`
+	Name                      string              `json:"name,omitempty"`
+	RuleID                    string              `json:"ruleId,omitempty"`
+	CheckKey                  string              `json:"checkKey,omitempty"`
+	OK                        bool                `json:"ok"`
+	Outcome                   string              `json:"outcome"`
+	ExitCode                  *int                `json:"exitCode"`
+	Summary                   string              `json:"summary,omitempty"`
+	FailureExcerpt            string              `json:"failureExcerpt,omitempty"`
+	SourceID                  string              `json:"sourceId,omitempty"`
+	TimedOut                  bool                `json:"timedOut,omitempty"`
+	BatchTotalCount           int                 `json:"batchTotalCount,omitempty"`
+	BatchCommands             []BatchCheckItem    `json:"batchCommands,omitempty"`
+	UnresolvedCount           int                 `json:"unresolvedCount,omitempty"`
+	UnresolvedFailures        []UnresolvedFailure `json:"unresolvedFailures,omitempty"`
+	UnresolvedFailuresOmitted int                 `json:"unresolvedFailuresOmitted,omitempty"`
+	At                        string              `json:"at"`
 }
 
 type SessionCheckpoint struct {
@@ -438,13 +439,9 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 				passKeys[k] = true
 			}
 		}
-		if isBatch && len(v.PassedCommands) > 0 {
+		if isBatch {
 			for _, pc := range v.PassedCommands {
 				addPassItem(pc)
-			}
-		} else if isBatch && ok && len(v.BatchCommands) > 0 {
-			for _, bc := range v.BatchCommands {
-				addPassItem(bc)
 			}
 		} else if ok && (v.Command != "" || v.Name != "") {
 			if k := buildCheckKey(kindName, slot.Name, v.Command, effBase, v.Worktree); k != "" {

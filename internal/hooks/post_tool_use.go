@@ -16,7 +16,7 @@ import (
 
 var (
 	applyPatchPathRE          = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
-	runChecksHeaderRE         = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
+	runChecksHeaderRE         = regexp.MustCompile(`(?m)^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
 	runChecksBlockRE          = regexp.MustCompile(`(?m)^(?:##|-)[ \t]+\[(PASS|FAIL|ERROR|TIMEOUT|SKIPPED|CANCELLED)\b[^\]]*\][ \t]+(.+?)\s*$`)
 	runChecksExitRE           = regexp.MustCompile(`(?i)\bexit\s+(\d+)\b`)
 	runChecksCompactTailRE    = regexp.MustCompile("^(.+?)\\s+\\(`([^`]+)`\\):(?:\\s|$)")
@@ -178,16 +178,34 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 		}
 		batchTotalCount = len(batchCmds)
 		timeoutCount := 0
+		skippedOrCancelledCount := 0
+		hasChecksHeader := false
+		headerPassedCnt := 0
+		headerTotalCnt := 0
+		headerFailedCnt := 0
 		if c.Result.Output != "" {
 			if m := runChecksHeaderRE.FindStringSubmatch(strings.TrimSpace(c.Result.Output)); len(m) == 4 {
-				if tot, err := strconv.Atoi(m[2]); err == nil && tot > batchTotalCount {
-					batchTotalCount = tot
+				hasChecksHeader = true
+				if pc, err := strconv.Atoi(m[1]); err == nil {
+					headerPassedCnt = pc
+				}
+				if tot, err := strconv.Atoi(m[2]); err == nil {
+					headerTotalCnt = tot
+					if tot > batchTotalCount {
+						batchTotalCount = tot
+					}
 				}
 				if m[3] != "" {
-					if fc, err := strconv.Atoi(m[3]); err == nil && fc > 0 {
-						passed = false
-						outcome = "fail"
+					if fc, err := strconv.Atoi(m[3]); err == nil {
+						headerFailedCnt = fc
 					}
+				}
+				if diff := headerTotalCnt - headerPassedCnt; diff > headerFailedCnt {
+					headerFailedCnt = diff
+				}
+				if headerFailedCnt > 0 {
+					passed = false
+					outcome = "fail"
 				}
 			}
 			byName := make(map[string][]store.BatchCheckItem, len(batchCmds))
@@ -257,17 +275,38 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 					failedCmds = append(failedCmds, item)
 				case "TIMEOUT":
 					timeoutCount++
+				case "SKIPPED", "CANCELLED":
+					skippedOrCancelledCount++
 				}
 			}
 			if len(failedCmds) == 0 && timeoutCount > 0 {
 				passed = false
 				outcome = "timeout"
 				timedOut = true
-			} else if len(failedCmds) > 0 {
+			} else if len(failedCmds) > 0 || skippedOrCancelledCount > 0 {
 				passed = false
 				outcome = "fail"
 				timedOut = false
 			}
+		}
+		hasBlockEvidence := len(passedCmds) > 0 || len(failedCmds) > 0 || timeoutCount > 0 || skippedOrCancelledCount > 0
+		isFullHeaderPass := hasChecksHeader &&
+			headerTotalCnt > 0 &&
+			headerPassedCnt == headerTotalCnt &&
+			headerFailedCnt == 0 &&
+			len(failedCmds) == 0 &&
+			timeoutCount == 0 &&
+			skippedOrCancelledCount == 0 &&
+			!c.Result.IsError &&
+			(c.Result.ExitCode == nil || *c.Result.ExitCode == 0)
+		// Transport acks (including outer exitCode=0 without a receipt) are not proof a check passed.
+		if !isFullHeaderPass && !hasBlockEvidence {
+			if !c.Result.IsError && (c.Result.ExitCode == nil || *c.Result.ExitCode == 0) {
+				return
+			}
+		}
+		if isFullHeaderPass && len(passedCmds) == 0 && len(batchCmds) == headerTotalCnt {
+			passedCmds = batchCmds
 		}
 	}
 
@@ -276,8 +315,10 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 	if isApplyEdits {
 		cmdStr, _ = strVal(toolArgs["verify"])
 		kind = "build"
+		matchedBanner := false
 		if c.Result.Output != "" {
 			if loc := applyEditsVerifyBannerRE.FindStringSubmatchIndex(c.Result.Output); len(loc) >= 4 {
+				matchedBanner = true
 				status := strings.ToUpper(c.Result.Output[loc[2]:loc[3]])
 				switch status {
 				case "PASS":
@@ -295,6 +336,9 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 					failureExcerpt = strings.TrimSpace(c.Result.Output[loc[1]:])
 				}
 			}
+		}
+		if !matchedBanner && !c.Result.IsError && c.Result.ExitCode == nil {
+			return
 		}
 	}
 	if cmdStr == "" && len(failedCmds) > 0 && failedCmds[0].Command != "" {
