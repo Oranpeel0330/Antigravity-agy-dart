@@ -926,7 +926,7 @@ export interface MaintenanceActionOverloads {
   "": { request: MaintenanceRequest; response: MaintenanceResult };
   "checkpoint": { request: MaintenanceRequest; response: MaintenanceResult };
   "optimize": { request: MaintenanceRequest; response: MaintenanceResult };
-  "uiAppearance": { request: MaintenanceRequest; response: MaintenanceResult | MaintenanceUIAppearanceResponse };
+  "uiAppearance": { request: MaintenanceRequest; response: MaintenanceUIAppearanceResponse };
   "vacuum": { request: MaintenanceRequest; response: MaintenanceResult };
 }
 

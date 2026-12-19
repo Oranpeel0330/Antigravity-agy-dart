@@ -859,7 +859,7 @@ func ActionOverloadRegistry() []OverloadGroup {
 				{Key: "optimize", Request: MaintenanceRequest{}, Variants: []any{store.MaintenanceResult{}}},
 				{Key: "vacuum", Request: MaintenanceRequest{}, Variants: []any{store.MaintenanceResult{}}},
 				{Key: "checkpoint", Request: MaintenanceRequest{}, Variants: []any{store.MaintenanceResult{}}},
-				{Key: "uiAppearance", Request: MaintenanceRequest{}, Variants: []any{MaintenanceUIAppearanceResponse{}, store.MaintenanceResult{}}},
+				{Key: "uiAppearance", Request: MaintenanceRequest{}, Variants: []any{MaintenanceUIAppearanceResponse{}}},
 			},
 		},
 		{

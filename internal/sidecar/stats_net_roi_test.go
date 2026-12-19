@@ -193,11 +193,18 @@ func TestSidecarStatsIncludesNetROIAndAppScope(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				scope, sess := resolveSessionScope(tc.data)
+				scope, sess, err := resolveSessionScope(tc.data)
+				if err != nil {
+					t.Fatalf("resolveSessionScope(%v) unexpected err: %v", tc.data, err)
+				}
 				if scope != tc.wantScope || string(sess) != tc.wantSess {
 					t.Fatalf("resolveSessionScope(%v) = (%q, %q), want (%q, %q)", tc.data, scope, sess, tc.wantScope, tc.wantSess)
 				}
 			})
+		}
+
+		if _, _, err := resolveSessionScope(map[string]any{"scope": "unknown-scope"}); err == nil {
+			t.Fatal("resolveSessionScope must reject unknown scope")
 		}
 
 		resAny, err := svc.handleStats(t.Context(), nil, map[string]any{"scope": "conversation", "sessionId": "all"})
@@ -223,6 +230,49 @@ func TestSidecarStatsIncludesNetROIAndAppScope(t *testing.T) {
 			nilResp.NetROI.LazyStandingTaxTokensPerSession != store.DefaultLazyStandingTaxTokens ||
 			nilResp.NetROI.RecommendedToolLoading != "fast-eager" {
 			t.Fatalf("nil DB NetROI missing defaults: %+v", nilResp.NetROI)
+		}
+
+		uiAny, err := nilSvc.handleMaintenance(t.Context(), nil, map[string]any{"action": "uiAppearance", "theme": "mocha", "palette": "sakura", "lang": "en"})
+		if err != nil {
+			t.Fatalf("handleMaintenance(uiAppearance) with nil DB: %v", err)
+		}
+		uiResp, ok := uiAny.(MaintenanceUIAppearanceResponse)
+		if !ok || !uiResp.OK || uiResp.Appearance.Theme != "mocha" || uiResp.Appearance.Palette != "sakura" || uiResp.Appearance.Lang != "en" {
+			t.Fatalf("expected MaintenanceUIAppearanceResponse on nil DB, got %T (%+v)", uiAny, uiAny)
+		}
+
+		if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": "bogus"}); err == nil {
+			t.Fatal("handlePurge must reject bogus scope even when DB is nil")
+		}
+		if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": "stale"}); err != nil {
+			t.Fatalf("handlePurge(stale) unexpected err: %v", err)
+		}
+	})
+
+	t.Run("db_read_errors_surface_instead_of_zeroed_ok", func(t *testing.T) {
+		home := t.TempDir()
+		svc, db := makeSvc(t, home, nil)
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if res, err := svc.handleStats(t.Context(), nil, map[string]any{"scope": "all"}); err == nil {
+			t.Fatalf("expected handleStats to fail on closed DB, got %+v", res)
+		}
+		if res, err := svc.handleResume(t.Context(), nil, map[string]any{"conversationId": "conv-1"}); err == nil {
+			t.Fatalf("expected handleResume to fail on closed DB, got %+v", res)
+		}
+	})
+
+	t.Run("overridden_config_dir_does_not_fallback_to_home_mcp_config", func(t *testing.T) {
+		home := t.TempDir()
+		writeMCP(t, home, `{"mcpServers":{"fast":{"command":"agy-dart"},"context":{"command":"agy-dart"}}}`)
+		emptyCfg := filepath.Join(t.TempDir(), "empty-cfg")
+		if err := os.MkdirAll(emptyCfg, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		svc, _ := makeSvc(t, home, map[string]string{"ANTIGRAVITY_CONFIG_DIR": emptyCfg})
+		if got := svc.resolveToolLoading(""); got != "fast-eager" {
+			t.Fatalf("resolveToolLoading leaked HOME mcp_config.json: got %q, want fast-eager", got)
 		}
 	})
 }
