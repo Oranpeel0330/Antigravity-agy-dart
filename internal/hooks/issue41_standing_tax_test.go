@@ -24,7 +24,7 @@ func TestIssue41ReadSizeGuardCapsEventButKeepsGhostFileSize(t *testing.T) {
 	}
 	dbPath := filepath.Join(tmp, "context.db")
 	bigFile := filepath.Join(ws, "big.go")
-	content := strings.Repeat("func f() { return }\n", 5000)
+	content := strings.Repeat("func exampleLongName(arg int) int { return arg + 12345678901234567890123456 }\n", 1500)
 	if err := os.WriteFile(bigFile, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestIssue41ReadDedupLargeRangeCapsAt46080(t *testing.T) {
 	}
 	dbPath := filepath.Join(tmp, "context.db")
 	target := filepath.Join(ws, "huge.txt")
-	content := strings.Repeat("012345678901234567890123456789\n", 3200)
+	content := strings.Repeat("0123456789012345678901234567890123456789012345678901234567890123456789012345678\n", 3200)
 	if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,8 @@ func TestIssue41DiffReadRecordsModifiedDiffKeyAndCapsBytes(t *testing.T) {
 	}
 	dbPath := filepath.Join(tmp, "context.db")
 	target := filepath.Join(ws, "source.go")
-	base := strings.Repeat("var x = 1\n", 6000)
+	baseLine := "var x = \"012345678901234567890123456789012345678901234567890123456\"\n"
+	base := strings.Repeat(baseLine, 900)
 	if err := os.WriteFile(target, []byte(base), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +299,7 @@ func TestIssue41DiffReadRecordsModifiedDiffKeyAndCapsBytes(t *testing.T) {
 		t.Fatalf("1st read expected allow, got %v", m1)
 	}
 
-	updated := "var y = 2\n" + base[len("var x = 1\n"):]
+	updated := "var y = \"012345678901234567890123456789012345678901234567890123456\"\n" + base[len(baseLine):]
 	if err := os.WriteFile(target, []byte(updated+"// touch\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

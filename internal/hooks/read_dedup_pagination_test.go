@@ -168,25 +168,26 @@ func TestCapAntigravityReadEndLineBoundary(t *testing.T) {
 		return b.Bytes()
 	}()
 	cases := []struct {
-		name      string
-		content   []byte
-		startLine int
-		reqEnd    int
-		maxLines  int
-		maxBytes  int64
-		wantEnd   int
-		wantSkip  bool
+		name          string
+		content       []byte
+		startLine     int
+		reqEnd        int
+		maxLines      int
+		maxBytes      int64
+		wantEnd       int
+		wantSkip      bool
+		wantByteTrunc bool
 	}{
-		{"empty_file", nil, 1, -1, 800, antigravityMaxReadBytes, -1, false},
-		{"exact_800_trailing_nl", makeNumberedLines(800), 1, -1, 800, antigravityMaxReadBytes, -1, false},
-		{"exact_800_no_trailing_nl", bytes.TrimSuffix(makeNumberedLines(800), []byte("\n")), 1, -1, 800, antigravityMaxReadBytes, -1, false},
-		{"801_trailing_nl", makeNumberedLines(801), 1, -1, 800, antigravityMaxReadBytes, 800, false},
-		{"801_no_trailing_nl", bytes.TrimSuffix(makeNumberedLines(801), []byte("\n")), 1, -1, 800, antigravityMaxReadBytes, 800, false},
-		{"1200_from_801", makeNumberedLines(1200), 801, -1, 800, antigravityMaxReadBytes, -1, false},
-		{"explicit_1_1200_capped_800", makeNumberedLines(1200), 1, 1200, 800, antigravityMaxReadBytes, 800, false},
-		{"explicit_1_800_preserved", makeNumberedLines(1200), 1, 800, 800, antigravityMaxReadBytes, 800, false},
-		{"patch_500_byte_cap_368", patch500, 1, -1, 800, antigravityMaxReadBytes, 368, false},
-		{"single_line_over_max_bytes", []byte(strings.Repeat("a", antigravityMaxReadBytes+10)), 1, -1, 800, antigravityMaxReadBytes, -1, true},
+		{"empty_file", nil, 1, -1, 800, antigravityMaxReadBytes, -1, false, false},
+		{"exact_800_trailing_nl", makeNumberedLines(800), 1, -1, 800, antigravityMaxReadBytes, -1, false, false},
+		{"exact_800_no_trailing_nl", bytes.TrimSuffix(makeNumberedLines(800), []byte("\n")), 1, -1, 800, antigravityMaxReadBytes, -1, false, false},
+		{"801_trailing_nl", makeNumberedLines(801), 1, -1, 800, antigravityMaxReadBytes, 800, false, false},
+		{"801_no_trailing_nl", bytes.TrimSuffix(makeNumberedLines(801), []byte("\n")), 1, -1, 800, antigravityMaxReadBytes, 800, false, false},
+		{"1200_from_801", makeNumberedLines(1200), 801, -1, 800, antigravityMaxReadBytes, -1, false, false},
+		{"explicit_1_1200_capped_800", makeNumberedLines(1200), 1, 1200, 800, antigravityMaxReadBytes, 800, false, false},
+		{"explicit_1_800_preserved", makeNumberedLines(1200), 1, 800, 800, antigravityMaxReadBytes, 800, false, false},
+		{"patch_500_byte_cap_368", patch500, 1, -1, 800, antigravityMaxReadBytes, 368, false, true},
+		{"single_line_over_max_bytes", []byte(strings.Repeat("a", antigravityMaxReadBytes+10)), 1, -1, 800, antigravityMaxReadBytes, -1, true, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -194,9 +195,9 @@ func TestCapAntigravityReadEndLineBoundary(t *testing.T) {
 			if err := os.WriteFile(p, tc.content, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			gotEnd, gotSkip := capAntigravityReadEndLine(p, tc.startLine, tc.reqEnd, tc.maxLines, tc.maxBytes)
-			if gotEnd != tc.wantEnd || gotSkip != tc.wantSkip {
-				t.Fatalf("capAntigravityReadEndLine(%s)= (%d, %v), want (%d, %v)", tc.name, gotEnd, gotSkip, tc.wantEnd, tc.wantSkip)
+			gotEnd, gotSkip, gotByteTrunc := capAntigravityReadEndLine(p, tc.startLine, tc.reqEnd, tc.maxLines, tc.maxBytes)
+			if gotEnd != tc.wantEnd || gotSkip != tc.wantSkip || gotByteTrunc != tc.wantByteTrunc {
+				t.Fatalf("capAntigravityReadEndLine(%s)= (%d, %v, %v), want (%d, %v, %v)", tc.name, gotEnd, gotSkip, gotByteTrunc, tc.wantEnd, tc.wantSkip, tc.wantByteTrunc)
 			}
 		})
 	}
@@ -390,6 +391,18 @@ func TestReadDedupAntigravityExplicitRangeAndByteCap(t *testing.T) {
 		}
 		if m := callRead(t, dbPath, "conv-patch", p, nil); m["decision"] != "deny" || !strings.Contains(fmt.Sprint(m["reason"]), "lines 1..368") {
 			t.Fatalf("repeat page 1 expected dedup lines 1..368, got %v", m)
+		}
+		db, err := store.Open(pathutil.Abs(dbPath), store.MustExist, store.HookProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := db.Stats(identity.SessionID("conv-patch"), 0)
+		_ = db.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.TotalRawBytes != antigravityMaxReadBytes {
+			t.Fatalf("byte-truncated patch TotalRawBytes=%d, want %d", st.TotalRawBytes, antigravityMaxReadBytes)
 		}
 		if m := callRead(t, dbPath, "conv-patch", p, map[string]any{"ByteOffset": 46080}); m["decision"] == "deny" {
 			t.Fatalf("ByteOffset=46080 continuation falsely denied: %v", m)

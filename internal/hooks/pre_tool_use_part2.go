@@ -241,20 +241,21 @@ const (
 )
 
 type readCtx struct {
-	rt           *Runtime
-	call         Call
-	db           *store.DB
-	abs          pathutil.Abs
-	relPosix     string
-	info         os.FileInfo
-	startLine    int
-	endLine      int
-	dedupEndLine int
-	skipDedup    bool
-	hasRange     bool
-	isViewFile   bool
-	isClaude     bool
-	nowMs        int64
+	rt            *Runtime
+	call          Call
+	db            *store.DB
+	abs           pathutil.Abs
+	relPosix      string
+	info          os.FileInfo
+	startLine     int
+	endLine       int
+	dedupEndLine  int
+	skipDedup     bool
+	byteTruncated bool
+	hasRange      bool
+	isViewFile    bool
+	isClaude      bool
+	nowMs         int64
 }
 
 func handleReadSlow(rt *Runtime, c Call, db *store.DB) PreToolVerdict {
@@ -317,25 +318,27 @@ func handleReadSlow(rt *Runtime, c Call, db *store.DB) PreToolVerdict {
 	isClaude := c.Dialect == ClaudeCode
 	dedupEndLine := endLine
 	skipDedup := false
+	byteTruncated := false
 	if !isClaude && !isViewFile {
-		dedupEndLine, skipDedup = capAntigravityReadEndLine(string(abs), startLine, endLine, antigravityMaxReadLines, antigravityMaxReadBytes)
+		dedupEndLine, skipDedup, byteTruncated = capAntigravityReadEndLine(string(abs), startLine, endLine, antigravityMaxReadLines, antigravityMaxReadBytes)
 	}
 
 	rc := readCtx{
-		rt:           rt,
-		call:         c,
-		db:           db,
-		abs:          abs,
-		relPosix:     relPosix,
-		info:         info,
-		startLine:    startLine,
-		endLine:      endLine,
-		dedupEndLine: dedupEndLine,
-		skipDedup:    skipDedup,
-		hasRange:     hasStart || hasEnd,
-		isViewFile:   isViewFile,
-		isClaude:     isClaude,
-		nowMs:        rt.Now(),
+		rt:            rt,
+		call:          c,
+		db:            db,
+		abs:           abs,
+		relPosix:      relPosix,
+		info:          info,
+		startLine:     startLine,
+		endLine:       endLine,
+		dedupEndLine:  dedupEndLine,
+		skipDedup:     skipDedup,
+		byteTruncated: byteTruncated,
+		hasRange:      hasStart || hasEnd,
+		isViewFile:    isViewFile,
+		isClaude:      isClaude,
+		nowMs:         rt.Now(),
 	}
 
 	checks := []func(readCtx) (PreToolVerdict, bool){
@@ -525,6 +528,9 @@ func capNativeReadBytes(n int64) int64 {
 }
 
 func nativeReadRawBytes(rc readCtx, loadedData []byte) int64 {
+	if rc.byteTruncated {
+		return capNativeReadBytes(antigravityMaxReadBytes)
+	}
 	size := rc.info.Size()
 	effEnd := rc.endLine
 	if rc.dedupEndLine > 0 && (effEnd <= 0 || rc.dedupEndLine < effEnd) {
@@ -774,16 +780,16 @@ func recordAllowedRead(rc readCtx) {
 	}
 }
 
-func capAntigravityReadEndLine(path string, startLine, requestedEndLine, maxLines int, maxBytes int64) (dedupEndLine int, skipDedup bool) {
+func capAntigravityReadEndLine(path string, startLine, requestedEndLine, maxLines int, maxBytes int64) (dedupEndLine int, skipDedup bool, byteTruncated bool) {
 	if startLine < 1 {
 		startLine = 1
 	}
 	if maxLines <= 0 || maxBytes <= 0 {
-		return requestedEndLine, false
+		return requestedEndLine, false, false
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return requestedEndLine, false
+		return requestedEndLine, false, false
 	}
 	defer func() { _ = f.Close() }()
 
@@ -798,9 +804,9 @@ func capAntigravityReadEndLine(path string, startLine, requestedEndLine, maxLine
 			lineBytes += int64(len(chunk))
 			if cumBytes+lineBytes > maxBytes {
 				if line == startLine {
-					return requestedEndLine, true
+					return requestedEndLine, true, true
 				}
-				return line - 1, false
+				return line - 1, false, true
 			}
 		}
 		if rErr == bufio.ErrBufferFull {
@@ -811,19 +817,19 @@ func capAntigravityReadEndLine(path string, startLine, requestedEndLine, maxLine
 				cumBytes += lineBytes
 				lineBytes = 0
 				if requestedEndLine > 0 && line == requestedEndLine {
-					return requestedEndLine, false
+					return requestedEndLine, false, false
 				}
 				if line == lineCap {
 					if peek, pErr := r.Peek(1); pErr == nil && len(peek) > 0 {
-						return lineCap, false
+						return lineCap, false, false
 					}
-					return requestedEndLine, false
+					return requestedEndLine, false, false
 				}
 			}
 			line++
 			continue
 		}
-		return requestedEndLine, false
+		return requestedEndLine, false, false
 	}
 }
 
