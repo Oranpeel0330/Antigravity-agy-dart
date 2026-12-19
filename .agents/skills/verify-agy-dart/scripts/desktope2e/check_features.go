@@ -146,6 +146,64 @@ func runCheckFeatures(workspace string) error {
 		}
 	}
 
+	scriptsDir := filepath.Join(skillDir, "scripts")
+	if scriptEntries, err := os.ReadDir(scriptsDir); err == nil {
+		for _, ent := range scriptEntries {
+			if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".go") {
+				continue
+			}
+			full := filepath.Join(scriptsDir, ent.Name())
+			b, err := os.ReadFile(full)
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("read scripts/%s: %v", ent.Name(), err))
+				continue
+			}
+			if m := reMachinePathLeak.FindString(string(b)); m != "" {
+				errs = append(errs, fmt.Sprintf("scripts/%s: machine-specific path match %q", ent.Name(), m))
+			}
+		}
+	} else {
+		errs = append(errs, fmt.Sprintf("read scripts: %v", err))
+	}
+
+	skillsRoot := filepath.Join(workspace, ".agents", "skills")
+	if skillRoots, err := os.ReadDir(skillsRoot); err == nil {
+		for _, ent := range skillRoots {
+			if !ent.IsDir() || !strings.HasPrefix(ent.Name(), "formal-") {
+				continue
+			}
+			formalDir := filepath.Join(skillsRoot, ent.Name())
+			_ = filepath.WalkDir(formalDir, func(path string, d os.DirEntry, walkErr error) error {
+				if walkErr != nil || d.IsDir() {
+					return nil
+				}
+				ext := strings.ToLower(filepath.Ext(d.Name()))
+				if ext != ".go" && ext != ".md" {
+					return nil
+				}
+				b, err := os.ReadFile(path)
+				if err != nil {
+					errs = append(errs, fmt.Sprintf("read %s: %v", path, err))
+					return nil
+				}
+				rel, err := filepath.Rel(skillsRoot, path)
+				if err != nil {
+					rel = d.Name()
+				}
+				rel = filepath.ToSlash(rel)
+				if len(b) >= maxSkillFileBytes {
+					errs = append(errs, fmt.Sprintf(".agents/skills/%s: %d bytes >= %d byte cap", rel, len(b), maxSkillFileBytes))
+				}
+				if m := reMachinePathLeak.FindString(string(b)); m != "" {
+					errs = append(errs, fmt.Sprintf(".agents/skills/%s: machine-specific path match %q", rel, m))
+				}
+				return nil
+			})
+		}
+	} else {
+		errs = append(errs, fmt.Sprintf("read .agents/skills: %v", err))
+	}
+
 	if len(errs) > 0 {
 		for _, e := range errs {
 			fmt.Fprintln(os.Stderr, "check-features FAIL:", e)
