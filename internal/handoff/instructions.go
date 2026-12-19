@@ -88,9 +88,9 @@ var (
 	reDecisionRoundLead = regexp.MustCompile(`(?i)^(?:(?:这次交接|这次|此次|本次|本轮|这一轮|这轮)(?:先)?[，,：:\s]*|(?:for|in) (?:this|the current) (?:round|turn|task)[,:]?\s+)`)
 	reTrailingTestAsk   = regexp.MustCompile(`(?i)(?:，|,)\s*(?:(?:改完|完成后|然后|再)\s*(?:请)?(?:跑|运行)(?:一下)?测试|then run (?:the )?tests)$`)
 
-	reGrantPrefix = regexp.MustCompile(`(?i)^(?:(?:现在|现已)?(?:允许|可以)(?:编辑|修改|改动|改|读取|查看)\s*|(?:you (?:may|can) (?:now )?|you are (?:now )?(?:allowed|authorized) to )(?:edit|modify|read|view)\s+)`)
-	reOnlyPrefix  = regexp.MustCompile(`(?i)^(?:(?:现在|目前)?(?:只|仅)(?:允许|可以|能|可)?(?:编辑|修改|改动|改)\s*|(?:you (?:may|can) )?(?:only (?:edit|modify)|(?:edit|modify) only)\s+)`)
-	reBanPrefix   = regexp.MustCompile(`(?i)^(?:(?:现在|请)?(?:禁止|严禁|不要|不得|切勿|请勿|不能|不再允许|不允许|不可以|不可)(?:再)?(?:编辑|修改|改动|改|动|追加|新增|添加|读取|查看)\s*|(?:(?:please|now)\s+)?(?:you )?(?:do not|don't|never|must not|may no longer|are no longer (?:allowed|authorized) to|are not allowed to) (?:edit|modify|touch|append to|read|view)\s+)`)
+	reGrantPrefix = regexp.MustCompile(`(?i)^(?:(?:现在|现已)?(?:允许|可以)(?:编辑|修改|改动|改|读取|查看)\s*|(?:you\s+(?:may|can)\s+(?:now\s+)?|you\s+are\s+(?:now\s+)?(?:allowed|authorized)\s+to\s+)(?:edit|modify|read|view)\s+)`)
+	reOnlyPrefix  = regexp.MustCompile(`(?i)^(?:(?:现在|目前)?(?:只|仅)(?:允许|可以|能|可)?(?:编辑|修改|改动|改)\s*|(?:you\s+(?:may|can)\s+)?(?:only\s+(?:edit|modify)|(?:edit|modify)\s+only)\s+)`)
+	reBanPrefix   = regexp.MustCompile(`(?i)^(?:(?:现在|请)?(?:禁止|严禁|不要|不得|切勿|请勿|不能|不再允许|不允许|不可以|不可)(?:再)?(?:编辑|修改|改动|改|动|追加|新增|添加|读取|查看)\s*|(?:(?:please|now)\s+)?(?:you\s+)?(?:do\s+not|don't|never|must\s+not|may\s+no\s+longer|are\s+no\s+longer\s+(?:allowed|authorized)\s+to|are\s+not\s+allowed\s+to)\s+(?:edit|modify|touch|append\s+to|read|view)\s+)`)
 
 	reZhWithdraw1 = regexp.MustCompile(`^(?:请)?(?:我(?:现在|已)?|现在)?(?:撤销|撤回|收回|取消)(?:刚才|刚刚|之前|此前|先前)?(?:你)?(?:对)?\s*(\S(?:.*\S)?)\s*的(编辑|修改|追加|新增|添加|读取|查看|读|写)?(?:权限|许可|授权)$`)
 	reZhWithdraw2 = regexp.MustCompile(`^(\S(?:.*\S)?)\s*的(编辑|修改|追加|新增|添加|读取|查看|读|写)?(?:权限|许可|授权)(?:现已|已|已经)(?:撤销|撤回|收回|取消)$`)

@@ -1137,16 +1137,34 @@ func driveBrowserSidecarApp(browserBin, tmpDir, baseURL, token string) (map[stri
 	if err != nil {
 		return nil, err
 	}
+	unauthRes, err := (&http.Client{Timeout: 5 * time.Second}).Post(baseURL+"/api/stats", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		return nil, fmt.Errorf("SidecarApp unauth POST /api/stats: %w", err)
+	}
+	_ = unauthRes.Body.Close()
+	if unauthRes.StatusCode != 401 {
+		return nil, fmt.Errorf("SidecarApp unauth POST /api/stats status=%d, want 401", unauthRes.StatusCode)
+	}
+	streamRes, err := (&http.Client{Timeout: 5 * time.Second}).Get(baseURL + "/api/island-stream")
+	if err != nil {
+		return nil, fmt.Errorf("SidecarApp GET /api/island-stream: %w", err)
+	}
+	_ = streamRes.Body.Close()
+	if streamRes.StatusCode != 404 {
+		return nil, fmt.Errorf("SidecarApp GET /api/island-stream status=%d, want 404", streamRes.StatusCode)
+	}
 	consoleErrs, logErrs, exceptions, failedReqs, httpErrs, reqCount := cdp.telemetrySnapshot()
 	return map[string]any{
-		"url":            baseURL + "/?token=***",
-		"apiStatsStatus": statsStatus,
-		"requestCount":   reqCount,
-		"consoleErrors":  consoleErrs,
-		"logErrors":      logErrs,
-		"exceptions":     exceptions,
-		"failedRequests": failedReqs,
-		"httpErrors":     httpErrs,
+		"url":                  baseURL + "/?token=***",
+		"apiStatsStatus":       statsStatus,
+		"unauthApiStatsStatus": unauthRes.StatusCode,
+		"islandStreamStatus":   streamRes.StatusCode,
+		"requestCount":         reqCount,
+		"consoleErrors":        consoleErrs,
+		"logErrors":            logErrs,
+		"exceptions":           exceptions,
+		"failedRequests":       failedReqs,
+		"httpErrors":           httpErrs,
 	}, nil
 }
 
