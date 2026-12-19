@@ -253,6 +253,33 @@ func TestSidecarStatsIncludesNetROIAndAppScope(t *testing.T) {
 				t.Fatalf("handlePurge error for scope %q must not advertise app or session, got %q", invalid, apiErr.message)
 			}
 		}
+		for _, tc := range []struct {
+			raw  string
+			want string
+		}{
+			{"app", "app"},
+			{"session", "session"},
+			{" APP ", "app"},
+			{"\tSession\n", "session"},
+		} {
+			if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": "", "sessionId": tc.raw}); err == nil {
+				t.Fatalf("handlePurge must reject empty scope with sessionId=%q even when DB is nil", tc.raw)
+			} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 400 {
+				t.Fatalf("expected 400 apiError for scope=\"\" sessionId=%q, got %T (%v)", tc.raw, err, err)
+			} else if wantMsg := `Invalid 'scope' value "` + tc.want + `": expected conversation, stale, worktree, lifetime, or all`; apiErr.message != wantMsg {
+				t.Fatalf("unexpected error message for scope=\"\" sessionId=%q: got %q, want %q", tc.raw, apiErr.message, wantMsg)
+			}
+		}
+		for _, valid := range []map[string]any{
+			{"scope": "", "conversationId": "conv-1"},
+			{"scope": "conversation", "sessionId": "app"},
+		} {
+			if _, err := nilSvc.handlePurge(t.Context(), nil, valid); err == nil {
+				t.Fatalf("handlePurge(%v) with nil DB must return 503 error", valid)
+			} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 503 {
+				t.Fatalf("expected 503 apiError on nil DB purge %v, got %T (%v)", valid, err, err)
+			}
+		}
 		if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": "worktree"}); err == nil {
 			t.Fatal("handlePurge(worktree) must reject missing worktree with 400")
 		} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 400 {

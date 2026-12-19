@@ -1377,6 +1377,10 @@ func (s *Service) handlePurge(_ context.Context, _ *http.Request, data map[strin
 		if err != nil {
 			return nil, err
 		}
+		if scope == "app" {
+			invalidScope := strings.ToLower(strings.TrimSpace(strField(data, "sessionId")))
+			return nil, badRequest(fmt.Sprintf("Invalid 'scope' value %q: expected conversation, stale, worktree, lifetime, or all", invalidScope))
+		}
 		sess = resolvedSess
 		pScope = store.PurgeSession
 		if scope == "lifetime" {
