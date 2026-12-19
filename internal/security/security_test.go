@@ -385,6 +385,21 @@ func TestValidateReadOnlyGitArgs(t *testing.T) {
 		{"status", "--column", "--", "-v"},
 		{"grep", "--config=core.pager=sh", "foo"},
 		{"grep", "-c=core.pager=sh", "foo"},
+		{"grep", "-f", "/etc/passwd", "--", "go.mod"},
+		{"grep", "-f/etc/passwd", "--", "go.mod"},
+		{"grep", "-if", "/etc/passwd", "--", "go.mod"},
+		{"grep", "-if/etc/passwd", "--", "go.mod"},
+		{"grep", "--file", "/etc/passwd", "--", "go.mod"},
+		{"grep", "--file=/etc/passwd", "--", "go.mod"},
+		{"diff", "-O", "/etc/hostname", "--stat", "HEAD~1..HEAD"},
+		{"diff", "-O/etc/hostname", "--stat", "HEAD~1..HEAD"},
+		{"diff", "-pO/etc/hostname", "--stat", "HEAD~1..HEAD"},
+		{"diff", "--orderfile", "/etc/hostname", "--stat", "HEAD~1..HEAD"},
+		{"diff", "--orderfile=/etc/hostname", "--stat", "HEAD~1..HEAD"},
+		{"log", "-p", "-O/etc/hostname", "-n", "1"},
+		{"show", "--orderfile=/etc/hostname", "HEAD"},
+		{"shortlog", "-O/etc/hostname", "-sn"},
+		{"log", "-p", "--decorate-refs", "--", "--orderfile=/etc/hostname", "HEAD"},
 		{"log", "-c", "MakeWidget"},
 	} {
 		if _, err := ValidateReadOnlyGitArgs(bad); err == nil {
@@ -402,6 +417,11 @@ func TestValidateReadOnlyGitArgs(t *testing.T) {
 		{"grep", "-m", "5", "foo"},
 		{"grep", "--count", "foo"},
 		{"grep", "--context=2", "foo"},
+		{"diff", "--stat", "--no-color"},
+		{"diff", "-SOPEN", "--stat"},
+		{"log", "--relative", "--full-diff", "-n", "50", "--name-only", "--format=%x1e", "--", "go.mod"},
+		{"show", "--stat", "HEAD"},
+		{"shortlog", "-sn"},
 		{"cat-file", "-p", "HEAD"},
 		{"cat-file", "--allow-unknown-type", "-t", "HEAD"},
 		{"rev-list", "-n", "5", "HEAD"},
@@ -707,18 +727,44 @@ func TestRedactRedteamBypassesAndLinearTime(t *testing.T) {
 		t.Fatalf("PEMStreamFilter hyphenated PEM mismatch: count=%d out=%q", pf.RedactedCount(), gotPEM.String())
 	}
 
-	// Linear-time ReDoS guard on large adversarial inputs.
-	advInput := strings.Repeat("DB_PASSWORD=os.Getenv(SOME_KEY_NAME) ", 2000) +
-		strings.Repeat("key_sk-ant-short ", 2000) +
-		strings.Repeat("eyJhbGciOiJIUzI1NiJ9.eyJhIjoxfQ.short ", 2000) +
-		strings.Repeat("-----BEGIN PKCS8-ENCRYPTED PRIVATE KEY-----\n", 2000)
-	start := time.Now()
-	_, _ = Redact(advInput)
-	maxRedteamElapsed := 500 * time.Millisecond
+	// Linear-time ReDoS guard on large adversarial inputs (scaling ratio + generous sanity cap).
+	buildAdvInput := func(n int) string {
+		return strings.Repeat("DB_PASSWORD=os.Getenv(SOME_KEY_NAME) ", n) +
+			strings.Repeat("key_sk-ant-short ", n) +
+			strings.Repeat("eyJhbGciOiJIUzI1NiJ9.eyJhIjoxfQ.short ", n) +
+			strings.Repeat("-----BEGIN PKCS8-ENCRYPTED PRIVATE KEY-----\n", n)
+	}
+	smallAdv := buildAdvInput(250)
+	largeAdv := buildAdvInput(1000)
+	_, _ = Redact(buildAdvInput(50))
+	var minSmall, minLarge time.Duration
+	for i := 0; i < 3; i++ {
+		t0 := time.Now()
+		_, _ = Redact(smallAdv)
+		ds := time.Since(t0)
+		if i == 0 || ds < minSmall {
+			minSmall = ds
+		}
+		t1 := time.Now()
+		_, _ = Redact(largeAdv)
+		dl := time.Since(t1)
+		if i == 0 || dl < minLarge {
+			minLarge = dl
+		}
+	}
+	baseline := minSmall
+	if baseline < 5*time.Millisecond {
+		baseline = 5 * time.Millisecond
+	}
+	const maxScaleRatio = 10.0 // 4x input scales ~4x if linear vs ~16x if quadratic.
+	if ratio := float64(minLarge) / float64(baseline); ratio > maxScaleRatio {
+		t.Fatalf("adversarial redaction scaled superlinearly: 4N=%v vs N=%v (ratio=%.2f > %.1f)", minLarge, minSmall, ratio, maxScaleRatio)
+	}
+	maxRedteamElapsed := 5 * time.Second
 	if raceDetectorEnabled {
 		maxRedteamElapsed = 20 * time.Second
 	}
-	if elapsed := time.Since(start); elapsed > maxRedteamElapsed {
-		t.Fatalf("adversarial redaction took %v (expected linear time <= %v)", elapsed, maxRedteamElapsed)
+	if minLarge > maxRedteamElapsed {
+		t.Fatalf("adversarial redaction took %v (sanity cap <= %v)", minLarge, maxRedteamElapsed)
 	}
 }

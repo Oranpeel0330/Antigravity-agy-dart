@@ -102,7 +102,7 @@ var (
 		"--max-count": true, "--max-depth": true, "--threads": true,
 	}
 	allowedGrepLongValue = map[string]bool{
-		"--regexp": true, "--file": true, "--parent-basename": true,
+		"--regexp": true, "--parent-basename": true,
 	}
 	allowedGrepShortBoolChars = map[byte]bool{
 		'v': true, 'i': true, 'w': true, 'a': true, 'I': true, 'r': true,
@@ -246,6 +246,19 @@ func ValidateReadOnlyGitArgs(rawArgs []string) ([]string, error) {
 	}
 
 	switch subcmd {
+	case "diff", "log", "show", "shortlog":
+		for i, arg := range rest {
+			prev := ""
+			if i > 0 {
+				prev = rest[i-1]
+			}
+			if prev == "--sort" || prev == "--format" {
+				continue
+			}
+			if isDiffOrderfileFlag(arg) {
+				return nil, fmt.Errorf("flag %q is not allowed in read-only git %s query", arg, subcmd)
+			}
+		}
 	case "status":
 		for _, arg := range rest {
 			flagName := arg
@@ -478,6 +491,34 @@ func validateRemoteArgs(rest []string) ([]string, error) {
 	return rest, nil
 }
 
+func isDiffOrderfileFlag(arg string) bool {
+	if strings.HasPrefix(arg, "--") {
+		flagName := arg
+		if eq := strings.IndexByte(arg, '='); eq != -1 {
+			flagName = arg[:eq]
+		}
+		return len(flagName) >= 4 && strings.HasPrefix("--orderfile", flagName)
+	}
+	if !strings.HasPrefix(arg, "-") || len(arg) < 2 {
+		return false
+	}
+	chars := arg[1:]
+	for i := 0; i < len(chars); i++ {
+		ch := chars[i]
+		if ch == 'O' {
+			return true
+		}
+		if ch == '=' || (ch >= '0' && ch <= '9') {
+			return false
+		}
+		switch ch {
+		case 'S', 'G', 'L', 'U', 'X', 'I', 'l', 'n', 'M', 'C', 'B':
+			return false
+		}
+	}
+	return false
+}
+
 func validateGrepArgs(rest []string) error {
 	expectValue := false
 	expectNumericValue := false
@@ -544,7 +585,7 @@ func validateGrepArgs(rest []string) error {
 					}
 					break
 				}
-				if ch == 'e' || ch == 'f' {
+				if ch == 'e' {
 					if i == len(chars)-1 {
 						expectValue = true
 					}
