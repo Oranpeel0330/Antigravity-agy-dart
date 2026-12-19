@@ -301,7 +301,7 @@ while ($null -ne ($__agyLine = $__agyReader.ReadLine())) {
 			$__agyVal = $null
 			if (-not $__agyBaseEnv.TryGetValue([string]$__agyK, [ref]$__agyVal)) {
 				[System.Environment]::SetEnvironmentVariable([string]$__agyK, $null)
-			} elseif ([string]$__agyCurEnv[$__agyK] -ne $__agyVal) {
+			} elseif ([string]$__agyCurEnv[$__agyK] -cne $__agyVal) {
 				[System.Environment]::SetEnvironmentVariable([string]$__agyK, $__agyVal)
 			}
 		}

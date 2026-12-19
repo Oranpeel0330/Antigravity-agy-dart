@@ -95,6 +95,9 @@ func DiscoverPluginDirs(opts DiscoverOptions) []string {
 	}
 	if homeDir := strings.TrimSpace(opts.HomeDir); homeDir != "" {
 		addDir(filepath.Join(homeDir, ".gemini", "config", "plugins"))
+		for _, p := range discoverExtraAntigravityPluginDirs(homeDir) {
+			addDir(p)
+		}
 	}
 	if wsDir := strings.TrimSpace(opts.WorkspaceDir); wsDir != "" {
 		addDir(filepath.Join(wsDir, ".agents", "plugins"))
@@ -110,6 +113,39 @@ func DiscoverPluginDirs(opts DiscoverOptions) []string {
 		}
 	}
 	return dirs
+}
+
+func discoverExtraAntigravityPluginDirs(homeDir string) []string {
+	var out []string
+	addIfDir := func(p string) {
+		if st, err := os.Stat(p); err == nil && st.IsDir() {
+			out = append(out, p)
+		}
+	}
+	addIfDir(filepath.Join(homeDir, ".gemini", "antigravity", "plugins"))
+
+	t3Root := filepath.Join(homeDir, ".t3", "userdata", "providers", "antigravity")
+	entries, err := os.ReadDir(t3Root)
+	if err != nil {
+		return out
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].Name() < entries[j].Name()
+	})
+	scanned := 0
+	for _, ent := range entries {
+		if scanned >= maxSyncedHostFiles {
+			break
+		}
+		if !ent.IsDir() {
+			continue
+		}
+		scanned++
+		provDir := filepath.Join(t3Root, ent.Name())
+		addIfDir(filepath.Join(provDir, "plugins"))
+		addIfDir(filepath.Join(provDir, ".gemini", "config", "plugins"))
+	}
+	return out
 }
 
 func discoverSyncedHostPluginDirs(homeDir string) []string {
@@ -370,29 +406,16 @@ func hasPreToolUseHook(hooksPath string) bool {
 	if !ok || len(bytes.TrimSpace(data)) == 0 {
 		return false
 	}
-	var root any
+	var root map[string]any
 	if err := json.Unmarshal(data, &root); err != nil {
 		return false
 	}
-	return jsonHasNonEmptyKey(root, "PreToolUse")
-}
-
-func jsonHasNonEmptyKey(v any, key string) bool {
-	switch cur := v.(type) {
-	case map[string]any:
-		for k, child := range cur {
-			if k == key && isNonEmptyHookValue(child) {
-				return true
-			}
-			if jsonHasNonEmptyKey(child, key) {
-				return true
-			}
-		}
-	case []any:
-		for _, elem := range cur {
-			if jsonHasNonEmptyKey(elem, key) {
-				return true
-			}
+	if v, ok := root["PreToolUse"]; ok && isNonEmptyHookValue(v) {
+		return true
+	}
+	if hooksObj, ok := root["hooks"].(map[string]any); ok {
+		if v, exists := hooksObj["PreToolUse"]; exists && isNonEmptyHookValue(v) {
+			return true
 		}
 	}
 	return false

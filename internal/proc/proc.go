@@ -299,7 +299,12 @@ func StagePowerShellScriptWithOptions(code string, args []string, scratchDir str
 		return Spec{}, nil, fmt.Errorf("proc: close temp ps1: %w", err)
 	}
 
-	env := os.Environ()
+	var env []string
+	if childEnv != nil {
+		env = append([]string(nil), childEnv...)
+	} else {
+		env = os.Environ()
+	}
 	env = append(env, "__AGY_PS_FILE="+tmpPath)
 	clearTargets := []string{"Env:__AGY_PS_FILE"}
 	psArgItems := make([]string, len(args))
@@ -316,11 +321,6 @@ func StagePowerShellScriptWithOptions(code string, args []string, scratchDir str
 		strings.Join(psArgItems, ", "),
 		strings.Join(clearTargets, ", "),
 	)
-
-	absPath, err := filepath.Abs(tmpPath)
-	if err == nil {
-		_ = absPath
-	}
 
 	return Spec{
 		Path: psBin,

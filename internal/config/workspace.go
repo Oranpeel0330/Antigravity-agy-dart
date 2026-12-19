@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -302,7 +303,11 @@ func sameFilePath(a, b string) bool {
 	}
 	ca := filepath.Clean(a)
 	cb := filepath.Clean(b)
-	if strings.EqualFold(ca, cb) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		if strings.EqualFold(ca, cb) {
+			return true
+		}
+	} else if ca == cb {
 		return true
 	}
 	sa, errA := os.Stat(ca)

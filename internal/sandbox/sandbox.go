@@ -631,7 +631,10 @@ func buildSpec(j Job, workdir string, childEnv []string, timeout time.Duration, 
 		sh := "/bin/sh"
 		for _, kv := range childEnv {
 			if strings.HasPrefix(kv, "SHELL=") && len(kv) > 6 {
-				sh = kv[6:]
+				cand := kv[6:]
+				if isPOSIXCompatibleShell(cand) {
+					sh = cand
+				}
 				break
 			}
 		}
@@ -652,6 +655,15 @@ func buildSpec(j Job, workdir string, childEnv []string, timeout time.Duration, 
 			Capture: capture,
 			Timeout: timeout,
 		}, nil, nil
+	}
+}
+
+func isPOSIXCompatibleShell(p string) bool {
+	switch strings.ToLower(filepath.Base(strings.TrimSpace(p))) {
+	case "sh", "dash", "bash", "zsh", "ash", "ksh", "mksh", "yash", "oksh":
+		return true
+	default:
+		return false
 	}
 }
 
