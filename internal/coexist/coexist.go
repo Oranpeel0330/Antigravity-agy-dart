@@ -370,7 +370,7 @@ func inspectPluginDir(subDir, dirName string) (Warning, bool) {
 		}, true
 
 	case hasName("tokless"):
-		if !hasPreToolUseHook(filepath.Join(subDir, "hooks.json")) {
+		if !hasPreToolUseHook(filepath.Join(subDir, "hooks.json"), "tokless", metaLower, dirLower) {
 			return Warning{}, false
 		}
 		return Warning{
@@ -401,7 +401,7 @@ func readPluginMetaName(path string) string {
 	return strings.ToLower(strings.TrimSpace(doc.Name))
 }
 
-func hasPreToolUseHook(hooksPath string) bool {
+func hasPreToolUseHook(hooksPath string, pluginKeys ...string) bool {
 	data, ok := readBoundedFile(hooksPath, maxMetadataBytes)
 	if !ok || len(bytes.TrimSpace(data)) == 0 {
 		return false
@@ -413,8 +413,22 @@ func hasPreToolUseHook(hooksPath string) bool {
 	if v, ok := root["PreToolUse"]; ok && isNonEmptyHookValue(v) {
 		return true
 	}
-	if hooksObj, ok := root["hooks"].(map[string]any); ok {
-		if v, exists := hooksObj["PreToolUse"]; exists && isNonEmptyHookValue(v) {
+	allowedContainers := make(map[string]bool, 1+len(pluginKeys))
+	allowedContainers["hooks"] = true
+	for _, pk := range pluginKeys {
+		if norm := strings.ToLower(strings.TrimSpace(pk)); norm != "" {
+			allowedContainers[norm] = true
+		}
+	}
+	for k, child := range root {
+		if !allowedContainers[strings.ToLower(strings.TrimSpace(k))] {
+			continue
+		}
+		obj, ok := child.(map[string]any)
+		if !ok {
+			continue
+		}
+		if v, exists := obj["PreToolUse"]; exists && isNonEmptyHookValue(v) {
 			return true
 		}
 	}
