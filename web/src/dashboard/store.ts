@@ -265,6 +265,8 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
   let dragSuppressClickUntil = 0;
   let lastPrefsSeq = -1;
   let lastFocusSeq = -1;
+  let lastPartialFailedEndpoints: string[] = [];
+  let lastPartialErrorRaw = '';
 
   function emit(): void {
     for (const fn of listeners) fn();
@@ -490,15 +492,22 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
 
     if (anySuccess) {
       next.disconnected = false;
-      next.lastError =
-        failedEndpoints.length > 0
-          ? t(state.locale, 'partialRefreshError', {
-              endpoints: failedEndpoints.join(', '),
-              err: firstErr || 'unknown error',
-            })
-          : '';
+      if (failedEndpoints.length > 0) {
+        lastPartialFailedEndpoints = failedEndpoints;
+        lastPartialErrorRaw = firstErr || 'unknown error';
+        next.lastError = t(state.locale, 'partialRefreshError', {
+          endpoints: lastPartialFailedEndpoints.join(', '),
+          err: lastPartialErrorRaw,
+        });
+      } else {
+        lastPartialFailedEndpoints = [];
+        lastPartialErrorRaw = '';
+        next.lastError = '';
+      }
       next.lastUpdatedMs = Date.now();
     } else {
+      lastPartialFailedEndpoints = [];
+      lastPartialErrorRaw = '';
       next.disconnected = true;
       next.lastError = firstErr || t(state.locale, 'disconnected');
     }
@@ -682,7 +691,14 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
         doc.documentElement.lang = locale;
         doc.title = t(locale, 'pageTitle');
       }
-      patch({ locale });
+      const nextLocaleState: Partial<DashboardState> = { locale };
+      if (!state.disconnected && lastPartialFailedEndpoints.length > 0) {
+        nextLocaleState.lastError = t(locale, 'partialRefreshError', {
+          endpoints: lastPartialFailedEndpoints.join(', '),
+          err: lastPartialErrorRaw || 'unknown error',
+        });
+      }
+      patch(nextLocaleState);
       await Promise.allSettled([
         api.request('/api/watchdog/action', { action: 'setUiLang', lang: locale }),
         api.request('/api/popout', {

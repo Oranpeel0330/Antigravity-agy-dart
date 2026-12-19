@@ -875,7 +875,19 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
 
     expect(store.getState().disconnected).toBe(false);
     expect(store.getState().lastError).toContain('stats');
-    expect(document.getElementById('refresh-error-text')?.textContent).toContain('stats');
+    const errEl = document.getElementById('refresh-error-text');
+    expect(errEl?.className).toBe('refresh-error-text');
+    expect(errEl?.textContent).toContain('stats');
+
+    await store.setLocale('en');
+    await flushUi();
+    expect(store.getState().lastError).toContain('Partial refresh failed (stats)');
+    expect(document.getElementById('refresh-error-text')?.textContent).toContain('Partial refresh failed (stats)');
+
+    await store.setLocale('zh');
+    await flushUi();
+    expect(store.getState().lastError).toContain('部分数据刷新失败（stats）');
+    expect(document.getElementById('refresh-error-text')?.textContent).toContain('部分数据刷新失败（stats）');
 
     failStats = false;
     await store.refreshAll(true);

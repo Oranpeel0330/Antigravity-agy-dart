@@ -532,6 +532,11 @@
     background: var(--accent);
   }
 
+  .refresh-error-text {
+    color: var(--danger-text);
+    font-weight: 500;
+  }
+
   /* Generic Card Container */
   .card {
     background: var(--bg-panel);
