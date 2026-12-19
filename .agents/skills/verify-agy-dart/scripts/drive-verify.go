@@ -34,7 +34,7 @@ type options struct {
 func parseFlags() (options, error) {
 	var opts options
 	flag.StringVar(&opts.evidenceDir, "evidence-dir", "", "directory to write JSON evidence files (required)")
-	flag.StringVar(&opts.workspace, "workspace", "", "agy-dart repository root (defaults to repo containing this script)")
+	flag.StringVar(&opts.workspace, "workspace", "", "agy-dart repository root (defaults to current working directory)")
 	flag.StringVar(&opts.prefix, "prefix", "verify", "filename prefix for saved evidence files")
 	flag.Parse()
 
