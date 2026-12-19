@@ -142,6 +142,8 @@ func BuildPrefixBudget(in PrefixBudgetInput) (PrefixBudgetReport, error) {
 		{Name: "contextInstructions", Bytes: ctxInstLen, Tokens: ctxInstTokens},
 	}
 
+	// Mode totals intentionally sum per-section ASCII byte-only ceil(bytes/4) counts to stay
+	// aligned with store.Default*StandingTaxTokens (may exceed ceil(totalBytes/4) by 1 token).
 	lazyBytes := rulesLen + skillFMLen + ctxInstLen
 	lazyTokens := rulesTokens + skillFMTokens + ctxInstTokens
 	fastEagerBytes := lazyBytes + fastLen
@@ -302,6 +304,7 @@ func formatPrefixBudgetMarkdown(rep PrefixBudgetReport) string {
 		fmt.Fprintf(&b, "| lazy | %d | %d | rules + skillFrontmatter + contextInstructions (saves %d tok vs fast-eager) |\n", cs.LazyBytes, cs.LazyTokens, cs.LazySavingsTokens)
 		fmt.Fprintf(&b, "| fast-eager | %d | %d | lazy + fastTools |\n", cs.FastEagerBytes, cs.FastEagerTokens)
 		fmt.Fprintf(&b, "| eager | %d | %d | fast-eager + contextTools (Turn-0 upper bound) |\n", cs.EagerBytes, cs.EagerTokens)
+		b.WriteString("\n> Mode token totals sum per-section ASCII `ceil(bytes/4)` ceilings (aligned with `store.Default*StandingTaxTokens`), so they can exceed `ceil(totalBytes/4)` by 1 token; `audit cache` uses CJK-weighted `EstimateTokensText` separately and excludes MCP tool schemas.\n")
 	}
 	return b.String()
 }
