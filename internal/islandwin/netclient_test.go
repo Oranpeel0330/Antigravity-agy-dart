@@ -321,6 +321,47 @@ func TestSseCapAndCancel(t *testing.T) {
 		}
 	})
 
+	t.Run("RedirectBlocked", func(t *testing.T) {
+		var targetHits atomic.Int32
+		var leakedToken atomic.Bool
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			targetHits.Add(1)
+			if r.Header.Get("X-Agy-Dart-Token") != "" {
+				leakedToken.Store(true)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"ok":true,"redirected":true}`)
+		}))
+		defer target.Close()
+
+		redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL+"/leak", http.StatusFound)
+		}))
+		defer redirector.Close()
+
+		host, port := hostPort(t, redirector.URL)
+		w := newEventWaiter()
+		c := NewNetClient(host, port, "secret-token", w.onNotify)
+		w.client = c
+		defer c.Stop()
+
+		status, _, ok := c.httpRequest(http.MethodGet, "/api/island-state", nil, 2*time.Second)
+		if ok || status != http.StatusFound {
+			t.Fatalf("GET redirect = (status=%d ok=%v), want (302, false)", status, ok)
+		}
+		status, _, ok = c.httpRequest(http.MethodPost, "/api/handoff", []byte(`{}`), 2*time.Second)
+		if ok || status != http.StatusFound {
+			t.Fatalf("POST redirect = (status=%d ok=%v), want (302, false)", status, ok)
+		}
+		c.StartStream(true, "")
+		if _, seen, gotErr := w.waitFor(2*time.Second, isKind(NetEventError)); !gotErr {
+			t.Fatalf("SSE 302 did not report error: seen=%+v", seen)
+		}
+		if hits := targetHits.Load(); hits != 0 {
+			t.Fatalf("redirect target received %d request(s) (leakedToken=%v), want 0", hits, leakedToken.Load())
+		}
+	})
+
 	t.Run("IPv6Host", func(t *testing.T) {
 		c := NewNetClient("::1", 8765, "", nil)
 		defer c.Stop()

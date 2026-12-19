@@ -282,11 +282,16 @@ func NewNetClient(host string, port uint16, token string, onNotify func()) *NetC
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &NetClient{
-		token:      token,
-		onNotify:   onNotify,
-		enabled:    host != "" && port != 0,
-		transport:  transport,
-		client:     &http.Client{Transport: transport},
+		token:     token,
+		onNotify:  onNotify,
+		enabled:   host != "" && port != 0,
+		transport: transport,
+		client: &http.Client{
+			Transport: transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 		rootCtx:    ctx,
 		rootCancel: cancel,
 		wake:       make(chan struct{}, 1),
