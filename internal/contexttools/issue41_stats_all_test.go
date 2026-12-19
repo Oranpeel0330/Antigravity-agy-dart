@@ -240,7 +240,6 @@ func TestIssue41CtxStatsUsesMCPConfigAndExplicitToolLoading(t *testing.T) {
 		}
 	}
 
-	// 1. Auto-detected lazy from mcp_config.json: no duplicate switch-to-lazy recommendation.
 	hLazy := newTestHarness(t, mcp.Compact, nil)
 	seedIdle(t, hLazy)
 	writeMCPCfg(t, hLazy.tmpDir, `{"mcpServers":{"fast":{"command":"agy-dart"},"context":{"command":"agy-dart"}}}`)
@@ -267,14 +266,12 @@ func TestIssue41CtxStatsUsesMCPConfigAndExplicitToolLoading(t *testing.T) {
 		t.Fatalf("expected lazy tax %d, got %v", store.DefaultLazyStandingTaxTokens, scLazy["standingTaxTokensPerSession"])
 	}
 
-	// Non-UI report also omits "Recommendation: ... tool-loading lazy".
 	pcLazyStd := startPipeServer(t, hLazy, "9.9.9-test")
 	stdLazy, _, _ := pcLazyStd.callTool("ctx_stats", map[string]any{"cwd": hLazy.wsDir, "sessionId": "all"}, nil)
 	if repStr, _ := stdLazy["report"].(string); strings.Contains(repStr, "Recommendation:") {
 		t.Fatalf("lazy text report must not emit duplicate Recommendation line:\n%s", repStr)
 	}
 
-	// 2. Auto-detected eager from mcp_config.json: uses 1788 tax and reports 1788 -> 421.
 	hEager := newTestHarness(t, mcp.Compact, nil)
 	seedIdle(t, hEager)
 	writeMCPCfg(t, hEager.tmpDir, `{"mcpServers":{"fast":{"tools":{"batch_search":{"eager":true}}},"context":{"tools":{"ctx_search":{"eager":true}}}}}`)
@@ -288,7 +285,6 @@ func TestIssue41CtxStatsUsesMCPConfigAndExplicitToolLoading(t *testing.T) {
 		t.Fatalf("expected eager savings hint 1788 -> 421, got %q", eRec)
 	}
 
-	// 3. Explicit config env overrides mcp_config.json.
 	hOverride := newTestHarness(t, mcp.Compact, map[string]string{
 		"AGY_DART_TOOL_LOADING": "eager",
 	})

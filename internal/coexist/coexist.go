@@ -49,8 +49,6 @@ func newPathDeduper() *pathDeduper {
 	return &pathDeduper{seenKeys: make(map[string]struct{})}
 }
 
-// add records p and returns false if it resolves to an already seen path or
-// shares the same underlying filesystem identity (folds Windows junctions/symlinks).
 func (d *pathDeduper) add(p string, st os.FileInfo) bool {
 	key := canonicalPathKey(p)
 	if _, dup := d.seenKeys[key]; dup {
@@ -69,9 +67,6 @@ func (d *pathDeduper) add(p string, st os.FileInfo) bool {
 	return true
 }
 
-// DiscoverPluginDirs builds a deduplicated, host-agnostic list of candidate
-// plugin root directories from explicit options, standard paths, agy-dart's
-// own synced-hosts registry, and the running executable's parent directory.
 func DiscoverPluginDirs(opts DiscoverOptions) []string {
 	dedup := newPathDeduper()
 	var dirs []string
@@ -192,8 +187,6 @@ func isAgyDartPluginRoot(dir string) bool {
 	return meta == "agy-dart" || strings.EqualFold(filepath.Base(dir), "agy-dart")
 }
 
-// DetectToolLoadingFromMCPConfigs inspects agy-dart/mcp_config.json under each
-// candidate plugin directory in order and infers the active tool-loading mode.
 func DetectToolLoadingFromMCPConfigs(pluginDirs []string) (mode string, ok bool) {
 	for _, rawDir := range pluginDirs {
 		dir := strings.TrimSpace(rawDir)
@@ -246,8 +239,6 @@ func DetectToolLoadingFromMCPConfigs(pluginDirs []string) (mode string, ok bool)
 	return "", false
 }
 
-// ScanDirs inspects one or more Antigravity plugin root directories (read-only)
-// and returns deduplicated coexistence warnings sorted by plugin name.
 func ScanDirs(pluginsDirs ...string) []Warning {
 	seenRoots := newPathDeduper()
 	seenPlugins := newPathDeduper()

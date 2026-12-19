@@ -94,7 +94,6 @@ func TestDiscoverPluginDirsAllSourcesAndBounds(t *testing.T) {
 			t.Fatalf("DiscoverPluginDirs missing %q; got %v", want, dirs)
 		}
 	}
-	// Verify bounded synced-hosts cap (<= 64 files scanned: 3 fixed + 61 numbered + 3 std + 1 exec = <= 70).
 	if len(dirs) > 68 {
 		t.Fatalf("expected synced-hosts scan bounded to 64 files, got %d dirs", len(dirs))
 	}
