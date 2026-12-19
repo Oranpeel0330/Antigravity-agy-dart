@@ -195,8 +195,6 @@ func readAnnotationArchived(agRoot string, safeID identity.ConvID) *bool {
 	return arch
 }
 
-// ParseAnnotationViewMetadata parses top-level archived, title, and last_user_view_time
-// from an Antigravity .pbtxt annotation file, ignoring nested submessages and comments.
 func ParseAnnotationViewMetadata(rawText string) (archived *bool, title string, viewMs int64) {
 	if rawText == "" {
 		return nil, "", 0
@@ -430,7 +428,6 @@ func NewBurstTracker(burstWindowMs int64) *BurstTracker {
 	return &BurstTracker{burstWindowMs: burstWindowMs}
 }
 
-// Select implements Antigravity's <= 250ms departing+arriving burst disambiguation.
 func (b *BurstTracker) Select(entries []AnnotationEntry, prevConvID identity.ConvID) (AnnotationEntry, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

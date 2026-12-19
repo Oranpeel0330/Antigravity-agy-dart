@@ -1,14 +1,3 @@
-// Differential coherence check for agy-dart mcp fast.
-//
-// Drives batch_search, read_slices, and apply_edits over stdio NDJSON through
-// a random sequence of creates, appends, same-length edits, deletes, and
-// apply_edits calls, comparing every server response against a fresh disk scan.
-//
-// Usage:
-//
-//	go run .agents/skills/formal-index-coherence/scripts/check-coherence.go [--seed N] [--steps N] [--bin <agy-dart>] [--workspace <repo>] [--stealth] [--keep]
-//
-// Exit codes: 0 every comparison matched, 1 stale/wrong answer found, 2 setup/parse error.
 package main
 
 import (
@@ -42,7 +31,6 @@ var pathPool = []string{
 	"lib/h.js",
 }
 
-// Equal-length tokens: swapping one for another preserves file size.
 var tokens = []string{"zqalpha", "zqbravo", "zqcobra", "zqdelta", "zqecho1", "zqfoxtr"}
 
 const maxLinesPerFile = 5
@@ -909,7 +897,6 @@ func runPoolEvictionCheck(client *mcpClient, root string, seed uint32, steps int
 	if err := os.WriteFile(targetFile, []byte("row1 zqalpha zqbravo\n"), 0o644); err != nil {
 		return 0, checkerErr{err.Error()}
 	}
-	// 0-byte marker: ColdSearch WalkWorkspaceFiles lists it, whereas Workspace.FilesSnapshot skips 0-byte files.
 	if err := os.WriteFile(filepath.Join(targetWs, "pool_ready.probe"), nil, 0o644); err != nil {
 		return 0, checkerErr{err.Error()}
 	}
@@ -956,7 +943,6 @@ func runPoolEvictionCheck(client *mcpClient, root string, seed uint32, steps int
 		}
 	}
 
-	// Warm evict-target into Pool, wait deterministically for BuildWorkspace, then populate SearchCache (ws!=nil, gen=1).
 	if _, err := queryWS(targetWs); err != nil {
 		return 0, err
 	}
@@ -967,7 +953,6 @@ func runPoolEvictionCheck(client *mcpClient, root string, seed uint32, steps int
 		return 0, err
 	}
 
-	// Warm 4 sibling workspaces to evict evict-target from DefaultMaxWorkspaces=4 Pool.
 	for i := 1; i <= 4; i++ {
 		sib := filepath.Join(root, fmt.Sprintf("evict-pad-%d", i))
 		if err := os.MkdirAll(sib, 0o755); err != nil {
@@ -990,12 +975,10 @@ func runPoolEvictionCheck(client *mcpClient, root string, seed uint32, steps int
 		}
 	}
 
-	// Modify evict-target/a.txt on disk (different length & new mtime, no stealth).
 	if err := os.WriteFile(targetFile, []byte("row1 zqdelta zqfoxtr updated\n"), 0o644); err != nil {
 		return 0, checkerErr{err.Error()}
 	}
 
-	// Trigger rebuild (EnsureAsync) and wait deterministically for the new Workspace (generation=1) to enter Pool.
 	if _, err := queryWS(targetWs); err != nil {
 		return 0, err
 	}

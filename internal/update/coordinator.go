@@ -354,8 +354,6 @@ func (c *Coordinator) doApply(ctx context.Context, release Release) error {
 	return applyArchiveFiles(c.installDir, files)
 }
 
-// SwapBinary atomically replaces exePath with newBytes.
-// When windowsMode is true, the running executable is renamed aside to <exePath>.old first.
 func SwapBinary(exePath string, newBytes []byte, windowsMode bool) error {
 	if exePath == "" || len(newBytes) == 0 {
 		return errors.New("update: invalid SwapBinary arguments")

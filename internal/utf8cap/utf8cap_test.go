@@ -42,7 +42,6 @@ func TestEscapedLenMatchesEncodingJSON(t *testing.T) {
 		}
 	}
 
-	// Exhaustively verify every single ASCII byte 0x00..0x7F.
 	for b := 0; b < 0x80; b++ {
 		s := string([]byte{byte(b)})
 		if got, want := EscapedLen(s), actualJSONEscapedLen(s); got != want {

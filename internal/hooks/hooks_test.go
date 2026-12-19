@@ -15,6 +15,7 @@ import (
 	"agy-dart/internal/config"
 	"agy-dart/internal/diag"
 	"agy-dart/internal/edit"
+	"agy-dart/internal/identity"
 	"agy-dart/internal/lease"
 	"agy-dart/internal/notify"
 	"agy-dart/internal/pathutil"
@@ -367,7 +368,6 @@ func TestPreInvocationTerminateAnchorUIAlertAndSealedSingleEmit(t *testing.T) {
 		t.Fatalf("expected terminate on idle wakeup, got %v", m)
 	}
 
-	// Next non-blocked invocation must clear stale KeyIdleBlockedTurn for that conversation.
 	nonIdleTx := filepath.Join(tmp, "non-idle.jsonl")
 	_ = os.WriteFile(nonIdleTx, []byte(`{"type":"USER_INPUT","content":"real follow-up"}`+"\n"), 0o644)
 	code2, out2, errStr2 := runHookJSON(t, PreInvocation, map[string]any{
@@ -500,7 +500,7 @@ func TestPostToolUseReceiptInvalidationAndVerification(t *testing.T) {
 			},
 		},
 		"toolResult": map[string]any{
-			"output":   rec.Markdown(),
+			"output":   rec.Markdown() + "\nVerify [PASS] go test ./...: ok",
 			"exitCode": 0,
 		},
 	}, env)
@@ -575,10 +575,10 @@ func TestPreToolUseShellDumpGuard(t *testing.T) {
 	dbPath := filepath.Join(tmp, "context.db")
 
 	bigLog := filepath.Join(tmp, "big.log")
-	_ = os.WriteFile(bigLog, bytes.Repeat([]byte("line of log output\n"), 1200), 0o644) // >16KB
+	_ = os.WriteFile(bigLog, bytes.Repeat([]byte("line of log output\n"), 1200), 0o644)
 
 	agentsMD := filepath.Join(tmp, "AGENTS.md")
-	_ = os.WriteFile(agentsMD, bytes.Repeat([]byte("# rule line\n"), 2000), 0o644) // >16KB, exempt
+	_ = os.WriteFile(agentsMD, bytes.Repeat([]byte("# rule line\n"), 2000), 0o644)
 
 	envFile := filepath.Join(tmp, ".env")
 	_ = os.WriteFile(envFile, []byte("API_KEY=secret\n"), 0o644)
@@ -633,7 +633,6 @@ func TestPreToolUseShellDumpGuard(t *testing.T) {
 		t.Fatalf("0-SQLite fast path should not create DB during shell dump checks")
 	}
 
-	// Verify Slow path also enforces shell dump deny when DB exists and StallWatchdog is enabled.
 	dbAbs, _ := pathutil.Resolve("", dbPath)
 	db, err := store.Open(dbAbs, store.CreateIfMissing, store.HookProfile)
 	if err != nil {
@@ -681,13 +680,11 @@ func TestStopSubagentDetectionWatermarkAndMemoryDistill(t *testing.T) {
 		t.Fatalf("open db: %v", err)
 	}
 
-	// Seed checkpoint for primary session.
 	if _, err := db.Q.RecordModifiedFile("conv-prim", []string{"main.go"}, tmp, "write_file"); err != nil {
 		t.Fatalf("RecordModifiedFile: %v", err)
 	}
 	_ = db.Close()
 
-	// Create a subagent transcript and a high-watermark primary transcript.
 	subTx := filepath.Join(tmp, "subagent.jsonl")
 	_ = os.WriteFile(subTx, []byte(
 		`{"type":"USER_INPUT","content":"Act as a subagent and invoke_subagent to finish"}`+"\n"+
@@ -726,7 +723,6 @@ func TestStopSubagentDetectionWatermarkAndMemoryDistill(t *testing.T) {
 		return assertSingleJSONLineZeroStderr(t, code, out.String(), errBuf.String())
 	}
 
-	// 1. Subagent stop: must mark IsSubagent=true, must NOT notify or distill.
 	mSub := runStop(map[string]any{
 		"conversationId": "conv-sub",
 		"cwd":            tmp,
@@ -749,7 +745,6 @@ func TestStopSubagentDetectionWatermarkAndMemoryDistill(t *testing.T) {
 		t.Fatalf("expected conv-sub lease marked IsSubagent=true, got ok=%v lease=%+v", ok, subLease)
 	}
 
-	// 2. Primary stop: must trigger watermark notification once (deduped on repeat) and distill memory.
 	mPrim := runStop(map[string]any{
 		"conversationId": "conv-prim",
 		"sessionId":      "sess-primary",
@@ -767,7 +762,6 @@ func TestStopSubagentDetectionWatermarkAndMemoryDistill(t *testing.T) {
 		t.Fatalf("expected distilled session-log.md containing main.go, err=%v content=%q", err, string(topicBytes))
 	}
 
-	// Repeat stop: watermark notification must be deduped.
 	_ = runStop(map[string]any{
 		"conversationId": "conv-prim",
 		"sessionId":      "sess-primary",
@@ -778,7 +772,6 @@ func TestStopSubagentDetectionWatermarkAndMemoryDistill(t *testing.T) {
 		t.Fatalf("expected watermark notification deduped on repeat Stop, got %d", len(desk.msgs))
 	}
 
-	// 3. Fail-open when MemoryDir is invalid (points to a regular file).
 	badMem := filepath.Join(tmp, "not-a-dir")
 	_ = os.WriteFile(badMem, []byte("x"), 0o644)
 	_ = diag.FromEnv()
@@ -799,14 +792,14 @@ func TestPreToolUseShellDumpGuardRecursive(t *testing.T) {
 	dbPath := filepath.Join(tmp, "context.db")
 
 	bigLog := filepath.Join(tmp, "big.log")
-	_ = os.WriteFile(bigLog, bytes.Repeat([]byte("line of log output\n"), 1200), 0o644) // >16KB
+	_ = os.WriteFile(bigLog, bytes.Repeat([]byte("line of log output\n"), 1200), 0o644)
 
 	subDir := filepath.Join(tmp, "sub")
 	_ = os.MkdirAll(subDir, 0o755)
-	_ = os.WriteFile(filepath.Join(subDir, "big.log"), bytes.Repeat([]byte("sub log output\n"), 1400), 0o644) // >16KB
+	_ = os.WriteFile(filepath.Join(subDir, "big.log"), bytes.Repeat([]byte("sub log output\n"), 1400), 0o644)
 
 	agentsMD := filepath.Join(tmp, "AGENTS.md")
-	_ = os.WriteFile(agentsMD, bytes.Repeat([]byte("# rule line\n"), 2000), 0o644) // >16KB, exempt
+	_ = os.WriteFile(agentsMD, bytes.Repeat([]byte("# rule line\n"), 2000), 0o644)
 
 	env := config.MapEnv{
 		Vars: map[string]string{
@@ -877,8 +870,8 @@ func TestPreToolUseShellDumpParityRegressions(t *testing.T) {
 	_ = os.MkdirAll(homeDir, 0o755)
 	_ = os.MkdirAll(wsSub, 0o755)
 
-	bigBytes := bytes.Repeat([]byte("line of big output\n"), 1200) // >16KB
-	medBytes := bytes.Repeat([]byte("medium line\n"), 900)         // ~10.8KB
+	bigBytes := bytes.Repeat([]byte("line of big output\n"), 1200)
+	medBytes := bytes.Repeat([]byte("medium line\n"), 900)
 	smallBytes := []byte("small\n")
 
 	_ = os.WriteFile(filepath.Join(tmp, "big.txt"), bigBytes, 0o644)
@@ -1066,4 +1059,273 @@ func TestStopRemoteNotifyAllowPrivateURLs(t *testing.T) {
 	}
 	_ = ln.Close()
 	<-done
+}
+
+func TestPostCompactAnchorDropsRevokedPermission(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "state.db")
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                  dbPath,
+			"AGY_DART_CONFIG_DIR":               filepath.Join(tmp, "cfg"),
+			"AGY_DART_LOG_DIR":                  filepath.Join(tmp, "logs"),
+			"AGY_DART_POST_COMPACT_AUTO_INJECT": "1",
+		},
+		HomeDir: tmp,
+		CwdDir:  tmp,
+	}
+
+	txPath := filepath.Join(tmp, "revoked.jsonl")
+	steps := strings.Join([]string{
+		`{"type":"CORTEX_STEP_TYPE_USER_INPUT","metadata":{"createdAt":"2026-01-01T00:00:00Z"},"userInput":{"items":[{"text":"You may edit a.ts"}]}}`,
+		`{"type":"CORTEX_STEP_TYPE_USER_INPUT","metadata":{"createdAt":"2026-01-01T00:01:00Z"},"userInput":{"items":[{"text":"Inspect tests"}]}}`,
+		`{"type":"CORTEX_STEP_TYPE_USER_INPUT","metadata":{"createdAt":"2026-01-01T00:02:00Z"},"userInput":{"items":[{"text":"Summarize"}]}}`,
+		`{"type":"CORTEX_STEP_TYPE_USER_INPUT","metadata":{"createdAt":"2026-01-01T00:03:00Z"},"userInput":{"items":[{"text":"Do not edit a.ts"}]}}`,
+		`{"type":"CORTEX_STEP_TYPE_CHECKPOINT","metadata":{"createdAt":"2026-01-01T00:04:00Z"},"checkpoint":{"compaction":true,"prevContextTokens":150000,"currContextTokens":20000}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(txPath, []byte(steps), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, errStr := runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": "c-revoke",
+		"transcriptPath": txPath,
+		"invocationNum":  0,
+	}, env)
+	m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	injectSteps, _ := m["injectSteps"].([]any)
+	if len(injectSteps) != 1 {
+		t.Fatalf("expected 1 injectStep for Anchor, got %v", m)
+	}
+	sm := injectSteps[0].(map[string]any)["systemMessage"].(map[string]any)
+	msg, _ := sm["systemMessage"].(string)
+	if !strings.Contains(msg, "[agy-dart post-compact anchor]") {
+		t.Fatalf("expected post-compact anchor, got %q", msg)
+	}
+	if strings.Contains(msg, "You may edit a.ts") {
+		t.Fatalf("revoked permission must NOT appear in post-compact anchor: %q", msg)
+	}
+	if !strings.Contains(msg, "Do not edit a.ts") {
+		t.Fatalf("expected current restriction Do not edit a.ts in post-compact anchor: %q", msg)
+	}
+}
+
+func TestPreInvocation_4MiBRowMixedShapesAndForeignConvFilter(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "context.db")
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                  dbPath,
+			"AGY_DART_CONFIG_DIR":               filepath.Join(tmp, "cfg"),
+			"AGY_DART_LOG_DIR":                  filepath.Join(tmp, "logs"),
+			"AGY_DART_POST_COMPACT_INJECT":      "1",
+			"AGY_DART_POST_COMPACT_AUTO_INJECT": "1",
+			"AGY_DART_DISABLE_STALL_WATCHDOG":   "1",
+		},
+		HomeDir: tmp,
+		CwdDir:  tmp,
+	}
+
+	big4M := strings.Repeat("x", 4*1024*1024)
+	tx1 := filepath.Join(tmp, "long-mixed.jsonl")
+	body1 := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","content":"You may edit a.ts","created_at":"2026-12-17T00:00:00Z"}`,
+		`{"step_index":1,"type":"TOOL_RESULT","tool_call_id":"t1","status":"DONE","content":"` + big4M + `","created_at":"2026-12-17T00:01:00Z"}`,
+		`{"step_index":2,"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"items":[{"text":"Do not edit a.ts"}]},"metadata":{"createdAt":"2026-12-17T00:02:00Z"}}`,
+		`{"step_index":3,"type":"PLANNER_RESPONSE","model":"gemini-4-neon","usage":{"input_tokens":155000,"cache_read_tokens":70000},"created_at":"2026-12-17T00:03:00Z"}`,
+		`{"step_index":4,"type":"PLANNER_RESPONSE","model":"gemini-4-neon","usage":{"input_tokens":4500,"cache_read_tokens":80},"created_at":"2026-12-17T00:04:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(tx1, []byte(body1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errStr := runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": "c-4m-mixed",
+		"transcriptPath": tx1,
+		"invocationNum":  0,
+	}, env)
+	m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	injectSteps, _ := m["injectSteps"].([]any)
+	if len(injectSteps) != 1 {
+		t.Fatalf("expected 1 injectStep for 4MiB usage-drop anchor, got %v", m)
+	}
+	msg, _ := injectSteps[0].(map[string]any)["systemMessage"].(map[string]any)["systemMessage"].(string)
+	if strings.Contains(msg, "You may edit a.ts") || !strings.Contains(msg, "Do not edit a.ts") {
+		t.Fatalf("expected Do not edit a.ts without stale grant, got %q", msg)
+	}
+
+	tx2 := filepath.Join(tmp, "foreign-b.jsonl")
+	body2 := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","conversation_id":"conv-B","content":"FOREIGN_B_SECRET: You may delete prod.","created_at":"2026-12-17T00:00:00Z"}`,
+		`{"step_index":1,"type":"CHECKPOINT","compacted":true,"conversation_id":"conv-A","created_at":"2026-12-17T00:01:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(tx2, []byte(body2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code2, out2, errStr2 := runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": "conv-A",
+		"transcriptPath": tx2,
+		"invocationNum":  0,
+	}, env)
+	if code2 != 0 || errStr2 != "" {
+		t.Fatalf("unexpected pre-invocation error rc=%d err=%q", code2, errStr2)
+	}
+	if strings.Contains(out2, "FOREIGN_B_SECRET") {
+		t.Fatalf("foreign conversation_id B leaked into A anchor: %q", out2)
+	}
+}
+
+func TestPostToolUse_RunChecksFailurePreserved(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "context.db")
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                dbPath,
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: tmp,
+		CwdDir:  tmp,
+	}
+
+	cid := "conv-run-checks-fail"
+	rcOut := "Checks: 0/1 passed, 1 failed (wall: 250ms)\n\n## [FAIL (exit 1)] check-1 (200ms)\n$ node --test fail.test.js\nTESTFAILK21\nexit status 1\n"
+	code, _, errStr := runHookJSON(t, PostToolUse, map[string]any{
+		"conversationId": cid,
+		"cwd":            tmp,
+		"tool_name":      "run_checks",
+		"tool_input": map[string]any{
+			"commands": []any{map[string]any{"command": "node --test fail.test.js"}},
+			"cwd":      tmp,
+		},
+		"tool_response": map[string]any{
+			"output": rcOut,
+		},
+	}, env)
+	if code != 0 || errStr != "" {
+		t.Fatalf("post-tool-use failed rc=%d err=%q", code, errStr)
+	}
+
+	db2, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+
+	cp, err := db2.Checkpoint(identity.SessionID(cid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cp.LastTest == nil {
+		t.Fatalf("expected LastTest recorded in checkpoint")
+	}
+	if cp.LastTest.OK || cp.LastTest.Outcome != "fail" {
+		t.Fatalf("expected failed LastTest, got %+v", cp.LastTest)
+	}
+	if cp.LastTest.Command != "node --test fail.test.js" {
+		t.Fatalf("expected command 'node --test fail.test.js', got %q", cp.LastTest.Command)
+	}
+	if cp.LastTest.ExitCode == nil || *cp.LastTest.ExitCode != 1 {
+		t.Fatalf("expected exitCode 1, got %v", cp.LastTest.ExitCode)
+	}
+	if !strings.Contains(cp.LastTest.FailureExcerpt, "TESTFAILK21") {
+		t.Fatalf("expected TESTFAILK21 in failureExcerpt, got %q", cp.LastTest.FailureExcerpt)
+	}
+}
+
+func TestPostToolUseRunChecksErrorBlocks(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "state.sqlite")
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                dbPath,
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: tmp,
+		CwdDir:  tmp,
+	}
+
+	cases := []struct {
+		name        string
+		cid         string
+		commands    []any
+		output      string
+		wantCmd     string
+		wantExcerpt string
+	}{
+		{
+			name: "single_error",
+			cid:  "conv-run-checks-single-error",
+			commands: []any{
+				map[string]any{"name": "err-check", "command": "nonexistent-tool --check"},
+			},
+			output:      "Checks: 0/1 passed, 1 failed (wall: 12ms)\n\n## [ERROR] err-check (10ms)\n$ nonexistent-tool --check\nspawn nonexistent-tool ENOENT\n",
+			wantCmd:     "nonexistent-tool --check",
+			wantExcerpt: "spawn nonexistent-tool ENOENT",
+		},
+		{
+			name: "mixed_pass_and_error",
+			cid:  "conv-run-checks-mixed-error",
+			commands: []any{
+				map[string]any{"name": "ok-check", "command": "echo ok"},
+				map[string]any{"name": "err-check", "command": "broken-runner --flag"},
+			},
+			output:      "Checks: 1/2 passed, 1 failed (wall: 45ms)\n\n## [PASS] ok-check (15ms)\n$ echo ok\nok\n\n## [ERROR] err-check (20ms)\n$ broken-runner --flag\nfatal error: permission denied\n",
+			wantCmd:     "broken-runner --flag",
+			wantExcerpt: "fatal error: permission denied",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _, errStr := runHookJSON(t, PostToolUse, map[string]any{
+				"conversationId": tc.cid,
+				"cwd":            tmp,
+				"tool_name":      "run_checks",
+				"tool_input": map[string]any{
+					"commands": tc.commands,
+					"cwd":      tmp,
+				},
+				"tool_response": map[string]any{
+					"output": tc.output,
+				},
+			}, env)
+			if code != 0 || errStr != "" {
+				t.Fatalf("post-tool-use failed rc=%d err=%q", code, errStr)
+			}
+
+			db2, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db2.Close()
+
+			cp, err := db2.Checkpoint(identity.SessionID(tc.cid))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cp.LastTest == nil {
+				t.Fatalf("expected LastTest recorded in checkpoint")
+			}
+			if cp.LastTest.OK || cp.LastTest.Outcome != "fail" {
+				t.Fatalf("expected failed LastTest, got %+v", cp.LastTest)
+			}
+			if cp.LastTest.Command != tc.wantCmd {
+				t.Fatalf("expected command %q, got %q", tc.wantCmd, cp.LastTest.Command)
+			}
+			if !strings.Contains(cp.LastTest.FailureExcerpt, tc.wantExcerpt) {
+				t.Fatalf("expected %q in failureExcerpt, got %q", tc.wantExcerpt, cp.LastTest.FailureExcerpt)
+			}
+		})
+	}
 }

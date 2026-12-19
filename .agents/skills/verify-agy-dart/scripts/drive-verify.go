@@ -1,8 +1,3 @@
-// Pure-Go stdlib end-to-end verification driver for agy-dart.
-//
-// Usage:
-//
-//	go run .agents/skills/verify-agy-dart/scripts/drive-verify.go --evidence-dir <dir> [--workspace <repo>] [--prefix <label>]
 package main
 
 import (
@@ -91,8 +86,6 @@ func binaryName() string {
 	return "agy-dart"
 }
 
-// isolatedEnv strips inherited host/agy-dart/sidecar variables and pins HOME,
-// USERPROFILE, AGY_DART_DB_PATH, and AGY_DART_CONFIG_PATH into the temp dir.
 func isolatedEnv(homeDir, dbPath, cfgPath string, extra ...string) []string {
 	exactSkip := map[string]bool{
 		"HOME":        true,
@@ -762,7 +755,6 @@ func driveContextServer(binPath string, env []string, fixtureDir, tmpDir, expect
 		return nil, err
 	}
 
-	// Verify MCP App diagnostics resource delivery in a UI-capable session.
 	uiClient, err := startMCP("agy-dart_context_ui", binPath, env, fixtureDir, "mcp", "context")
 	if err != nil {
 		return nil, err
@@ -1023,7 +1015,6 @@ func driveLifecycleHooks(binPath, tmpDir, fixtureDir string) (map[string]any, er
 		"stdout":           stopOut,
 	}
 
-	// Verify session-start, post-tool-use, pre-invocation, fail-open, and cli-filter.
 	ssEnv, _ := hookEnv("session_start")
 	ssOut, ssStderr, err := runHook(binPath, "session-start", ssEnv, fixtureDir, map[string]any{
 		"conversationId": "verify-session-start",
@@ -1185,7 +1176,6 @@ func driveSidecarMode(binPath string, env []string, dir, mode string, tokenHeade
 		return nil, err
 	}
 
-	// Verify Host and Origin CSRF/rebinding guards reject non-loopback headers (403).
 	reqBadHost, _ := http.NewRequest("GET", baseURL+"/", nil)
 	reqBadHost.Host = "evil.example.com"
 	rBadHost, err := client.Do(reqBadHost)

@@ -4,11 +4,11 @@
 
 ## Sub-features
 
-- `inv-gofmt-vet-test`: `gofmt -l`, `CGO_ENABLED=0 go vet ./...`, and `CGO_ENABLED=0 go test -count=1 ./...` (including `internal/archtest`).
+- `inv-gofmt-vet-test`: `gofmt -l`, `CGO_ENABLED=0 go vet ./...`, and `CGO_ENABLED=0 go test -count=1 ./...` (including `internal/archtest`: 7-layer DAG, `go-sqlite3` confined to `internal/sqlite` without `embed`, strict MIT/BSD/ISC/PD license allowlist).
 - `inv-audit-prefix-budget`: `agy-dart audit prefix-budget --json` verifies Turn-0 token budget and canonical MCP tool fingerprints.
-- `inv-audit-cache`: `agy-dart audit cache --workspace . --no-live --json` verifies embedded bundle and offline cache audit.
-- `inv-sidecar-http`: `agy-dart sidecar` in both SidecarApp (`X-Sidecar-Token`/`?token=`, 401/200) and Standalone (`X-Agy-Dart-Token`, 403/200) modes, `Host`/`Origin`/`Referer`/`Sec-Fetch-Site` `403` guards, `GET /` 200, and 0-byte `stderr`.
-- `inv-installer-lifecycle`: Inside fake `HOME`/`USERPROFILE`, `agy-dart install --target agy --json` -> `agy-dart doctor --target agy --json` -> `agy-dart uninstall --target agy --json`.
+- `inv-audit-cache`: `agy-dart audit cache --workspace . --no-live --json` verifies embedded bundle and offline cache audit (other CLI subcommands: `audit quota`, `audit memory [--consolidate]`, `benchmark`, `outline [--map|--depth|--json]`).
+- `inv-sidecar-http`: `agy-dart sidecar` in both SidecarApp (`X-Sidecar-Token`/`?token=`, 401/200, `/_sidecar/*` HostRPC, no SSE) and Standalone (`X-Agy-Dart-Token`, 403/200, `/api/island-stream` SSE, no HostRPC) modes, `Host`/`Origin`/`Referer`/`Sec-Fetch-Site` `403`, `405` method, `415` JSON (Standalone), `413` 64 KB cap, `GET /` 200, liveness/self-watch/popout launchers, and 0-byte `stderr`. (`drive-verify.go` tests `X-Sidecar-Token`, bad `Host`, and bad `Origin`, not `?token=`, `Referer`, or `Sec-Fetch-Site`.)
+- `inv-installer-lifecycle`: Inside fake `HOME`/`USERPROFILE`, `agy-dart install --target agy --json` -> `agy-dart doctor --target agy --json` -> `agy-dart uninstall --target agy --json` (also supports `claude`, `codex`, `dsh`, `all`, `status`, `mode`, `tool-loading`, `--project`, `--mcp-only`, `--purge`, `--profile`).
 
 ## How to get to it (user POV)
 

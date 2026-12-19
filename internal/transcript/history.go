@@ -10,8 +10,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
+	"agy-dart/internal/ignore"
 	"agy-dart/internal/pathutil"
+	"agy-dart/internal/security"
 )
 
 type ReadRecord struct {
@@ -67,12 +70,19 @@ func RecoverReadHistory(transcriptPath pathutil.Abs, workspaceRoot pathutil.Abs)
 		return ReadHistoryResult{}, err
 	}
 
+	var ig *ignore.Matcher
+	if workspaceRoot != "" {
+		ig = ignore.Load(string(workspaceRoot), ignore.ProfileWalk)
+	}
+
 	type pendingRead struct {
 		paths     []string
 		ranges    []string
 		stepIndex int
 	}
 	pending := make(map[string]pendingRead)
+	pendingSubagentCalls := make(map[string]int)
+	pendingSubagentDeliveries := make(map[string]bool)
 	var records []ReadRecord
 
 	scanner := bufio.NewScanner(f)
@@ -94,28 +104,42 @@ func RecoverReadHistory(transcriptPath pathutil.Abs, workspaceRoot pathutil.Abs)
 		idx++
 
 		typeUpper := strings.ToUpper(strField(m, "type"))
-		if typeUpper == "SYSTEM_MESSAGE" && strField(m, "source") == "SYSTEM" && !isFailedStepMap(m) {
-			if body, ok := extractSubagentDelivery(extractStepText(m["content"])); ok {
-				records = append(records, ReadRecord{
-					Summary:   body,
-					StepIndex: stepIdx,
-					Subagent:  true,
-				})
+		if stepCwd := strField(m, "cwd"); stepCwd != "" && workspaceRoot != "" {
+			if absStepCwd, err := pathutil.Resolve("", stepCwd); err != nil || pathutil.Key(absStepCwd) != pathutil.Key(workspaceRoot) {
+				continue
+			}
+		}
+		if typeUpper == "SYSTEM_MESSAGE" && strings.ToUpper(strField(m, "source")) == "SYSTEM" && !isFailedStepMap(m) {
+			if sender, body, ok := extractSubagentDelivery(extractStepText(m["content"])); ok && pendingSubagentDeliveries[sender] {
+				delete(pendingSubagentDeliveries, sender)
+				redacted, _ := security.Redact(body)
+				if strings.TrimSpace(redacted) != "" {
+					records = append(records, ReadRecord{
+						Summary:   redacted,
+						StepIndex: stepIdx,
+						Subagent:  true,
+					})
+				}
 			}
 			continue
 		}
 
-		if calls, ok := m["tool_calls"].([]any); ok {
+		if calls, ok := m["tool_calls"].([]any); ok && !isFailedStepMap(m) {
 			for _, c := range calls {
 				cm, _ := c.(map[string]any)
-				if cm == nil {
+				if cm == nil || isFailedStepMap(cm) {
 					continue
 				}
 				cid := firstNonEmptyStr(strField(cm, "id"), strField(cm, "tool_call_id"), strField(cm, "call_id"))
 				if cid == "" {
 					continue
 				}
-				paths, ranges := extractReadTargets(cm, workspaceRoot)
+				callName := strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(strField(cm, "name"), "default_api:"), "default_api."))
+				if callName == "invoke_subagent" {
+					pendingSubagentCalls[cid] = stepIdx
+					continue
+				}
+				paths, ranges := extractReadTargets(cm, workspaceRoot, ig)
 				if len(paths) > 0 {
 					pending[cid] = pendingRead{paths: paths, ranges: ranges, stepIndex: stepIdx}
 				}
@@ -124,18 +148,55 @@ func RecoverReadHistory(transcriptPath pathutil.Abs, workspaceRoot pathutil.Abs)
 
 		if typeUpper == "TOOL_RESULT" || typeUpper == "GENERIC" {
 			cid := firstNonEmptyStr(strField(m, "tool_call_id"), strField(m, "call_id"), strField(m, "toolCallId"))
+			if _, ok := pendingSubagentCalls[cid]; ok {
+				delete(pendingSubagentCalls, cid)
+				if !isFailedStepMap(m) {
+					var env map[string]any
+					for _, k := range []string{"tool_result", "toolResult", "result"} {
+						if em, ok := m[k].(map[string]any); ok {
+							env = em
+							break
+						}
+					}
+					if env != nil && !isFailedStepMap(env) {
+						child := firstNonEmptyStr(strField(env, "conversationId"), strField(env, "conversation_id"))
+						if child != "" && !reReservedChildSender.MatchString(child) {
+							summary := strField(env, "summary")
+							if strings.TrimSpace(summary) != "" {
+								shown := firstNonEmptyStr(extractStepText(m["content"]), extractStepText(m["text"]))
+								if shown == "" || strings.Contains(shown, summary) {
+									redacted, _ := security.Redact(summary)
+									if strings.TrimSpace(redacted) != "" {
+										records = append(records, ReadRecord{
+											Summary:   redacted,
+											StepIndex: stepIdx,
+											Subagent:  true,
+										})
+									}
+								}
+							} else {
+								pendingSubagentDeliveries[child] = true
+							}
+						}
+					}
+				}
+				continue
+			}
 			if pr, ok := pending[cid]; ok {
 				delete(pending, cid)
 				if !isFailedStepMap(m) {
 					txt := firstNonEmptyStr(extractStepText(m["content"]), extractStepText(m["text"]))
-					if txt != "" {
-						for _, p := range pr.paths {
-							records = append(records, ReadRecord{
-								Path:      p,
-								Ranges:    pr.ranges,
-								Summary:   txt,
-								StepIndex: pr.stepIndex,
-							})
+					if txt != "" && !isFailedReadDeliveryText(txt) {
+						redacted, _ := security.Redact(txt)
+						if strings.TrimSpace(redacted) != "" {
+							for _, p := range pr.paths {
+								records = append(records, ReadRecord{
+									Path:      p,
+									Ranges:    pr.ranges,
+									Summary:   redacted,
+									StepIndex: pr.stepIndex,
+								})
+							}
 						}
 					}
 				}
@@ -153,31 +214,73 @@ func RecoverReadHistory(transcriptPath pathutil.Abs, workspaceRoot pathutil.Abs)
 	}, nil
 }
 
-func extractSubagentDelivery(raw string) (string, bool) {
+var (
+	reReservedChildSender = regexp.MustCompile(`(?i)^(?:system|user|default|all|none|null|unknown|__unbound__)$`)
+	reCatDeliveryEnvelope = regexp.MustCompile(`\n[ \t]*\[Message\][ \t]+timestamp=`)
+)
+
+func extractSubagentDelivery(raw string) (string, string, bool) {
 	body := strings.TrimSpace(raw)
 	if body == "" {
-		return "", false
+		return "", "", false
 	}
 	if strings.HasPrefix(body, idleNoticePreamble) {
 		if nl := strings.IndexByte(body, '\n'); nl >= 0 {
 			body = strings.TrimSpace(body[nl+1:])
 		}
 	}
-	if strings.HasPrefix(body, "<SYSTEM_MESSAGE>") && strings.HasSuffix(body, "</SYSTEM_MESSAGE>") {
+	if strings.HasPrefix(body, "<SYSTEM_MESSAGE>") {
+		if !strings.HasSuffix(body, "</SYSTEM_MESSAGE>") {
+			return "", "", false
+		}
 		body = strings.TrimSpace(body[len("<SYSTEM_MESSAGE>") : len(body)-len("</SYSTEM_MESSAGE>")])
 	}
 	m := reDeliveryHeader.FindStringSubmatch(body)
 	if len(m) < 4 {
-		return "", false
+		return "", "", false
 	}
-	sender := strings.ToLower(m[2])
-	if sender == "system" || sender == "user" {
-		return "", false
+	if _, err := time.Parse(time.RFC3339Nano, m[1]); err != nil {
+		return "", "", false
 	}
-	return strings.TrimSpace(m[3]), true
+	sender := m[2]
+	if reReservedChildSender.MatchString(sender) || reCatDeliveryEnvelope.MatchString(m[3]) {
+		return "", "", false
+	}
+	return sender, strings.TrimSpace(m[3]), true
 }
 
-func extractReadTargets(cm map[string]any, workspaceRoot pathutil.Abs) ([]string, []string) {
+var reFailedReadDelivery = regexp.MustCompile(`(?i)^\s*(?:error(?:\s+in\b|:)|ENOENT\b|EACCES\b|permission denied\b|no such file\b|(?:tool|read|operation)\s+(?:was\s+)?(?:failed|cancelled|canceled|denied)\b)`)
+
+func isFailedReadDeliveryText(txt string) bool {
+	trimmed := strings.TrimSpace(txt)
+	if trimmed == "" {
+		return true
+	}
+	if reFailedReadDelivery.MatchString(trimmed) {
+		return true
+	}
+	low := strings.ToLower(trimmed)
+	return strings.HasPrefix(low, "enoent:") || strings.HasPrefix(low, "eacces:")
+}
+
+func hasUnsafePathSegment(raw string) bool {
+	if raw == "" || strings.HasPrefix(raw, "~") || strings.HasPrefix(raw, "//") || strings.HasPrefix(raw, `\\`) {
+		return true
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 {
+			return true
+		}
+	}
+	for _, seg := range strings.FieldsFunc(raw, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func extractReadTargets(cm map[string]any, workspaceRoot pathutil.Abs, ig *ignore.Matcher) ([]string, []string) {
 	name := firstNonEmptyStr(strField(cm, "name"), strField(mapField(cm, "function"), "name"))
 	args := mapField(cm, "arguments")
 	if args == nil {
@@ -237,17 +340,37 @@ func extractReadTargets(cm map[string]any, workspaceRoot pathutil.Abs) ([]string
 
 	var out []string
 	for _, raw := range rawPaths {
-		if raw == "" || strings.Contains(raw, "..") {
+		raw = strings.TrimSpace(raw)
+		if hasUnsafePathSegment(raw) {
+			continue
+		}
+		if sens, _ := security.DetectSensitiveFile(raw); sens {
 			continue
 		}
 		if workspaceRoot != "" {
 			abs, err := pathutil.Resolve(string(workspaceRoot), raw)
-			if err == nil && pathutil.Contains(workspaceRoot, abs) {
-				if rel, err := filepath.Rel(string(workspaceRoot), string(abs)); err == nil {
-					out = append(out, filepath.ToSlash(rel))
-					continue
-				}
+			if err != nil || !pathutil.Contains(workspaceRoot, abs) {
+				continue
 			}
+			if realP, err := pathutil.Real(abs); err == nil && !pathutil.Contains(workspaceRoot, realP) {
+				continue
+			}
+			if sens, _ := security.DetectSensitiveFile(string(abs)); sens {
+				continue
+			}
+			rel, err := filepath.Rel(string(workspaceRoot), string(abs))
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || strings.HasPrefix(rel, "../") {
+				continue
+			}
+			relPosix := filepath.ToSlash(rel)
+			if relPosix == "" || relPosix == "." {
+				continue
+			}
+			if ig != nil && ig.Ignored(relPosix, false) {
+				continue
+			}
+			out = append(out, relPosix)
+			continue
 		}
 		out = append(out, filepath.ToSlash(raw))
 	}
@@ -303,6 +426,33 @@ func ClassifyInstructionKind(text string) InstructionKind {
 	}
 }
 
+func IsNonHumanSourceStep(m map[string]any) bool {
+	if m == nil {
+		return false
+	}
+	switch src := m["source"].(type) {
+	case string:
+		low := strings.ToLower(strings.TrimSpace(src))
+		if low != "" && low != "user" && low != "human" {
+			return true
+		}
+	case map[string]any:
+		if k, ok := src["kind"].(string); ok {
+			low := strings.ToLower(strings.TrimSpace(k))
+			if low != "" && low != "user" {
+				return true
+			}
+		}
+		if f, ok := src["form"].(string); ok {
+			low := strings.ToLower(strings.TrimSpace(f))
+			if low == "notice" || low == "relay" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func RecoverUserInstructions(transcriptPath pathutil.Abs) (InstructionRecoveryResult, error) {
 	if transcriptPath == "" {
 		return InstructionRecoveryResult{}, errors.New("transcript: empty path")
@@ -337,10 +487,13 @@ func RecoverUserInstructions(transcriptPath pathutil.Abs) (InstructionRecoveryRe
 			incomplete = true
 			continue
 		}
-		t := strings.ToUpper(strField(m, "type"))
+		if isSubagentStepMap(m) || IsNonHumanSourceStep(m) {
+			continue
+		}
+		t := strings.TrimPrefix(strings.ToUpper(strField(m, "type")), "CORTEX_STEP_TYPE_")
 		role := strings.ToLower(strField(m, "role"))
-		if t == "USER_INPUT" || role == "user" {
-			rawTxt := firstNonEmptyStr(extractStepText(m["content"]), extractStepText(m["user_input"]), extractStepText(m["text"]))
+		if t == "USER_INPUT" || t == "USER" || t == "USER_MESSAGE" || (t == "" && role == "user") {
+			rawTxt := firstNonEmptyStr(extractStepText(m["content"]), extractStepText(m["user_input"]), extractStepText(m["text"]), extractTrailingStepText(m))
 			txt := strings.TrimSpace(UnwrapUserRequestText(rawTxt))
 			if txt == "" || IsSlashCompactText(txt) {
 				if IsSlashCompactText(txt) {
@@ -352,7 +505,7 @@ func RecoverUserInstructions(transcriptPath pathutil.Abs) (InstructionRecoveryRe
 				Text:      txt,
 				Kind:      ClassifyInstructionKind(txt),
 				StepIndex: stepIdx,
-				At:        firstNonEmptyStr(strField(m, "created_at"), strField(m, "timestamp")),
+				At:        extractStepCreatedAt(m),
 			})
 		}
 	}

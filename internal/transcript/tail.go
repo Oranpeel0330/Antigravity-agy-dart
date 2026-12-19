@@ -143,16 +143,13 @@ func ReadTail(path pathutil.Abs, maxBytes int64) (Tail, error) {
 	for {
 		offset := st.Size() - window
 		start := max(int64(0), offset-1)
+		if _, serr := f.Seek(start, io.SeekStart); serr != nil {
+			return Tail{}, serr
+		}
 		buf := make([]byte, st.Size()-start)
 		n, err := io.ReadFull(f, buf)
 		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-			if _, serr := f.Seek(start, io.SeekStart); serr != nil {
-				return Tail{}, err
-			}
-			n, err = io.ReadFull(f, buf)
-			if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-				return Tail{}, err
-			}
+			return Tail{}, err
 		}
 		_, _ = f.Seek(0, io.SeekStart)
 
@@ -330,6 +327,36 @@ type IdleWakeupResult struct {
 	NoticeStepIndex    int
 	NoticeCreatedAt    string
 	PendingUndelivered bool
+}
+
+func MergeUserInputText(topText, itemsText string) string {
+	if topText == "" {
+		return itemsText
+	}
+	if itemsText == "" {
+		return topText
+	}
+	if strings.Contains(itemsText, strings.TrimSpace(topText)) {
+		return itemsText
+	}
+	return topText + "\n" + itemsText
+}
+
+func extractTrailingStepText(st map[string]any) string {
+	for _, key := range []string{"user_input", "content", "text"} {
+		if s := strings.TrimSpace(extractStepText(st[key])); s != "" {
+			return s
+		}
+	}
+	if ui := mapField(st, "userInput"); ui != nil {
+		topText := strings.TrimSpace(extractStepText(ui["text"]))
+		itemsText := ""
+		if items, ok := ui["items"]; ok {
+			itemsText = strings.TrimSpace(extractStepText(items))
+		}
+		return MergeUserInputText(topText, itemsText)
+	}
+	return ""
 }
 
 func DetectIdleWakeup(steps []json.RawMessage, initialNumSteps int, transcriptPath pathutil.Abs, convID identity.ConvID) IdleWakeupResult {

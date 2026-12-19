@@ -5,11 +5,11 @@
 ## Sub-features
 
 - `fast-handshake`: Completes MCP `initialize` + `notifications/initialized` + `tools/list` with all 4 sorted canonical tool definitions and 0-byte `stderr`.
-- `fast-batch-search`: Executes concurrent `text` and `glob` queries via `batch_search` against an isolated fixture directory.
-- `fast-read-slices`: Returns symbol outlines (`outlines`) and exact line ranges (`lineRanges`) via `read_slices`.
-- `fast-apply-edits`: Applies deterministic hunk edits via `apply_edits` inside the isolated fixture directory.
-- `fast-run-checks`: Executes shell checks via `run_checks` inside the isolated fixture directory.
-- `fast-wire-budget`: Enforces `len(line) <= 8800` UTF-8 bytes on every `tools/call` outbound JSON-RPC line (`encodeBounded`), disables Go HTML escaping (`<>&` stay unescaped), and preserves raw JSON request `id`s.
+- `fast-batch-search`: Executes concurrent `text`, `regex`, `glob`, `fuzzy`, and read-only `git` queries (up to 20 per call; `outputMode`, `sortBy`, `fileType`, `multiline`, `contextLines`, `maxResults`) via `batch_search` against an isolated fixture directory (15s TTL / 32-entry cache bypassed for `git`/`fuzzy`/`mtime`, invalidated by `apply_edits`/`run_checks`).
+- `fast-read-slices`: Returns symbol outlines (`outlines`, max 40) and exact line ranges (`lineRanges` or structured `slices`, max 30 files) via `read_slices`, refusing binary files and backing L1 caches with optional SQLite outline caching.
+- `fast-apply-edits`: Applies atomic hunk edits (`create`/`overwrite`, `dryRun`, `bestEffort`, rollback, max 50 files, protected plugin dir refusal, `HOST_SERIALIZATION_CORRUPTION` on corrupted `edits`) with optional post-edit `verify` command.
+- `fast-run-checks`: Executes up to 12 shell checks (`concurrency` 1–8 default 4, `timeoutSec` 1–170 default 60, `outputMode` `compact`/`full`, `[SKIPPED]` on budget exhaustion) via `run_checks` inside the isolated fixture directory.
+- `fast-wire-budget`: Enforces `len(line) <= 8800` UTF-8 bytes on every `tools/call` outbound JSON-RPC line (`encodeBounded` with `security.Redact`), disables Go HTML escaping (`<>&` stay unescaped), and preserves raw JSON request `id`s. Supports `--schema-profile full` (full descriptions + MCP `annotations`) and `agy-dart mcp unified`.
 
 ## How to get to it (user POV)
 
@@ -35,4 +35,5 @@ Preconditions:
 - `agy-dart mcp fast` detects `Content-Length` vs NDJSON per inbound message and replies in that message's framing; send one `\n`-terminated JSON object per line when driving NDJSON.
 - `run_checks` returns `isError: false` even when a child command exits non-zero or times out; inspect the `Checks: X/Y passed, Z failed` summary text rather than relying solely on `isError`.
 - Always pass `cwd: "<TMP_DIR>/fixture"` so the server never scans the repo or `~/.agy-dart/`.
+- `sensitiveFileGuard` (default deny) blocks sensitive paths across `batch_search`, `read_slices`, and `apply_edits`.
 - `apply_edits` mutates files on disk; keep any write tests inside `<TMP_DIR>/fixture` and never target repo files.

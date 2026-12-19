@@ -2,8 +2,10 @@ package hooks
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"agy-dart/internal/edit"
@@ -12,7 +14,15 @@ import (
 	"agy-dart/internal/store"
 )
 
-var applyPatchPathRE = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
+var (
+	applyPatchPathRE          = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
+	runChecksHeaderRE         = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
+	runChecksBlockRE          = regexp.MustCompile(`(?m)^(?:##|-)[ \t]+\[(PASS|FAIL|ERROR|TIMEOUT|SKIPPED|CANCELLED)\b[^\]]*\][ \t]+(.+?)\s*$`)
+	runChecksExitRE           = regexp.MustCompile(`(?i)\bexit\s+(\d+)\b`)
+	runChecksCompactTailRE    = regexp.MustCompile("^(.+?)\\s+\\(`([^`]+)`\\):(?:\\s|$)")
+	runChecksDurationSuffixRE = regexp.MustCompile(`(?i)\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)$`)
+	applyEditsVerifyBannerRE  = regexp.MustCompile(`(?i)Verify\s+\[(PASS|FAIL|TIMEOUT)[^\]]*\]\s*[^\n]*:`)
+)
 
 type postToolUseHandler struct{}
 
@@ -127,15 +137,218 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 	if c.Result.ExitCode != nil {
 		passed = *c.Result.ExitCode == 0
 	}
-	outcome := "passed"
+	outcome := "pass"
 	if !passed {
-		outcome = "failed"
+		outcome = "fail"
 	}
+	timedOut := false
 	kind := "test"
-	if bare == "apply_edits" || strings.HasSuffix(bare, "_apply_edits") || isWrappedMCPTool(c.Tool, "apply_edits") {
-		kind = "build"
+
+	toolArgs := c.Tool.Args
+	if stripHostNamespace(c.Tool.Name) == "call_mcp_tool" {
+		if inner := parseMaybeJSONMap(c.Tool.Args["Arguments"]); inner != nil {
+			toolArgs = inner
+		} else if inner := parseMaybeJSONMap(c.Tool.Args["arguments"]); inner != nil {
+			toolArgs = inner
+		}
 	}
-	cmdStr, _ := strVal(c.Tool.Args["verify"])
+
+	verifyCwd := c.CwdRaw
+	if callCwd, ok := strVal(toolArgs["cwd"]); ok && callCwd != "" {
+		if filepath.IsAbs(callCwd) || verifyCwd == "" {
+			verifyCwd = callCwd
+		} else {
+			verifyCwd = filepath.Join(verifyCwd, callCwd)
+		}
+	}
+
+	var batchCmds, passedCmds, failedCmds []store.BatchCheckItem
+	var batchTotalCount int
+	var failureExcerpt string
+	isRunChecks := bare == "run_checks" || strings.HasSuffix(bare, "_run_checks") || isWrappedMCPTool(c.Tool, "run_checks")
+	isApplyEdits := bare == "apply_edits" || strings.HasSuffix(bare, "_apply_edits") || isWrappedMCPTool(c.Tool, "apply_edits")
+	if isRunChecks {
+		batchCmds = extractRunChecksCommands(toolArgs)
+		for i := range batchCmds {
+			if batchCmds[i].Cwd == "" {
+				batchCmds[i].Cwd = verifyCwd
+			} else if !filepath.IsAbs(batchCmds[i].Cwd) && verifyCwd != "" {
+				batchCmds[i].Cwd = filepath.Join(verifyCwd, batchCmds[i].Cwd)
+			}
+		}
+		batchTotalCount = len(batchCmds)
+		timeoutCount := 0
+		skippedOrCancelledCount := 0
+		hasChecksHeader := false
+		headerPassedCnt := 0
+		headerTotalCnt := 0
+		headerFailedCnt := 0
+		if c.Result.Output != "" {
+			if m := runChecksHeaderRE.FindStringSubmatch(strings.TrimSpace(c.Result.Output)); len(m) == 4 {
+				hasChecksHeader = true
+				if pc, err := strconv.Atoi(m[1]); err == nil {
+					headerPassedCnt = pc
+				}
+				if tot, err := strconv.Atoi(m[2]); err == nil {
+					headerTotalCnt = tot
+					if tot > batchTotalCount {
+						batchTotalCount = tot
+					}
+				}
+				if m[3] != "" {
+					if fc, err := strconv.Atoi(m[3]); err == nil {
+						headerFailedCnt = fc
+					}
+				}
+				if diff := headerTotalCnt - headerPassedCnt; diff > headerFailedCnt {
+					headerFailedCnt = diff
+				}
+				if headerFailedCnt > 0 {
+					passed = false
+					outcome = "fail"
+				}
+			}
+			byName := make(map[string][]store.BatchCheckItem, len(batchCmds))
+			for i, bc := range batchCmds {
+				name := strings.TrimSpace(bc.Name)
+				if name == "" {
+					name = fmt.Sprintf("check-%d", i+1)
+				}
+				byName[name] = append(byName[name], bc)
+			}
+			blockMatches := runChecksBlockRE.FindAllStringSubmatchIndex(c.Result.Output, -1)
+			for idx, loc := range blockMatches {
+				status := strings.ToUpper(c.Result.Output[loc[2]:loc[3]])
+				rawTail := strings.TrimSpace(c.Result.Output[loc[4]:loc[5]])
+				bName := rawTail
+				bCmd := ""
+				if cm := runChecksCompactTailRE.FindStringSubmatch(rawTail); len(cm) == 3 {
+					bName = strings.TrimSpace(cm[1])
+					bCmd = strings.TrimSpace(cm[2])
+				} else {
+					bName = strings.TrimSpace(runChecksDurationSuffixRE.ReplaceAllString(rawTail, ""))
+				}
+				var item store.BatchCheckItem
+				if q := byName[bName]; len(q) > 0 {
+					item = q[0]
+					byName[bName] = q[1:]
+				} else {
+					item = store.BatchCheckItem{Name: bName, Cwd: verifyCwd}
+				}
+				if item.Cwd == "" {
+					item.Cwd = verifyCwd
+				}
+				if item.Command == "" && bCmd != "" {
+					item.Command = bCmd
+				}
+				blockEnd := len(c.Result.Output)
+				if idx+1 < len(blockMatches) {
+					blockEnd = blockMatches[idx+1][0]
+				}
+				body := ""
+				if blockEnd > loc[1] {
+					body = strings.TrimSpace(c.Result.Output[loc[1]:blockEnd])
+					if strings.HasPrefix(body, "$ ") {
+						cmdLine := body[2:]
+						if nl := strings.IndexByte(body, '\n'); nl >= 0 {
+							cmdLine = body[2:nl]
+							body = strings.TrimSpace(body[nl+1:])
+						} else {
+							body = ""
+						}
+						if item.Command == "" {
+							item.Command = strings.TrimSpace(cmdLine)
+						}
+					}
+				}
+				switch status {
+				case "PASS":
+					passedCmds = append(passedCmds, item)
+				case "FAIL", "ERROR":
+					headerLine := c.Result.Output[loc[0]:loc[4]]
+					if em := runChecksExitRE.FindStringSubmatch(headerLine); len(em) == 2 {
+						if code, err := strconv.Atoi(em[1]); err == nil {
+							item.ExitCode = &code
+						}
+					}
+					item.FailureExcerpt = body
+					failedCmds = append(failedCmds, item)
+				case "TIMEOUT":
+					timeoutCount++
+				case "SKIPPED", "CANCELLED":
+					skippedOrCancelledCount++
+				}
+			}
+			if len(failedCmds) == 0 && timeoutCount > 0 {
+				passed = false
+				outcome = "timeout"
+				timedOut = true
+			} else if len(failedCmds) > 0 || skippedOrCancelledCount > 0 {
+				passed = false
+				outcome = "fail"
+				timedOut = false
+			}
+		}
+		hasBlockEvidence := len(passedCmds) > 0 || len(failedCmds) > 0 || timeoutCount > 0 || skippedOrCancelledCount > 0
+		isFullHeaderPass := hasChecksHeader &&
+			headerTotalCnt > 0 &&
+			headerPassedCnt == headerTotalCnt &&
+			headerFailedCnt == 0 &&
+			len(batchCmds) > 0 &&
+			len(batchCmds) == headerTotalCnt &&
+			len(failedCmds) == 0 &&
+			timeoutCount == 0 &&
+			skippedOrCancelledCount == 0 &&
+			!c.Result.IsError &&
+			(c.Result.ExitCode == nil || *c.Result.ExitCode == 0)
+		if !isFullHeaderPass && !hasBlockEvidence {
+			if !c.Result.IsError && (c.Result.ExitCode == nil || *c.Result.ExitCode == 0) {
+				return
+			}
+		}
+		if isFullHeaderPass && len(passedCmds) == 0 {
+			passedCmds = batchCmds
+		}
+	}
+
+	cmdStr := ""
+	nameStr := ""
+	if isApplyEdits {
+		cmdStr, _ = strVal(toolArgs["verify"])
+		kind = "build"
+		matchedBanner := false
+		if c.Result.Output != "" {
+			if loc := applyEditsVerifyBannerRE.FindStringSubmatchIndex(c.Result.Output); len(loc) >= 4 {
+				matchedBanner = true
+				status := strings.ToUpper(c.Result.Output[loc[2]:loc[3]])
+				switch status {
+				case "PASS":
+					passed = true
+					outcome = "pass"
+					timedOut = false
+				case "TIMEOUT":
+					passed = false
+					outcome = "timeout"
+					timedOut = true
+				case "FAIL":
+					passed = false
+					outcome = "fail"
+					timedOut = false
+					failureExcerpt = strings.TrimSpace(c.Result.Output[loc[1]:])
+				}
+			}
+		}
+		if !matchedBanner && !c.Result.IsError && (c.Result.ExitCode == nil || *c.Result.ExitCode == 0) {
+			return
+		}
+	}
+	if cmdStr == "" && len(failedCmds) > 0 && failedCmds[0].Command != "" {
+		cmdStr = failedCmds[0].Command
+		nameStr = failedCmds[0].Name
+	} else if cmdStr == "" && len(batchCmds) == 1 && batchCmds[0].Command != "" {
+		cmdStr = batchCmds[0].Command
+		nameStr = batchCmds[0].Name
+	}
 	if cmdStr == "" {
 		cmdStr = bare
 	}
@@ -143,24 +356,91 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 	if c.Result.Output != "" {
 		lines := strings.Split(strings.TrimSpace(c.Result.Output), "\n")
 		if len(lines) > 0 {
-			last := strings.TrimSpace(lines[len(lines)-1])
-			if last != "" {
-				if len(last) > 200 {
-					last = last[:200]
+			first := strings.TrimSpace(lines[0])
+			if isRunChecks && strings.HasPrefix(first, "Checks:") {
+				summary = first
+			} else {
+				last := strings.TrimSpace(lines[len(lines)-1])
+				if last != "" {
+					summary = last
 				}
-				summary = last
+			}
+			if len(summary) > 200 {
+				summary = summary[:200]
 			}
 		}
 	}
+	ruleID := ""
+	if isRunChecks {
+		ruleID = "run_checks"
+	} else if isApplyEdits {
+		ruleID = "apply_edits_verify"
+	}
+	exitCode := c.Result.ExitCode
+	if exitCode == nil && len(failedCmds) > 0 && failedCmds[0].ExitCode != nil {
+		exitVal := *failedCmds[0].ExitCode
+		exitCode = &exitVal
+	}
+	if failureExcerpt == "" && len(failedCmds) > 0 && failedCmds[0].FailureExcerpt != "" {
+		failureExcerpt = failedCmds[0].FailureExcerpt
+	}
 	_, _ = db.RecordVerification(c.ID.Session, store.Verification{
-		Kind:     kind,
-		Command:  cmdStr,
-		ExitCode: c.Result.ExitCode,
-		Passed:   &passed,
-		Outcome:  outcome,
-		Summary:  summary,
-		Worktree: c.CwdRaw,
+		Kind:            kind,
+		Name:            nameStr,
+		Command:         cmdStr,
+		RuleID:          ruleID,
+		ExitCode:        exitCode,
+		Passed:          &passed,
+		Outcome:         outcome,
+		TimedOut:        timedOut,
+		Summary:         summary,
+		FailureExcerpt:  failureExcerpt,
+		Worktree:        c.CwdRaw,
+		Cwd:             verifyCwd,
+		BatchCommands:   batchCmds,
+		PassedCommands:  passedCmds,
+		FailedCommands:  failedCmds,
+		BatchTotalCount: batchTotalCount,
 	})
+}
+
+func extractRunChecksCommands(args map[string]any) []store.BatchCheckItem {
+	if args == nil {
+		return nil
+	}
+	var arr []any
+	switch raw := args["commands"].(type) {
+	case []any:
+		arr = raw
+	case string:
+		_ = json.Unmarshal([]byte(raw), &arr)
+	}
+	var out []store.BatchCheckItem
+	for i, it := range arr {
+		var name, cmd, cwd string
+		switch v := it.(type) {
+		case string:
+			cmd = strings.TrimSpace(v)
+		case map[string]any:
+			name, _ = strVal(v["name"])
+			cmd, _ = strVal(v["command"])
+			cwd, _ = strVal(v["cwd"])
+		default:
+			continue
+		}
+		if name == "" && cmd == "" {
+			continue
+		}
+		if name == "" {
+			name = fmt.Sprintf("check-%d", i+1)
+		}
+		out = append(out, store.BatchCheckItem{
+			Name:    name,
+			Command: cmd,
+			Cwd:     cwd,
+		})
+	}
+	return out
 }
 
 func stripHostNamespace(raw string) string {

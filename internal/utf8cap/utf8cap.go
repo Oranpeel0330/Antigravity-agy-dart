@@ -25,7 +25,6 @@ func detectInvalidByteEscapedLen() int {
 	return 6
 }
 
-// Budget counts bytes of JSON-escaped UTF-8: what a string costs inside a JSON string on the wire.
 type Budget int
 
 func runeEscapedLen(r rune, size int) int {
@@ -50,8 +49,6 @@ func runeEscapedLen(r rune, size int) int {
 	return size
 }
 
-// EscapedLen returns the exact byte length of s inside a JSON string without surrounding quotes,
-// matching encoding/json with SetEscapeHTML(false).
 func EscapedLen(s string) int {
 	n := 0
 	for i := 0; i < len(s); {
@@ -133,8 +130,6 @@ func TrimIncompleteTail(b []byte) (valid []byte, remainder []byte) {
 	return b[:i], b[i:]
 }
 
-// WaterFill distributes total across sections: sections whose want fits within the equal share
-// keep their full want, and the remaining budget is split equally among the rest.
 func WaterFill(want []int, total int) []int {
 	alloc := make([]int, len(want))
 	if len(want) == 0 || total <= 0 {
