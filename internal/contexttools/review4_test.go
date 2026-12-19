@@ -550,3 +550,70 @@ func TestMatchesRHSnapshotNodeFloat64InoParity(t *testing.T) {
 		t.Fatalf("expected off-by-1 safe integer ino %d to be rejected against %d", safeWrong, safeIno)
 	}
 }
+
+func TestReview4PersistentServerStaleInstructionRejectedAndUserinfoBlocked(t *testing.T) {
+	if _, ok := rhFastPath("file://attacker@localhost/C:/tmp/a.txt"); ok {
+		t.Fatalf("expected file:// URI with userinfo to be rejected")
+	}
+
+	base := t.TempDir()
+	ws := filepath.Join(base, "ws")
+	brain := filepath.Join(base, "brain")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sid := identity.ConvID("r4-persist-stale")
+	logsDir := filepath.Join(brain, string(sid), ".system_generated", "logs")
+	writeTranscriptJSONL(t, logsDir, "transcript.jsonl", []map[string]any{
+		{"type": "USER_INPUT", "step_index": 1, "content": "Do not edit ORANGE229.txt"},
+		{"type": "CHECKPOINT", "step_index": 2, "compacted": true},
+	})
+
+	d, _ := newReview4Deps(t, base, ws, brain)
+	d.issuedInstructions = newIssuedInstructionCache()
+
+	resArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(sid)})
+	d.callResume(context.Background(), mcp.Call{Args: resArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+
+	q1, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(sid), "scope": "session", "queries": []string{"ORANGE229"}})
+	p1 := d.callSearch(context.Background(), mcp.Call{Args: q1, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+	var r1 struct {
+		TotalMatches int         `json:"totalMatches"`
+		Hits         []store.Hit `json:"hits"`
+	}
+	if err := json.Unmarshal([]byte(p1.Text), &r1); err != nil || len(r1.Hits) != 1 {
+		t.Fatalf("expected 1 initial hit for ORANGE229, got %s", p1.Text)
+	}
+	oldID := r1.Hits[0].SourceID
+
+	// Append reversal + second checkpoint on same persistent server instance.
+	writeTranscriptJSONL(t, logsDir, "transcript.jsonl", []map[string]any{
+		{"type": "USER_INPUT", "step_index": 1, "content": "Do not edit ORANGE229.txt"},
+		{"type": "CHECKPOINT", "step_index": 2, "compacted": true},
+		{"type": "USER_INPUT", "step_index": 3, "content": "You may edit ORANGE229.txt\nDo not edit PINE429.txt"},
+		{"type": "CHECKPOINT", "step_index": 4, "compacted": true},
+	})
+	d.callResume(context.Background(), mcp.Call{Args: resArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+
+	// Querying old revoked handle on the same persistent server must return 0 hits.
+	qStale, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(sid), "scope": "session", "sourceId": oldID, "queries": []string{"ORANGE229"}})
+	pStale := d.callSearch(context.Background(), mcp.Call{Args: qStale, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+	if !strings.Contains(pStale.Text, `"totalMatches":0`) {
+		t.Fatalf("expected stale cached handle %s to return 0 hits after reversal, got %s", oldID, pStale.Text)
+	}
+
+	// Even before a second ctx_resume runs (only disk transcript updated), stale handle must still return 0 hits.
+	writeTranscriptJSONL(t, logsDir, "transcript.jsonl", []map[string]any{
+		{"type": "USER_INPUT", "step_index": 1, "content": "Do not edit ORANGE229.txt"},
+		{"type": "CHECKPOINT", "step_index": 2, "compacted": true},
+		{"type": "USER_INPUT", "step_index": 3, "content": "You may edit ORANGE229.txt\nDo not edit PINE429.txt"},
+		{"type": "CHECKPOINT", "step_index": 4, "compacted": true},
+		{"type": "USER_INPUT", "step_index": 5, "content": "Do not edit MAPLE999.txt"},
+		{"type": "CHECKPOINT", "step_index": 6, "compacted": true},
+	})
+	qNew, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(sid), "scope": "session", "queries": []string{"PINE429"}})
+	pNew := d.callSearch(context.Background(), mcp.Call{Args: qNew, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+	if !strings.Contains(pNew.Text, `"totalMatches":1`) {
+		t.Fatalf("expected unfiltered PINE429 query to return 1 hit, got %s", pNew.Text)
+	}
+}

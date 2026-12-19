@@ -916,14 +916,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 		}
 		if (sourceID == "" || isInstructionSource) && tPath != "" {
 			var matched []store.Hit
-			if !identityMismatch && isInstructionSource && d.issuedInstructions != nil {
-				if ent, ok := d.issuedInstructions.Get(sourceID, d.now()); ok {
-					if ent.convID == "" || ent.convID == directConvID {
-						matched = handoff.MatchInstructionSource(ent.src, queries, len(ent.src.Chunks))
-					}
-				}
-			}
-			if !identityMismatch && len(matched) == 0 {
+			if !identityMismatch {
 				rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
 					ConvID:              directConvID,
 					TranscriptPath:      tPath,

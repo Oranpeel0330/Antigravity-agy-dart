@@ -337,7 +337,7 @@ func rhFastPath(raw string) (string, bool) {
 		return value, true
 	}
 	u, err := url.Parse(value)
-	if err != nil || !strings.EqualFold(u.Scheme, "file") || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || !strings.EqualFold(u.Scheme, "file") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return "", false
 	}
 	if u.Host != "" && !(runtime.GOOS == "windows" && strings.EqualFold(u.Host, "localhost")) {
