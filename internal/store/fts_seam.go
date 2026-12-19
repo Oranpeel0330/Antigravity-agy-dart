@@ -7,7 +7,6 @@ import (
 	"math"
 	"regexp"
 	"strings"
-	"unicode"
 
 	"agy-dart/internal/utf8cap"
 )
@@ -180,17 +179,7 @@ func (q Q) splitWordHits(query string, scope *trigramScopeInfo, skipHits, maxHit
 
 	var conds []string
 	var params []any
-	if isCJK {
-		conds = append(conds, "c.ord = 0")
-	} else {
-		// Use a 3-char prefix or suffix trigram if available, else ord=0 scan within scope.
-		tri := sanitizeTrigramQuery(string(wordRunes[:min(3, len(wordRunes))]))
-		if tri != "" {
-			conds = append(conds, "c.ord = 0")
-		} else {
-			conds = append(conds, "c.ord = 0")
-		}
-	}
+	conds = append(conds, "c.ord = 0")
 	conds = append(conds, fmt.Sprintf("s.chunk_count BETWEEN 2 AND 256 AND s.bytes_total <= %d", 256*MaxChunkBytes))
 	conds = append(conds, scope.filters...)
 	params = append(params, scope.params...)
@@ -212,16 +201,24 @@ func (q Q) splitWordHits(query string, scope *trigramScopeInfo, skipHits, maxHit
 
 	rows, err := q.qe.Query(sqlText, params...)
 	if err != nil {
-		return empty, nil
+		return empty, err
 	}
 	var cands []seamSourceMeta
 	seenSrc := make(map[string]bool)
 	for rows.Next() {
 		var m seamSourceMeta
-		if err := rows.Scan(&m.id, &m.chunkCount, &m.bytesTotal, &m.contentHash); err == nil && !seenSrc[m.id] {
+		if sErr := rows.Scan(&m.id, &m.chunkCount, &m.bytesTotal, &m.contentHash); sErr != nil {
+			_ = rows.Close()
+			return empty, sErr
+		}
+		if !seenSrc[m.id] {
 			seenSrc[m.id] = true
 			cands = append(cands, m)
 		}
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return empty, rErr
 	}
 	_ = rows.Close()
 
@@ -236,14 +233,20 @@ func (q Q) splitWordHits(query string, scope *trigramScopeInfo, skipHits, maxHit
 			meta.id,
 		)
 		if err != nil {
-			continue
+			return empty, err
 		}
 		var chunks []seamChunk
 		for cRows.Next() {
 			var ch seamChunk
-			if cRows.Scan(&ch.ord, &ch.title, &ch.body) == nil {
-				chunks = append(chunks, ch)
+			if sErr := cRows.Scan(&ch.ord, &ch.title, &ch.body); sErr != nil {
+				_ = cRows.Close()
+				return empty, sErr
 			}
+			chunks = append(chunks, ch)
+		}
+		if rErr := cRows.Err(); rErr != nil {
+			_ = cRows.Close()
+			return empty, rErr
 		}
 		_ = cRows.Close()
 		chunkBudget -= len(chunks)
@@ -315,6 +318,3 @@ func (q Q) splitWordHits(query string, scope *trigramScopeInfo, skipHits, maxHit
 		Limit:        maxHits,
 	}, nil
 }
-
-// Keep unicode imported cleanly if future helpers use it.
-var _ = unicode.IsLetter

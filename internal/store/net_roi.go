@@ -63,16 +63,27 @@ func defaultStandingTaxForMode(mode string) int64 {
 }
 
 func parseMetaTimestampMs(raw string) (int64, bool) {
-	var doc struct {
-		Ts        int64 `json:"ts"`
-		UpdatedTs int64 `json:"updatedTs"`
-	}
-	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "{") {
 		return 0, false
 	}
-	best := doc.Ts
-	if doc.UpdatedTs > best {
-		best = doc.UpdatedTs
+	var doc struct {
+		Ts              *float64 `json:"ts"`
+		UpdatedTs       *float64 `json:"updatedTs"`
+		UpdatedAt       *float64 `json:"updated_ts"`
+		LastHeartbeatTs *float64 `json:"lastHeartbeatTs"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &doc); err != nil {
+		return 0, false
+	}
+	var best int64
+	for _, p := range []*float64{doc.Ts, doc.UpdatedTs, doc.UpdatedAt, doc.LastHeartbeatTs} {
+		if p == nil || math.IsNaN(*p) || math.IsInf(*p, 0) || *p < 1 || *p >= 9e18 {
+			continue
+		}
+		if v := int64(*p); v > best {
+			best = v
+		}
 	}
 	if best <= 0 {
 		return 0, false
@@ -81,22 +92,44 @@ func parseMetaTimestampMs(raw string) (int64, bool) {
 }
 
 func sinceFloorISO(sinceTs int64) string {
-	return time.UnixMilli(sinceTs).UTC().Add(-time.Second).Format("2006-01-02T15:04:05")
+	// Pad by 24h so negative RFC3339 offsets (down to -23:59) are never filtered out before parsing.
+	return time.UnixMilli(sinceTs).UTC().Add(-24 * time.Hour).Format("2006-01-02T15:04:05")
 }
 
-func createdAtOnOrAfter(createdAt string, sinceTs int64) bool {
+func cutoffCeilISO(cutoffMs int64) string {
+	// Pad by 24h so positive RFC3339 offsets (up to +23:59) are always included for parsed comparison.
+	return time.UnixMilli(cutoffMs).UTC().Add(24 * time.Hour).Format("2006-01-02T15:04:05")
+}
+
+func parseCreatedAt(createdAt string) (time.Time, bool) {
 	s := strings.TrimSpace(createdAt)
 	if s == "" {
-		return false
+		return time.Time{}, false
 	}
 	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil {
 		t, err = time.Parse(time.RFC3339, s)
 		if err != nil {
-			return false
+			return time.Time{}, false
 		}
 	}
+	return t, true
+}
+
+func createdAtOnOrAfter(createdAt string, sinceTs int64) bool {
+	t, ok := parseCreatedAt(createdAt)
+	if !ok {
+		return false
+	}
 	return !t.Before(time.UnixMilli(sinceTs))
+}
+
+func createdAtBefore(createdAt string, cutoffMs int64) bool {
+	t, ok := parseCreatedAt(createdAt)
+	if !ok {
+		return false
+	}
+	return t.Before(time.UnixMilli(cutoffMs))
 }
 
 func DefaultNetROIReport(sess identity.SessionID, opts NetROIOptions) NetROIReport {

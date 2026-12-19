@@ -186,7 +186,7 @@ func SessionFamilyIDs(q Q, root identity.ConvID) []identity.ConvID {
 	if cleanRoot == "" {
 		return nil
 	}
-	rows, err := q.qe.Query("SELECT key, value FROM meta WHERE key LIKE 'watchdog_lease:%'")
+	rows, err := q.qe.Query(`SELECT key, value FROM meta WHERE key LIKE 'watchdog\_lease:%' ESCAPE '\'`)
 	if err != nil {
 		return nil
 	}
@@ -195,7 +195,7 @@ func SessionFamilyIDs(q Q, root identity.ConvID) []identity.ConvID {
 	var out []identity.ConvID
 	for rows.Next() {
 		var k, v string
-		if rows.Scan(&k, &v) != nil || !strings.HasPrefix(strings.TrimSpace(v), "{") {
+		if rows.Scan(&k, &v) != nil || !strings.HasPrefix(k, "watchdog_lease:") || !strings.HasPrefix(strings.TrimSpace(v), "{") {
 			continue
 		}
 		cid := sanitizeSessionWorkspaceConvID(strings.TrimPrefix(k, "watchdog_lease:"))
