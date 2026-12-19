@@ -124,11 +124,19 @@ type readHistoryLogMeta struct {
 	Occurrences []string   `json:"occurrences,omitempty"`
 }
 
+func rhInoMatches(stored, actual uint64) bool {
+	if stored == actual {
+		return true
+	}
+	const maxSafeJSInt = uint64(1)<<53 - 1
+	return actual > maxSafeJSInt && float64(stored) == float64(actual)
+}
+
 func matchesRHSnapshot(lm readHistoryLogMeta, st rhFileIdentity, hasFileIdentity bool) bool {
 	if lm.Dev != nil && *lm.Dev != st.Dev {
 		return false
 	}
-	if lm.Ino != nil && *lm.Ino != st.Ino {
+	if lm.Ino != nil && !rhInoMatches(*lm.Ino, st.Ino) {
 		return false
 	}
 	if lm.BirthtimeMs > 0 && st.BirthtimeMs > 0 && math.Abs(st.BirthtimeMs-lm.BirthtimeMs) > 1.0 {
@@ -147,7 +155,7 @@ func matchesRHOpenedLog(meta readHistoryMeta, lm readHistoryLogMeta, fstat rhFil
 	}
 	// Legacy Windows markers recorded dev=0 from path stat while fstat reports the volume serial.
 	if runtime.GOOS == "windows" && !hasFileIdentity && lm.Dev != nil && *lm.Dev == 0 && hasPathStat && pathStat.Dev == 0 {
-		if lm.Ino != nil && *lm.Ino != fstat.Ino {
+		if lm.Ino != nil && !rhInoMatches(*lm.Ino, fstat.Ino) {
 			return false
 		}
 		if lm.BirthtimeMs > 0 && fstat.BirthtimeMs > 0 && math.Abs(fstat.BirthtimeMs-lm.BirthtimeMs) > 1.0 {

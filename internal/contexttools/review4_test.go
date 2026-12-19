@@ -509,3 +509,44 @@ func TestReview4ExplicitSuccessPrefixPreserved(t *testing.T) {
 		t.Fatalf("expected explicit-error missing.md dropped, got %s", dropPay.Text)
 	}
 }
+
+func TestMatchesRHSnapshotNodeFloat64InoParity(t *testing.T) {
+	dev := uint64(843133940)
+	exactIno := uint64(9288674238255139)
+	nodeRoundedIno := uint64(float64(exactIno))
+	if nodeRoundedIno == exactIno {
+		t.Fatalf("test setup expected precision loss above 2^53-1 for %d", exactIno)
+	}
+	st := rhFileIdentity{
+		Dev:         dev,
+		Ino:         exactIno,
+		BirthtimeMs: 1797643209524.01,
+		Size:        1024,
+		MtimeMs:     1797643265238.589,
+	}
+	lmNode := readHistoryLogMeta{
+		Dev:         &dev,
+		Ino:         &nodeRoundedIno,
+		BirthtimeMs: st.BirthtimeMs,
+		Size:        st.Size,
+		MtimeMs:     st.MtimeMs,
+	}
+	if !matchesRHSnapshot(lmNode, st, true) {
+		t.Fatalf("expected Node float64-rounded 64-bit NTFS ino %d to match exact %d", nodeRoundedIno, exactIno)
+	}
+	wrongHighIno := exactIno + 16
+	lmWrongHigh := lmNode
+	lmWrongHigh.Ino = &wrongHighIno
+	if matchesRHSnapshot(lmWrongHigh, st, true) {
+		t.Fatalf("expected distinct 64-bit ino %d to be rejected against %d", wrongHighIno, exactIno)
+	}
+	safeIno := uint64(42)
+	safeWrong := uint64(43)
+	stSafe := st
+	stSafe.Ino = safeIno
+	lmSafeWrong := lmNode
+	lmSafeWrong.Ino = &safeWrong
+	if matchesRHSnapshot(lmSafeWrong, stSafe, true) {
+		t.Fatalf("expected off-by-1 safe integer ino %d to be rejected against %d", safeWrong, safeIno)
+	}
+}
