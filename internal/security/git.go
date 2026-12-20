@@ -247,14 +247,7 @@ func ValidateReadOnlyGitArgs(rawArgs []string) ([]string, error) {
 
 	switch subcmd {
 	case "diff", "log", "show", "shortlog":
-		for i, arg := range rest {
-			prev := ""
-			if i > 0 {
-				prev = rest[i-1]
-			}
-			if prev == "--sort" || prev == "--format" {
-				continue
-			}
+		for _, arg := range rest {
 			if isDiffOrderfileFlag(arg) {
 				return nil, fmt.Errorf("flag %q is not allowed in read-only git %s query", arg, subcmd)
 			}
