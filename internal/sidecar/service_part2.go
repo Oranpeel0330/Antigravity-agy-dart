@@ -282,7 +282,7 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 		}
 
 	case watchdog.ActionSetConvKeepalive:
-		if !isAllowedKeepaliveConvID(strField(data, "conversationId")) {
+		if !isAllowedConvKeepaliveID(strField(data, "conversationId")) {
 			return nil, badRequest("Invalid 'conversationId' value")
 		}
 		if rawEnabled, exists := data["enabled"]; exists {
@@ -335,6 +335,14 @@ func isAllowedKeepaliveConvID(rawConv string) bool {
 		return true
 	}
 	return !isReservedIslandConvID(rawConv) && isSafeConvIDValue(rawConv)
+}
+
+func isAllowedConvKeepaliveID(rawConv string) bool {
+	trimmed := strings.TrimSpace(rawConv)
+	if trimmed == "" || strings.EqualFold(trimmed, "default") {
+		return false
+	}
+	return isAllowedKeepaliveConvID(rawConv)
 }
 
 func parseStrictKeepaliveInt(raw any, minVal, maxVal int, errMsg string) (int, error) {

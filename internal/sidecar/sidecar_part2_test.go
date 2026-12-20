@@ -908,7 +908,13 @@ func TestSetTTLKeepaliveRejectsReservedPseudoIDs(t *testing.T) {
 		string(watchdog.ActionSetConvKeepalive),
 	}
 	for _, action := range actions {
-		for _, bad := range []string{"global", "GLOBAL", " global ", "all", "ALL", " ALL ", "app", "APP", " app ", "lifetime", "LIFETIME", " lifetime ", "../bad"} {
+		badIDs := []string{"global", "GLOBAL", " global ", "all", "ALL", " ALL ", "app", "APP", " app ", "lifetime", "LIFETIME", " lifetime ", "../bad"}
+		goodIDs := []string{"", "   ", "default", "DEFAULT", " default ", "__unbound__", "__UNBOUND__", " __unbound__ ", "conv-123"}
+		if action == string(watchdog.ActionSetConvKeepalive) {
+			badIDs = append([]string{"", "   ", "default", "DEFAULT", " default ", "../evil"}, badIDs...)
+			goodIDs = []string{"__unbound__", "__UNBOUND__", " __unbound__ ", "conv-123"}
+		}
+		for _, bad := range badIDs {
 			body, err := json.Marshal(map[string]any{"action": action, "conversationId": bad, "enabled": true})
 			if err != nil {
 				t.Fatal(err)
@@ -918,7 +924,7 @@ func TestSetTTLKeepaliveRejectsReservedPseudoIDs(t *testing.T) {
 				t.Errorf("%s conversationId=%q: got %d (%s), want 400 Invalid 'conversationId' value", action, bad, rec.Code, rec.Body.String())
 			}
 		}
-		for _, good := range []string{"", "   ", "default", "DEFAULT", " default ", "__unbound__", "__UNBOUND__", " __unbound__ ", "conv-123"} {
+		for _, good := range goodIDs {
 			body, err := json.Marshal(map[string]any{"action": action, "conversationId": good, "enabled": true})
 			if err != nil {
 				t.Fatal(err)
@@ -927,6 +933,63 @@ func TestSetTTLKeepaliveRejectsReservedPseudoIDs(t *testing.T) {
 			if rec.Code != http.StatusOK {
 				t.Errorf("%s conversationId=%q: got %d (%s), want 200", action, good, rec.Code, rec.Body.String())
 			}
+		}
+	}
+}
+
+func TestSetConvKeepaliveWithRealWatchdogReturns400OnEmptyOrDefault(t *testing.T) {
+	const tok = "ka-real-wd-token"
+	db := newTestDB(t)
+	now := int64(1_700_000_000_000)
+	env := config.MapEnv{
+		HomeDir: t.TempDir(),
+		CwdDir:  t.TempDir(),
+		Vars:    map[string]string{"AGY_DART_DISABLE_POPOUT_SPAWN": "1"},
+	}
+	cfg := config.NewProvider(env)
+	wd := watchdog.New(watchdog.Deps{
+		DB:        db,
+		Config:    cfg,
+		Host:      &fakeConversations{},
+		NowWallMs: func() int64 { return now },
+		NowMono:   func() time.Duration { return 10 * time.Second },
+	})
+	svc := NewService(ServiceDeps{DB: db, Watchdog: wd, Config: cfg, Env: env})
+	assets := agydart.Dashboard()
+	page, err := NewPageRenderer(assets, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(svc.Routes(), StandaloneFront(tok), assets, page, nil)
+
+	doPost := func(convID string) *httptest.ResponseRecorder {
+		body, err := json.Marshal(map[string]any{
+			"action":         string(watchdog.ActionSetConvKeepalive),
+			"conversationId": convID,
+			"enabled":        true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/watchdog/action", strings.NewReader(string(body)))
+		req.Host = "127.0.0.1:8765"
+		req.Header.Set("X-Agy-Dart-Token", tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	for _, bad := range []string{"", "   ", "default", "DEFAULT", " default ", "global", "all", "app", "lifetime", "../evil"} {
+		rec := doPost(bad)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Invalid 'conversationId' value") {
+			t.Errorf("setConvKeepalive real watchdog conversationId=%q: got %d (%s), want 400 Invalid 'conversationId' value", bad, rec.Code, rec.Body.String())
+		}
+	}
+	for _, good := range []string{"__unbound__", "conv-123"} {
+		rec := doPost(good)
+		if rec.Code != http.StatusOK {
+			t.Errorf("setConvKeepalive real watchdog conversationId=%q: got %d (%s), want 200", good, rec.Code, rec.Body.String())
 		}
 	}
 }
