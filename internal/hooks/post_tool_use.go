@@ -209,17 +209,23 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 				}
 			}
 			byName := make(map[string][]store.BatchCheckItem, len(batchCmds))
+			knownNames := make(map[string]bool, len(batchCmds))
 			for i, bc := range batchCmds {
 				name := strings.TrimSpace(bc.Name)
 				if name == "" {
 					name = fmt.Sprintf("check-%d", i+1)
 				}
 				byName[name] = append(byName[name], bc)
+				knownNames[name] = true
 			}
 			blockMatches := runChecksBlockRE.FindAllStringSubmatchIndex(c.Result.Output, -1)
 			for idx, loc := range blockMatches {
+				isDashLine := strings.HasPrefix(c.Result.Output[loc[0]:loc[1]], "-")
 				status := strings.ToUpper(c.Result.Output[loc[2]:loc[3]])
 				rawTail := strings.TrimSpace(c.Result.Output[loc[4]:loc[5]])
+				if isDashLine && (status != "PASS" || !runChecksCompactTailRE.MatchString(rawTail)) {
+					continue
+				}
 				bName := rawTail
 				bCmd := ""
 				if cm := runChecksCompactTailRE.FindStringSubmatch(rawTail); len(cm) == 3 {
@@ -227,6 +233,9 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 					bCmd = strings.TrimSpace(cm[2])
 				} else {
 					bName = strings.TrimSpace(runChecksDurationSuffixRE.ReplaceAllString(rawTail, ""))
+				}
+				if len(knownNames) > 0 && !knownNames[bName] {
+					continue
 				}
 				var item store.BatchCheckItem
 				if q := byName[bName]; len(q) > 0 {
@@ -315,7 +324,7 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 	nameStr := ""
 	if isApplyEdits {
 		cmdStr, _ = strVal(toolArgs["verify"])
-		kind = "build"
+		kind = inferApplyEditsVerifyKind(cmdStr)
 		matchedBanner := false
 		if c.Result.Output != "" {
 			if loc := applyEditsVerifyBannerRE.FindStringSubmatchIndex(c.Result.Output); len(loc) >= 4 {
@@ -402,6 +411,14 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 		FailedCommands:  failedCmds,
 		BatchTotalCount: batchTotalCount,
 	})
+}
+
+func inferApplyEditsVerifyKind(cmd string) string {
+	lower := strings.ToLower(cmd)
+	if strings.Contains(lower, "build") || strings.Contains(lower, "tsc") || strings.Contains(lower, "compile") {
+		return "build"
+	}
+	return "test"
 }
 
 func extractRunChecksCommands(args map[string]any) []store.BatchCheckItem {
