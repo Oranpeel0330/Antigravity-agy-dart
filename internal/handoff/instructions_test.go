@@ -187,3 +187,36 @@ func TestInstructions47f05d7Parity(t *testing.T) {
 		t.Fatalf("expected exclusive scope to be preserved on member reaffirmation, got %+v", reaffirmed.Rules)
 	}
 }
+
+func TestReadTaskMdPartialRedactsBefore64KiBTruncate(t *testing.T) {
+	secret := "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEF"
+	const maxSample = 64 * 1024
+	filler := "- [x] " + strings.Repeat("p", maxSample-40) + "\n"
+	content := filler + "- [ ] token=" + secret + " trailing\n"
+
+	taskPath := filepath.Join(t.TempDir(), "task.md")
+	if err := os.WriteFile(taskPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res := ReadTaskMdPartial(taskPath, 5)
+	joined := strings.Join(res.Tasks, "\n")
+	if strings.Contains(joined, "sk-ant-api03-") {
+		t.Fatalf("secret straddling 64 KiB sample boundary leaked: %q", joined)
+	}
+	if !res.Partial {
+		t.Fatalf("expected Partial=true for file > 64 KiB")
+	}
+
+	pemFiller := "- [x] " + strings.Repeat("q", maxSample-50) + "\n"
+	pemContent := pemFiller + "- [ ] key:\n  -----BEGIN RSA PRIVATE KEY-----\n  MIIEowIBAAKCAQEA0123456789\n  -----END RSA PRIVATE KEY-----\n"
+	pemPath := filepath.Join(t.TempDir(), "task_pem.md")
+	if err := os.WriteFile(pemPath, []byte(pemContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pemRes := ReadTaskMdPartial(pemPath, 5)
+	pemJoined := strings.Join(pemRes.Tasks, "\n")
+	if strings.Contains(pemJoined, "BEGIN RSA PRIVATE KEY") || strings.Contains(pemJoined, "MIIEowIBAAKCAQEA") {
+		t.Fatalf("PEM block straddling 64 KiB sample boundary leaked: %q", pemJoined)
+	}
+}

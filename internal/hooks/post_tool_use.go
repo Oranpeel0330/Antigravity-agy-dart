@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"agy-dart/internal/checkid"
+	"agy-dart/internal/config"
 	"agy-dart/internal/edit"
 	"agy-dart/internal/handoff"
 	"agy-dart/internal/identity"
@@ -418,26 +419,18 @@ func recordToolVerificationWithRuntime(rt *Runtime, db *store.DB, c Call, bare s
 	var restoreLegacy store.LegacyRestoreFn
 	if !timedOut {
 		if cp, cpErr := db.CheckpointRaw(c.ID.Session); cpErr == nil && store.HasLegacyChecks(cp, true) {
-			roots := inferBrainRootsFromTranscriptPath(c.Transcript, c.ID.Direct)
-			includeDefault := true
-			if rt != nil && rt.Env != nil {
-				if envRoots, ok := rt.Env.Lookup("AGY_DART_TEST_BRAIN_ROOTS"); ok && strings.TrimSpace(envRoots) != "" {
-					for _, part := range strings.Split(envRoots, string(filepath.ListSeparator)) {
-						if tr := strings.TrimSpace(part); tr != "" {
-							roots = append(roots, pathutil.Abs(tr))
-						}
-					}
-				}
-				if dis, ok := rt.Env.Lookup("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS"); ok && dis == "1" {
-					includeDefault = false
-				}
+			var env config.Env
+			if rt != nil {
+				env = rt.Env
 			}
+			roots, includeDefault, lookupEnv := envBrainRootsAndDefault(env, inferBrainRootsFromTranscriptPath(c.Transcript, c.ID.Direct))
 			restoreLegacy = handoff.LegacyCheckEvidence(identity.ConvID(c.ID.Session), cp, handoff.LegacyCheckEvidenceOptions{
 				ForRetry:            true,
 				RetryCallID:         c.Tool.ToolUseID,
 				TranscriptPath:      c.Transcript,
 				BrainRoots:          roots,
 				IncludeDefaultRoots: includeDefault,
+				LookupEnv:           lookupEnv,
 			})
 		}
 	}

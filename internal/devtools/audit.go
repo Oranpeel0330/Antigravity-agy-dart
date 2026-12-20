@@ -137,11 +137,14 @@ func AuditCache(_ context.Context, env config.Env, opts CacheAuditOptions) (Cach
 	}
 
 	cfgDir := strings.TrimSpace(opts.ConfigDir)
+	explicitCfgDir := cfgDir != ""
 	if cfgDir == "" {
 		if v, ok := env.Lookup("ANTIGRAVITY_CONFIG_DIR"); ok && strings.TrimSpace(v) != "" {
 			cfgDir = strings.TrimSpace(v)
+			explicitCfgDir = true
 		} else if v, ok := env.Lookup("GEMINI_CONFIG_DIR"); ok && strings.TrimSpace(v) != "" {
 			cfgDir = strings.TrimSpace(v)
+			explicitCfgDir = true
 		} else if home := strings.TrimSpace(env.Home()); home != "" {
 			cfgDir = filepath.Join(home, ".gemini", "config")
 		}
@@ -188,17 +191,36 @@ func AuditCache(_ context.Context, env config.Env, opts CacheAuditOptions) (Cach
 
 	hostBaseline := scanHostBuiltinBaseline(cfgDir, opts.WorkspaceOnly)
 
-	execPath, _ := os.Executable()
-	pluginDirs := coexist.DiscoverPluginDirs(coexist.DiscoverOptions{
-		HomeDir:      strings.TrimSpace(env.Home()),
-		ConfigDir:    cfgDir,
-		WorkspaceDir: wsDir,
-		ExecPath:     execPath,
-	})
+	var pluginDirs []string
+	var toolLoadingDirs []string
+	if opts.WorkspaceOnly {
+		if wsDir != "" {
+			pluginDirs = []string{filepath.Join(wsDir, ".agents", "plugins")}
+		}
+		toolLoadingDirs = pluginDirs
+	} else {
+		execPath, _ := os.Executable()
+		pluginDirs = coexist.DiscoverPluginDirs(coexist.DiscoverOptions{
+			HomeDir:      strings.TrimSpace(env.Home()),
+			ConfigDir:    cfgDir,
+			WorkspaceDir: wsDir,
+			ExecPath:     execPath,
+		})
+		if explicitCfgDir {
+			if cfgDir != "" {
+				toolLoadingDirs = append(toolLoadingDirs, filepath.Join(cfgDir, "plugins"))
+			}
+			if wsDir != "" {
+				toolLoadingDirs = append(toolLoadingDirs, filepath.Join(wsDir, ".agents", "plugins"))
+			}
+		} else {
+			toolLoadingDirs = pluginDirs
+		}
+	}
 	coexistenceWarnings := coexist.ScanDirs(pluginDirs...)
 	toolLoading := snap.ToolLoading
 	if snap.SourceOf("toolLoading") == config.SourceDefault {
-		if detected, ok := coexist.DetectToolLoadingFromMCPConfigs(pluginDirs); ok {
+		if detected, ok := coexist.DetectToolLoadingFromMCPConfigs(toolLoadingDirs); ok {
 			toolLoading = detected
 		}
 	}
@@ -360,7 +382,7 @@ func formatCacheAuditMarkdown(rep CacheAuditReport) string {
 		if surface == "" {
 			surface = "host"
 		}
-		fmt.Fprintf(&b, "- **Host Built-in Baseline (Read-Only · 0 Penalty)**: **~%d tokens** across **%d built-in skill(s)** (`%s`) → **~%d tok combined local Turn-0** _(excludes closed-source host system prompt & built-in tool declarations such as `<featured_plugins>`, `search_marketplace`, `swarm`)_\n",
+		fmt.Fprintf(&b, "- **Host Built-in Baseline (Read-Only · 0 Penalty)**: **~%d tokens** across **%d built-in skill(s)** (`%s`) → **~%d tok combined local Turn-0** _(CJK-weighted `EstimateTokensText`; excludes MCP tool-schema standing tax plus closed-source host system prompt & built-in tool declarations such as `<featured_plugins>`, `search_marketplace`, `swarm`)_\n",
 			hb.FrontmatterTokens, hb.SkillCount, mdCell(surface), rep.EstimatedCombinedTurn0Tokens)
 	}
 	if rep.NoLive {

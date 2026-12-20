@@ -293,8 +293,12 @@ func renderCompactAgentRules(allowedNames []string, exe string) string {
 	if has["ctx_resume"] {
 		lines = append(lines, "- Restore modified files, checks, and handles after `/compact` with `ctx_resume`.")
 	}
-	if has["ctx_doctor"] || has["ctx_stats"] {
+	if has["ctx_doctor"] && has["ctx_stats"] {
 		lines = append(lines, "- Inspect DB/config health and token savings with `ctx_doctor` / `ctx_stats`.")
+	} else if has["ctx_doctor"] {
+		lines = append(lines, "- Inspect DB/config health with `ctx_doctor`.")
+	} else if has["ctx_stats"] {
+		lines = append(lines, "- Inspect token savings with `ctx_stats`.")
 	}
 	lines = append(lines, fmt.Sprintf("- CLI fallback: `%s swarm-brief`", exe))
 	return strings.Join(lines, "\n") + "\n"

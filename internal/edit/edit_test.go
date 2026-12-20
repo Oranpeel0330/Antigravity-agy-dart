@@ -370,3 +370,75 @@ func TestVerifyInPlaceTargetSafe(t *testing.T) {
 		t.Fatal("expected symlink target to fail verifyInPlaceTargetSafe")
 	}
 }
+
+func TestRollbackRestoresSymlinkOverwrite(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink test skipped on windows")
+	}
+	dir := t.TempDir()
+	realFile := filepath.Join(dir, "real.txt")
+	if err := os.WriteFile(realFile, []byte("real\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(dir, "blocker")
+	if err := os.MkdirAll(blocker, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := pathutil.ConfirmRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spLink, err := root.ResolveSafe("alias.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkPath := string(spLink.Real())
+	if err := os.Symlink("real.txt", linkPath); err != nil {
+		t.Skipf("symlink creation not permitted: %v", err)
+	}
+	spBlocker, err := root.ResolveSafe("blocker")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pf, ferr := prepareCreate(&mergedItem{
+		safePath:  spLink,
+		relPath:   "alias.txt",
+		create:    strPtr("replacement\n"),
+		overwrite: true,
+	})
+	if ferr != nil {
+		t.Fatalf("prepareCreate on symlink target: %v", ferr)
+	}
+	if !pf.OriginalIsSymlink || pf.OriginalSymlinkTarget != "real.txt" {
+		t.Fatalf("expected symlink metadata preserved, got isSymlink=%v target=%q", pf.OriginalIsSymlink, pf.OriginalSymlinkTarget)
+	}
+
+	rec := Commit(Plan{
+		Root: root,
+		Files: []PlannedFile{
+			pf,
+			{
+				SafePath:   spBlocker,
+				RelPath:    "blocker",
+				Created:    true,
+				NewContent: []byte("x"),
+			},
+		},
+	}, ModeAtomic)
+	if len(rec.Errors) == 0 || len(rec.RolledBack) != 1 || rec.RolledBack[0] != "alias.txt" {
+		t.Fatalf("expected rollback of alias.txt, got %+v", rec)
+	}
+	lst, err := os.Lstat(linkPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lst.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected symlink restored, got mode %v", lst.Mode())
+	}
+	got, err := os.Readlink(linkPath)
+	if err != nil || got != "real.txt" {
+		t.Fatalf("expected symlink target real.txt, got %q (err=%v)", got, err)
+	}
+}

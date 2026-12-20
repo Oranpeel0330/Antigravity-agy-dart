@@ -613,3 +613,66 @@ func TestDoctorFilterDiagnosticsGlobalProjectDedupAndSanitize(t *testing.T) {
 		t.Fatalf("expected Global filters section deduped when cwd == HOME:\n%s", out.String())
 	}
 }
+
+func TestApplySavesJournalOnlyForSucceededMutations(t *testing.T) {
+	dir := t.TempDir()
+	okPath := pathutil.Abs(filepath.Join(dir, "ok.txt"))
+	blocker := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failPath := pathutil.Abs(filepath.Join(blocker, "child.txt"))
+	laterPath := pathutil.Abs(filepath.Join(dir, "later.txt"))
+	jPath := pathutil.Abs(filepath.Join(dir, "journal.json"))
+
+	changes := []Change{
+		{Path: okPath, Kind: ChangeCreate, After: []byte("ok"), Mode: 0o600, OwnedNew: true},
+		{Path: failPath, Kind: ChangeCreate, After: []byte("fail"), Mode: 0o600, OwnedNew: true},
+		{Path: laterPath, Kind: ChangeCreate, After: []byte("later"), Mode: 0o600, OwnedNew: true},
+	}
+
+	j := NewJournal()
+	if err := Apply(context.Background(), changes, j, jPath); err == nil {
+		t.Fatalf("expected mid-apply error when parent path is a regular file")
+	}
+
+	loaded, err := LoadJournal(jPath)
+	if err != nil {
+		t.Fatalf("LoadJournal after partial apply: %v", err)
+	}
+	if _, hasOK := loaded.Files[normFileKey(okPath)]; !hasOK {
+		t.Fatalf("expected succeeded file recorded in journal: %+v", loaded.Files)
+	}
+	if _, hasFail := loaded.Files[normFileKey(failPath)]; hasFail {
+		t.Fatalf("failed file must not be recorded in journal: %+v", loaded.Files)
+	}
+	if _, hasLater := loaded.Files[normFileKey(laterPath)]; hasLater {
+		t.Fatalf("unapplied later file must not be recorded in journal: %+v", loaded.Files)
+	}
+	if _, err := os.Stat(string(laterPath)); !os.IsNotExist(err) {
+		t.Fatalf("later file must not have been written after failure")
+	}
+
+	// Verify ChangeDelete is retained in journal if removal fails.
+	dirPath := pathutil.Abs(filepath.Join(dir, "nonempty-dir"))
+	if err := os.MkdirAll(filepath.Join(string(dirPath), "inside"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	delJ := NewJournal()
+	delJ.Files[normFileKey(dirPath)] = JournalEntry{Path: string(dirPath), Kind: "create", OwnedNew: true}
+	delJPath := pathutil.Abs(filepath.Join(dir, "del-journal.json"))
+	if err := Apply(context.Background(), []Change{{Path: dirPath, Kind: ChangeDelete}}, delJ, delJPath); err == nil {
+		t.Fatalf("expected error deleting non-empty directory")
+	}
+	if _, stillTracked := delJ.Files[normFileKey(dirPath)]; !stillTracked {
+		t.Fatalf("failed delete must stay tracked in journal")
+	}
+}
+
+func TestDSHDesiredCheckedSurfacesInvalidProfile(t *testing.T) {
+	home := pathutil.Abs(t.TempDir())
+	l := Layout{Home: home, Runtime: pathutil.Abs(filepath.Join(string(home), ".agy-dart"))}
+	if _, err := (dshTarget{}).desiredChecked(l, Options{Profile: "../escape"}); err == nil {
+		t.Fatalf("expected invalid DSH profile error from desiredChecked")
+	}
+}

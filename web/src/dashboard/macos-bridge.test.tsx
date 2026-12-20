@@ -282,7 +282,7 @@ describe('macOS WKWebView Dynamic Island Bridge & Popout Integration', () => {
 
     expect(postFramelessIslandMessage({ type: 'focus' }, window)).toBe(true);
     expect(
-      postFramelessIslandMessage({ type: 'openExternal', url: 'https://github.com/Oranpeel/agy-dart' }, window)
+      postFramelessIslandMessage({ type: 'openExternal', url: 'https://github.com/zou172866/Antigravity-agy-dart' }, window)
     ).toBe(true);
 
     (document.getElementById('island-collapse-btn') as HTMLButtonElement).click();

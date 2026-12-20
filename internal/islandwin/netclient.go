@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"strconv"
@@ -18,23 +19,27 @@ const (
 	// MaxResponseBytes caps a buffered HTTP response body and the total size of
 	// one multi-line SSE event (including the "\n" separators between data lines).
 	MaxResponseBytes = 2 * 1024 * 1024
-	// MaxSSELineBytes caps one raw SSE line at 1 MiB (matching ApplySnapshotJSON's
-	// 1 MiB snapshot cap so single-line sidecar snapshots are never truncated);
-	// bytes past the cap are discarded until the next "\n".
+	// MaxSSELineBytes caps one SSE "data:" payload at 1 MiB (matching
+	// ApplySnapshotJSON's 1 MiB snapshot cap so single-line sidecar snapshots
+	// are never truncated); the raw line buffer allows the "data: " prefix and
+	// optional trailing "\r". Oversized data lines drop the entire event.
 	MaxSSELineBytes = 1024 * 1024
 )
 
 const (
-	streamBackoffStart   = 350 * time.Millisecond
-	streamBackoffStep    = 400 * time.Millisecond
-	streamBackoffMax     = 5000 * time.Millisecond
-	legacyPollInterval   = 1500 * time.Millisecond
-	snapshotFetchTimeout = 2500 * time.Millisecond
-	defaultPostTimeout   = 2500 * time.Millisecond
-	minPostTimeoutMs     = 500
-	streamConnectTimeout = 5 * time.Second
-	streamIdleTimeout    = 35 * time.Second
-	streamReadChunkBytes = 4096
+	streamBackoffStart    = 350 * time.Millisecond
+	streamBackoffStep     = 400 * time.Millisecond
+	streamBackoffMax      = 5000 * time.Millisecond
+	streamHealthyDuration = 5 * time.Second
+	legacyPollInterval    = 1500 * time.Millisecond
+	snapshotFetchTimeout  = 2500 * time.Millisecond
+	defaultPostTimeout    = 2500 * time.Millisecond
+	minPostTimeoutMs      = 500
+	streamConnectTimeout  = 5 * time.Second
+	streamIdleTimeout     = 35 * time.Second
+	streamReadChunkBytes  = 4096
+	maxPendingPostResults = 64
+	sseAnomalyLogInterval = 30 * time.Second
 )
 
 // URLEncodeComponent percent-encodes every byte outside the RFC 3986
@@ -65,10 +70,24 @@ type SseParser struct {
 	MaxLineBytes  int
 	MaxEventBytes int
 
-	lineBuf  []byte
-	dataBuf  []byte
-	hasData  bool
-	overflow bool
+	lineBuf         []byte
+	dataBuf         []byte
+	hasData         bool
+	overflow        bool
+	lineOverflow    bool
+	eventDropped    bool
+	droppedEvents   int64
+	truncatedEvents int64
+}
+
+// DroppedEvents returns the cumulative count of SSE events completely dropped due to oversized data lines.
+func (p *SseParser) DroppedEvents() int64 {
+	return p.droppedEvents
+}
+
+// TruncatedEvents returns the cumulative count of multi-line SSE events truncated at MaxEventBytes.
+func (p *SseParser) TruncatedEvents() int64 {
+	return p.truncatedEvents
 }
 
 func (p *SseParser) lineCap() int {
@@ -91,53 +110,97 @@ func (p *SseParser) Reset() {
 	p.dataBuf = nil
 	p.hasData = false
 	p.overflow = false
+	p.lineOverflow = false
+	p.eventDropped = false
+}
+
+// Flush settles any pending anomaly counters from an unterminated event at
+// stream EOF/close without dispatching the partial payload, then resets parser
+// buffers. Safe to call repeatedly.
+func (p *SseParser) Flush() {
+	if p.eventDropped {
+		p.droppedEvents++
+	} else if p.overflow {
+		p.truncatedEvents++
+	}
+	p.Reset()
 }
 
 // FeedBytes consumes chunk and returns the events completed by it.
 func (p *SseParser) FeedBytes(chunk []byte) []string {
 	var out []string
-	lineCap := p.lineCap()
+	rawLineCap := p.lineCap() + len("data: ") + 1
 	for len(chunk) > 0 {
 		nl := bytes.IndexByte(chunk, '\n')
 		seg := chunk
 		if nl >= 0 {
 			seg = chunk[:nl]
 		}
-		if room := lineCap - len(p.lineBuf); room > 0 {
-			if len(seg) > room {
-				seg = seg[:room]
+		room := rawLineCap - len(p.lineBuf)
+		if room <= 0 {
+			if len(seg) > 0 {
+				p.lineOverflow = true
 			}
+		} else if len(seg) > room {
+			p.lineBuf = append(p.lineBuf, seg[:room]...)
+			p.lineOverflow = true
+		} else {
 			p.lineBuf = append(p.lineBuf, seg...)
 		}
 		if nl < 0 {
 			break
 		}
-		out = p.processLine(p.lineBuf, out)
+		lineOverflow := p.lineOverflow
+		p.lineOverflow = false
+		out = p.processLine(p.lineBuf, lineOverflow, out)
 		p.lineBuf = p.lineBuf[:0]
 		chunk = chunk[nl+1:]
 	}
 	return out
 }
 
-func (p *SseParser) processLine(line []byte, out []string) []string {
-	if n := len(line); n > 0 && line[n-1] == '\r' {
-		line = line[:n-1]
+func (p *SseParser) markEventDropped() {
+	p.hasData = true
+	p.overflow = true
+	p.eventDropped = true
+	p.dataBuf = nil
+}
+
+func (p *SseParser) processLine(line []byte, lineOverflow bool, out []string) []string {
+	if !lineOverflow {
+		if n := len(line); n > 0 && line[n-1] == '\r' {
+			line = line[:n-1]
+		}
 	}
 	if len(line) == 0 {
-		if p.hasData {
+		if p.eventDropped {
+			p.droppedEvents++
+		} else if p.overflow {
+			p.truncatedEvents++
+		}
+		if p.hasData && !p.eventDropped {
 			out = append(out, string(p.dataBuf))
 		}
 		p.dataBuf = nil
 		p.hasData = false
 		p.overflow = false
+		p.eventDropped = false
 		return out
 	}
 	if !bytes.HasPrefix(line, []byte("data:")) {
 		return out
 	}
+	if lineOverflow {
+		p.markEventDropped()
+		return out
+	}
 	part := line[len("data:"):]
 	if len(part) > 0 && part[0] == ' ' {
 		part = part[1:]
+	}
+	if len(part) > p.lineCap() {
+		p.markEventDropped()
+		return out
 	}
 	sep := 0
 	if p.hasData {
@@ -256,12 +319,68 @@ type NetClient struct {
 
 	dedupe SnapshotDeduplicator
 
-	streamMu      sync.Mutex
-	streamCancel  context.CancelFunc
-	streamStarted bool
+	streamMu            sync.Mutex
+	streamCancel        context.CancelFunc
+	streamStarted       bool
+	streamHealthyWindow time.Duration
 
-	eventMu sync.Mutex
-	events  []NetEvent
+	eventMu         sync.Mutex
+	events          []NetEvent
+	droppedEvents   atomic.Int64
+	truncatedEvents atomic.Int64
+	sseLogMu        sync.Mutex
+	sseLogStarted   bool
+	sseLogAt        time.Time
+	sseLoggedDrops  int64
+	sseLoggedTruncs int64
+	sseLogPending   atomic.Bool
+}
+
+func (c *NetClient) logSSEAnomaly(force bool) {
+	c.sseLogMu.Lock()
+	defer c.sseLogMu.Unlock()
+	if !force && c.sseLogStarted && time.Since(c.sseLogAt) < sseAnomalyLogInterval {
+		if c.droppedEvents.Load() > c.sseLoggedDrops || c.truncatedEvents.Load() > c.sseLoggedTruncs {
+			c.sseLogPending.Store(true)
+		}
+		return
+	}
+	totalDrops := c.droppedEvents.Load()
+	totalTruncs := c.truncatedEvents.Load()
+	dDrop := totalDrops - c.sseLoggedDrops
+	dTrunc := totalTruncs - c.sseLoggedTruncs
+	if dDrop == 0 && dTrunc == 0 {
+		c.sseLogPending.Store(false)
+		return
+	}
+	c.sseLogStarted = true
+	c.sseLogAt = time.Now()
+	c.sseLoggedDrops = totalDrops
+	c.sseLoggedTruncs = totalTruncs
+	c.sseLogPending.Store(false)
+
+	var b strings.Builder
+	b.Grow(64)
+	b.WriteString("dropped=")
+	b.WriteString(strconv.FormatInt(totalDrops, 10))
+	b.WriteString(" truncated=")
+	b.WriteString(strconv.FormatInt(totalTruncs, 10))
+	b.WriteString(" (+dropped=")
+	b.WriteString(strconv.FormatInt(dDrop, 10))
+	b.WriteString(" +truncated=")
+	b.WriteString(strconv.FormatInt(dTrunc, 10))
+	b.WriteByte(')')
+	LogCrash("NetClient.SSE", b.String())
+}
+
+// DroppedEvents returns the cumulative count of oversized SSE events completely dropped by the stream parser.
+func (c *NetClient) DroppedEvents() int64 {
+	return c.droppedEvents.Load()
+}
+
+// TruncatedEvents returns the cumulative count of multi-line SSE events truncated at MaxEventBytes by the stream parser.
+func (c *NetClient) TruncatedEvents() int64 {
+	return c.truncatedEvents.Load()
 }
 
 // NewNetClient builds a client for http://host:port. An empty host or a zero
@@ -282,15 +401,21 @@ func NewNetClient(host string, port uint16, token string, onNotify func()) *NetC
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &NetClient{
-		token:      token,
-		onNotify:   onNotify,
-		enabled:    host != "" && port != 0,
-		transport:  transport,
-		client:     &http.Client{Transport: transport},
-		rootCtx:    ctx,
-		rootCancel: cancel,
-		wake:       make(chan struct{}, 1),
-		autoFollow: true,
+		token:     token,
+		onNotify:  onNotify,
+		enabled:   host != "" && port != 0,
+		transport: transport,
+		client: &http.Client{
+			Transport: transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		rootCtx:             ctx,
+		rootCancel:          cancel,
+		wake:                make(chan struct{}, 1),
+		autoFollow:          true,
+		streamHealthyWindow: streamHealthyDuration,
 	}
 	if c.enabled {
 		c.baseURL = "http://" + net.JoinHostPort(host, strconv.Itoa(int(port)))
@@ -333,11 +458,41 @@ func (c *NetClient) spawn(fn func()) bool {
 	return true
 }
 
+func (c *NetClient) removeEventAt(i int) {
+	copy(c.events[i:], c.events[i+1:])
+	last := len(c.events) - 1
+	c.events[last] = NetEvent{}
+	c.events = c.events[:last]
+}
+
 func (c *NetClient) pushEvent(ev NetEvent) {
 	if c.stopped.Load() {
 		return
 	}
 	c.eventMu.Lock()
+	if ev.Kind == NetEventPostResult {
+		postCount := 0
+		oldestPost := -1
+		for i := range c.events {
+			if c.events[i].Kind == NetEventPostResult {
+				if oldestPost < 0 {
+					oldestPost = i
+				}
+				postCount++
+			}
+		}
+		if postCount >= maxPendingPostResults && oldestPost >= 0 {
+			c.removeEventAt(oldestPost)
+		}
+	} else {
+		// Coalesce superseded snapshots/status events so modal UI loops cannot
+		// pile up 1 MiB payloads while waiting to drain.
+		for i := len(c.events) - 1; i >= 0; i-- {
+			if c.events[i].Kind == ev.Kind {
+				c.removeEventAt(i)
+			}
+		}
+	}
 	c.events = append(c.events, ev)
 	c.eventMu.Unlock()
 	if c.onNotify != nil {
@@ -394,14 +549,17 @@ func (c *NetClient) retarget() {
 	c.dedupe.Reset()
 	c.streamGen.Add(1)
 	c.abortActiveStream()
-	c.signalWake()
 	c.streamMu.Lock()
 	start := !c.streamStarted
 	if start {
 		c.streamStarted = true
 	}
 	c.streamMu.Unlock()
-	if start && !c.spawn(c.streamLoop) {
+	if !start {
+		c.signalWake()
+		return
+	}
+	if !c.spawn(c.streamLoop) {
 		c.streamMu.Lock()
 		c.streamStarted = false
 		c.streamMu.Unlock()
@@ -534,6 +692,24 @@ func (c *NetClient) PostJSONTaggedAsync(reqID int, route string, jsonBody string
 	})
 }
 
+func (c *NetClient) healthyWindow() time.Duration {
+	if c.streamHealthyWindow > 0 {
+		return c.streamHealthyWindow
+	}
+	return streamHealthyDuration
+}
+
+func jitterDuration(base time.Duration) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	spread := base / 5
+	if spread <= 0 {
+		return base
+	}
+	return base - spread + time.Duration(rand.Int64N(int64(2*spread+1)))
+}
+
 func (c *NetClient) streamLoop() {
 	backoff := streamBackoffStart
 	for !c.stopped.Load() {
@@ -547,10 +723,14 @@ func (c *NetClient) streamLoop() {
 			cancel()
 			continue
 		}
+		select {
+		case <-c.wake:
+		default:
+		}
 		c.streamCancel = cancel
 		c.streamMu.Unlock()
 
-		supported, connected, hadError := c.runStream(ctx, cancel, myGen, buildStatePath("/api/island-stream", af, locked))
+		supported, connected, hadError, openFor := c.runStream(ctx, cancel, myGen, buildStatePath("/api/island-stream", af, locked))
 
 		c.streamMu.Lock()
 		c.streamCancel = nil
@@ -564,7 +744,7 @@ func (c *NetClient) streamLoop() {
 			backoff = streamBackoffStart
 			continue
 		}
-		if connected {
+		if connected && openFor >= c.healthyWindow() {
 			backoff = streamBackoffStart
 		}
 
@@ -586,7 +766,7 @@ func (c *NetClient) streamLoop() {
 			c.pushEvent(NetEvent{Kind: NetEventError})
 		}
 
-		c.waitWake(backoff)
+		c.waitWake(jitterDuration(backoff))
 		if c.streamGen.Load() == myGen {
 			backoff += streamBackoffStep
 			if backoff > streamBackoffMax {
@@ -601,14 +781,14 @@ func (c *NetClient) streamLoop() {
 // runStream holds one SSE connection open until EOF, error, idle timeout or
 // cancellation. supported is false on 404/405; connected is true once a 2xx
 // response arrived; hadError is true for failures not caused by Stop or a
-// target change.
-func (c *NetClient) runStream(ctx context.Context, cancel context.CancelFunc, myGen int64, path string) (supported, connected, hadError bool) {
+// target change; openFor is how long a connected stream remained open.
+func (c *NetClient) runStream(ctx context.Context, cancel context.CancelFunc, myGen int64, path string) (supported, connected, hadError bool, openFor time.Duration) {
 	supported = true
 	live := func() bool { return !c.stopped.Load() && c.streamGen.Load() == myGen }
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
 	if err != nil {
-		return supported, false, live()
+		return supported, false, live(), 0
 	}
 	req.Header.Set("Accept", "text/event-stream")
 	if c.token != "" {
@@ -622,25 +802,55 @@ func (c *NetClient) runStream(ctx context.Context, cancel context.CancelFunc, my
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return supported, false, live()
+		return supported, false, live(), 0
 	}
 	defer resp.Body.Close()
 
 	switch {
 	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed:
-		return false, false, false
+		return false, false, false, 0
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
-		return supported, false, live()
+		return supported, false, live(), 0
 	}
 
 	connected = true
+	openedAt := time.Now()
 	var parser SseParser
+	var lastDrops int64
+	var lastTruncated int64
+	syncParserCounters := func(flushLog bool) bool {
+		var dDrop, dTrunc int64
+		if curDrops := parser.DroppedEvents(); curDrops > lastDrops {
+			dDrop = curDrops - lastDrops
+			c.droppedEvents.Add(dDrop)
+			lastDrops = curDrops
+		}
+		if curTrunc := parser.TruncatedEvents(); curTrunc > lastTruncated {
+			dTrunc = curTrunc - lastTruncated
+			c.truncatedEvents.Add(dTrunc)
+			lastTruncated = curTrunc
+		}
+		if flushLog && (dDrop > 0 || dTrunc > 0) {
+			c.logSSEAnomaly(false)
+			return true
+		}
+		return false
+	}
+	defer func() {
+		parser.Flush()
+		_ = syncParserCounters(false)
+		c.logSSEAnomaly(true)
+	}()
 	buf := make([]byte, streamReadChunkBytes)
 	for live() {
 		watchdog.Reset(streamIdleTimeout)
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
-			for _, ev := range parser.FeedBytes(buf[:n]) {
+			events := parser.FeedBytes(buf[:n])
+			if !syncParserCounters(true) && c.sseLogPending.Load() {
+				c.logSSEAnomaly(false)
+			}
+			for _, ev := range events {
 				if !live() {
 					break
 				}
@@ -650,13 +860,13 @@ func (c *NetClient) runStream(ctx context.Context, cancel context.CancelFunc, my
 			}
 		}
 		if rerr == io.EOF {
-			return supported, connected, false
+			return supported, connected, false, time.Since(openedAt)
 		}
 		if rerr != nil {
-			return supported, connected, live()
+			return supported, connected, live(), time.Since(openedAt)
 		}
 	}
-	return supported, connected, false
+	return supported, connected, false, time.Since(openedAt)
 }
 
 // Stop cancels every request, waits for all background goroutines and closes

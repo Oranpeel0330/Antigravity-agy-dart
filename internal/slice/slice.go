@@ -163,7 +163,7 @@ func ReadSafe(ws *index.Workspace, sp pathutil.SafePath, ranges []Range, denySen
 			e = len(lines)
 		}
 		if s > e || s > len(lines) {
-			segs = append(segs, Segment{Start: s, End: e, Lines: []string{}})
+			segs = append(segs, Segment{Start: s, End: s, Lines: []string{}})
 			continue
 		}
 		segLines := make([]string, e-s+1)

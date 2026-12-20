@@ -205,7 +205,7 @@ func runApplyEdits(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		if denySensitive && strings.TrimSpace(ed.Path) != "" {
 			if sp, spErr := root.ResolveSafe(ed.Path); spErr == nil {
 				if security.IsSensitivePath(sp.Rel()) || security.IsSensitivePath(string(sp.Real())) {
-					return mcp.Errorf("Validation failed (0 files modified):\n- %s: blocked sensitive file because sensitiveFileGuard is set to 'deny'", sp.Rel())
+					return mcp.Errorf("Validation failed (0 files modified):\n- %s: blocked sensitive file because %s", sp.Rel(), cfg.SensitiveFileGuardReason())
 				}
 			}
 		}
@@ -283,6 +283,9 @@ func runApplyEdits(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			if db, dbErr := d.Store(); dbErr == nil && db != nil {
 				_, _ = db.DeleteOutline(absPaths)
 			}
+		}
+		for _, ap := range absPaths {
+			invalidateFileL1(string(ap))
 		}
 	}
 
@@ -563,17 +566,22 @@ func runApplyEditsVerify(
 	maxVerifyChars := clampIntPtr(maxVerifyCharsPtr, 4000, 300, 7500)
 
 	checkEnv := sandbox.BuildNonInteractiveCheckEnv(nil)
-	out, _ := sandbox.ShellExecWithEnv(ctx, spec.Command, verifyDir, timeout, checkEnv)
+	out, execErr := sandbox.ShellExecWithEnv(ctx, spec.Command, verifyDir, timeout, checkEnv)
 	if d.Cache != nil {
 		d.Cache.Clear()
 	}
 
+	isSpawnErr := execErr != nil && !out.TimedOut && out.ExitCode == 0
 	status := "PASS"
 	outcome := "pass"
 	failed := false
 	if out.TimedOut {
 		status = "TIMEOUT"
 		outcome = "timeout"
+		failed = true
+	} else if isSpawnErr {
+		status = "ERROR (spawn)"
+		outcome = "fail"
 		failed = true
 	} else if !out.OK || out.ExitCode != 0 {
 		status = fmt.Sprintf("FAIL (%s)", filters.FormatExitFailureLabel(out.ExitCode, out.Signal))
@@ -583,13 +591,26 @@ func runApplyEditsVerify(
 
 	combined := combineCheckInlineOutput(out)
 	archiveCombined, partialArchive := combineCheckFullOutput(out)
+	if isSpawnErr {
+		spawnMsg := fmt.Sprintf("spawn error: %v", execErr)
+		if strings.TrimSpace(combined) == "" {
+			combined = spawnMsg
+		} else {
+			combined = spawnMsg + "\n" + combined
+		}
+		if strings.TrimSpace(archiveCombined) == "" {
+			archiveCombined = spawnMsg
+		} else {
+			archiveCombined = spawnMsg + "\n" + archiveCombined
+		}
+	}
 	cleanCombined := filters.StripANSIAndProgress(combined)
 	redactedCombined, _ := security.Redact(cleanCombined)
 	cleanArchive := filters.StripANSIAndProgress(archiveCombined)
 	redactedArchive, _ := security.Redact(cleanArchive)
 	var body string
 	truncated := out.Truncated || partialArchive
-	if out.ExitCode == 0 && !out.TimedOut {
+	if out.ExitCode == 0 && !out.TimedOut && !isSpawnErr {
 		var passTrunc bool
 		body, passTrunc = formatPassingCheckOutput(spec.Command, redactedCombined, out.ExitCode, maxVerifyChars, maxVerifyChars)
 		if passTrunc {
@@ -667,7 +688,7 @@ func runApplyEditsVerify(
 			charLim = rem
 		}
 		var fitted string
-		if out.ExitCode == 0 && !out.TimedOut {
+		if out.ExitCode == 0 && !out.TimedOut && !isSpawnErr {
 			fitted, _ = formatPassingCheckOutput(spec.Command, redactedCombined, out.ExitCode, rem, charLim)
 		} else {
 			fitted = fitCompactFailure(redactedCombined, charLim, rem)

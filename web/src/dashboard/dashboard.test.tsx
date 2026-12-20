@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { render } from 'preact';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IslandSnapshotResponse } from '../generated/api-contract';
 import type { FetchLike } from '../shared/api-client';
 import { ApiClient } from '../shared/api-client';
-import { LANG_STORAGE_KEY } from '../shared/i18n';
+import { LANG_STORAGE_KEY, t } from '../shared/i18n';
 import { PALETTE_STORAGE_KEY, THEME_STORAGE_KEY } from '../shared/theme';
 import { App } from './components/App';
 import { HANDOFF_GREETING_STORAGE_KEY } from './handoff-prompt';
@@ -252,7 +253,7 @@ function createMockBackend(recorded: CallRecord[]): FetchLike {
             status: 'update_available',
             currentVersion: '2.5.0',
             latestVersion: '2.6.0',
-            releaseUrl: 'https://github.com/Oranpeel/agy-dart/releases/tag/v2.6.0',
+            releaseUrl: 'https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.6.0',
           });
         }
         return jsonResp({
@@ -661,12 +662,9 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
     const { calls } = setupHarness();
     await flushUi();
 
-    // Star banner action
-    expect(document.getElementById('star-milestone-banner')).not.toBeNull();
-    (document.getElementById('star-banner-dismiss-btn') as HTMLButtonElement).click();
-    await flushUi();
-    expect(calls.some((c) => c.path === '/api/star-prompt')).toBe(true);
+    // Dead StarBanner is removed; topbar GitHub Star link remains intact.
     expect(document.getElementById('star-milestone-banner')).toBeNull();
+    expect(document.getElementById('github-star-link')).not.toBeNull();
 
     // Version check & Update Now + Auto-Update
     (document.getElementById('version-check-btn') as HTMLButtonElement).click();
@@ -851,5 +849,206 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
     expect(document.getElementById('net-roi-mode-badge')?.textContent).toBe('fast-eager');
     expect(document.getElementById('net-roi-zero-trigger')?.textContent).toBe('83.3%');
     expect(document.getElementById('net-roi-recommendation')?.textContent).toContain('tool-loading lazy');
+  });
+
+  it('surfaces partial refresh error when /api/stats returns 500 while /api/version succeeds', async () => {
+    const calls: CallRecord[] = [];
+    const baseFetch = createMockBackend(calls);
+    let failStats = true;
+    const wrappedFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (failStats && url.includes('/api/stats')) {
+        return jsonResp({ ok: false, error: 'stats boom' }, 500);
+      }
+      return baseFetch(input, init);
+    };
+
+    const client = new ApiClient({ fetchImpl: wrappedFetch, doc: document });
+    const store = createDashboardStore({ api: client, doc: document, storage: localStorage, pollIntervalMs: 60_000 });
+    const container = document.createElement('div');
+    container.id = 'app';
+    document.body.appendChild(container);
+    root = container;
+    activeStore = store;
+    render(<App store={store} />, container);
+    store.start();
+    await flushUi();
+
+    expect(store.getState().disconnected).toBe(false);
+    expect(store.getState().lastError).toContain('stats');
+    const errEl = document.getElementById('refresh-error-text');
+    expect(errEl?.className).toBe('refresh-error-text');
+    expect(errEl?.textContent).toContain('stats');
+
+    await store.setLocale('en');
+    await flushUi();
+    expect(store.getState().lastError).toContain('Partial refresh failed (stats)');
+    expect(document.getElementById('refresh-error-text')?.textContent).toContain('Partial refresh failed (stats)');
+
+    await store.setLocale('zh');
+    await flushUi();
+    expect(store.getState().lastError).toContain('部分数据刷新失败（stats）');
+    expect(document.getElementById('refresh-error-text')?.textContent).toContain('部分数据刷新失败（stats）');
+
+    failStats = false;
+    await store.refreshAll(true);
+    await flushUi();
+    expect(store.getState().lastError).toBe('');
+    expect(document.getElementById('refresh-error-text')).toBeNull();
+  });
+
+  it('retranslates disconnected fallback lastError when switching locale', async () => {
+    const failFetch: FetchLike = vi.fn(async () => {
+      throw new Error('');
+    });
+    const client = new ApiClient({ fetchImpl: failFetch, doc: document });
+    const store = createDashboardStore({ api: client, doc: document, storage: localStorage, pollIntervalMs: 60_000 });
+    activeStore = store;
+
+    await store.setLocale('en');
+    await store.refreshAll(false);
+    expect(store.getState().disconnected).toBe(true);
+    expect(store.getState().lastError).toBe(t('en', 'disconnected'));
+
+    await store.setLocale('zh');
+    expect(store.getState().lastError).toBe(t('zh', 'disconnected'));
+
+    await store.setLocale('en');
+    expect(store.getState().lastError).toBe(t('en', 'disconnected'));
+  });
+
+  it('clears stale disconnect errors when an SSE snapshot reconnects without touching partial refresh errors', async () => {
+    const encoder = new TextEncoder();
+    const calls: CallRecord[] = [];
+    const baseFetch = createMockBackend(calls);
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    let mode: 'empty-disconnect' | 'msg-disconnect' | 'partial-stats-fail' = 'empty-disconnect';
+
+    const pushSnapshot = (): void => {
+      const snap: IslandSnapshotResponse = {
+        ok: true,
+        status: {
+          ok: true,
+          alwaysOnTop: false,
+          alwaysOnTopSupported: false,
+          popoutUrl: '',
+          windowTitle: 'agy-dart Dynamic Island',
+          showQuota: true,
+          hostOnly: true,
+          autoLaunch: false,
+          prefsSeq: 1,
+          focusSeq: 0,
+        },
+        autoFollow: true,
+        activeConversationId: 'sess-p2-1',
+        activeConversationTitle: 'Recovered SSE Chat',
+        activePhase: 'IDLE',
+        isBusy: false,
+        hasUsage: false,
+        contextTokens: 0,
+        windowTokens: 200_000,
+        contextPct: 0,
+        watermark: 'normal',
+        ttlRemainingSec: 0,
+        ttlMaxSec: 300,
+        keepalive: { enabled: false, usedCount: 0, maxCount: 3 },
+        quota: { available: false, status: 'unavailable', refreshing: false, fetchedAt: 0, stale: false },
+        sessions: [],
+      };
+      streamController?.enqueue(encoder.encode(`data: ${JSON.stringify(snap)}\n\n`));
+    };
+
+    const wrappedFetch: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const path = new URL(url, 'http://127.0.0.1').pathname;
+      if (path === '/api/island-stream') {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+          },
+          cancel() {
+            streamController = null;
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      }
+      if (mode === 'empty-disconnect') {
+        throw new Error('');
+      }
+      if (mode === 'msg-disconnect') {
+        throw new Error('Failed to fetch');
+      }
+      if (mode === 'partial-stats-fail' && path === '/api/stats') {
+        return jsonResp({ ok: false, error: 'stats boom' }, 500);
+      }
+      return baseFetch(input, init);
+    };
+
+    const client = new ApiClient({ fetchImpl: wrappedFetch, doc: document });
+    const store = createDashboardStore({ api: client, doc: document, storage: localStorage, pollIntervalMs: 60_000 });
+    const container = document.createElement('div');
+    container.id = 'app';
+    document.body.appendChild(container);
+    root = container;
+    activeStore = store;
+    render(<App store={store} />, container);
+    await store.setLocale('en');
+    store.start();
+    await flushUi();
+
+    expect(streamController).not.toBeNull();
+    expect(store.getState().disconnected).toBe(true);
+    expect(store.getState().lastError).toBe(t('en', 'disconnected'));
+
+    pushSnapshot();
+    await flushUi();
+    expect(store.getState().disconnected).toBe(false);
+    expect(store.getState().lastError).toBe('');
+    expect(document.getElementById('refresh-error-text')).toBeNull();
+
+    await store.setLocale('zh');
+    await flushUi();
+    expect(store.getState().lastError).toBe('');
+    expect(document.getElementById('refresh-error-text')).toBeNull();
+
+    await store.setLocale('en');
+    expect(store.getState().lastError).toBe('');
+
+    mode = 'msg-disconnect';
+    await store.refreshAll(false);
+    expect(store.getState().disconnected).toBe(true);
+    expect(store.getState().lastError).toBe('Failed to fetch');
+
+    pushSnapshot();
+    await flushUi();
+    expect(store.getState().disconnected).toBe(false);
+    expect(store.getState().lastError).toBe('');
+    expect(document.getElementById('refresh-error-text')).toBeNull();
+
+    await store.setLocale('zh');
+    await flushUi();
+    expect(store.getState().lastError).toBe('');
+
+    await store.setLocale('en');
+    mode = 'partial-stats-fail';
+    await store.refreshAll(false);
+    expect(store.getState().disconnected).toBe(false);
+    const partialMsgEn = t('en', 'partialRefreshError', { endpoints: 'stats', err: 'stats boom' });
+    expect(store.getState().lastError).toBe(partialMsgEn);
+
+    pushSnapshot();
+    await flushUi();
+    expect(store.getState().disconnected).toBe(false);
+    expect(store.getState().lastError).toBe(partialMsgEn);
+    expect(document.getElementById('refresh-error-text')?.textContent).toBe(partialMsgEn);
+
+    await store.setLocale('zh');
+    await flushUi();
+    expect(store.getState().lastError).toBe(
+      t('zh', 'partialRefreshError', { endpoints: 'stats', err: 'stats boom' })
+    );
   });
 });

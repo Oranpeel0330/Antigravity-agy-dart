@@ -14,6 +14,7 @@ import (
 
 	"agy-dart/internal/ignore"
 	"agy-dart/internal/pathutil"
+	"agy-dart/internal/security"
 )
 
 func isLegacySnapshotFile(filePath string) bool {
@@ -442,19 +443,7 @@ func (ws *Workspace) saveSnapshotV4WithLimit(filePath string, maxBytes int) erro
 	pos += 4
 	copy(out[pos:], body)
 
-	if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
-		return err
-	}
-	tmp := filePath + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o644); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, filePath); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return writeSnapshotAtomic(filePath, out)
 }
 
 func loadSnapshotV4(data []byte, expectedRoot pathutil.Abs, budgetBytes int64) (*Workspace, error) {
@@ -588,7 +577,7 @@ func loadSnapshotV4(data []byte, expectedRoot pathutil.Abs, budgetBytes int64) (
 			AbsPath:     pathutil.Abs(joinCleanRel(rootPrefix, cleanRoot, rel)),
 			Size:        sz,
 			ModTime:     mt,
-			Sensitive:   isSensitivePath(rel),
+			Sensitive:   security.IsSensitivePath(rel),
 			HasNonASCII: hasNonASCII,
 		}
 		if hasNonASCII {

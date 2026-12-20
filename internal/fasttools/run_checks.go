@@ -70,22 +70,27 @@ func newRunChecksTool(d Deps) mcp.Tool {
 }
 
 func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
+	reply, _ := runChecksOutcome(ctx, d, c)
+	return reply
+}
+
+func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool) {
 	callDeadline := time.Now().Add(d.Budget)
 
 	var args runChecksArgs
 	if err := json.Unmarshal(c.Args, &args); err != nil {
-		return mcp.Errorf("Error: invalid run_checks arguments (%v).", err)
+		return mcp.Errorf("Error: invalid run_checks arguments (%v).", err), false
 	}
 	if len(args.Commands) == 0 {
-		return mcp.Errorf("Error: 'commands' must be a non-empty array of check commands.")
+		return mcp.Errorf("Error: 'commands' must be a non-empty array of check commands."), false
 	}
 	if len(args.Commands) > 12 {
-		return mcp.Errorf("Error: 'commands' supports at most 12 commands per call.")
+		return mcp.Errorf("Error: 'commands' supports at most 12 commands per call."), false
 	}
 
 	root, confirmed, err := d.resolveWorkspace(ctx, c, args.Cwd, false)
 	if err != nil {
-		return mcp.Errorf("Error: %v", err)
+		return mcp.Errorf("Error: %v", err), false
 	}
 	cfg := d.currentConfig()
 	if confirmed {
@@ -110,26 +115,26 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		var item checkCommandArg
 		if len(trimmed) > 0 && trimmed[0] == '"' {
 			if uErr := json.Unmarshal(raw, &item.Command); uErr != nil {
-				return mcp.Errorf("Error: commands[%d] must contain a non-empty 'command' string.", i)
+				return mcp.Errorf("Error: commands[%d] must contain a non-empty 'command' string.", i), false
 			}
 		} else {
 			if uErr := json.Unmarshal(raw, &item); uErr != nil {
-				return mcp.Errorf("Error: commands[%d] must be a command string or object.", i)
+				return mcp.Errorf("Error: commands[%d] must be a command string or object.", i), false
 			}
 		}
 		cmd := strings.TrimSpace(item.Command)
 		if cmd == "" {
-			return mcp.Errorf("Error: commands[%d] must contain a non-empty 'command' string.", i)
+			return mcp.Errorf("Error: commands[%d] must contain a non-empty 'command' string.", i), false
 		}
 		dir := root.Real()
 		if strings.TrimSpace(item.Cwd) != "" {
 			resolved, rErr := pathutil.Resolve(string(root.Real()), item.Cwd)
 			if rErr != nil {
-				return mcp.Errorf("Error: commands[%d].cwd invalid: %v", i, rErr)
+				return mcp.Errorf("Error: commands[%d].cwd invalid: %v", i, rErr), false
 			}
 			st, sErr := os.Stat(string(resolved))
 			if sErr != nil || !st.IsDir() {
-				return mcp.Errorf("Error: commands[%d].cwd is not an existing directory: %s", i, resolved)
+				return mcp.Errorf("Error: commands[%d].cwd is not an existing directory: %s", i, resolved), false
 			}
 			dir = resolved
 		}
@@ -216,18 +221,37 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 
 	wallMs := time.Since(wallStart).Milliseconds()
 	passedCount := 0
+	failedCount := 0
+	skippedCount := 0
+	cancelledCount := 0
 	for _, o := range outcomes {
-		if o.passed {
+		switch {
+		case o.passed:
 			passedCount++
+		case o.skippedForBudget || o.skippedByFailFast:
+			skippedCount++
+		case o.cancelledByFailFast:
+			cancelledCount++
+		default:
+			failedCount++
 		}
 	}
-	failedCount := len(outcomes) - passedCount
 
+	var summaryParts []string
+	if failedCount > 0 {
+		summaryParts = append(summaryParts, fmt.Sprintf("%d failed", failedCount))
+	}
+	if skippedCount > 0 {
+		summaryParts = append(summaryParts, fmt.Sprintf("%d skipped", skippedCount))
+	}
+	if cancelledCount > 0 {
+		summaryParts = append(summaryParts, fmt.Sprintf("%d cancelled", cancelledCount))
+	}
 	var summaryHeader string
-	if failedCount == 0 {
+	if len(summaryParts) == 0 {
 		summaryHeader = fmt.Sprintf("Checks: %d/%d passed (wall: %dms)", passedCount, len(outcomes), wallMs)
 	} else {
-		summaryHeader = fmt.Sprintf("Checks: %d/%d passed, %d failed (wall: %dms)", passedCount, len(outcomes), failedCount, wallMs)
+		summaryHeader = fmt.Sprintf("Checks: %d/%d passed, %s (wall: %dms)", passedCount, len(outcomes), strings.Join(summaryParts, ", "), wallMs)
 	}
 
 	budgetSecDisplay := int(d.Budget.Seconds())
@@ -427,7 +451,7 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		}
 		archiveBlocks[i] = fmt.Sprintf("## [%s %dms] %s\n$ %s\n%s", badge, o.output.Elapsed.Milliseconds(), o.spec.name, o.spec.command, archBody)
 
-		if !o.passed && (firstFailCmd == "" || (firstFailTimedOut && !o.output.TimedOut)) {
+		if !o.passed && !o.skippedForBudget && !o.skippedByFailFast && !o.cancelledByFailFast && (firstFailCmd == "" || (firstFailTimedOut && !o.output.TimedOut)) {
 			firstFailCmd = o.spec.command
 			firstFailExcerpt = body
 			firstFailExit = o.output.ExitCode
@@ -442,7 +466,7 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	}
 
 	sessID := d.sessionID(c, root)
-	allPassed := failedCount == 0
+	allPassed := len(outcomes) > 0 && passedCount == len(outcomes)
 	verCmd := summaryHeader
 	if len(specs) == 1 {
 		verCmd = specs[0].command
@@ -478,39 +502,44 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		}
 	}
 	isPureTimeout := len(failedCmds) == 0 && anyTimedOut
+	isPureSkipped := failedCount == 0 && !anyTimedOut && (skippedCount > 0 || cancelledCount > 0)
 	outcomeStr := "pass"
 	if isPureTimeout {
 		outcomeStr = "timeout"
-	} else if !allPassed {
+	} else if failedCount > 0 {
 		outcomeStr = "fail"
+	} else if isPureSkipped {
+		outcomeStr = "skipped"
 	}
-	var restoreLegacy store.LegacyRestoreFn
-	if !isPureTimeout && d.Store != nil {
-		if db, dbErr := d.Store(); dbErr == nil && db != nil {
-			if cp, cpErr := db.CheckpointRaw(sessID); cpErr == nil && store.HasLegacyChecks(cp, true) {
-				restoreLegacy = handoff.LegacyCheckEvidence(identity.ConvID(sessID), cp, handoff.LegacyCheckEvidenceOptions{
-					ForRetry: true,
-				})
+	if !isPureSkipped || passedCount > 0 {
+		var restoreLegacy store.LegacyRestoreFn
+		if !isPureTimeout && d.Store != nil {
+			if db, dbErr := d.Store(); dbErr == nil && db != nil {
+				if cp, cpErr := db.CheckpointRaw(sessID); cpErr == nil && store.HasLegacyChecks(cp, true) {
+					restoreLegacy = handoff.LegacyCheckEvidence(identity.ConvID(sessID), cp, handoff.LegacyCheckEvidenceOptions{
+						ForRetry: true,
+					})
+				}
 			}
 		}
+		d.recordVerification(sessID, store.Verification{
+			Kind:            "test",
+			Command:         verCmd,
+			RuleID:          "run_checks",
+			ExitCode:        &firstFailExit,
+			Passed:          &allPassed,
+			Outcome:         outcomeStr,
+			TimedOut:        isPureTimeout,
+			Summary:         summaryHeader,
+			FailureExcerpt:  firstFailExcerpt,
+			Worktree:        string(root.Real()),
+			BatchCommands:   batchCmds,
+			PassedCommands:  passedCmds,
+			FailedCommands:  failedCmds,
+			BatchTotalCount: len(specs),
+			RestoreLegacy:   restoreLegacy,
+		})
 	}
-	d.recordVerification(sessID, store.Verification{
-		Kind:            "test",
-		Command:         verCmd,
-		RuleID:          "run_checks",
-		ExitCode:        &firstFailExit,
-		Passed:          &allPassed,
-		Outcome:         outcomeStr,
-		TimedOut:        isPureTimeout,
-		Summary:         summaryHeader,
-		FailureExcerpt:  firstFailExcerpt,
-		Worktree:        string(root.Real()),
-		BatchCommands:   batchCmds,
-		PassedCommands:  passedCmds,
-		FailedCommands:  failedCmds,
-		BatchTotalCount: len(specs),
-		RestoreLegacy:   restoreLegacy,
-	})
 
 	fullJoinedInline := summaryHeader + "\n\n" + strings.Join(blocks, "\n\n")
 
@@ -573,5 +602,5 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			ReturnedBytes: len(text),
 		})
 		return mcp.Payload{Text: text}
-	})
+	}), allPassed
 }

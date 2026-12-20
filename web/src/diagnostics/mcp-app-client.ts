@@ -216,9 +216,21 @@ export function createMcpAppClient(options: McpAppClientOptions): McpAppClientCo
     });
   };
 
+  let lockedHostOrigin: string | null = null;
+  if (doc.referrer) {
+    try {
+      const refOrigin = new URL(doc.referrer).origin;
+      if (refOrigin && refOrigin !== 'null') {
+        lockedHostOrigin = refOrigin;
+      }
+    } catch {
+      // ignore invalid referrer
+    }
+  }
+
   const postMessageRpc = (msg: Record<string, unknown>) => {
     if (win.parent && win.parent !== win) {
-      win.parent.postMessage(msg, '*');
+      win.parent.postMessage(msg, lockedHostOrigin ?? '*');
     }
   };
 
@@ -358,7 +370,13 @@ export function createMcpAppClient(options: McpAppClientOptions): McpAppClientCo
 
   const onHostMessage = (event: MessageEvent) => {
     if (tornDown) return;
-    if (win.parent && win.parent !== win && event.source && event.source !== win.parent) return;
+    if (win.parent && win.parent !== win && event.source !== win.parent) return;
+    const msgOrigin = typeof event.origin === 'string' && event.origin && event.origin !== 'null' ? event.origin : null;
+    if (lockedHostOrigin) {
+      if (msgOrigin !== lockedHostOrigin) return;
+    } else if (msgOrigin) {
+      lockedHostOrigin = msgOrigin;
+    }
     const msg = event?.data as Record<string, unknown> | null;
     if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
 
@@ -382,9 +400,10 @@ export function createMcpAppClient(options: McpAppClientOptions): McpAppClientCo
     }
 
     if (!method && hasId) {
-      const p = pending.get(msg.id as number);
+      if (typeof msg.id !== 'number' || !Number.isFinite(msg.id)) return;
+      const p = pending.get(msg.id);
       if (p) {
-        pending.delete(msg.id as number);
+        pending.delete(msg.id);
         const rpcErr = msg.error as { message?: string } | undefined;
         if (rpcErr) {
           p.reject(new Error(rpcErr.message || 'RPC error'));

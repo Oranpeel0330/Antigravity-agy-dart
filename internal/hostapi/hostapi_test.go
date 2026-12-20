@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
+	"unicode/utf8"
 
 	"agy-dart/internal/identity"
 	"agy-dart/internal/pathutil"
@@ -189,6 +189,100 @@ func TestUndeliveredNotice(t *testing.T) {
 	if !ok || !strings.Contains(notice, "idle for 7m") {
 		t.Fatalf("unexpected undelivered notice: %q ok=%v", notice, ok)
 	}
+}
 
-	_ = time.Second
+func TestHostapiNonLoopbackStartErrorUTF8AndBoundedPbtxt(t *testing.T) {
+	t.Run("ErrNonLoopback does not fall through to agentapi", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "agentapi-called")
+		fakeExe := filepath.Join(t.TempDir(), "fake-agentapi.sh")
+		script := "#!/bin/sh\necho called > '" + marker + "'\nexit 0\n"
+		if err := os.WriteFile(fakeExe, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		c := New(Options{
+			LSAddress:   "example.com:8080",
+			CSRFToken:   "tok",
+			AgentAPIExe: fakeExe,
+		})
+		_, err := c.Metadata(context.Background(), "conv-123")
+		if err == nil || !strings.Contains(err.Error(), ErrNonLoopback.Error()) {
+			t.Fatalf("expected ErrNonLoopback, got %v", err)
+		}
+		if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+			t.Fatalf("agentapi must not run after ErrNonLoopback")
+		}
+	})
+
+	t.Run("Start returns unmarshal error on invalid JSON stdout", func(t *testing.T) {
+		fakeExe := filepath.Join(t.TempDir(), "fake-agentapi-badjson.sh")
+		script := "#!/bin/sh\nprintf '{not-json'\nexit 0\n"
+		if err := os.WriteFile(fakeExe, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		c := New(Options{AgentAPIExe: fakeExe})
+		if _, err := c.Start(context.Background(), "hi", StartOptions{}); err == nil {
+			t.Fatalf("expected json unmarshal error from Start, got nil")
+		}
+	})
+
+	t.Run("truncateStr preserves UTF-8 boundaries", func(t *testing.T) {
+		got := truncateStr(strings.Repeat("中", 10), 10)
+		if !utf8.ValidString(got) || len(got) > 10 || got != "中中中" {
+			t.Fatalf("unexpected truncateStr result: %q (%d bytes)", got, len(got))
+		}
+	})
+
+	t.Run("querySummaryRow surfaces non-schema SQL error", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "broken.db")
+		db, err := sqlite.Open(dbPath, sqlite.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Close DB to force a non-ErrNoRows, non-schema error ("sql: database is closed").
+		_ = db.Close()
+		if _, ok, qerr := querySummaryRow(db, "conv-1", nil); ok || qerr == nil {
+			t.Fatalf("expected SQL error from closed DB, got ok=%v err=%v", ok, qerr)
+		}
+	})
+
+	t.Run("querySummaryRow falls back on missing columns", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "minimal.db")
+		db, err := sqlite.Open(dbPath, sqlite.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := db.Exec(`CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, workspace_uris TEXT);`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO conversation_summaries VALUES ('conv-min', 'Min Title', '/repo')`); err != nil {
+			t.Fatal(err)
+		}
+		sum, ok, qerr := querySummaryRow(db, "conv-min", nil)
+		if qerr != nil || !ok || sum.Title != "Min Title" {
+			t.Fatalf("expected schema fallback to succeed, got sum=%+v ok=%v err=%v", sum, ok, qerr)
+		}
+	})
+
+	t.Run("ActiveConversation bounds oversized pbtxt reads", func(t *testing.T) {
+		annDir := t.TempDir()
+		huge := "title: \"ok\"\narchived: false\n" + strings.Repeat(" ", maxAnnotationFileBytes+1024) + "\narchived: true\nlast_user_view_time { seconds: 1796800000 nanos: 0 }\n"
+		if err := os.WriteFile(filepath.Join(annDir, "conv-huge.pbtxt"), []byte(huge), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		absDir, _ := pathutil.Resolve("", annDir)
+		// Because read is bounded to maxAnnotationFileBytes, trailing last_user_view_time is outside the cap.
+		if cid, ok := ActiveConversation(absDir, NewBurstTracker(250), ""); ok {
+			t.Fatalf("expected oversized trailing timestamp to be beyond bounded read, got %q", cid)
+		}
+	})
+
+	t.Run("loopbackHTTPClient is reused across requests", func(t *testing.T) {
+		c := New(Options{}).(*client)
+		h1 := c.loopbackHTTPClient()
+		h2 := c.loopbackHTTPClient()
+		if h1 == nil || h1 != h2 || h1.Transport != h2.Transport {
+			t.Fatalf("expected shared loopback http.Client/Transport, got %p vs %p", h1, h2)
+		}
+	})
 }

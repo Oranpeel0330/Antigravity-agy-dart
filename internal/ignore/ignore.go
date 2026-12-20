@@ -59,34 +59,6 @@ var walkPrunedList = []string{
 	"vendor",
 }
 
-var snapshotPrunedList = []string{
-	".git",
-	".hg",
-	".svn",
-	"node_modules",
-	".worktrees",
-	"dist",
-	"build",
-	"out",
-	"target",
-	".next",
-	".nuxt",
-	".svelte-kit",
-	".cache",
-	".turbo",
-	"coverage",
-	"__pycache__",
-	".venv",
-	"venv",
-	".tox",
-	".pytest_cache",
-	".mypy_cache",
-	".ruff_cache",
-	".gradle",
-	".idea",
-	"vendor",
-}
-
 var ripgrepPrunedList = []string{
 	"node_modules",
 	".git",
@@ -104,7 +76,7 @@ func Pruned(p Profile) map[string]struct{} {
 	var src []string
 	switch p {
 	case ProfileSnapshot:
-		src = snapshotPrunedList
+		src = walkPrunedList
 	case ProfileRipgrep:
 		src = ripgrepPrunedList
 	default:
@@ -188,19 +160,22 @@ func (m *Matcher) Reload(root string) {
 }
 
 func (m *Matcher) LoadForDir(dir string) {
-	if m == nil || m.root == "" {
-		return
-	}
-	relDir, ok := m.normalizeRelDir(dir)
-	if !ok {
+	if m == nil {
 		return
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.root == "" {
+		return
+	}
+	relDir, ok := m.normalizeRelDirLocked(dir)
+	if !ok {
+		return
+	}
 	m.loadDirLocked(relDir)
 }
 
-func (m *Matcher) normalizeRelDir(dir string) (string, bool) {
+func (m *Matcher) normalizeRelDirLocked(dir string) (string, bool) {
 	if dir == "" || dir == "." {
 		return "", true
 	}
@@ -378,7 +353,11 @@ func unescapeRuleChars(raw string) string {
 	b.Grow(len(raw))
 	for i := 0; i < len(raw); i++ {
 		if raw[i] == '\\' && i+1 < len(raw) {
-			b.WriteByte(raw[i+1])
+			next := raw[i+1]
+			if next == '*' || next == '?' || next == '\\' {
+				b.WriteByte('\\')
+			}
+			b.WriteByte(next)
 			i++
 		} else {
 			b.WriteByte(raw[i])
@@ -424,7 +403,7 @@ func (m *Matcher) Ignored(relPosix string, isDir bool) bool {
 		return false
 	}
 
-	if m.root != "" {
+	if len(segs) > 1 {
 		m.ensureAncestorsLoaded(segs[:len(segs)-1])
 	}
 
@@ -473,6 +452,10 @@ func (m *Matcher) ensureAncestorsLoaded(dirSegs []string) {
 	}
 	needLoad := false
 	m.mu.RLock()
+	if m.root == "" {
+		m.mu.RUnlock()
+		return
+	}
 	for i := 1; i <= len(dirSegs); i++ {
 		key := strings.Join(dirSegs[:i], "/")
 		if !m.loadedDirs[key] {
@@ -487,6 +470,9 @@ func (m *Matcher) ensureAncestorsLoaded(dirSegs []string) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.root == "" {
+		return
+	}
 	for i := 1; i <= len(dirSegs); i++ {
 		key := strings.Join(dirSegs[:i], "/")
 		m.loadDirLocked(key)
@@ -563,7 +549,13 @@ func matchGlobSegment(pat, s string) bool {
 	pi, si := 0, 0
 	starPi, starSi := -1, -1
 	for si < len(s) {
-		if pi < len(pat) && (pat[pi] == '?' || pat[pi] == s[si]) {
+		if pi < len(pat) && pat[pi] == '\\' && pi+1 < len(pat) {
+			if pat[pi+1] == s[si] {
+				pi += 2
+				si++
+				continue
+			}
+		} else if pi < len(pat) && (pat[pi] == '?' || pat[pi] == s[si]) {
 			pi++
 			si++
 			continue

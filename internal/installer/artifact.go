@@ -632,10 +632,45 @@ func Apply(ctx context.Context, changes []Change, j *Journal, journalPath pathut
 	if j == nil {
 		j = NewJournal()
 	}
+	dirty := false
+	saveProgress := func(applyErr error) error {
+		if !dirty || journalPath == "" {
+			return applyErr
+		}
+		saveErr := SaveJournal(journalPath, j)
+		if applyErr != nil {
+			if saveErr != nil {
+				return errors.Join(applyErr, saveErr)
+			}
+			return applyErr
+		}
+		return saveErr
+	}
+
 	for _, ch := range changes {
 		if err := ctx.Err(); err != nil {
-			return err
+			return saveProgress(err)
 		}
+		switch ch.Kind {
+		case ChangeCreate, ChangeUpdate:
+			if ch.SrcBinary != "" {
+				if err := copyBinaryAtomic(ch.SrcBinary, string(ch.Path)); err != nil {
+					return saveProgress(err)
+				}
+			} else {
+				if err := writeFileAtomic(string(ch.Path), ch.After, ch.Mode); err != nil {
+					return saveProgress(err)
+				}
+			}
+		case ChangeDelete:
+			if err := guardNoSymlinkChain(string(ch.Path)); err != nil {
+				return saveProgress(err)
+			}
+			if err := os.Remove(string(ch.Path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return saveProgress(err)
+			}
+		}
+
 		k := normFileKey(ch.Path)
 		switch ch.Kind {
 		case ChangeCreate, ChangeUpdate:
@@ -650,38 +685,9 @@ func Apply(ctx context.Context, changes []Change, j *Journal, journalPath pathut
 		case ChangeDelete:
 			delete(j.Files, k)
 		}
+		dirty = true
 	}
-	if journalPath != "" {
-		if err := SaveJournal(journalPath, j); err != nil {
-			return err
-		}
-	}
-
-	for _, ch := range changes {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		switch ch.Kind {
-		case ChangeCreate, ChangeUpdate:
-			if ch.SrcBinary != "" {
-				if err := copyBinaryAtomic(ch.SrcBinary, string(ch.Path)); err != nil {
-					return err
-				}
-			} else {
-				if err := writeFileAtomic(string(ch.Path), ch.After, ch.Mode); err != nil {
-					return err
-				}
-			}
-		case ChangeDelete:
-			if err := guardNoSymlinkChain(string(ch.Path)); err != nil {
-				return err
-			}
-			if err := os.Remove(string(ch.Path)); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		}
-	}
-	return nil
+	return saveProgress(nil)
 }
 
 func sha256HexIfNonEmpty(b []byte, ownedNew bool) string {

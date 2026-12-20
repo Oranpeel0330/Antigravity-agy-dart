@@ -178,7 +178,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	var preStatsOK bool
 	if ttl > 0 && d.Cache != nil {
 		canon, _ := stablejson.Marshal(args.Queries)
-		cacheKey = fmt.Sprintf("%s|%d|%s", pathutil.Key(root.Real()), maxChars, string(canon))
+		cacheKey = fmt.Sprintf("%s|%d|deny=%t|%s", pathutil.Key(root.Real()), maxChars, denySensitive, string(canon))
 		if ws != nil {
 			cacheKey = fmt.Sprintf("%s|ws=%d|gen=%d", cacheKey, ws.ID(), ws.Generation())
 		} else if d.Pool != nil {
@@ -222,7 +222,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 
 	sections := make([]string, len(args.Queries))
 	customFits := make([]func(int) string, len(args.Queries))
-	var hasQueryError atomic.Bool
+	var errorCount atomic.Int64
 
 	var wg sync.WaitGroup
 	for i, rawQ := range args.Queries {
@@ -240,7 +240,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 
 			dq, qErr := arg.toDomain(denySensitive)
 			if qErr != nil {
-				hasQueryError.Store(true)
+				errorCount.Add(1)
 				sections[idx] = header + "\n" + formatQueryErrorLine(qErr)
 				return
 			}
@@ -248,7 +248,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			if dq.Kind == search.KindRelated {
 				sec, rErr := runRelatedQuery(searchCtx, header, dq.Pattern, root, ws, denySensitive)
 				if rErr != nil {
-					hasQueryError.Store(true)
+					errorCount.Add(1)
 					sections[idx] = header + "\n" + formatQueryErrorLine(rErr)
 					return
 				}
@@ -264,7 +264,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			if isSymbol {
 				symName := strings.TrimSpace(dq.Pattern)
 				if symName == "" {
-					hasQueryError.Store(true)
+					errorCount.Add(1)
 					sections[idx] = header + "\nERROR: symbol 'pattern' must be a non-empty identifier"
 					return
 				}
@@ -281,7 +281,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 
 			res, rErr := search.Run(searchCtx, ws, root.Real(), execQuery)
 			if rErr != nil {
-				hasQueryError.Store(true)
+				errorCount.Add(1)
 				sections[idx] = header + "\n" + formatQueryErrorLine(rErr)
 				return
 			}
@@ -345,8 +345,9 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 				cacheText = text
 			}
 		}
-		_ = cacheText
-		if cacheKey != "" && !hasQueryError.Load() && d.Cache != nil {
+		errs := int(errorCount.Load())
+		allFailed := errs >= len(args.Queries)
+		if cacheKey != "" && errs == 0 && d.Cache != nil {
 			if ws != nil {
 				d.Cache.PutIfEpoch(cacheEpoch, cacheKey, cacheText, rawBytes, nil)
 			} else if preStatsOK && len(preStats) > 0 && (d.Pool == nil || d.Pool.Revision(root.Real()) == poolRev) && trackedStatsUnchanged(preStats) {
@@ -360,11 +361,11 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			Tool:          "batch_search",
 			Key:           queryTypesKey,
 			Path:          queryPathSummary,
-			OK:            true,
+			OK:            errs == 0,
 			Bytes:         rawBytes,
 			ReturnedBytes: len(text),
 		})
-		return mcp.Payload{Text: text}
+		return mcp.Payload{Text: text, IsError: allFailed}
 	})
 }
 

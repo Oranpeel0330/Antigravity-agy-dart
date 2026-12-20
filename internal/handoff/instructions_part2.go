@@ -5,7 +5,6 @@ import (
 	"agy-dart/internal/transcript"
 	"agy-dart/internal/utf8cap"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 )
@@ -254,14 +253,6 @@ func parseInstructions(rawText string) parsedInstructionMessage {
 	return msg
 }
 
-func normDecisionFileKey(f string) string {
-	s := filepath.ToSlash(strings.TrimSpace(f))
-	if runtime.GOOS == "windows" {
-		return strings.ToLower(s)
-	}
-	return s
-}
-
 func isUserDecisionKind(k transcript.InstructionKind) bool {
 	switch k {
 	case transcript.InstructionGrant, transcript.InstructionScope, transcript.InstructionRevocation,
@@ -385,15 +376,6 @@ func extractUserConstraints(texts []string, detail bool, forceAuthorityUnverifie
 		rawText := texts[tIdx]
 		if strings.TrimSpace(rawText) == "" {
 			continue
-		}
-		if len(rawText) > MaxRecoveryLineBytes {
-			for _, ln := range strings.Split(rawText, "\n") {
-				if len(ln) > MaxRecoveryLineBytes {
-					res.Incomplete = true
-					res.AuthorityUnverified = true
-					break
-				}
-			}
 		}
 
 		msg := parseInstructions(rawText)
@@ -679,8 +661,9 @@ func ReadTaskMdPartial(filePath string, limit int) TaskMdResult {
 	}
 	const maxSample = 64 * 1024
 	partial := len(raw) > maxSample
-	text := string(raw)
-	if partial {
+	// Redact the full read before truncating so secrets spanning maxSample never leak.
+	text, _ := security.Redact(string(raw))
+	if partial && len(text) > maxSample {
 		text = utf8cap.Truncate(text, maxSample)
 	}
 

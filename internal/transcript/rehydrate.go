@@ -774,13 +774,17 @@ func BuildInlineRehydration(files []HotFile, artifactPath string, maxTokens int)
 		return ""
 	}
 
+	const inlineRedactReadMargin = 16 * 1024
 	var sb strings.Builder
 	remaining := totalBudgetBytes
 	for _, tgt := range targets {
 		if remaining < 128 {
 			break
 		}
-		data, err := readFileBounded(tgt.absPath, min(perFileBudgetBytes+256, maxHashProbeBytes))
+		// Read well past perFileBudgetBytes so multi-hundred-byte secrets or PEM headers
+		// spanning the display cap are seen intact by security.Redact before truncation.
+		readLimit := min(max(perFileBudgetBytes+inlineRedactReadMargin, perFileBudgetBytes*2), maxHashProbeBytes)
+		data, err := readFileBounded(tgt.absPath, readLimit)
 		if err != nil || len(data) == 0 || ignore.LikelyBinary(data[:min(512, len(data))]) {
 			continue
 		}

@@ -3,6 +3,7 @@ package sidecar
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -193,11 +194,18 @@ func TestSidecarStatsIncludesNetROIAndAppScope(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				scope, sess := resolveSessionScope(tc.data)
+				scope, sess, err := resolveSessionScope(tc.data)
+				if err != nil {
+					t.Fatalf("resolveSessionScope(%v) unexpected err: %v", tc.data, err)
+				}
 				if scope != tc.wantScope || string(sess) != tc.wantSess {
 					t.Fatalf("resolveSessionScope(%v) = (%q, %q), want (%q, %q)", tc.data, scope, sess, tc.wantScope, tc.wantSess)
 				}
 			})
+		}
+
+		if _, _, err := resolveSessionScope(map[string]any{"scope": "unknown-scope"}); err == nil {
+			t.Fatal("resolveSessionScope must reject unknown scope")
 		}
 
 		resAny, err := svc.handleStats(t.Context(), nil, map[string]any{"scope": "conversation", "sessionId": "all"})
@@ -223,6 +231,133 @@ func TestSidecarStatsIncludesNetROIAndAppScope(t *testing.T) {
 			nilResp.NetROI.LazyStandingTaxTokensPerSession != store.DefaultLazyStandingTaxTokens ||
 			nilResp.NetROI.RecommendedToolLoading != "fast-eager" {
 			t.Fatalf("nil DB NetROI missing defaults: %+v", nilResp.NetROI)
+		}
+
+		if _, err := nilSvc.handleMaintenance(t.Context(), nil, map[string]any{"action": "uiAppearance", "theme": "mocha", "palette": "sakura", "lang": "en"}); err == nil {
+			t.Fatal("handleMaintenance(uiAppearance) with nil DB must return 503 error")
+		} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 503 {
+			t.Fatalf("expected 503 apiError on nil DB uiAppearance, got %T (%v)", err, err)
+		}
+		if _, err := nilSvc.handleMaintenance(t.Context(), nil, map[string]any{"action": "optimize"}); err == nil {
+			t.Fatal("handleMaintenance(optimize) with nil DB must return 503 error")
+		} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 503 {
+			t.Fatalf("expected 503 apiError on nil DB optimize, got %T (%v)", err, err)
+		}
+
+		for _, invalid := range []string{"bogus", "app", "session"} {
+			if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": invalid}); err == nil {
+				t.Fatalf("handlePurge must reject invalid scope %q even when DB is nil", invalid)
+			} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 400 {
+				t.Fatalf("expected 400 apiError for invalid scope %q, got %T (%v)", invalid, err, err)
+			} else if _, expected, found := strings.Cut(apiErr.message, "expected "); !found || strings.Contains(expected, "app") || strings.Contains(expected, "session") {
+				t.Fatalf("handlePurge error for scope %q must not advertise app or session, got %q", invalid, apiErr.message)
+			}
+		}
+		for _, tc := range []struct {
+			raw  string
+			want string
+		}{
+			{"app", "app"},
+			{"session", "session"},
+			{" APP ", "app"},
+			{"\tSession\n", "session"},
+			{"all", "all"},
+			{"lifetime", "lifetime"},
+			{" ALL ", "all"},
+			{"\tLifetime\n", "lifetime"},
+		} {
+			if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": "", "sessionId": tc.raw}); err == nil {
+				t.Fatalf("handlePurge must reject empty scope with sessionId=%q even when DB is nil", tc.raw)
+			} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 400 {
+				t.Fatalf("expected 400 apiError for scope=\"\" sessionId=%q, got %T (%v)", tc.raw, err, err)
+			} else if wantMsg := `Invalid 'scope' value "` + tc.want + `": expected conversation, stale, worktree, lifetime, or all`; apiErr.message != wantMsg {
+				t.Fatalf("unexpected error message for scope=\"\" sessionId=%q: got %q, want %q", tc.raw, apiErr.message, wantMsg)
+			}
+		}
+		for _, invalid := range []struct {
+			data map[string]any
+			want string
+		}{
+			{map[string]any{"scope": "conversation", "sessionId": "app"}, "app"},
+			{map[string]any{"scope": "conversation", "sessionId": "all"}, "all"},
+			{map[string]any{"scope": "conversation", "sessionId": "session"}, "session"},
+			{map[string]any{"scope": "conversation", "sessionId": "lifetime"}, "lifetime"},
+			{map[string]any{"scope": "worktree", "worktree": "/tmp/ws", "sessionId": "all"}, "all"},
+			{map[string]any{"scope": "", "conversationId": "conv-1", "sessionId": "all"}, "all"},
+			{map[string]any{"scope": "conversation", "conversationId": "conv-1", "sessionId": "all"}, "all"},
+			{map[string]any{"scope": "worktree", "worktree": "/tmp/ws", "conversationId": "conv-1", "sessionId": "app"}, "app"},
+			{map[string]any{"scope": "conversation", "conversationId": "conv-1", "sessionId": " SESSION "}, "session"},
+		} {
+			if _, err := nilSvc.handlePurge(t.Context(), nil, invalid.data); err == nil {
+				t.Fatalf("handlePurge(%v) must return 400 error", invalid.data)
+			} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 400 {
+				t.Fatalf("expected 400 apiError for purge %v, got %T (%v)", invalid.data, err, err)
+			} else if wantMsg := `Invalid 'scope' value "` + invalid.want + `": expected conversation, stale, worktree, lifetime, or all`; apiErr.message != wantMsg {
+				t.Fatalf("unexpected error message for purge %v: got %q, want %q", invalid.data, apiErr.message, wantMsg)
+			}
+		}
+		for _, valid := range []map[string]any{
+			{"scope": "", "conversationId": "conv-1"},
+			{"scope": "conversation", "conversationId": "conv-1", "sessionId": "sess-1"},
+			{"scope": "all"},
+			{"scope": "lifetime"},
+		} {
+			if _, err := nilSvc.handlePurge(t.Context(), nil, valid); err == nil {
+				t.Fatalf("handlePurge(%v) with nil DB must return 503 error", valid)
+			} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 503 {
+				t.Fatalf("expected 503 apiError on nil DB purge %v, got %T (%v)", valid, err, err)
+			}
+		}
+		if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": "worktree"}); err == nil {
+			t.Fatal("handlePurge(worktree) must reject missing worktree with 400")
+		} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 400 {
+			t.Fatalf("expected 400 apiError for missing worktree, got %T (%v)", err, err)
+		}
+		if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": "worktree", "worktree": "/tmp/ws"}); err == nil {
+			t.Fatal("handlePurge(worktree) with nil DB must return 503 error")
+		} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 503 {
+			t.Fatalf("expected 503 apiError on nil DB worktree purge, got %T (%v)", err, err)
+		}
+		if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": "stale"}); err == nil {
+			t.Fatal("handlePurge(stale) with nil DB must return 503 error")
+		} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 503 {
+			t.Fatalf("expected 503 apiError on nil DB stale purge, got %T (%v)", err, err)
+		}
+		for _, staleData := range []map[string]any{
+			{"scope": "stale", "sessionId": "all"},
+			{"scope": "stale", "conversationId": "all"},
+		} {
+			gotScope, gotSess, gotWT, err := resolvePurgeTarget(staleData)
+			if err != nil || gotScope != store.PurgeStale || gotSess != "" || gotWT != "" {
+				t.Fatalf("resolvePurgeTarget(%v) = (%q, %q, %q, %v), want (%q, \"\", \"\", nil)", staleData, gotScope, gotSess, gotWT, err, store.PurgeStale)
+			}
+		}
+	})
+
+	t.Run("db_read_errors_surface_instead_of_zeroed_ok", func(t *testing.T) {
+		home := t.TempDir()
+		svc, db := makeSvc(t, home, nil)
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if res, err := svc.handleStats(t.Context(), nil, map[string]any{"scope": "all"}); err == nil {
+			t.Fatalf("expected handleStats to fail on closed DB, got %+v", res)
+		}
+		if res, err := svc.handleResume(t.Context(), nil, map[string]any{"conversationId": "conv-1"}); err == nil {
+			t.Fatalf("expected handleResume to fail on closed DB, got %+v", res)
+		}
+	})
+
+	t.Run("overridden_config_dir_does_not_fallback_to_home_mcp_config", func(t *testing.T) {
+		home := t.TempDir()
+		writeMCP(t, home, `{"mcpServers":{"fast":{"command":"agy-dart"},"context":{"command":"agy-dart"}}}`)
+		emptyCfg := filepath.Join(t.TempDir(), "empty-cfg")
+		if err := os.MkdirAll(emptyCfg, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		svc, _ := makeSvc(t, home, map[string]string{"ANTIGRAVITY_CONFIG_DIR": emptyCfg})
+		if got := svc.resolveToolLoading(""); got != "fast-eager" {
+			t.Fatalf("resolveToolLoading leaked HOME mcp_config.json: got %q, want fast-eager", got)
 		}
 	})
 }

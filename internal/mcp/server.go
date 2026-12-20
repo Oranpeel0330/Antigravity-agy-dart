@@ -365,8 +365,12 @@ func (s *Server) ServeStream(ctx context.Context, in io.Reader, out io.Writer) i
 		if sendClosed {
 			return false
 		}
-		outCh <- msg
-		return true
+		select {
+		case outCh <- msg:
+			return true
+		case <-ctx.Done():
+			return false
+		}
 	}
 
 	sess := newSession(send)
@@ -378,11 +382,18 @@ func (s *Server) ServeStream(ctx context.Context, in io.Reader, out io.Writer) i
 		err   error
 	}
 	readCh := make(chan readItem, 16)
+	readDone := make(chan struct{})
+	defer close(readDone)
+	// Caller owns in; closing readDone unblocks sends if Serve exits on ctx cancel while stdin remains open.
 	go func() {
 		defer close(readCh)
 		for {
 			m, useCL, err := fr.Next()
-			readCh <- readItem{msg: m, useCL: useCL, err: err}
+			select {
+			case readCh <- readItem{msg: m, useCL: useCL, err: err}:
+			case <-readDone:
+				return
+			}
 			if err != nil && err != io.EOF {
 				if _, ok := err.(*framingErr); ok {
 					continue
@@ -412,9 +423,6 @@ loop:
 					errFrame := s.makeErrorFrame(json.RawMessage("null"), fe.code, fe.message)
 					send(outboundMsg{payload: errFrame, useContentLength: fe.useContentLength})
 					continue
-				}
-				if item.err == io.EOF {
-					break loop
 				}
 				break loop
 			}
@@ -948,6 +956,7 @@ func (s *Server) handleResourcesRead(id json.RawMessage, paramsRaw json.RawMessa
 	if len(r.Meta) > 0 {
 		item["_meta"] = r.Meta
 	}
+	// UI resources are bounded by the caller (<=2 MiB) and must bypass the 8.8 KB tool wire cap.
 	return s.makeUncappedResultFrame(id, map[string]any{"contents": []any{item}})
 }
 

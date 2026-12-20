@@ -31,11 +31,7 @@ export function computeIslandCapsuleMetrics(
   locale: DashboardState['locale']
 ): IslandCapsuleMetrics {
   const hasUsage = Boolean(island?.hasUsage);
-  const islandLoose = island as (IslandSnapshotResponse & { contextPercent?: unknown }) | null;
-  const explicitContextPercent = parseStrictNum(islandLoose?.contextPercent);
-  const explicitPct = Number.isFinite(explicitContextPercent)
-    ? explicitContextPercent
-    : parseStrictNum(island?.contextPct);
+  const explicitPct = parseStrictNum(island?.contextPct);
   const curTok = parseStrictNum(island?.contextTokens);
   const rawWinTok = parseStrictNum(island?.windowTokens);
   const diagWinTok = parseStrictNum(cacheDiag?.modelProfile?.windowTokens);

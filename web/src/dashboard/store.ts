@@ -41,9 +41,7 @@ import {
   DEFAULT_ACTIVE_CATEGORIES,
   EXEMPT_CATEGORIES_KEY,
   EXEMPT_CUSTOM_KEY,
-  GH_STAR_CLI_CMD,
   SAFETY_BURN_ALERT_KEY,
-  STAR_BANNER_DISMISSED_KEY,
   TTL_NOTIFY_KEY,
   UPDATE_SOURCE_KEY,
   WARM_MIN_CTX_KEY,
@@ -63,7 +61,6 @@ import {
 export {
   ALL_REMOTE_NOTIFY_EVENTS,
   DEFAULT_ACTIVE_CATEGORIES,
-  GH_STAR_CLI_CMD,
   type DashboardState,
   type DashboardStore,
   type DashboardStoreDeps,
@@ -217,9 +214,6 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     handoffGreeting: readStoredHandoffGreetingPref(storage),
     handoffCopyStatus: null,
 
-    starBannerDismissed: readBoolPref(storage, STAR_BANNER_DISMISSED_KEY, false),
-    starCopyStatus: null,
-
     safetyDetailsOpen: false,
     safetyRefreshing: false,
     safetyBurnAlertEnabled: readBoolPref(storage, SAFETY_BURN_ALERT_KEY, false),
@@ -271,6 +265,9 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
   let dragSuppressClickUntil = 0;
   let lastPrefsSeq = -1;
   let lastFocusSeq = -1;
+  let lastPartialFailedEndpoints: string[] = [];
+  let lastPartialErrorRaw = '';
+  let lastDisconnectedFallback = false;
 
   function emit(): void {
     for (const fn of listeners) fn();
@@ -420,6 +417,13 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
 
     let anySuccess = false;
     let firstErr = '';
+    const failedEndpoints: string[] = [];
+    const recordFailure = (name: string, reason: unknown): void => {
+      failedEndpoints.push(name);
+      if (!firstErr) {
+        firstErr = reason instanceof Error ? reason.message : String(reason);
+      }
+    };
 
     if (statsRes.status === 'fulfilled') {
       next.stats = statsRes.value;
@@ -431,20 +435,22 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
           ? statsRes.value.version
           : `v${statsRes.value.version}`;
       }
-    } else if (!firstErr) {
-      firstErr = statsRes.reason instanceof Error ? statsRes.reason.message : String(statsRes.reason);
+    } else {
+      recordFailure('stats', statsRes.reason);
     }
 
     if (doctorRes.status === 'fulfilled') {
       next.doctor = doctorRes.value;
       anySuccess = true;
-    } else if (!firstErr) {
-      firstErr = doctorRes.reason instanceof Error ? doctorRes.reason.message : String(doctorRes.reason);
+    } else {
+      recordFailure('doctor', doctorRes.reason);
     }
 
     if (cacheDiagRes.status === 'fulfilled') {
       next.cacheDiag = cacheDiagRes.value;
       anySuccess = true;
+    } else {
+      recordFailure('cache-diag', cacheDiagRes.reason);
     }
 
     if (watchdogRes.status === 'fulfilled') {
@@ -460,28 +466,51 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
         next.globalKeepaliveMax = Math.max(0, Math.min(20, Math.floor(rawGlobalMax)));
       }
       anySuccess = true;
+    } else {
+      recordFailure('watchdog', watchdogRes.reason);
     }
 
     if (resumeRes.status === 'fulfilled') {
       next.resume = resumeRes.value;
       anySuccess = true;
+    } else {
+      recordFailure('resume', resumeRes.reason);
     }
 
     if (safetyRes.status === 'fulfilled') {
       next.safety = safetyRes.value;
       anySuccess = true;
+    } else {
+      recordFailure('safety', safetyRes.reason);
     }
 
     if (versionRes.status === 'fulfilled') {
       next.versionStatus = versionRes.value;
       anySuccess = true;
+    } else {
+      recordFailure('version', versionRes.reason);
     }
 
     if (anySuccess) {
+      lastDisconnectedFallback = false;
       next.disconnected = false;
-      next.lastError = '';
+      if (failedEndpoints.length > 0) {
+        lastPartialFailedEndpoints = failedEndpoints;
+        lastPartialErrorRaw = firstErr || 'unknown error';
+        next.lastError = t(state.locale, 'partialRefreshError', {
+          endpoints: lastPartialFailedEndpoints.join(', '),
+          err: lastPartialErrorRaw,
+        });
+      } else {
+        lastPartialFailedEndpoints = [];
+        lastPartialErrorRaw = '';
+        next.lastError = '';
+      }
       next.lastUpdatedMs = Date.now();
     } else {
+      lastPartialFailedEndpoints = [];
+      lastPartialErrorRaw = '';
+      lastDisconnectedFallback = !firstErr;
       next.disconnected = true;
       next.lastError = firstErr || t(state.locale, 'disconnected');
     }
@@ -496,6 +525,12 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       disconnected: false,
       lastUpdatedMs: Date.now(),
     };
+    if (state.disconnected || lastDisconnectedFallback) {
+      lastDisconnectedFallback = false;
+      if (lastPartialFailedEndpoints.length === 0) {
+        patchState.lastError = '';
+      }
+    }
     if (typeof snap.autoFollow === 'boolean') {
       patchState.autoFollow = snap.autoFollow;
     }
@@ -665,7 +700,16 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
         doc.documentElement.lang = locale;
         doc.title = t(locale, 'pageTitle');
       }
-      patch({ locale });
+      const nextLocaleState: Partial<DashboardState> = { locale };
+      if (!state.disconnected && lastPartialFailedEndpoints.length > 0) {
+        nextLocaleState.lastError = t(locale, 'partialRefreshError', {
+          endpoints: lastPartialFailedEndpoints.join(', '),
+          err: lastPartialErrorRaw || 'unknown error',
+        });
+      } else if (state.disconnected && lastDisconnectedFallback) {
+        nextLocaleState.lastError = t(locale, 'disconnected');
+      }
+      patch(nextLocaleState);
       await Promise.allSettled([
         api.request('/api/watchdog/action', { action: 'setUiLang', lang: locale }),
         api.request('/api/popout', {
@@ -1032,24 +1076,6 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       copyResetTimer = setTimeout(() => {
         patch({ safetyCopyStatus: null });
       }, 2200);
-    },
-
-    // Star Milestone Banner
-    handleStarBannerAction: async (actionState) => {
-      if (actionState === 'copied_cli') {
-        const copied = await copyViaIslandOrClipboard(GH_STAR_CLI_CMD);
-        patch({ starCopyStatus: copied ? 'copied' : 'error' });
-        setTimeout(() => {
-          writeBoolPref(storage, STAR_BANNER_DISMISSED_KEY, true);
-          patch({ starCopyStatus: null, starBannerDismissed: true });
-        }, 2200);
-      } else {
-        writeBoolPref(storage, STAR_BANNER_DISMISSED_KEY, true);
-        patch({ starBannerDismissed: true });
-      }
-      await Promise.allSettled([
-        api.request('/api/star-prompt', { state: actionState, action: actionState }),
-      ]);
     },
 
     // Band 2: Stall Watchdog & Remote Push Alerts

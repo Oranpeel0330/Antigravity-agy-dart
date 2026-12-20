@@ -1,10 +1,12 @@
 package contexttools
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"reflect"
 	"sort"
+	"strings"
 	"unicode/utf8"
 
 	"agy-dart/internal/mcp"
@@ -23,6 +25,14 @@ type shedReply struct {
 
 func newShedReply(fields stablejson.Ordered) *shedReply {
 	return &shedReply{fields: fields}
+}
+
+func marshalNoEscape(v any) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+	return strings.TrimSuffix(buf.String(), "\n")
 }
 
 func (r *shedReply) Fit(b utf8cap.Budget) mcp.Payload {
@@ -584,7 +594,7 @@ func buildCompactCheckpointSummary(cp *store.SessionCheckpoint, maxFiles, maxPat
 		UpdatedAt:         cp.UpdatedAt,
 	}
 	if maxFiles > 0 && len(cp.ModifiedFiles) > 0 {
-		n := minInt(maxFiles, len(cp.ModifiedFiles))
+		n := min(maxFiles, len(cp.ModifiedFiles))
 		out.ModifiedFiles = make([]string, n)
 		for i := 0; i < n; i++ {
 			out.ModifiedFiles[i] = shortenTailPath(cp.ModifiedFiles[i], maxPathBytes)

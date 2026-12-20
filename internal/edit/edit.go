@@ -52,17 +52,19 @@ func (e FileError) Error() string {
 }
 
 type PlannedFile struct {
-	SafePath        pathutil.SafePath
-	RelPath         string
-	Created         bool
-	Existed         bool
-	Overwrite       bool
-	HunkCount       int
-	LineDelta       int
-	ShiftedHunks    []string
-	OriginalContent []byte
-	OriginalMode    os.FileMode
-	NewContent      []byte
+	SafePath              pathutil.SafePath
+	RelPath               string
+	Created               bool
+	Existed               bool
+	Overwrite             bool
+	HunkCount             int
+	LineDelta             int
+	ShiftedHunks          []string
+	OriginalContent       []byte
+	OriginalMode          os.FileMode
+	OriginalIsSymlink     bool
+	OriginalSymlinkTarget string
+	NewContent            []byte
 }
 
 type Plan struct {
@@ -191,6 +193,8 @@ func prepareCreate(item *mergedItem) (PlannedFile, *FileError) {
 	var existed bool
 	var origContent []byte
 	var origMode os.FileMode = 0o644
+	var origIsSymlink bool
+	var origSymlinkTarget string
 	if lerr == nil {
 		existed = true
 		if lst.IsDir() {
@@ -206,26 +210,35 @@ func prepareCreate(item *mergedItem) (PlannedFile, *FileError) {
 				return PlannedFile{}, &FileError{Path: item.relPath, Message: err.Error()}
 			}
 			origContent = data
+		} else {
+			linkTarget, err := os.Readlink(target)
+			if err != nil {
+				return PlannedFile{}, &FileError{Path: item.relPath, Message: err.Error()}
+			}
+			origIsSymlink = true
+			origSymlinkTarget = linkTarget
 		}
 	}
 
 	oldLines := 0
-	if existed {
+	if existed && !origIsSymlink {
 		oldLines = countLines(string(origContent))
 	}
 	newLines := countLines(*item.create)
 
 	return PlannedFile{
-		SafePath:        item.safePath,
-		RelPath:         item.relPath,
-		Created:         !existed,
-		Existed:         existed,
-		Overwrite:       item.overwrite,
-		HunkCount:       1,
-		LineDelta:       newLines - oldLines,
-		OriginalContent: origContent,
-		OriginalMode:    origMode,
-		NewContent:      []byte(*item.create),
+		SafePath:              item.safePath,
+		RelPath:               item.relPath,
+		Created:               !existed,
+		Existed:               existed,
+		Overwrite:             item.overwrite,
+		HunkCount:             1,
+		LineDelta:             newLines - oldLines,
+		OriginalContent:       origContent,
+		OriginalMode:          origMode,
+		OriginalIsSymlink:     origIsSymlink,
+		OriginalSymlinkTarget: origSymlinkTarget,
+		NewContent:            []byte(*item.create),
 	}, nil
 }
 
@@ -485,8 +498,6 @@ func countLines(s string) int {
 	return n
 }
 
-type writeHookKey struct{}
-
 func Commit(p Plan, mode CommitMode) Receipt {
 	return commitWithWriter(p, mode, writePlannedFile)
 }
@@ -684,11 +695,27 @@ func rollbackFiles(written []PlannedFile) ([]string, []FileError) {
 			rolledBack = append(rolledBack, f.RelPath)
 			continue
 		}
+		if f.OriginalIsSymlink {
+			if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, FileError{Path: f.RelPath, Message: "rollback remove failed: " + err.Error()})
+				continue
+			}
+			if err := os.Symlink(f.OriginalSymlinkTarget, target); err != nil {
+				errs = append(errs, FileError{Path: f.RelPath, Message: "rollback symlink restore failed: " + err.Error()})
+				continue
+			}
+			if got, rerr := os.Readlink(target); rerr != nil || got != f.OriginalSymlinkTarget {
+				errs = append(errs, FileError{Path: f.RelPath, Message: "rollback symlink verification mismatch"})
+				continue
+			}
+			rolledBack = append(rolledBack, f.RelPath)
+			continue
+		}
 		mode := f.OriginalMode
 		if mode == 0 {
 			mode = 0o644
 		}
-		if err := os.WriteFile(target, f.OriginalContent, mode); err != nil {
+		if err := writeAtomicBytes(target, f.OriginalContent, mode); err != nil {
 			errs = append(errs, FileError{Path: f.RelPath, Message: "rollback restore failed: " + err.Error()})
 			continue
 		}
@@ -699,4 +726,36 @@ func rollbackFiles(written []PlannedFile) ([]string, []FileError) {
 		rolledBack = append(rolledBack, f.RelPath)
 	}
 	return rolledBack, errs
+}
+
+func writeAtomicBytes(target string, content []byte, mode os.FileMode) error {
+	dir := filepath.Dir(target)
+	tmp, err := os.CreateTemp(dir, ".agy-rollback-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(tmpName, mode); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }

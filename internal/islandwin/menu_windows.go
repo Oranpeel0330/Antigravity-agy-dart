@@ -116,9 +116,9 @@ func contextMenuItems(st *IslandState) []menuItem {
 		return en
 	}
 	return []menuItem{
-		{cmd: cmdModeDynamic, checked: !st.LockedOpen && !st.PillOnly, label: tr("灵动岛模式（悬停展开 / 移开收起）", "Dynamic Island (Hover Expand)")},
-		{cmd: cmdModePinned, checked: st.LockedOpen, label: tr("固定展开卡片（不自动收起）", "Pin Expanded Card")},
-		{cmd: cmdModePillOnly, checked: st.PillOnly, label: tr("仅显示极简胶囊（悬停不展开）", "Minimal Pill Only")},
+		{cmd: cmdModeDynamic, checked: st.ViewMode == ViewModeDynamic, label: tr("灵动岛模式（悬停展开 / 移开收起）", "Dynamic Island (Hover Expand)")},
+		{cmd: cmdModePinned, checked: st.ViewMode == ViewModePinned, label: tr("固定展开卡片（不自动收起）", "Pin Expanded Card")},
+		{cmd: cmdModePillOnly, checked: st.ViewMode == ViewModePillOnly, label: tr("仅显示极简胶囊（悬停不展开）", "Minimal Pill Only")},
 		{},
 		{cmd: cmdToggleHostOnly, checked: st.HostOnly, label: GetUIText("menuHostOnly", isZh)},
 		{cmd: cmdToggleAutoLaunch, checked: st.AutoLaunch, label: GetUIText("menuAutoLaunch", isZh)},
@@ -256,10 +256,10 @@ func (h *IslandHost) showContextMenu(pt winPoint) {
 }
 
 // setViewMode applies one of the three mutually exclusive card modes.
-func (h *IslandHost) setViewMode(lockedOpen, pillOnly bool) {
-	h.state.LockedOpen = lockedOpen
-	h.state.PillOnly = pillOnly
-	h.setExpanded(lockedOpen)
+func (h *IslandHost) setViewMode(mode ViewMode) {
+	h.state.RestorePillOnlyOnCollapse = false
+	h.state.ViewMode = mode
+	h.setExpanded(mode == ViewModePinned)
 	h.renderAndPresent()
 }
 
@@ -275,11 +275,11 @@ func (h *IslandHost) handleMenuCommand(cmd uint32) {
 	}
 	switch cmd {
 	case cmdModeDynamic:
-		h.setViewMode(false, false)
+		h.setViewMode(ViewModeDynamic)
 	case cmdModePinned:
-		h.setViewMode(true, false)
+		h.setViewMode(ViewModePinned)
 	case cmdModePillOnly:
-		h.setViewMode(false, true)
+		h.setViewMode(ViewModePillOnly)
 	case cmdToggleHostOnly:
 		h.setHostOnly(!st.HostOnly)
 	case cmdToggleAutoLaunch:

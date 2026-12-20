@@ -58,7 +58,7 @@ func isSensitivePathAny(p string) (bool, string) {
 
 func checkSensitiveGitPath(p string) error {
 	if sens, reason := isSensitivePathAny(p); sens {
-		return fmt.Errorf("git query references sensitive file %q (%s), blocked while sensitiveFileGuard is deny", p, reason)
+		return fmt.Errorf("git query references sensitive file %q (%s), blocked while sensitiveFileGuard is active", p, reason)
 	}
 	return nil
 }

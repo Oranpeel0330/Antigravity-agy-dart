@@ -3,6 +3,7 @@ package index
 import (
 	"agy-dart/internal/ignore"
 	"agy-dart/internal/pathutil"
+	"agy-dart/internal/security"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -119,7 +120,7 @@ func LoadSnapshot(filePath string, expectedRoot pathutil.Abs, budgetBytes int64)
 			AbsPath:     pathutil.Abs(joinCleanRel(rootPrefix, cleanRoot, rel)),
 			Size:        sz,
 			ModTime:     mt,
-			Sensitive:   isSensitivePath(rel),
+			Sensitive:   security.IsSensitivePath(rel),
 			HasNonASCII: hasNonASCII,
 		}
 		if hasNonASCII {

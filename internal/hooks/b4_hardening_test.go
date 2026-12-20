@@ -2,6 +2,8 @@ package hooks
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -218,5 +220,123 @@ func TestRunChecksFullModeUnnamedCommandsDistinctDirs(t *testing.T) {
 	wantDirB := checkid.CheckDirectoryKey(dirB, ws)
 	if !strings.HasPrefix(rem.CheckKey, wantDirB) {
 		t.Fatalf("expected remaining checkKey prefix %q (dirB), got %q", wantDirB, rem.CheckKey)
+	}
+}
+
+func TestPostCompactInlineRehydrationRespectsMaxBytes(t *testing.T) {
+	ws := t.TempDir()
+	dbPath := filepath.Join(ws, "context.db")
+	hotPath := filepath.Join(ws, "internal", "big.go")
+	if err := os.MkdirAll(filepath.Dir(hotPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bigFile := "package big\n" + strings.Repeat("func F() int { return 1 }\n", 200)
+	if err := os.WriteFile(hotPath, []byte(bigFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	txPath := filepath.Join(ws, "tx.jsonl")
+	rawHot, _ := json.Marshal(hotPath)
+	lines := []string{
+		`{"type":"USER_INPUT","step_index":0,"created_at":"2026-01-01T00:00:00Z","content":"Keep changes minimal"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":1,"tool_calls":[{"id":"1","name":"edit_file","arguments":{"Path":` + string(rawHot) + `}}]}`,
+		`{"type":"TOOL_RESULT","step_index":2,"tool_call_id":"1","content":"ok"}`,
+		`{"type":"CHECKPOINT","step_index":3,"created_at":"2026-01-01T00:05:00Z","content":"# Resuming from a compaction"}`,
+	}
+	if err := os.WriteFile(txPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                          dbPath,
+			"AGY_DART_POST_COMPACT_AUTO_INJECT":         "1",
+			"AGY_DART_POST_COMPACT_ANCHOR_MAX_BYTES":    "1400",
+			"AGY_DART_POST_COMPACT_INLINE_MAX_TOKENS":   "2000",
+			"AGY_DART_IDLE_WAKEUP_GUARD":                "off",
+			"AGY_DART_DISABLE_STALL_WATCHDOG":           "1",
+			"AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS": "1",
+		},
+		HomeDir: ws,
+		CwdDir:  ws,
+	}
+
+	code, out, errStr := runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": "conv-inline-cap",
+		"cwd":            ws,
+		"transcriptPath": txPath,
+		"invocationNum":  1,
+	}, env)
+	m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	steps, _ := m["injectSteps"].([]any)
+	if len(steps) != 1 {
+		t.Fatalf("expected 1 injectStep, got %v", m)
+	}
+	sm := steps[0].(map[string]any)["systemMessage"].(map[string]any)
+	txt, _ := sm["systemMessage"].(string)
+	if len(txt) > 1400 {
+		t.Fatalf("anchor+inline length %d exceeded PostCompactAnchorMaxBytes=1400:\n%s", len(txt), txt)
+	}
+	if !strings.Contains(txt, "Call ctx_resume(") {
+		t.Fatalf("expected footer preserved in anchor:\n%s", txt)
+	}
+	if !strings.Contains(txt, "<rehydrated_file") {
+		t.Fatalf("expected inline rehydration block to fit within remaining budget:\n%s", txt)
+	}
+}
+
+func TestSessionStartNonCodeSkipsMaintenanceWrites(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "notes.md"), []byte("# Notes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(t.TempDir(), "context.db")
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH": dbPath,
+		},
+		HomeDir: t.TempDir(),
+		CwdDir:  ws,
+	}
+	code, out, errStr := runHookJSON(t, SessionStart, map[string]any{
+		"conversationId": "conv-noncode-maint",
+		"cwd":            ws,
+	}, env)
+	m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	if len(m) != 0 {
+		t.Fatalf("expected {} for non-code dir, got %v", m)
+	}
+	db, err := store.Open(pathutil.Abs(dbPath), store.MustExist, store.HookProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, ok, _ := store.GetMeta(db.Q, store.KeyLastMaintenanceTs()); ok {
+		t.Fatalf("expected non-code SessionStart to skip KeyLastMaintenanceTs / PurgeStale")
+	}
+	if _, ok, _ := store.GetMeta(db.Q, store.KeyLastPrimaryTurn()); ok {
+		t.Fatalf("expected non-code SessionStart to skip KeyLastPrimaryTurn")
+	}
+	sw, ok, err := store.GetMeta(db.Q, store.KeySessionWorkspace(identity.ConvID("conv-noncode-maint")))
+	if err != nil || !ok || !sw.IsActive() {
+		t.Fatalf("expected non-code SessionStart to still record active SessionWorkspace, got ok=%v sw=%+v err=%v", ok, sw, err)
+	}
+}
+
+func TestHooksRespectInjectedEnvOverProcessEnv(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", "/host/should-not-leak")
+	rt := &Runtime{
+		Env: config.MapEnv{
+			Vars:    map[string]string{},
+			HomeDir: "/fake/home",
+			CwdDir:  "/fake/home",
+		},
+	}
+	got := expandShellDumpPath(rt, `%LOCALAPPDATA%\pkg\file.txt`)
+	if strings.Contains(got, "should-not-leak") {
+		t.Fatalf("expandHookPath leaked process LOCALAPPDATA: %q", got)
+	}
+	want := filepath.Join("/fake/home", "AppData", "Local", "pkg", "file.txt")
+	if got != want {
+		t.Fatalf("expandHookPath=%q, want %q", got, want)
 	}
 }

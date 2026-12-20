@@ -274,4 +274,101 @@ describe('MCP App Diagnostics UI', () => {
       result: {},
     });
   });
+
+  it('rejects missing event.source, locks event.origin, and ignores non-numeric RPC response IDs', async () => {
+    container = document.createElement('div');
+    container.id = 'root';
+    document.body.appendChild(container);
+
+    const targets: string[] = [];
+    const posted: PostedMessage[] = [];
+    const fakeParent = {
+      postMessage: vi.fn((msg: PostedMessage, targetOrigin: string) => {
+        posted.push(msg);
+        targets.push(targetOrigin);
+      }),
+    } as unknown as Window;
+
+    Object.defineProperty(window, 'parent', {
+      value: fakeParent,
+      configurable: true,
+    });
+
+    render(<App win={window} doc={document} />, container);
+
+    const initReq = await vi.waitFor(() => {
+      const found = posted.find((m) => m.method === 'ui/initialize');
+      expect(found).toBeDefined();
+      return found!;
+    });
+
+    // Missing event.source must be rejected
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: 'https://evil.example',
+        data: { jsonrpc: '2.0', id: 500, method: 'ping', params: {} },
+      })
+    );
+    // Non-numeric response id must be ignored
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
+        origin: 'https://host.example',
+        data: { jsonrpc: '2.0', id: String(initReq.id), result: { hostCapabilities: { serverTools: true } } },
+      })
+    );
+    await flushMicrotasks();
+    expect(posted.find((m) => m.id === 500)).toBeUndefined();
+    expect(posted.find((m) => m.method === 'ui/notifications/initialized')).toBeUndefined();
+
+    // Legitimate parent response locks origin to https://host.example
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
+        origin: 'https://host.example',
+        data: { jsonrpc: '2.0', id: initReq.id, result: { hostCapabilities: { serverTools: true } } },
+      })
+    );
+    await flushMicrotasks();
+    expect(targets[targets.length - 1]).toBe('https://host.example');
+
+    // Different origin and opaque/empty origins after lock must be rejected
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
+        origin: 'https://other.example',
+        data: { jsonrpc: '2.0', id: 501, method: 'ping', params: {} },
+      })
+    );
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
+        origin: 'null',
+        data: { jsonrpc: '2.0', id: 503, method: 'ping', params: {} },
+      })
+    );
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
+        origin: '',
+        data: { jsonrpc: '2.0', id: 504, method: 'ping', params: {} },
+      })
+    );
+    await flushMicrotasks();
+    expect(posted.find((m) => m.id === 501)).toBeUndefined();
+    expect(posted.find((m) => m.id === 503)).toBeUndefined();
+    expect(posted.find((m) => m.id === 504)).toBeUndefined();
+
+    // Matching origin still works and posts to locked origin
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
+        origin: 'https://host.example',
+        data: { jsonrpc: '2.0', id: 502, method: 'ping', params: {} },
+      })
+    );
+    await flushMicrotasks();
+    expect(posted.find((m) => m.id === 502 && m.result)).toEqual({ jsonrpc: '2.0', id: 502, result: {} });
+    expect(targets[targets.length - 1]).toBe('https://host.example');
+  });
 });

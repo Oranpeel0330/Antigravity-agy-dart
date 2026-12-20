@@ -168,7 +168,7 @@ func redactBeforeSliceHeadTail(s string, maxBytes int) string {
 	if maxBytes <= 0 || s == "" {
 		return ""
 	}
-	const redactMargin = 4096
+	const redactMargin = 16384
 	if len(s) <= maxBytes {
 		redacted, _ := security.Redact(s)
 		return redacted
@@ -193,7 +193,7 @@ func redactWindowFrom(s string, start, maxBytes int) string {
 	if maxBytes <= 0 || s == "" || start >= len(s) {
 		return ""
 	}
-	const redactMargin = 4096
+	const redactMargin = 16384
 	padded := sliceUTF8From(s, start, maxBytes+redactMargin)
 	redacted, _ := security.Redact(padded)
 	return utf8cap.Truncate(redacted, maxBytes)

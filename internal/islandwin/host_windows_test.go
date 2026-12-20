@@ -239,21 +239,34 @@ func TestHostPointerAndCardStates(t *testing.T) {
 
 	// Double click: pins the card open, and again releases the pin.
 	h.wndProc(h.hwnd, wmLButtonDblClk, 0, h.shellCenter())
-	if !st.LockedOpen || !st.Expanded || h.autoCollapseAllowed() {
-		t.Fatalf("after a double click: locked=%v expanded=%v", st.LockedOpen, st.Expanded)
+	if st.ViewMode != ViewModePinned || !st.Expanded || h.autoCollapseAllowed() {
+		t.Fatalf("after a double click: mode=%v expanded=%v", st.ViewMode, st.Expanded)
 	}
 	h.wndProc(h.hwnd, wmLButtonDblClk, 0, h.shellCenter())
-	if st.LockedOpen {
-		t.Error("second double click kept the pin")
+	if st.ViewMode != ViewModeDynamic {
+		t.Fatalf("second double click kept mode=%v, want ViewModeDynamic", st.ViewMode)
 	}
 
 	h.handleMenuCommand(cmdModePillOnly)
-	if st.Expanded || !st.PillOnly {
-		t.Fatalf("pill-only mode: expanded=%v pillOnly=%v", st.Expanded, st.PillOnly)
+	if st.Expanded || st.ViewMode != ViewModePillOnly {
+		t.Fatalf("pill-only mode: expanded=%v mode=%v", st.Expanded, st.ViewMode)
 	}
 	h.setExpanded(true)
 	if st.Expanded {
 		t.Error("hover expanded a pill-only island")
+	}
+	h.raiseForFocusRequest(NowUTCMs())
+	if st.ViewMode != ViewModeDynamic || !st.Expanded {
+		t.Fatalf("raiseForFocusRequest from pill-only: mode=%v expanded=%v, want ViewModeDynamic/true", st.ViewMode, st.Expanded)
+	}
+	h.setExpanded(false)
+	if st.ViewMode != ViewModePillOnly || st.Expanded {
+		t.Fatalf("collapse after focus request from pill-only: mode=%v expanded=%v, want ViewModePillOnly/false", st.ViewMode, st.Expanded)
+	}
+	h.handleMenuCommand(cmdModePinned)
+	h.raiseForFocusRequest(NowUTCMs())
+	if st.ViewMode != ViewModePinned || !st.Expanded {
+		t.Fatalf("raiseForFocusRequest from pinned: mode=%v expanded=%v, want ViewModePinned/true", st.ViewMode, st.Expanded)
 	}
 
 	if h.applyTopmost(false); h.appliedTopmost {
@@ -314,6 +327,8 @@ func TestHostIdleMemoryTimers(t *testing.T) {
 		if h.state.HostHidden || !h.trimTimerActive {
 			t.Fatalf("revealFromHidden: HostHidden=%v trimTimerActive=%v, want false/true", h.state.HostHidden, h.trimTimerActive)
 		}
+	} else {
+		t.Log("skipping hideForBackground/revealFromHidden assertions: host window is foreground")
 	}
 	h.state.IsDemoMode, h.state.HostOnly = origDemo, origHostOnly
 

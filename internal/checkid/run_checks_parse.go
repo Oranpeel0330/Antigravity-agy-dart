@@ -32,13 +32,8 @@ var (
 	compactPartsRE    = regexp.MustCompile("^(.+?)(?:\\s+\\(`(.+?)`\\))?:\\s*(.*)$")
 	headingBlockRE    = regexp.MustCompile(`^##\s+\[(PASS|FAIL|TIMEOUT|ERROR|SKIPPED|CANCELLED)([^\]]*)\]\s*(.*)$`)
 	headingExitRE     = regexp.MustCompile(`(?i)\bexit\s+(\d+)\b`)
-	durationTailRE    = regexp.MustCompile(`(?i)\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)$`)
 	echoCmdPrefixRE   = regexp.MustCompile(`^\$\s+`)
 )
-
-func stripCheckDurationSuffix(s string) string {
-	return strings.TrimSpace(durationTailRE.ReplaceAllString(strings.TrimSpace(s), ""))
-}
 
 // ParseRunCheckBlocks parses compact and full run_checks blocks, matching multiline
 // echoed commands only when all lines match the requested command.
@@ -135,7 +130,7 @@ func ParseRunCheckBlocks(output string, commands []RunCheckCommandSpec) []RunChe
 				blocks = append(blocks, &rawBlock{
 					block: RunCheckBlock{
 						Kind:       cKind,
-						Name:       stripCheckDurationSuffix(pm[1]),
+						Name:       StripCheckDurationSuffix(pm[1]),
 						Command:    strings.TrimSpace(pm[2]),
 						ExitCode:   exitPtr,
 						Body:       strings.TrimSpace(pm[3]),
@@ -158,7 +153,7 @@ func ParseRunCheckBlocks(output string, commands []RunCheckCommandSpec) []RunChe
 				zero := 0
 				exitPtr = &zero
 			}
-			name := stripCheckDurationSuffix(hm[3])
+			name := StripCheckDurationSuffix(hm[3])
 			cmd := ""
 			if i+1 < len(lines) && echoCmdPrefixRE.MatchString(strings.TrimSpace(lines[i+1])) {
 				i++

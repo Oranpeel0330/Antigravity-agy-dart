@@ -238,3 +238,110 @@ func TestAuditAndConsolidate(t *testing.T) {
 		t.Fatalf("expected 0 duplicate entries after consolidation, got %+v", auditAfter.Topics[0])
 	}
 }
+
+func TestConsolidatePreservesHeadingsAndSkipsFences(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "mem")
+	bank, err := New(dir, WithMaxTopicBytes(4096))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body := strings.Join([]string{
+		"## Auto-Distilled Entries",
+		"",
+		"### 2026-12-01 · first entry",
+		"<!-- entry:111111111111 slot:a -->",
+		"- First body",
+		"",
+		"### 2026-12-02 · duplicate entry",
+		"<!-- entry:111111111111 slot:a -->",
+		"- Duplicate body",
+		"",
+		"### 2026-12-03 · third entry",
+		"<!-- entry:222222222222 slot:b -->",
+		"- Third body",
+		"```md",
+		"### literal heading in fence",
+		"<!-- entry:111111111111 slot:a -->",
+		"```",
+		"",
+		"## Trailing Section",
+		"Keep me.",
+		"",
+	}, "\n")
+
+	if _, err := bank.WriteTopic("pitfalls", nil, func(FileState) (string, bool, error) {
+		return body, true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := bank.Consolidate(false)
+	if err != nil {
+		t.Fatalf("Consolidate: %v", err)
+	}
+	if res.RemovedCount != 1 {
+		t.Fatalf("expected RemovedCount=1, got %+v", res)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, TopicsDirname, "pitfalls.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(raw)
+	for _, want := range []string{
+		"### 2026-12-01 · first entry",
+		"- First body",
+		"### 2026-12-03 · third entry",
+		"- Third body",
+		"### literal heading in fence",
+		"## Trailing Section",
+		"Keep me.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("consolidated file missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "### 2026-12-02 · duplicate entry") || strings.Contains(got, "- Duplicate body") {
+		t.Fatalf("duplicate heading or body leaked after consolidation:\n%s", got)
+	}
+}
+
+func TestTryAcquireReclaimGuardRespectsFreshPayloadTimestamp(t *testing.T) {
+	guardPath := filepath.Join(t.TempDir(), reclaimLockFile)
+	now := time.Unix(1_700_000_000, 0)
+	freshPayload, _ := json.Marshal(lockPayload{
+		PID:        os.Getpid(),
+		Token:      "fresh-token",
+		AcquiredAt: now.Add(-1 * time.Second).UnixMilli(),
+	})
+	if err := os.WriteFile(guardPath, freshPayload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldMod := now.Add(-2 * DefaultReclaimLockAge)
+	if err := os.Chtimes(guardPath, oldMod, oldMod); err != nil {
+		t.Fatal(err)
+	}
+	if tryAcquireReclaimGuard(guardPath, now, "challenger") {
+		t.Fatalf("expected fresh JSON payload timestamp to prevent reclaim despite old mtime")
+	}
+
+	stalePayload, _ := json.Marshal(lockPayload{
+		PID:        os.Getpid(),
+		Token:      "stale-token",
+		AcquiredAt: now.Add(-2 * DefaultReclaimLockAge).UnixMilli(),
+	})
+	if err := os.WriteFile(guardPath, stalePayload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !tryAcquireReclaimGuard(guardPath, now, "winner") {
+		t.Fatalf("expected stale JSON payload to be atomically reclaimed")
+	}
+	raw, err := os.ReadFile(guardPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p lockPayload
+	if err := json.Unmarshal(raw, &p); err != nil || p.Token != "winner" {
+		t.Fatalf("expected winner token in guard file, got %q err=%v", string(raw), err)
+	}
+}

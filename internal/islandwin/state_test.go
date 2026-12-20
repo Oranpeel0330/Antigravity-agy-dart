@@ -84,9 +84,16 @@ func TestStateMachineAndSse(t *testing.T) {
 		t.Error("without isBusy, busy is derived from the kept activePhase LLM_INFLIGHT")
 	}
 
-	ocStale := st.ApplySnapshotJSON(`{"ok":true,"status":{"prefsSeq":4,"focusSeq":2,"palette":"candy","theme":"light","lang":"zh"}}`, testNowMs+1500)
+	ocStale := st.ApplySnapshotJSON(`{"ok":true,"status":{"prefsSeq":4,"focusSeq":1,"palette":"candy","theme":"light","lang":"zh"}}`, testNowMs+1500)
 	if ocStale.ThemeChanged || ocStale.LangChanged || ocStale.FocusRequested || st.ThemeKey != "kairos:mocha" || st.Lang != "en" {
-		t.Errorf("stale prefsSeq / same focusSeq must be ignored: %+v theme=%q lang=%q", ocStale, st.ThemeKey, st.Lang)
+		t.Errorf("stale prefsSeq / stale focusSeq must be ignored: %+v theme=%q lang=%q", ocStale, st.ThemeKey, st.Lang)
+	}
+	if st.LastPrefsSeq != 6 || st.LastFocusSeq != 2 {
+		t.Errorf("stale snapshot regressed watermarks: prefsSeq=%d focusSeq=%d, want 6/2", st.LastPrefsSeq, st.LastFocusSeq)
+	}
+	ocFollowUp := st.ApplySnapshotJSON(`{"ok":true,"status":{"prefsSeq":5,"focusSeq":2,"palette":"candy","theme":"light","lang":"zh"}}`, testNowMs+1600)
+	if ocFollowUp.ThemeChanged || ocFollowUp.LangChanged || ocFollowUp.FocusRequested || st.ThemeKey != "kairos:mocha" || st.Lang != "en" {
+		t.Errorf("follow-up snapshot below high-water mark must be ignored: %+v theme=%q lang=%q", ocFollowUp, st.ThemeKey, st.Lang)
 	}
 
 	st.Expanded = true
@@ -711,6 +718,34 @@ func TestCopyControllerAndTooltips(t *testing.T) {
 	st.Lang = "en"
 	if got := st.FormatSubtitleText(); !strings.HasPrefix(got, "Following: ") {
 		t.Errorf("english subtitle = %q", got)
+	}
+}
+
+func TestFocusExpandPreservesPillOnlyOnCollapse(t *testing.T) {
+	st := NewIslandState()
+	st.ViewMode = ViewModePillOnly
+	st.BeginFocusExpand()
+	if st.ViewMode != ViewModeDynamic || !st.RestorePillOnlyOnCollapse {
+		t.Fatalf("after BeginFocusExpand from pill-only: mode=%v restore=%v", st.ViewMode, st.RestorePillOnlyOnCollapse)
+	}
+	st.EndFocusCollapse()
+	if st.ViewMode != ViewModePillOnly || st.RestorePillOnlyOnCollapse {
+		t.Fatalf("after EndFocusCollapse: mode=%v restore=%v, want ViewModePillOnly/false", st.ViewMode, st.RestorePillOnlyOnCollapse)
+	}
+
+	// Manual mode change clears transient restore flag.
+	st.BeginFocusExpand()
+	st.ViewMode = ViewModePinned
+	st.RestorePillOnlyOnCollapse = false
+	st.EndFocusCollapse()
+	if st.ViewMode != ViewModePinned {
+		t.Fatalf("manual mode overridden on collapse: mode=%v, want ViewModePinned", st.ViewMode)
+	}
+
+	// Pinned mode is unaffected by focus expand/collapse.
+	st.BeginFocusExpand()
+	if st.ViewMode != ViewModePinned || st.RestorePillOnlyOnCollapse {
+		t.Fatalf("BeginFocusExpand altered pinned mode: mode=%v restore=%v", st.ViewMode, st.RestorePillOnlyOnCollapse)
 	}
 }
 

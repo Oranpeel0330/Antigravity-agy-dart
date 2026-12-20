@@ -372,7 +372,10 @@ func (s *Service) handleResume(_ context.Context, _ *http.Request, data map[stri
 	if err := validateStringFields(data, "scope", "conversationId", "sessionId", "cwd"); err != nil {
 		return nil, err
 	}
-	_, sess := resolveSessionScope(data)
+	_, sess, err := resolveSessionScope(data)
+	if err != nil {
+		return nil, err
+	}
 	if s.deps.DB == nil {
 		return ResumeResponse{
 			OK:            true,
@@ -381,16 +384,25 @@ func (s *Service) handleResume(_ context.Context, _ *http.Request, data map[stri
 			RecentEvents:  []store.EventRow{},
 		}, nil
 	}
-	cp, _ := s.deps.DB.Q.Checkpoint(sess)
+	cp, err := s.deps.DB.Q.Checkpoint(sess)
+	if err != nil {
+		return nil, err
+	}
 	cp = store.RedactSessionCheckpoint(cp)
 	if cp.ModifiedFiles == nil {
 		cp.ModifiedFiles = []string{}
 	}
-	sources, _ := s.deps.DB.Q.RecentSources(sess, 10)
+	sources, err := s.deps.DB.Q.RecentSources(sess, 10)
+	if err != nil {
+		return nil, err
+	}
 	if sources == nil {
 		sources = []store.SourceSummary{}
 	}
-	events, _ := s.deps.DB.Q.RecentEvents(sess, 15)
+	events, err := s.deps.DB.Q.RecentEvents(sess, 15)
+	if err != nil {
+		return nil, err
+	}
 	if events == nil {
 		events = []store.EventRow{}
 	}
@@ -414,7 +426,10 @@ func (s *Service) handleSourceChunks(_ context.Context, _ *http.Request, data ma
 	if s.deps.DB == nil {
 		return SourceChunksResponse{OK: true, SourceID: sourceID, Chunks: []store.Chunk{}}, nil
 	}
-	scope, sess := resolveSessionScope(data)
+	scope, sess, err := resolveSessionScope(data)
+	if err != nil {
+		return nil, err
+	}
 	storeScope := "session"
 	if scope == "lifetime" || scope == "app" || (strField(data, "conversationId") == "" && strField(data, "sessionId") == "") {
 		storeScope = "all"
@@ -443,7 +458,10 @@ func (s *Service) handleCacheDiag(_ context.Context, _ *http.Request, data map[s
 	if err := validateStringFields(data, "scope", "conversationId", "sessionId"); err != nil {
 		return nil, err
 	}
-	scope, sess := resolveSessionScope(data)
+	scope, sess, err := resolveSessionScope(data)
+	if err != nil {
+		return nil, err
+	}
 	ttlSec := 300
 	windowTokens := 200000
 	hasWindowOverride := false
@@ -537,7 +555,10 @@ func (s *Service) handleHandoff(ctx context.Context, r *http.Request, data map[s
 	if mode == "agent" && r.Method != http.MethodPost {
 		return nil, badRequest("mode=agent requires POST")
 	}
-	scope, sess := resolveSessionScope(data)
+	scope, sess, err := resolveSessionScope(data)
+	if err != nil {
+		return nil, err
+	}
 	responseConvID := ""
 	if scope == "conversation" && !isReservedIslandConvID(string(sess)) && isSafeConvIDValue(string(sess)) {
 		responseConvID = string(sess)
@@ -1110,7 +1131,10 @@ func (s *Service) handleSearch(_ context.Context, _ *http.Request, data map[stri
 			TruncatedHits:        []bool{},
 		}, nil
 	}
-	scope, sess := resolveSessionScope(data)
+	scope, sess, err := resolveSessionScope(data)
+	if err != nil {
+		return nil, err
+	}
 	ftsScope := scope
 	var sinceTs int64
 	switch scope {
@@ -1270,7 +1294,10 @@ func (s *Service) handleCutoff(_ context.Context, _ *http.Request, data map[stri
 		return nil, badRequest("cutoffBytes must be a non-negative number")
 	}
 	if s.deps.DB != nil {
-		scope, sess := resolveSessionScope(data)
+		scope, sess, err := resolveSessionScope(data)
+		if err != nil {
+			return nil, err
+		}
 		if scope == "app" || scope == "lifetime" {
 			_ = store.SetMeta(s.deps.DB.Q, store.KeyCutoffGlobal(), int(num))
 		} else {
@@ -1320,24 +1347,81 @@ func (s *Service) handleToggleActive(_ context.Context, _ *http.Request, data ma
 	return ToggleActiveResponse{OK: true, Paused: cur}, nil
 }
 
+func isReservedPurgeScopeToken(s string) bool {
+	switch s {
+	case "app", "session", "all", "lifetime":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolvePurgeTarget(data map[string]any) (store.PurgeScope, identity.SessionID, string, error) {
+	rawScope := strings.ToLower(strings.TrimSpace(strField(data, "scope")))
+	convID := strField(data, "conversationId")
+	sessID := strField(data, "sessionId")
+	convLower := strings.ToLower(strings.TrimSpace(convID))
+	sessLower := strings.ToLower(strings.TrimSpace(sessID))
+	invalidScopeErr := func(val string) error {
+		return badRequest(fmt.Sprintf("Invalid 'scope' value %q: expected conversation, stale, worktree, lifetime, or all", val))
+	}
+	resolveTargetSession := func() (identity.SessionID, error) {
+		if isReservedPurgeScopeToken(convLower) {
+			return "", invalidScopeErr(convLower)
+		}
+		if isReservedPurgeScopeToken(sessLower) {
+			return "", invalidScopeErr(sessLower)
+		}
+		if convID != "" {
+			return identity.SessionID(convID), nil
+		}
+		if sessID != "" {
+			return identity.SessionID(sessID), nil
+		}
+		return identity.SessionID("default"), nil
+	}
+
+	switch rawScope {
+	case "stale":
+		return store.PurgeStale, "", "", nil
+	case "worktree":
+		worktree := strings.TrimSpace(strField(data, "worktree"))
+		if worktree == "" {
+			return "", "", "", badRequest("Field 'worktree' is required for purge scope 'worktree'")
+		}
+		sess, err := resolveTargetSession()
+		if err != nil {
+			return "", "", "", err
+		}
+		return store.PurgeWorktree, sess, worktree, nil
+	case "all", "lifetime":
+		return store.PurgeAll, identity.SessionID("all"), "", nil
+	case "", "conversation":
+		sess, err := resolveTargetSession()
+		if err != nil {
+			return "", "", "", err
+		}
+		return store.PurgeSession, sess, "", nil
+	default:
+		return "", "", "", invalidScopeErr(rawScope)
+	}
+}
+
 func (s *Service) handlePurge(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
-	if err := validateStringFields(data, "scope", "conversationId", "sessionId"); err != nil {
+	if err := validateStringFields(data, "scope", "conversationId", "sessionId", "worktree"); err != nil {
+		return nil, err
+	}
+	pScope, sess, worktree, err := resolvePurgeTarget(data)
+	if err != nil {
 		return nil, err
 	}
 	if s.deps.DB == nil {
-		return store.PurgeResult{OK: true}, nil
-	}
-	scope, sess := resolveSessionScope(data)
-	pScope := store.PurgeSession
-	switch scope {
-	case "lifetime":
-		pScope = store.PurgeAll
-	case "stale":
-		pScope = store.PurgeStale
+		return nil, &apiError{status: http.StatusServiceUnavailable, message: "Database unavailable; purge was not executed"}
 	}
 	return s.deps.DB.Q.Purge(store.PurgeSpec{
 		Scope:         pScope,
 		SessionID:     sess,
+		Worktree:      worktree,
 		OlderThanDays: 14,
 	})
 }
@@ -1360,20 +1444,21 @@ func (s *Service) handleMaintenance(ctx context.Context, _ *http.Request, data m
 		if data["lang"] != nil && !validUILocales[lang] {
 			return nil, badRequest("Invalid 'lang' value: expected 'zh' or 'en'")
 		}
-		if s.deps.DB != nil {
-			app := store.UIAppearance{
-				Theme:   theme,
-				Palette: palette,
-				Lang:    lang,
-			}
-			if err := store.SetMeta(s.deps.DB.Q, store.KeyUIAppearance(), app); err != nil {
-				return nil, err
-			}
-			return MaintenanceUIAppearanceResponse{OK: true, Appearance: app}, nil
+		app := store.UIAppearance{
+			Theme:   theme,
+			Palette: palette,
+			Lang:    lang,
 		}
+		if s.deps.DB == nil {
+			return nil, &apiError{status: http.StatusServiceUnavailable, message: "Database unavailable; UI appearance changes were not persisted"}
+		}
+		if err := store.SetMeta(s.deps.DB.Q, store.KeyUIAppearance(), app); err != nil {
+			return nil, err
+		}
+		return MaintenanceUIAppearanceResponse{OK: true, Appearance: app}, nil
 	}
 	if s.deps.DB == nil {
-		return store.MaintenanceResult{OK: true}, nil
+		return nil, &apiError{status: http.StatusServiceUnavailable, message: "Database unavailable; maintenance changes were not persisted"}
 	}
 	return s.deps.DB.Maintain(ctx, store.Maintenance{
 		OptimizeFTS:   action == "optimize" || action == "",

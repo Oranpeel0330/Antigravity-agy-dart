@@ -29,8 +29,6 @@ var preferredTranscriptCandidates = [][]string{
 	{"transcript_full.jsonl"},
 }
 
-var reKeepaliveBody = regexp.MustCompile(`(?i)\[agy-dart TTL(?:保活| Keepalive)(?:\s|\])|^Keepalive ping\s*\(ignore;\s*reply with a single dot\)\.?$`)
-
 var reBatchFailedSummary = regexp.MustCompile(`,\s*(\d+)\s+failed\b`)
 
 // BrainDirInfo holds both the caller-supplied root and canonical real root for a conversation.
@@ -44,6 +42,15 @@ type BrainDirInfo struct {
 // ResolveConversationBrainDir resolves the conversation's brain directory under extraRoots
 // and (optionally) default ~/.gemini/*/brain roots while guarding against symlink escapes.
 func ResolveConversationBrainDir(convID identity.ConvID, extraRoots []pathutil.Abs, includeDefaultRoots bool) (BrainDirInfo, bool) {
+	return ResolveConversationBrainDirWithEnv(convID, extraRoots, includeDefaultRoots, nil)
+}
+
+// ResolveConversationBrainDirWithEnv resolves the conversation's brain directory using lookupEnv
+// (falling back to os.LookupEnv when nil) instead of reading process env directly.
+func ResolveConversationBrainDirWithEnv(convID identity.ConvID, extraRoots []pathutil.Abs, includeDefaultRoots bool, lookupEnv func(string) (string, bool)) (BrainDirInfo, bool) {
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
 	safeID := identity.SanitizeConvID(string(convID))
 	if safeID == "" || safeID.IsDefaultOrEmpty() {
 		return BrainDirInfo{}, false
@@ -58,10 +65,11 @@ func ResolveConversationBrainDir(convID identity.ConvID, extraRoots []pathutil.A
 			rawRoots = append(rawRoots, string(r))
 		}
 	}
-	if includeDefaultRoots && os.Getenv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS") != "1" {
-		if envDir := strings.TrimSpace(os.Getenv("ANTIGRAVITY_GEMINI_DIR")); envDir != "" {
+	disVal, _ := lookupEnv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS")
+	if includeDefaultRoots && disVal != "1" {
+		if envDir, _ := lookupEnv("ANTIGRAVITY_GEMINI_DIR"); strings.TrimSpace(envDir) != "" {
 			for _, sub := range []string{"antigravity", "antigravity-ide", "antigravity-cli"} {
-				rawRoots = append(rawRoots, filepath.Join(envDir, sub, "brain"))
+				rawRoots = append(rawRoots, filepath.Join(strings.TrimSpace(envDir), sub, "brain"))
 			}
 		}
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -177,7 +185,7 @@ func VerifyTranscriptAlias(dir BrainDirInfo, primary, full, candidate pathutil.A
 					// Handle 8.3 short paths on the same root when suffix matches.
 					if stA, e1 := os.Stat(string(candAbs)); e1 == nil {
 						if stB, e2 := os.Stat(string(viaRoot)); e2 == nil && os.SameFile(stA, stB) {
-							return strings.EqualFold(filepath.ToSlash(filepath.Clean(rel)), filepath.ToSlash(filepath.Clean(rel)))
+							return matchesWindowsAliasSuffix(string(candAbs), rel)
 						}
 					}
 				}
@@ -186,6 +194,19 @@ func VerifyTranscriptAlias(dir BrainDirInfo, primary, full, candidate pathutil.A
 		return false
 	}
 	return matchesFile(primary) || matchesFile(full)
+}
+
+func matchesWindowsAliasSuffix(candAbs, rel string) bool {
+	relSlash := strings.TrimPrefix(strings.ReplaceAll(rel, "\\", "/"), "/")
+	candSlash := strings.ReplaceAll(candAbs, "\\", "/")
+	for strings.HasSuffix(candSlash, "/") && len(candSlash) > 1 {
+		candSlash = candSlash[:len(candSlash)-1]
+	}
+	if relSlash == "" || len(candSlash) <= len(relSlash) {
+		return false
+	}
+	idx := len(candSlash) - len(relSlash)
+	return candSlash[idx-1] == '/' && strings.EqualFold(candSlash[idx:], relSlash)
 }
 
 type agedProbeProof struct {
@@ -254,14 +275,12 @@ func probeStepTail(txPath pathutil.Abs, convID string) (map[string]agedProbeProo
 	if _, err := f.Seek(start, 0); err != nil {
 		return nil, false
 	}
-	raw, err := os.ReadFile(string(txPath))
+	chunk, err := io.ReadAll(io.LimitReader(f, tailMax))
 	if err != nil {
 		return nil, false
 	}
-	chunk := raw
 	if start > 0 {
-		chunk = raw[start:]
-		if nl := strings.IndexByte(string(chunk), '\n'); nl >= 0 {
+		if nl := bytes.IndexByte(chunk, '\n'); nl >= 0 {
 			chunk = chunk[nl+1:]
 		} else {
 			return nil, false
@@ -304,7 +323,7 @@ func probeStepTail(txPath pathutil.Abs, convID string) (map[string]agedProbeProo
 		if !transcript.IsNonHumanSourceStep(m) && (tUpper == "USER_INPUT" || (tUpper == "" && role == "user")) {
 			txt := extractUserMessageRawText(m, convID)
 			unwrapped := strings.TrimSpace(transcript.UnwrapUserRequestText(txt))
-			if unwrapped == "" || reKeepaliveBody.MatchString(unwrapped) || transcript.IsSlashCompactText(unwrapped) || !hasTime {
+			if unwrapped == "" || transcript.IsKeepalivePrompt(unwrapped) || transcript.IsSlashCompactText(unwrapped) || !hasTime {
 				continue
 			}
 			for _, p := range probes {
@@ -839,7 +858,7 @@ func readRecoveryStepsFromFile(txPath pathutil.Abs, convID string) (steps []reco
 							unwrapped := strings.TrimSpace(transcript.UnwrapUserRequestText(rawTxt))
 							if transcript.IsSlashCompactText(unwrapped) {
 								isCompact = true
-							} else if unwrapped != "" && !reKeepaliveBody.MatchString(unwrapped) {
+							} else if unwrapped != "" && !transcript.IsKeepalivePrompt(unwrapped) {
 								hasUser = true
 								userText = unwrapped
 								normKey = normalizeConstraintDedupKey(unwrapped)
@@ -964,6 +983,25 @@ func reconcileMirroredTranscripts(primary, full pathutil.Abs, convID string) rec
 	var liveLatestPlan, archiveLatestPlan *recoveryStep
 	var resolvedPlan *nativePlanSnapshot
 
+	resolvePlans := func(final bool) *nativePlanSnapshot {
+		if liveLatestPlan == nil || archiveLatestPlan == nil {
+			return nil
+		}
+		if cmp, ok := compare(*liveLatestPlan, *archiveLatestPlan); ok {
+			if cmp < 0 {
+				return archiveLatestPlan.plan
+			}
+			return liveLatestPlan.plan
+		}
+		if planSnapshotsEqual(liveLatestPlan, archiveLatestPlan) {
+			return liveLatestPlan.plan
+		}
+		if final {
+			return &nativePlanSnapshot{partial: true, found: true}
+		}
+		return nil
+	}
+
 	trackPlan := func(st recoveryStep, isLive bool) {
 		if resolvedPlan != nil || st.plan == nil {
 			return
@@ -985,22 +1023,8 @@ func reconcileMirroredTranscripts(primary, full pathutil.Abs, convID string) rec
 				return
 			}
 		}
-		if liveLatestPlan != nil && archiveLatestPlan != nil {
-			if cmp, ok := compare(*liveLatestPlan, *archiveLatestPlan); ok {
-				if cmp < 0 {
-					resolvedPlan = archiveLatestPlan.plan
-				} else {
-					resolvedPlan = liveLatestPlan.plan
-				}
-			} else if liveLatestPlan.hasIdx && archiveLatestPlan.hasIdx && !sharedTail && liveLatestPlan.stepIdx != archiveLatestPlan.stepIdx {
-				if liveLatestPlan.stepIdx < archiveLatestPlan.stepIdx {
-					resolvedPlan = archiveLatestPlan.plan
-				} else {
-					resolvedPlan = liveLatestPlan.plan
-				}
-			} else if planSnapshotsEqual(liveLatestPlan, archiveLatestPlan) {
-				resolvedPlan = liveLatestPlan.plan
-			}
+		if p := resolvePlans(false); p != nil {
+			resolvedPlan = p
 		}
 	}
 
@@ -1092,21 +1116,7 @@ func reconcileMirroredTranscripts(primary, full pathutil.Abs, convID string) rec
 
 	if resolvedPlan == nil {
 		if liveLatestPlan != nil && archiveLatestPlan != nil {
-			if cmp, ok := compare(*liveLatestPlan, *archiveLatestPlan); ok {
-				if cmp < 0 {
-					resolvedPlan = archiveLatestPlan.plan
-				} else {
-					resolvedPlan = liveLatestPlan.plan
-				}
-			} else if liveLatestPlan.hasIdx && archiveLatestPlan.hasIdx && !out.disputed && liveLatestPlan.stepIdx != archiveLatestPlan.stepIdx {
-				if liveLatestPlan.stepIdx < archiveLatestPlan.stepIdx {
-					resolvedPlan = archiveLatestPlan.plan
-				} else {
-					resolvedPlan = liveLatestPlan.plan
-				}
-			} else {
-				resolvedPlan = &nativePlanSnapshot{partial: true, found: true}
-			}
+			resolvedPlan = resolvePlans(true)
 		} else if liveLatestPlan != nil {
 			resolvedPlan = liveLatestPlan.plan
 		} else if archiveLatestPlan != nil {
@@ -1132,6 +1142,7 @@ type RecoverSessionOptions struct {
 	BrainRoots          []pathutil.Abs
 	IncludeDefaultRoots bool
 	ConstraintDetail    bool
+	LookupEnv           func(string) (string, bool)
 }
 
 // RecoverSessionResult holds recovered user decisions, open tasks, and filtered checkpoint view.
@@ -1159,7 +1170,7 @@ func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 		return res
 	}
 
-	dir, hasDir := ResolveConversationBrainDir(safeID, opts.BrainRoots, opts.IncludeDefaultRoots)
+	dir, hasDir := ResolveConversationBrainDirWithEnv(safeID, opts.BrainRoots, opts.IncludeDefaultRoots, opts.LookupEnv)
 	var primary, full pathutil.Abs
 	var verifiedFiles []pathutil.Abs
 	if hasDir {
@@ -1177,7 +1188,7 @@ func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 	var reconciled reconciledRecoveryData
 	if len(verifiedFiles) > 0 {
 		reconciled = reconcileMirroredTranscripts(primary, full, string(safeID))
-	} else if opts.TranscriptPath != "" {
+	} else if !hasDir && opts.TranscriptPath != "" {
 		reconciled = reconcileMirroredTranscripts(opts.TranscriptPath, "", string(safeID))
 	}
 
@@ -1230,6 +1241,7 @@ func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 			TranscriptPath:      opts.TranscriptPath,
 			BrainRoots:          opts.BrainRoots,
 			IncludeDefaultRoots: opts.IncludeDefaultRoots,
+			LookupEnv:           opts.LookupEnv,
 		})
 	}
 	stripPrivateCheckpointMarkers(&res.Checkpoint)
@@ -1272,6 +1284,7 @@ type LegacyCheckEvidenceOptions struct {
 	TranscriptPath      pathutil.Abs
 	BrainRoots          []pathutil.Abs
 	IncludeDefaultRoots bool
+	LookupEnv           func(string) (string, bool)
 }
 
 type legacyFailureRec struct {
@@ -1339,21 +1352,26 @@ func isConfirmedConvID(id identity.ConvID) bool {
 }
 
 func legacyEvidenceFiles(id identity.ConvID, opts LegacyCheckEvidenceOptions) []pathutil.Abs {
+	lookup := opts.LookupEnv
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
 	roots := opts.BrainRoots
 	includeDefault := opts.IncludeDefaultRoots
 	if opts.ForRetry && len(roots) == 0 {
-		if envRoots := strings.TrimSpace(os.Getenv("AGY_DART_TEST_BRAIN_ROOTS")); envRoots != "" {
-			for _, part := range strings.Split(envRoots, string(os.PathListSeparator)) {
+		if envRoots, _ := lookup("AGY_DART_TEST_BRAIN_ROOTS"); strings.TrimSpace(envRoots) != "" {
+			for _, part := range strings.Split(strings.TrimSpace(envRoots), string(os.PathListSeparator)) {
 				if tr := strings.TrimSpace(part); tr != "" {
 					roots = append(roots, pathutil.Abs(tr))
 				}
 			}
 		}
 		if !includeDefault {
-			includeDefault = os.Getenv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS") != "1"
+			disVal, _ := lookup("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS")
+			includeDefault = disVal != "1"
 		}
 	}
-	dir, ok := ResolveConversationBrainDir(id, roots, includeDefault)
+	dir, ok := ResolveConversationBrainDirWithEnv(id, roots, includeDefault, lookup)
 	if !ok {
 		return nil
 	}

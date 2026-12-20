@@ -70,6 +70,11 @@ func (d Deps) snapshotFor(workspaceDir string) config.Snapshot {
 	return config.LoadWithWorkspace(d.env(), workspaceDir)
 }
 
+func denySensitiveFor(snap config.Snapshot) bool {
+	guard := strings.ToLower(strings.TrimSpace(snap.SensitiveFileGuard))
+	return guard != "off" && guard != "allow" && guard != "ignore"
+}
+
 func (d Deps) now() time.Time {
 	if d.Now != nil {
 		return d.Now()

@@ -4,7 +4,6 @@ import (
 	"agy-dart/internal/checkid"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/pathutil"
-	"agy-dart/internal/utf8cap"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -373,7 +372,7 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 		OK:              ok,
 		Outcome:         outcome,
 		ExitCode:        v.ExitCode,
-		Summary:         utf8cap.Truncate(strings.TrimSpace(v.Summary), 220),
+		Summary:         redactAndTruncate(strings.TrimSpace(v.Summary), 220),
 		SourceID:        v.SourceID,
 		TimedOut:        isTimeout,
 		MissingDetails:  v.MissingDetails,
@@ -963,7 +962,7 @@ func (q Q) QueryMetaWorkspaceRows(sessionID string) []MetaWorkspaceRow {
 		err  error
 	)
 	if sid == "all" || sid == "lifetime" || sid == "app" {
-		rows, err = q.qe.Query("SELECT key, value FROM meta WHERE key LIKE 'session_workspace:%' OR key LIKE 'watchdog_lease:%'")
+		rows, err = q.qe.Query(`SELECT key, value FROM meta WHERE key LIKE 'session\_workspace:%' ESCAPE '\' OR key LIKE 'watchdog\_lease:%' ESCAPE '\'`)
 	} else {
 		rows, err = q.qe.Query("SELECT key, value FROM meta WHERE key IN (?, ?)", "session_workspace:"+sid, "watchdog_lease:"+sid)
 	}

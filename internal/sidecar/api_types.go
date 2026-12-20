@@ -258,13 +258,14 @@ type PurgeRequest struct {
 	Scope          string `json:"scope,omitempty"`
 	ConversationID string `json:"conversationId,omitempty"`
 	SessionID      string `json:"sessionId,omitempty"`
+	Worktree       string `json:"worktree,omitempty"`
 }
 
 type MaintenanceRequest struct {
-	Action  string `json:"action,omitempty"`
-	Theme   string `json:"theme,omitempty"`
-	Palette string `json:"palette,omitempty"`
-	Lang    string `json:"lang,omitempty"`
+	Action  string      `json:"action,omitempty"`
+	Theme   UIThemeMode `json:"theme,omitempty"`
+	Palette UIPalette   `json:"palette,omitempty"`
+	Lang    UILocale    `json:"lang,omitempty"`
 }
 
 type ToggleEnabledRequest struct {
@@ -686,10 +687,16 @@ type WatchdogUIAppearanceResponse struct {
 }
 
 type WatchdogUILangResponse struct {
-	OK           bool   `json:"ok"`
-	Action       string `json:"action,omitempty"`
-	UILang       string `json:"uiLang"`
-	UILangSource string `json:"uiLangSource,omitempty"`
+	OK           bool     `json:"ok"`
+	Action       string   `json:"action,omitempty"`
+	UILang       UILocale `json:"uiLang"`
+	UILangSource string   `json:"uiLangSource,omitempty"`
+}
+
+type WatchdogGlobalKeepaliveResponse struct {
+	OK                         bool   `json:"ok"`
+	Action                     string `json:"action"`
+	GlobalTtlKeepaliveMaxCount int    `json:"globalTtlKeepaliveMaxCount"`
 }
 
 type WatchdogKeepaliveResponse struct {
@@ -806,6 +813,7 @@ func EndpointRegistry() []EndpointSpec {
 			ResponseVariants: []any{
 				watchdog.ActionResult{},
 				WatchdogFallbackActionResponse{},
+				WatchdogGlobalKeepaliveResponse{},
 				WatchdogKeepaliveResponse{},
 				WatchdogUIAppearanceResponse{},
 				WatchdogUILangResponse{},
@@ -838,7 +846,7 @@ func ActionOverloadRegistry() []OverloadGroup {
 				{Key: string(watchdog.ActionSetTTLKeepalive), Request: WatchdogActionRequest{}, Variants: []any{WatchdogKeepaliveResponse{}}},
 				{Key: string(watchdog.ActionResetTTLKeepalive), Request: WatchdogActionRequest{}, Variants: []any{WatchdogKeepaliveResponse{}}},
 				{Key: string(watchdog.ActionResetTTLKeepaliveOverride), Request: WatchdogActionRequest{}, Variants: []any{WatchdogKeepaliveResponse{}}},
-				{Key: string(watchdog.ActionSetGlobalKA), Request: WatchdogActionRequest{}, Variants: []any{watchdog.ActionResult{}, WatchdogFallbackActionResponse{}}},
+				{Key: string(watchdog.ActionSetGlobalKA), Request: WatchdogActionRequest{}, Variants: []any{WatchdogGlobalKeepaliveResponse{}}},
 				{Key: string(watchdog.ActionSetDesktopNotify), Request: WatchdogActionRequest{}, Variants: []any{watchdog.ActionResult{}, WatchdogFallbackActionResponse{}}},
 				{Key: string(watchdog.ActionSetUIAppearance), Request: WatchdogActionRequest{}, Variants: []any{WatchdogUIAppearanceResponse{}}},
 				{Key: string(watchdog.ActionSetUILang), Request: WatchdogActionRequest{}, Variants: []any{WatchdogUILangResponse{}}},
@@ -852,7 +860,7 @@ func ActionOverloadRegistry() []OverloadGroup {
 				{Key: "optimize", Request: MaintenanceRequest{}, Variants: []any{store.MaintenanceResult{}}},
 				{Key: "vacuum", Request: MaintenanceRequest{}, Variants: []any{store.MaintenanceResult{}}},
 				{Key: "checkpoint", Request: MaintenanceRequest{}, Variants: []any{store.MaintenanceResult{}}},
-				{Key: "uiAppearance", Request: MaintenanceRequest{}, Variants: []any{MaintenanceUIAppearanceResponse{}, store.MaintenanceResult{}}},
+				{Key: "uiAppearance", Request: MaintenanceRequest{}, Variants: []any{MaintenanceUIAppearanceResponse{}}},
 			},
 		},
 		{

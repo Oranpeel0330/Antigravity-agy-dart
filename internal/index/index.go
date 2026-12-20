@@ -3,11 +3,13 @@ package index
 import (
 	"agy-dart/internal/ignore"
 	"agy-dart/internal/pathutil"
+	"agy-dart/internal/security"
 	"agy-dart/internal/utf8cap"
 	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
+	"hash/fnv"
 	"io"
 	"io/fs"
 	"os"
@@ -80,6 +82,7 @@ type fileStatKey struct {
 }
 
 type Workspace struct {
+	rebuildMu      sync.Mutex
 	mu             sync.RWMutex
 	id             uint64
 	root           pathutil.Abs
@@ -128,22 +131,6 @@ func NormalizeRoot(root pathutil.Abs) string {
 		return strings.ToLower(k)
 	}
 	return k
-}
-
-func isSensitivePath(relPosix string) bool {
-	base := strings.ToLower(path.Base(relPosix))
-	if base == ".env" || strings.HasPrefix(base, ".env.") {
-		return base != ".env.example" && base != ".env.template" && base != ".env.sample"
-	}
-	ext := path.Ext(base)
-	switch ext {
-	case ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore":
-		return true
-	}
-	if strings.HasPrefix(base, "id_rsa") || strings.HasPrefix(base, "id_ed25519") || strings.HasPrefix(base, "id_ecdsa") {
-		return true
-	}
-	return strings.Contains(base, "credentials") || strings.Contains(base, "secrets.")
 }
 
 func WalkWorkspaceFiles(root pathutil.Abs, includeHidden bool) ([]string, *ignore.Matcher, error) {
@@ -392,7 +379,7 @@ func buildWorkspaceInternal(root pathutil.Abs, budgetBytes int64, enableWatch bo
 			size:      st.Size(),
 			modTime:   st.ModTime().UnixNano(),
 			valid:     true,
-			sensitive: isSensitivePath(rel),
+			sensitive: security.IsSensitivePath(rel),
 		}
 		totalEstimated += st.Size()
 	}
@@ -1119,7 +1106,25 @@ func (ws *Workspace) collectFullWalkChanges() []pathutil.Abs {
 	return changed
 }
 
+func (ws *Workspace) markFileDeletedLocked(fid int) bool {
+	if ws.files[fid].Size < 0 {
+		return false
+	}
+	ws.corpusBytes -= ws.files[fid].Size
+	if ws.corpusBytes < 0 {
+		ws.corpusBytes = 0
+	}
+	ws.files[fid].Content = nil
+	ws.files[fid].Size = -1
+	ws.files[fid].ModTime = 0
+	return true
+}
+
 func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
+	// Serialize full rebuilds against incremental updates without blocking readers during BuildWorkspace.
+	ws.rebuildMu.Lock()
+	defer ws.rebuildMu.Unlock()
+
 	if len(paths) == 0 || pathsContainIgnoreFile(paths) {
 		rebuilt, err := BuildWorkspace(ws.root, ws.budgetBytes)
 		if err != nil {
@@ -1149,18 +1154,17 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 	if ws.skippedBinary == nil {
 		ws.skippedBinary = make(map[string]fileStatKey)
 	}
+	confirmedRoot, rootErr := pathutil.ConfirmRoot(string(ws.root))
 	changedAny := false
 	for _, raw := range paths {
 		abs, relPosix, ok := ws.toRelPosix(raw)
 		if !ok {
 			continue
 		}
+		fid, exists := ws.byRel[relPosix]
 		base := path.Base(relPosix)
 		if strings.HasPrefix(base, ".") || (ws.matcher != nil && ws.matcher.Ignored(relPosix, false)) {
-			if fid, exists := ws.byRel[relPosix]; exists && ws.files[fid].Size >= 0 {
-				ws.files[fid].Content = nil
-				ws.files[fid].Size = -1
-				ws.files[fid].ModTime = 0
+			if exists && ws.markFileDeletedLocked(fid) {
 				changedAny = true
 			}
 			if _, wasBin := ws.skippedBinary[relPosix]; wasBin {
@@ -1170,12 +1174,22 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 			continue
 		}
 		st, statErr := os.Lstat(string(abs))
-		fid, exists := ws.byRel[relPosix]
 		if statErr != nil || !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > MaxFileBytes {
-			if exists && ws.files[fid].Size >= 0 {
-				ws.files[fid].Content = nil
-				ws.files[fid].Size = -1
-				ws.files[fid].ModTime = 0
+			if exists && ws.markFileDeletedLocked(fid) {
+				changedAny = true
+			}
+			if _, wasBin := ws.skippedBinary[relPosix]; wasBin {
+				delete(ws.skippedBinary, relPosix)
+				changedAny = true
+			}
+			continue
+		}
+		if rootErr != nil {
+			continue
+		}
+		safe, safeErr := confirmedRoot.ResolveSafe(string(abs))
+		if safeErr != nil {
+			if exists && ws.markFileDeletedLocked(fid) {
 				changedAny = true
 			}
 			if _, wasBin := ws.skippedBinary[relPosix]; wasBin {
@@ -1185,12 +1199,9 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 			continue
 		}
 		ws.syncFileReads.Add(1)
-		data, readErr := os.ReadFile(string(abs))
+		data, readErr := os.ReadFile(string(safe.Real()))
 		if readErr != nil || len(data) == 0 {
-			if exists && ws.files[fid].Size >= 0 {
-				ws.files[fid].Content = nil
-				ws.files[fid].Size = -1
-				ws.files[fid].ModTime = 0
+			if exists && ws.markFileDeletedLocked(fid) {
 				changedAny = true
 			}
 			continue
@@ -1204,10 +1215,7 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 					changedAny = true
 				}
 			}
-			if exists && ws.files[fid].Size >= 0 {
-				ws.files[fid].Content = nil
-				ws.files[fid].Size = -1
-				ws.files[fid].ModTime = 0
+			if exists && ws.markFileDeletedLocked(fid) {
 				changedAny = true
 			}
 			continue
@@ -1225,13 +1233,23 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 				AbsPath:     abs,
 				Size:        st.Size(),
 				ModTime:     st.ModTime().UnixNano(),
-				Sensitive:   isSensitivePath(relPosix),
+				Sensitive:   security.IsSensitivePath(relPosix),
 				HasNonASCII: nonASCII,
 				Encoding:    dec.Encoding,
 			})
+			ws.corpusBytes += st.Size()
 		} else {
+			oldSize := ws.files[fid].Size
+			if oldSize < 0 {
+				oldSize = 0
+			}
+			ws.corpusBytes += st.Size() - oldSize
+			if ws.corpusBytes < 0 {
+				ws.corpusBytes = 0
+			}
 			ws.files[fid].Size = st.Size()
 			ws.files[fid].ModTime = st.ModTime().UnixNano()
+			ws.files[fid].Sensitive = security.IsSensitivePath(relPosix)
 			ws.files[fid].HasNonASCII = nonASCII
 			ws.files[fid].Encoding = dec.Encoding
 		}
@@ -1361,19 +1379,84 @@ func (ws *Workspace) saveSnapshotV3WithLimit(filePath string, maxBytes int) erro
 	}
 	ws.mu.RUnlock()
 
-	if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
+	return writeSnapshotAtomic(filePath, buf)
+}
+
+var snapshotRenameStripes [64]sync.Mutex
+
+func snapshotRenameLock(goos, filePath string) *sync.Mutex {
+	key := filepath.Clean(filePath)
+	if abs, err := filepath.Abs(filePath); err == nil {
+		key = abs
+	}
+	if goos == "windows" || goos == "darwin" {
+		key = strings.ToLower(key)
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(key))
+	return &snapshotRenameStripes[h.Sum64()%uint64(len(snapshotRenameStripes))]
+}
+
+func writeSnapshotAtomic(filePath string, data []byte) error {
+	dir := filepath.Dir(filePath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp := filePath + ".tmp"
-	if err := os.WriteFile(tmp, buf, 0o644); err != nil {
+	f, err := os.CreateTemp(dir, filepath.Base(filePath)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, filePath); err != nil {
+	if err := f.Chmod(0o644); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := renameSnapshotWithRetry(tmp, filePath); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
 	return nil
+}
+
+func renameSnapshotWithRetry(tmp, filePath string) error {
+	mu := snapshotRenameLock(runtime.GOOS, filePath)
+	mu.Lock()
+	defer mu.Unlock()
+
+	var lastErr error
+	for attempt := 0; attempt <= 6; attempt++ {
+		err := os.Rename(tmp, filePath)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if !isTransientSnapshotRenameErr(err) || attempt == 6 {
+			return err
+		}
+		time.Sleep(time.Duration(12*(attempt+1)) * time.Millisecond)
+	}
+	return lastErr
+}
+
+func isTransientWinErrno(code uintptr) bool {
+	return code == 5 || code == 32
+}
+
+func sameSnapshotPath(a, b string) bool {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 func readSnapshotRootHeader(filePath string) (string, bool) {
@@ -1433,7 +1516,7 @@ func PruneSnapshots(dir, keepPath string, maxTotalBytes int64, maxFiles int, max
 		if iErr != nil {
 			continue
 		}
-		if strings.HasSuffix(name, ".agyfst.tmp") {
+		if strings.HasSuffix(name, ".agyfst.tmp") || (strings.Contains(name, ".agyfst.") && strings.HasSuffix(name, ".tmp")) {
 			if now.Sub(info.ModTime()) > 5*time.Minute {
 				_ = os.Remove(full)
 			}
@@ -1442,7 +1525,7 @@ func PruneSnapshots(dir, keepPath string, maxTotalBytes int64, maxFiles int, max
 		if !strings.HasSuffix(name, ".agyfst") {
 			continue
 		}
-		isKeep := cleanKeep != "" && strings.EqualFold(filepath.Clean(full), cleanKeep)
+		isKeep := cleanKeep != "" && sameSnapshotPath(filepath.Clean(full), cleanKeep)
 		if !isKeep {
 			if defaultMaxSnapshotBytes > 0 && info.Size() > defaultMaxSnapshotBytes {
 				_ = os.Remove(full)

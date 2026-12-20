@@ -372,3 +372,42 @@ func TestNormalizePitfallAnchorVolatileTokens(t *testing.T) {
 		t.Fatalf("expected normalized anchors to match:\na=%q\nb=%q", a, b)
 	}
 }
+
+func TestNormalizeDistillEntriesPreservesHeadingTailAndHash(t *testing.T) {
+	longCmd := "go test ./internal/super/long/package/path/" + strings.Repeat("segment/", 12) + "pkg_alpha_unique_tail"
+	longUnres := "go test ./internal/super/long/package/path/" + strings.Repeat("module/", 12) + "pkg_beta_unique_tail"
+	entries := NormalizeDistillEntries(DistillInput{
+		Trigger:        "stop",
+		ConversationID: "conv-heading-tail",
+		Now:            time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC),
+		Checkpoint: &store.SessionCheckpoint{
+			LastTest: &store.VerificationSlot{
+				Command:        longCmd,
+				CheckKey:       "test:go:pkg:alpha",
+				OK:             false,
+				ExitCode:       intPtr(1),
+				FailureExcerpt: "FAIL: alpha",
+				UnresolvedFailures: []store.UnresolvedFailure{
+					{
+						Kind:           "test",
+						Command:        longUnres,
+						CheckKey:       "test:go:pkg:beta",
+						ExitCode:       intPtr(1),
+						FailureExcerpt: "FAIL: beta",
+					},
+				},
+			},
+		},
+	})
+	if len(entries.Pitfalls) != 2 {
+		t.Fatalf("expected 2 pitfall entries, got %d", len(entries.Pitfalls))
+	}
+	failHeading := strings.SplitN(entries.Pitfalls[0].Block, "\n", 2)[0]
+	unresHeading := strings.SplitN(entries.Pitfalls[1].Block, "\n", 2)[0]
+	if !strings.HasSuffix(failHeading, "pkg_alpha_unique_tail") {
+		t.Fatalf("primary failure heading lost preserved tail: %q", failHeading)
+	}
+	if !strings.HasSuffix(unresHeading, "pkg_beta_unique_tail") {
+		t.Fatalf("unresolved heading lost preserved tail: %q", unresHeading)
+	}
+}

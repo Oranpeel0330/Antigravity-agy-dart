@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -29,6 +30,7 @@ const (
 	maxOutlineL1Entries = 128
 	maxSliceCacheBytes  = 4 * 1024 * 1024
 	maxSliceCacheFileB  = 256 * 1024
+	maxSliceFileBytes   = 2 << 20
 	maxOutlineReadBytes = 10 * 1024 * 1024
 )
 
@@ -184,6 +186,25 @@ func putSliceL1(key string, mtimeNs, size int64, encoding string, lines []string
 	}
 }
 
+func invalidateFileL1(absPath string) {
+	key := normalizeCacheKey(absPath)
+	outlineL1Mu.Lock()
+	if el, ok := outlineL1Map[key]; ok {
+		outlineL1Order.Remove(el)
+		delete(outlineL1Map, key)
+	}
+	outlineL1Mu.Unlock()
+
+	sliceL1Mu.Lock()
+	if el, ok := sliceL1Map[key]; ok {
+		it := el.Value.(*sliceCacheItem)
+		sliceL1Bytes -= it.bytes
+		sliceL1Order.Remove(el)
+		delete(sliceL1Map, key)
+	}
+	sliceL1Mu.Unlock()
+}
+
 func newReadSlicesTool(d Deps) mcp.Tool {
 	return mcp.Tool{
 		Name:        "read_slices",
@@ -197,15 +218,20 @@ func newReadSlicesTool(d Deps) mcp.Tool {
 }
 
 func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
+	reply, _ := runReadSlicesOutcome(ctx, d, c)
+	return reply
+}
+
+func runReadSlicesOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool) {
 	var args readSlicesArgs
 	if err := json.Unmarshal(c.Args, &args); err != nil {
-		return mcp.Errorf("Error: invalid read_slices arguments (%v).", err)
+		return mcp.Errorf("Error: invalid read_slices arguments (%v).", err), true
 	}
 	if len(args.LineRanges) > maxSliceFiles {
-		return mcp.Errorf("Error: limits exceeded (max %d lineRanges entries per call).", maxSliceFiles)
+		return mcp.Errorf("Error: limits exceeded (max %d lineRanges entries per call).", maxSliceFiles), true
 	}
 	if len(args.Symbols) > maxSliceFiles {
-		return mcp.Errorf("Error: limits exceeded (max %d symbols entries per call).", maxSliceFiles)
+		return mcp.Errorf("Error: limits exceeded (max %d symbols entries per call).", maxSliceFiles), true
 	}
 
 	outlineMode := strings.ToLower(strings.TrimSpace(args.Mode))
@@ -213,14 +239,14 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		outlineMode = "outline"
 	}
 	if outlineMode != "outline" && outlineMode != "skeleton" {
-		return mcp.Errorf("Error: invalid mode %q (expected 'outline' or 'skeleton').", args.Mode)
+		return mcp.Errorf("Error: invalid mode %q (expected 'outline' or 'skeleton').", args.Mode), true
 	}
 
 	parsedSymbols := make([]symbolSpec, 0, len(args.Symbols))
 	for i, spec := range args.Symbols {
 		parsed, err := parseSymbolSpec(spec)
 		if err != nil {
-			return mcp.Errorf("Error in symbols[%d]: %v", i, err)
+			return mcp.Errorf("Error in symbols[%d]: %v", i, err), true
 		}
 		parsedSymbols = append(parsedSymbols, parsed)
 	}
@@ -239,7 +265,7 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	for i, spec := range args.LineRanges {
 		p, ranges, err := slice.ParseLineRangeSpec(spec)
 		if err != nil {
-			return mcp.Errorf("Error in lineRanges[%d]: %v", i, err)
+			return mcp.Errorf("Error in lineRanges[%d]: %v", i, err), true
 		}
 		parsedSlices = append(parsedSlices, slice.Request{
 			Path:   p,
@@ -248,15 +274,15 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	}
 
 	if len(args.Outlines) == 0 && len(parsedSlices) == 0 && len(parsedSymbols) == 0 {
-		return mcp.Errorf("Error: provide at least one entry in 'outlines', 'slices', 'lineRanges', or 'symbols'.")
+		return mcp.Errorf("Error: provide at least one entry in 'outlines', 'slices', 'lineRanges', or 'symbols'."), true
 	}
 	if len(args.Outlines) > maxOutlines || len(parsedSlices) > maxSliceFiles {
-		return mcp.Errorf("Error: limits exceeded (max %d outlines and %d slice files per call).", maxOutlines, maxSliceFiles)
+		return mcp.Errorf("Error: limits exceeded (max %d outlines and %d slice files per call).", maxOutlines, maxSliceFiles), true
 	}
 
 	root, confirmed, err := d.resolveWorkspace(ctx, c, args.Cwd, false)
 	if err != nil {
-		return mcp.Errorf("Error: %v", err)
+		return mcp.Errorf("Error: %v", err), true
 	}
 	cfg := d.currentConfig()
 	if confirmed {
@@ -264,6 +290,7 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	}
 	maxChars := clampIntPtr(args.MaxChars, 8500, 1000, defaultInlineCap)
 	denySensitive := denySensitiveFor(cfg)
+	guardReason := cfg.SensitiveFileGuardReason()
 	useOutlineDB := cfg.OutlineDB
 	sessID := d.sessionID(c, root)
 
@@ -289,6 +316,7 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	}
 
 	var sections []string
+	var successCount, failCount int
 
 	if len(args.Outlines) > 0 {
 		type outlineRes struct {
@@ -307,7 +335,7 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			wg.Add(1)
 			go func(idx int, p string) {
 				defer wg.Done()
-				res := outlineOneFile(d, root, ws, p, denySensitive, useOutlineDB, outlineMode)
+				res := outlineOneFile(d, root, ws, p, denySensitive, guardReason, useOutlineDB, outlineMode)
 				results[idx] = outlineRes{
 					ok:        res.ok,
 					relPath:   res.relPath,
@@ -339,9 +367,11 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		allocs := utf8cap.WaterFill(wants, poolBudget)
 		for i, r := range results {
 			if !r.ok {
+				failCount++
 				sections = append(sections, r.preview)
 				continue
 			}
+			successCount++
 			b := allocs[i]
 			if b < 160 {
 				b = 160
@@ -368,11 +398,16 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 				r.DenySensitive = denySensitive
 				blocks, ck, sz, rel := readOneSlice(ws, r)
 				sliceBlocks[idx] = blocks
-				if sz > 0 {
-					mu.Lock()
-					recordMeasured(ck, sz, rel)
-					mu.Unlock()
+				mu.Lock()
+				if ck != "" {
+					successCount++
+				} else {
+					failCount++
 				}
+				if sz > 0 {
+					recordMeasured(ck, sz, rel)
+				}
+				mu.Unlock()
 			}(i, req)
 		}
 		wg.Wait()
@@ -389,13 +424,15 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			wg.Add(1)
 			go func(idx int, s symbolSpec) {
 				defer wg.Done()
-				blocks, ck, sz, rel := readOneSymbolSpec(d, root, ws, s, denySensitive, useOutlineDB)
+				blocks, ck, sz, rel, okC, failC := readOneSymbolSpec(d, root, ws, s, denySensitive, guardReason, useOutlineDB)
 				symBlocks[idx] = blocks
+				mu.Lock()
+				successCount += okC
+				failCount += failC
 				if sz > 0 {
-					mu.Lock()
 					recordMeasured(ck, sz, rel)
-					mu.Unlock()
 				}
+				mu.Unlock()
 			}(i, spec)
 		}
 		wg.Wait()
@@ -431,6 +468,7 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		}
 	}
 
+	allFailed := failCount > 0 && successCount == 0
 	return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
 		text := fitSectionsWaterFillCustom(sections, customFits, maxChars, b, "\n\n")
 		d.recordEvent(store.Event{
@@ -445,7 +483,7 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			ReturnedBytes: len(text),
 		})
 		return mcp.Payload{Text: text}
-	})
+	}), allFailed
 }
 
 type singleOutlineResult struct {
@@ -491,7 +529,7 @@ func renderOutlinePreview(rel, encoding string, lineCount int, syms []outline.Sy
 	return outline.RenderWithEncoding(rel, encoding, lineCount, syms, utf8cap.Budget(defaultInlineCap))
 }
 
-func outlineOneFile(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, rawPath string, denySensitive, useOutlineDB bool, mode string) singleOutlineResult {
+func outlineOneFile(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, rawPath string, denySensitive bool, guardReason string, useOutlineDB bool, mode string) singleOutlineResult {
 	sp, err := root.ResolveSafe(rawPath)
 	if err != nil {
 		rel := filepath.ToSlash(rawPath)
@@ -499,7 +537,7 @@ func outlineOneFile(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, ra
 	}
 	rel := sp.Rel()
 	if denySensitive && (security.IsSensitivePath(rel) || security.IsSensitivePath(string(sp.Real()))) {
-		return singleOutlineResult{relPath: rel, safePath: sp, preview: fmt.Sprintf("## Outline: %s\nERROR: blocked sensitive file because sensitiveFileGuard is set to 'deny'", rel)}
+		return singleOutlineResult{relPath: rel, safePath: sp, preview: fmt.Sprintf("## Outline: %s\nERROR: blocked sensitive file because %s", rel, guardReason)}
 	}
 	st, sErr := os.Stat(string(sp.Real()))
 	if sErr != nil {
@@ -646,42 +684,50 @@ func readOneSlice(ws *index.Workspace, req slice.Request) ([]string, string, int
 		}
 	}
 
-	resp, rErr := slice.ReadSafe(ws, sp, req.Ranges, req.DenySensitive)
-	if rErr != nil {
-		return []string{fmt.Sprintf("## Slice: %s\nERROR: %v", rel, rErr)}, "", 0, ""
-	}
-	var sz int64
-	if sErr == nil {
-		sz = st.Size()
-		if sz <= maxSliceCacheFileB {
-			if raw, err := os.ReadFile(string(sp.Real())); err == nil {
-				if dec, decErr := utf8cap.DecodeText(raw); decErr == nil {
-					lines := splitLinesSlice(dec.Text)
-					putSliceL1(ck, st.ModTime().UnixNano(), sz, dec.Encoding, lines, len(dec.Data))
+	if ws != nil {
+		if fid, ok := ws.LookupByRel(rel); ok {
+			if rec, fresh, freshOk := ws.ReadFreshContent(fid); freshOk {
+				enc := rec.Encoding
+				if enc == "" {
+					enc = "utf-8"
 				}
+				lines := splitLinesSlice(string(fresh))
+				return formatSliceBlocks(rel, enc, lines, req.Ranges), ck, int64(len(fresh)), rel
 			}
 		}
 	}
 
-	encSuffix := ""
-	if tag := utf8cap.FormatReadOnlyEncodingTag(resp.Encoding); tag != "" {
-		encSuffix = " " + tag
+	f, oErr := os.Open(string(sp.Real()))
+	if oErr != nil {
+		return []string{fmt.Sprintf("## Slice: %s\nERROR: %v", rel, oErr)}, "", 0, ""
 	}
-	blocks := make([]string, 0, len(resp.Segments))
-	for i, seg := range resp.Segments {
-		fileHeader := ""
-		if i == 0 {
-			fileHeader = fmt.Sprintf("## Slice: %s (%d lines)%s\n", resp.File, resp.TotalLines, encSuffix)
-		}
-		blocks = append(blocks, renderSliceRange(fileHeader, resp.TotalLines, seg.Start, seg.End, func(ln int) string {
-			idx := ln - seg.Start
-			if idx >= 0 && idx < len(seg.Lines) {
-				return seg.Lines[idx]
-			}
-			return ""
-		}))
+	defer func() { _ = f.Close() }()
+
+	fst, fErr := f.Stat()
+	if fErr != nil {
+		return []string{fmt.Sprintf("## Slice: %s\nERROR: %v", rel, fErr)}, "", 0, ""
 	}
-	return blocks, ck, sz, rel
+	if !fst.Mode().IsRegular() {
+		return []string{fmt.Sprintf("## Slice: %s\nERROR: target is not a regular file", rel)}, "", 0, ""
+	}
+	if fst.Size() > maxSliceFileBytes {
+		return []string{fmt.Sprintf("## Slice: %s\nERROR: file exceeds 2 MiB slice limit", rel)}, "", 0, ""
+	}
+	raw, rErr := io.ReadAll(io.LimitReader(f, maxSliceFileBytes+1))
+	if rErr != nil {
+		return []string{fmt.Sprintf("## Slice: %s\nERROR: %v", rel, rErr)}, "", 0, ""
+	}
+	if len(raw) > maxSliceFileBytes {
+		return []string{fmt.Sprintf("## Slice: %s\nERROR: file exceeds 2 MiB slice limit", rel)}, "", 0, ""
+	}
+	dec, decErr := utf8cap.DecodeText(raw)
+	if decErr != nil {
+		return []string{fmt.Sprintf("## Slice: %s\nERROR: %v", rel, decErr)}, "", 0, ""
+	}
+	lines := splitLinesSlice(dec.Text)
+	sz := fst.Size()
+	putSliceL1(ck, fst.ModTime().UnixNano(), sz, dec.Encoding, lines, len(dec.Data))
+	return formatSliceBlocks(rel, dec.Encoding, lines, req.Ranges), ck, sz, rel
 }
 
 func formatSliceBlocks(rel, encoding string, lines []string, ranges []slice.Range) []string {
@@ -728,7 +774,7 @@ func boundSliceLine(line string, edge int) string {
 	if tailStart <= headEnd {
 		return line
 	}
-	return line[:headEnd] + line[tailStart:]
+	return line[:headEnd] + " ...[omitted]... " + line[tailStart:]
 }
 
 func renderSliceRange(fileHeader string, totalLines, start, end int, getLine func(ln int) string) string {
@@ -757,13 +803,18 @@ func renderSliceRange(fileHeader string, totalLines, start, end int, getLine fun
 	}
 	var tailRows []string
 	tailLen := 0
+	lastTailLine := end + 1
 	for ln := end; ln >= next && tailLen < edge; ln-- {
 		row := formatRow(ln)
 		tailRows = append(tailRows, row)
 		tailLen += len(row)
+		lastTailLine = ln
 	}
 	if len(tailRows) == 0 {
 		return head.String()
+	}
+	if lastTailLine > next {
+		fmt.Fprintf(&head, "\n... [%d lines omitted]", lastTailLine-next)
 	}
 	head.Grow(tailLen)
 	for i := len(tailRows) - 1; i >= 0; i-- {

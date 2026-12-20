@@ -175,16 +175,17 @@ type pwshRunSink struct {
 }
 
 type pwshWorker struct {
-	key           pwshPoolKey
-	cmd           *exec.Cmd
-	ctrl          net.Conn
-	bootstrapFile string
-	killFn        func()
-	waitCh        chan struct{}
-	outReaderDone chan struct{}
-	errReaderDone chan struct{}
-	dead          atomic.Bool
-	lastUsed      time.Time
+	key            pwshPoolKey
+	cmd            *exec.Cmd
+	ctrl           net.Conn
+	bootstrapFile  string
+	killFn         func()
+	waitCh         chan struct{}
+	outReaderDone  chan struct{}
+	errReaderDone  chan struct{}
+	readersStarted bool
+	dead           atomic.Bool
+	lastUsed       time.Time
 
 	sinkMu sync.Mutex
 	sink   *pwshRunSink
@@ -301,7 +302,7 @@ while ($null -ne ($__agyLine = $__agyReader.ReadLine())) {
 			$__agyVal = $null
 			if (-not $__agyBaseEnv.TryGetValue([string]$__agyK, [ref]$__agyVal)) {
 				[System.Environment]::SetEnvironmentVariable([string]$__agyK, $null)
-			} elseif ([string]$__agyCurEnv[$__agyK] -ne $__agyVal) {
+			} elseif ([string]$__agyCurEnv[$__agyK] -cne $__agyVal) {
 				[System.Environment]::SetEnvironmentVariable([string]$__agyK, $__agyVal)
 			}
 		}
@@ -376,21 +377,29 @@ func spawnPwshWorker(ctx context.Context, key pwshPoolKey, env []string) (*pwshW
 	if len(env) > 0 {
 		cmd.Env = env
 	}
-	stdout, err := cmd.StdoutPipe()
+	outR, outW, err := os.Pipe()
 	if err != nil {
 		_ = ln.Close()
 		_ = os.Remove(bootstrapPath)
 		return nil, fmt.Errorf("proc: pwsh stdout pipe: %w", err)
 	}
-	stderr, err := cmd.StderrPipe()
+	errR, errW, err := os.Pipe()
 	if err != nil {
+		_ = outR.Close()
+		_ = outW.Close()
 		_ = ln.Close()
 		_ = os.Remove(bootstrapPath)
 		return nil, fmt.Errorf("proc: pwsh stderr pipe: %w", err)
 	}
+	cmd.Stdout = outW
+	cmd.Stderr = errW
 
 	killFn, err := startPersistentProcess(cmd)
+	_ = outW.Close()
+	_ = errW.Close()
 	if err != nil {
+		_ = outR.Close()
+		_ = errR.Close()
 		_ = ln.Close()
 		_ = os.Remove(bootstrapPath)
 		return nil, fmt.Errorf("proc: start persistent pwsh: %w", err)
@@ -413,8 +422,9 @@ func spawnPwshWorker(ctx context.Context, key pwshPoolKey, env []string) (*pwshW
 		close(w.waitCh)
 	}()
 
-	go w.readStdout(stdout)
-	go w.readStderr(stderr)
+	w.readersStarted = true
+	go w.readStdout(outR)
+	go w.readStderr(errR)
 
 	// Accept the single authenticated loopback control connection, verifying each peer
 	// concurrently with a short deadline so an unrelated local connection cannot stall startup.
@@ -524,6 +534,22 @@ func (w *pwshWorker) close() {
 	case <-w.waitCh:
 	case <-time.After(500 * time.Millisecond):
 	}
+	if w.readersStarted {
+		drainCtx, drainCancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		if w.outReaderDone != nil {
+			select {
+			case <-w.outReaderDone:
+			case <-drainCtx.Done():
+			}
+		}
+		if w.errReaderDone != nil {
+			select {
+			case <-w.errReaderDone:
+			case <-drainCtx.Done():
+			}
+		}
+		drainCancel()
+	}
 	if w.bootstrapFile != "" {
 		_ = os.Remove(w.bootstrapFile)
 		w.bootstrapFile = ""
@@ -537,8 +563,9 @@ func (w *pwshWorker) activeSink() *pwshRunSink {
 	return s
 }
 
-func (w *pwshWorker) readStdout(r io.Reader) {
+func (w *pwshWorker) readStdout(r *os.File) {
 	defer close(w.outReaderDone)
+	defer func() { _ = r.Close() }()
 	tmp := make([]byte, pwshReadChunkBytes)
 	var pending []byte
 	for {
@@ -609,8 +636,9 @@ func (w *pwshWorker) drainStdoutBuffer(s *pwshRunSink, buf []byte) []byte {
 	return buf
 }
 
-func (w *pwshWorker) readStderr(r io.Reader) {
+func (w *pwshWorker) readStderr(r *os.File) {
 	defer close(w.errReaderDone)
+	defer func() { _ = r.Close() }()
 	tmp := make([]byte, pwshReadChunkBytes)
 	var pending []byte
 	for {
@@ -814,16 +842,6 @@ func RunPowerShellPooled(ctx context.Context, opts PowerShellPoolOptions) (Resul
 			// Kill the process tree FIRST while sink is still attached so readStdout/readStderr
 			// flush any buffered tail bytes held back for sentinel framing on pipe EOF.
 			w.close()
-			drainCtx, drainCancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-			select {
-			case <-w.outReaderDone:
-			case <-drainCtx.Done():
-			}
-			select {
-			case <-w.errReaderDone:
-			case <-drainCtx.Done():
-			}
-			drainCancel()
 			clearSink()
 			timedOut := errors.Is(execCtx.Err(), context.DeadlineExceeded)
 			return Result{

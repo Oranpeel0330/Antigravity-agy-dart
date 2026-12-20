@@ -362,3 +362,92 @@ func TestAuditCacheConfigDirEnvAutoDetection(t *testing.T) {
 		})
 	}
 }
+
+func TestAuditCacheWorkspaceOnlyAndExplicitConfigDirIsolation(t *testing.T) {
+	t.Run("workspace_only_skips_global_and_synced_plugins", func(t *testing.T) {
+		home := t.TempDir()
+		ws := t.TempDir()
+		homeCfg := filepath.Join(home, ".gemini", "config")
+		writeAuditPluginFixture(t, filepath.Join(homeCfg, "plugins"), "agy-fast", map[string]string{
+			"plugin.json": `{"name":"agy-fast"}`,
+		})
+		writeAuditPluginFixture(t, filepath.Join(homeCfg, "plugins"), "agy-dart", map[string]string{
+			"plugin.json":     `{"name":"agy-dart"}`,
+			"mcp_config.json": `{"mcpServers":{"fast":{"command":"agy-dart"},"context":{"command":"agy-dart"}}}`,
+		})
+		altPlugins := filepath.Join(home, "alt-host", "plugins")
+		writeAuditPluginFixture(t, altPlugins, "tokless", map[string]string{
+			"plugin.json": `{"name":"tokless"}`,
+			"hooks.json":  `{"hooks":{"PreToolUse":[{"matcher":"read_file"}]}}`,
+		})
+		regPath := filepath.Join(home, ".agy-dart", "synced-hosts", "alt.json")
+		if err := os.MkdirAll(filepath.Dir(regPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		regBody, _ := json.Marshal(map[string]string{"target": filepath.Join(altPlugins, "agy-dart")})
+		if err := os.WriteFile(regPath, regBody, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		writeAuditPluginFixture(t, filepath.Join(ws, ".agents", "plugins"), "context-mode", map[string]string{
+			"plugin.json": `{"name":"context-mode"}`,
+		})
+
+		env := config.MapEnv{
+			HomeDir: home,
+			CwdDir:  ws,
+			Vars:    map[string]string{"AGY_DART_CONFIG_PATH": filepath.Join(home, "missing.json")},
+		}
+		rep, err := AuditCache(context.Background(), env, CacheAuditOptions{
+			WorkspaceDir:  ws,
+			WorkspaceOnly: true,
+			NoLive:        true,
+		})
+		if err != nil {
+			t.Fatalf("AuditCache(WorkspaceOnly): %v", err)
+		}
+		if len(rep.CoexistenceWarnings) != 1 || rep.CoexistenceWarnings[0].Plugin != "context-mode" {
+			t.Fatalf("WorkspaceOnly leaked global/synced plugins: %+v", rep.CoexistenceWarnings)
+		}
+		if rep.ToolLoading != "fast-eager" {
+			t.Fatalf("WorkspaceOnly leaked global mcp_config.json: ToolLoading=%q, want fast-eager", rep.ToolLoading)
+		}
+	})
+
+	for _, tc := range []struct {
+		name      string
+		optConfig bool
+		envKey    string
+	}{
+		{name: "explicit_opts_config_dir_no_home_fallback", optConfig: true},
+		{name: "ANTIGRAVITY_CONFIG_DIR_no_home_fallback", envKey: "ANTIGRAVITY_CONFIG_DIR"},
+		{name: "GEMINI_CONFIG_DIR_no_home_fallback", envKey: "GEMINI_CONFIG_DIR"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			ws := t.TempDir()
+			emptyCfg := filepath.Join(t.TempDir(), "empty-cfg")
+			if err := os.MkdirAll(filepath.Join(emptyCfg, "plugins"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeAuditPluginFixture(t, filepath.Join(home, ".gemini", "config", "plugins"), "agy-dart", map[string]string{
+				"plugin.json":     `{"name":"agy-dart"}`,
+				"mcp_config.json": `{"mcpServers":{"fast":{"command":"agy-dart"},"context":{"command":"agy-dart"}}}`,
+			})
+			vars := map[string]string{"AGY_DART_CONFIG_PATH": filepath.Join(home, "missing.json")}
+			opts := CacheAuditOptions{WorkspaceDir: ws, NoLive: true}
+			if tc.optConfig {
+				opts.ConfigDir = emptyCfg
+			} else {
+				vars[tc.envKey] = emptyCfg
+			}
+			env := config.MapEnv{HomeDir: home, CwdDir: ws, Vars: vars}
+			rep, err := AuditCache(context.Background(), env, opts)
+			if err != nil {
+				t.Fatalf("AuditCache: %v", err)
+			}
+			if rep.ToolLoading != "fast-eager" {
+				t.Fatalf("%s leaked HOME mcp_config.json: ToolLoading=%q, want fast-eager", tc.name, rep.ToolLoading)
+			}
+		})
+	}
+}

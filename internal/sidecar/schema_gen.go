@@ -261,7 +261,7 @@ func generateAPIContractWithExtra(endpoints []EndpointSpec, overloads []Overload
 			return "", err
 		}
 		var respTS string
-		if ep.Path == "/api/island-stream" {
+		if ep.Kind == KindStream && reflect.TypeOf(ep.Response) == reflect.TypeOf(IslandSnapshotResponse{}) {
 			respTS = "IslandSnapshotEvent"
 		} else if ep.ResponseUnion != "" {
 			respTS = ep.ResponseUnion

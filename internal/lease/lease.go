@@ -68,8 +68,7 @@ func (p *Phase) UnmarshalJSON(data []byte) error {
 	}
 	parsed, ok := ParsePhase(s)
 	if !ok {
-		*p = Idle
-		return nil
+		return fmt.Errorf("lease: invalid phase %q", s)
 	}
 	*p = parsed
 	return nil

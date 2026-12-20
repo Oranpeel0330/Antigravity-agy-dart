@@ -22,6 +22,33 @@ const (
 	FlashButtonCopyCompact
 )
 
+// ViewMode names the island's three mutually exclusive card modes.
+type ViewMode int
+
+const (
+	ViewModeDynamic ViewMode = iota
+	ViewModePinned
+	ViewModePillOnly
+)
+
+// BeginFocusExpand temporarily switches out of ViewModePillOnly so a focus
+// request can show the card, remembering to restore pill-only on collapse.
+func (s *IslandState) BeginFocusExpand() {
+	if s.ViewMode == ViewModePillOnly {
+		s.ViewMode = ViewModeDynamic
+		s.RestorePillOnlyOnCollapse = true
+	}
+}
+
+// EndFocusCollapse restores ViewModePillOnly when an expansion was triggered
+// transiently by a focus request and the user did not pick another mode.
+func (s *IslandState) EndFocusCollapse() {
+	if s.RestorePillOnlyOnCollapse {
+		s.ViewMode = ViewModePillOnly
+		s.RestorePillOnlyOnCollapse = false
+	}
+}
+
 // SingleFlightBoolPersist serializes writes of one boolean preference: at
 // most one request is in flight and only the latest queued value survives.
 type SingleFlightBoolPersist struct {
@@ -130,14 +157,14 @@ func NowMonotonicSec() float64 {
 
 // IslandState is the island view-model shared by the host and renderer.
 type IslandState struct {
-	IsDemoMode bool
-	ThemeKey   string
-	Lang       string
-	Expanded   bool
-	Peeking    bool
-	LockedOpen bool
-	PillOnly   bool
-	Topmost    bool
+	IsDemoMode                bool
+	ThemeKey                  string
+	Lang                      string
+	Expanded                  bool
+	Peeking                   bool
+	ViewMode                  ViewMode
+	RestorePillOnlyOnCollapse bool
+	Topmost                   bool
 
 	AutoFollow      bool
 	ActiveConvID    string
@@ -590,7 +617,9 @@ func (s *IslandState) applyStatusPrefs(status map[string]any, out *SnapshotApply
 				}
 			}
 		}
-		s.LastPrefsSeq = pSeq
+		if pSeq > s.LastPrefsSeq {
+			s.LastPrefsSeq = pSeq
+		}
 	}
 
 	if fs := status["focusSeq"]; jsonIsNumber(fs) {
@@ -598,7 +627,9 @@ func (s *IslandState) applyStatusPrefs(status map[string]any, out *SnapshotApply
 		if s.LastFocusSeq >= 0 && fSeq > s.LastFocusSeq {
 			out.FocusRequested = true
 		}
-		s.LastFocusSeq = fSeq
+		if fSeq > s.LastFocusSeq {
+			s.LastFocusSeq = fSeq
+		}
 	}
 }
 

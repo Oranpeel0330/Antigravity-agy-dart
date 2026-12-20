@@ -230,8 +230,8 @@ func (d Deps) callIndex(ctx context.Context, c mcp.Call) mcp.Reply {
 			}
 		}
 		if security.IsSensitivePath(absPath) || security.IsSensitivePath(realAbs) {
-			if strings.EqualFold(snap.SensitiveFileGuard, "deny") {
-				return mcp.Errorf("Tool error (ctx_index): Blocked indexing sensitive file %q because sensitiveFileGuard is set to 'deny'.", filepath.Base(absPath))
+			if denySensitiveFor(snap) {
+				return mcp.Errorf("Tool error (ctx_index): Blocked indexing sensitive file %q because %s.", filepath.Base(absPath), snap.SensitiveFileGuardReason())
 			}
 			if snap.SecretRedaction {
 				sensitiveWarning = fmt.Sprintf("Indexed file %q matches sensitive pattern; detected credentials were redacted before indexing.", filepath.Base(absPath))
@@ -376,7 +376,7 @@ func (d Deps) indexDirectory(
 
 	maxFiles := defaultIndexMaxFiles
 	if maxFilesArg != nil && *maxFilesArg > 0 {
-		maxFiles = minInt(*maxFilesArg, maxIndexMaxFiles)
+		maxFiles = min(*maxFilesArg, maxIndexMaxFiles)
 	}
 	effDepth := clampScanDepth(depthArg)
 
@@ -422,15 +422,17 @@ func (d Deps) indexDirectory(
 			return nil
 		}
 
+		realTarget := p
 		if entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
-			realTarget, eErr := pathutil.Real(pathutil.Abs(p))
-			if eErr != nil || !pathutil.Contains(dirRoot.Real(), realTarget) {
+			rt, eErr := pathutil.Real(pathutil.Abs(p))
+			if eErr != nil || !pathutil.Contains(dirRoot.Real(), rt) {
 				skipped["symlink"]++
 				if entry.IsDir() {
 					return filepath.SkipDir
 				}
 				return nil
 			}
+			realTarget = string(rt)
 		}
 
 		if entry.IsDir() {
@@ -450,7 +452,7 @@ func (d Deps) indexDirectory(
 		if globPattern != "" && !ignore.GlobMatch(globPattern, relPosix) {
 			return nil
 		}
-		if security.IsSensitivePath(relPosix) {
+		if security.IsSensitivePath(relPosix) || security.IsSensitivePath(realTarget) {
 			skipped["sensitive"]++
 			return nil
 		}
@@ -877,7 +879,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 		}
 	}
 
-	echoed := make([]string, 0, minInt(len(queries), 20))
+	echoed := make([]string, 0, min(len(queries), 20))
 	for i := 0; i < len(queries) && i < 20; i++ {
 		q := queries[i]
 		if len(q) > 200 {
@@ -1246,8 +1248,8 @@ func (d Deps) jitIndexTargets(
 			}
 		}
 		if security.IsSensitivePath(absPath) || security.IsSensitivePath(realAbs) {
-			if strings.EqualFold(snap.SensitiveFileGuard, "deny") {
-				return nil, nil, indexedFresh, fmt.Errorf("Blocked indexing sensitive file %q because sensitiveFileGuard is set to 'deny'.", filepath.Base(absPath))
+			if denySensitiveFor(snap) {
+				return nil, nil, indexedFresh, fmt.Errorf("Blocked indexing sensitive file %q because %s.", filepath.Base(absPath), snap.SensitiveFileGuardReason())
 			}
 		}
 

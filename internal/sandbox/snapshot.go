@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"strings"
@@ -69,10 +68,6 @@ func (w *streamWindow) excerpt() string {
 	if firstLen > snapshotEdgeBytes {
 		firstLen = snapshotEdgeBytes
 	}
-	if w.total <= len(w.buf) && w.total > snapshotEdgeBytes {
-		// Buffer holds exact contiguous bytes when total <= 2*EDGE_BYTES? No, second half is ring.
-		// Assemble first EDGE_BYTES + ring.
-	}
 	first := utf8cap.WellFormed(string(w.buf[:firstLen]))
 	text := first[:SafeLineBreak(first)]
 	if w.total > snapshotEdgeBytes {
@@ -113,6 +108,7 @@ func (w *streamWindow) ringBytes() []byte {
 // ExecutionSnapshot periodically flushes redacted, complete-line excerpts of
 // an in-flight command so an interrupted execution leaves searchable evidence.
 type ExecutionSnapshot struct {
+	flushMu      sync.Mutex
 	mu           sync.Mutex
 	id           string
 	sink         SnapshotSink
@@ -198,6 +194,10 @@ func (s *ExecutionSnapshot) Flush() {
 	if s == nil || s.sink == nil {
 		return
 	}
+	// Serialize Flush and Discard so Discard never misses an in-flight SaveSnapshot.
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+
 	s.mu.Lock()
 	s.timer = nil
 	if s.stopped {
@@ -226,8 +226,14 @@ func (s *ExecutionSnapshot) Flush() {
 	content := "[Incomplete snapshot " + s.id + "]\n" + redacted
 	if err := s.sink.SaveSnapshot(s.id, "Incomplete command output (snapshot)", content); err == nil {
 		s.mu.Lock()
-		s.saved = true
+		stopped := s.stopped
+		if !stopped {
+			s.saved = true
+		}
 		s.mu.Unlock()
+		if stopped {
+			_ = s.sink.DiscardSnapshot(s.id)
+		}
 	}
 }
 
@@ -249,6 +255,8 @@ func (s *ExecutionSnapshot) Discard() {
 		return
 	}
 	s.Stop()
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
 	s.mu.Lock()
 	wasSaved := s.saved
 	s.saved = false
@@ -258,6 +266,3 @@ func (s *ExecutionSnapshot) Discard() {
 	}
 	_ = s.sink.DiscardSnapshot(s.id)
 }
-
-// Unused import guard for bytes in case future helpers need it.
-var _ = bytes.Clone

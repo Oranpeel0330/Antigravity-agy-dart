@@ -201,10 +201,8 @@ func Classify(b Bag) Identity {
 	}
 
 	root := rawRoot
-	if root == "" || role == BattleBranch {
-		if role != BattleBranch {
-			root = direct
-		}
+	if root == "" && role != BattleBranch {
+		root = direct
 	}
 	if role == Subagent && root == "" && parent != "" {
 		root = parent

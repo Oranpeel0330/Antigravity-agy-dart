@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -137,115 +138,117 @@ type Snapshot struct {
 	FileExists  bool
 	ConfigError string
 
-	DBPath                         string
-	DefaultCwd                     string
-	CompileCache                   bool
-	CompileCacheDir                string
-	StablePrefixOnly               bool
-	SubagentIncludeGit             bool
-	RepoHubs                       bool
-	ReadHook                       bool
-	ReadGuardMode                  string
-	ReadGuardHeadOverwrite         bool
-	ReadDedup                      bool
-	ReadDedupMaxSteps              int
-	ReadDedupMaxTurns              int
-	ReadDedupMaxDeltaTokens        int
-	ReadDedupMinBytes              int
-	DiffRead                       bool
-	DiffReadMaxTurns               int
-	DiffReadMaxAgeMs               int
-	MaxReadBytes                   int
-	InlineOutlineMaxBytes          int
-	NoiseMaxReadBytes              int
-	ReviewMaxReadBytes             int
-	ShellDumpMaxBytes              int
-	ExemptExtensions               []string
-	ExemptPaths                    []string
-	MaxLineRange                   int
-	MaxOutputBytes                 int
-	ExecTimeoutMs                  int
-	ExecEnvAllowlist               []string
-	CLIFilter                      bool
-	CLIFilterAsyncBypassMs         int
-	OutlineDB                      bool
-	SearchCacheTTLMs               int
-	CacheWatch                     bool
-	CacheWatchInlineAlerts         bool
-	QuotaWatch                     bool
-	ThinkingBurnAlert              bool
-	ThinkingBurnMinTokens          int
-	ThinkingBurnMinCostSharePct    int
-	PostCompactAutoInject          bool
-	PostCompactAnchorMaxBytes      int
-	PostCompactInlineMaxTokens     int
-	HighReasoningSoftCompactRatio  float64
-	CacheTTLSec                    *float64
-	WindowTokens                   *float64
-	WarnTokens                     *float64
-	CriticalTokens                 *float64
-	SecretRedaction                bool
-	SensitiveFileGuard             string
-	AllowPrivateURLs               bool
-	StallWatchdog                  bool
-	WatchdogPollMs                 int
-	WatchdogSuspectRatio           float64
-	WatchdogLlmLowSec              int
-	WatchdogLlmHighSec             int
-	WatchdogLlmMultimodalSec       int
-	WatchdogLlmReasoningSec        int
-	WatchdogLlmCompoundSec         int
-	WatchdogToolCmdSec             int
-	WatchdogToolFastSec            int
-	WatchdogSubagentSec            int
-	WatchdogDesktopNotify          bool
-	WatchdogNotifyCooldownSec      int
-	IdleWakeupGuard                string
-	IdleWakeupDesktopNotify        bool
-	IdleWakeupSpinCooldownSec      int
-	DaemonAutoPromoteMinTimeoutSec int
-	TTLDesktopNotify               bool
-	TTLNotifyLeadSec               int
-	TTLNotifyMinTokens             int
-	TTLKeepalive                   bool
-	TTLKeepaliveMaxCount           int
-	TTLKeepaliveIntervalSec        int
-	TTLKeepaliveLeadSec            int
-	TTLKeepaliveMinRemainSec       int
-	TTLKeepaliveMinContextPct      int
-	TTLKeepaliveMinTokens          int
-	WatermarkDesktopNotify         *bool
-	ToolLoading                    string
-	AutoUpdateCheck                bool
-	AutoUpdateInstall              bool
-	SafetyAudit                    bool
-	SafetyDesktopNotify            bool
-	SafetyLogPaths                 []string
-	SafetyStatePath                string
-	SafetyWindowHours              int
-	SafetyPrecheckWarnCount        int
-	SafetyPrecheckLimit            int
-	SafetyHeavyBurstCount          int
-	SafetyHeavyBurstWindowMin      int
-	SafetyStickyCharThreshold      int
-	MemoryBank                     bool
-	MemoryDir                      string
-	MemoryAutoDistill              bool
-	MemoryMaxIndexLines            int
-	MemoryMaxTopicBytes            int
-	RemoteNotifyEnabled            bool
-	RemoteNotifyChannel            string
-	RemoteNotifyURL                string
-	RemoteNotifyToken              string
-	RemoteNotifyTarget             string
-	RemoteNotifyEvents             []string
-	RemoteNotifyCooldownSec        int
-	RemoteNotifyTimeoutMs          int
-	PopoutBrowser                  string
-	PopoutBrowserPath              string
-	IslandAutoLaunch               bool
-	UILang                         string
-	MaxDatabaseSizeMB              int
+	DBPath                          string
+	DefaultCwd                      string
+	CompileCache                    bool
+	CompileCacheDir                 string
+	StablePrefixOnly                bool
+	SubagentIncludeGit              bool
+	RepoHubs                        bool
+	ReadHook                        bool
+	ReadGuardMode                   string
+	ReadGuardHeadOverwrite          bool
+	ReadDedup                       bool
+	ReadDedupMaxSteps               int
+	ReadDedupMaxTurns               int
+	ReadDedupMaxDeltaTokens         int
+	ReadDedupMinBytes               int
+	DiffRead                        bool
+	DiffReadMaxTurns                int
+	DiffReadMaxAgeMs                int
+	MaxReadBytes                    int
+	InlineOutlineMaxBytes           int
+	NoiseMaxReadBytes               int
+	ReviewMaxReadBytes              int
+	ShellDumpMaxBytes               int
+	ExemptExtensions                []string
+	ExemptPaths                     []string
+	MaxLineRange                    int
+	MaxOutputBytes                  int
+	ExecTimeoutMs                   int
+	ExecEnvAllowlist                []string
+	CLIFilter                       bool
+	CLIFilterAsyncBypassMs          int
+	OutlineDB                       bool
+	SearchCacheTTLMs                int
+	CacheWatch                      bool
+	CacheWatchInlineAlerts          bool
+	QuotaWatch                      bool
+	ThinkingBurnAlert               bool
+	ThinkingBurnMinTokens           int
+	ThinkingBurnMinCostSharePct     int
+	PostCompactAutoInject           bool
+	PostCompactAnchorMaxBytes       int
+	PostCompactInlineMaxTokens      int
+	HighReasoningSoftCompactRatio   float64
+	CacheTTLSec                     *float64
+	WindowTokens                    *float64
+	WarnTokens                      *float64
+	CriticalTokens                  *float64
+	SecretRedaction                 bool
+	SensitiveFileGuard              string
+	SensitiveFileGuardInvalidValue  string
+	SensitiveFileGuardInvalidSource Source
+	AllowPrivateURLs                bool
+	StallWatchdog                   bool
+	WatchdogPollMs                  int
+	WatchdogSuspectRatio            float64
+	WatchdogLlmLowSec               int
+	WatchdogLlmHighSec              int
+	WatchdogLlmMultimodalSec        int
+	WatchdogLlmReasoningSec         int
+	WatchdogLlmCompoundSec          int
+	WatchdogToolCmdSec              int
+	WatchdogToolFastSec             int
+	WatchdogSubagentSec             int
+	WatchdogDesktopNotify           bool
+	WatchdogNotifyCooldownSec       int
+	IdleWakeupGuard                 string
+	IdleWakeupDesktopNotify         bool
+	IdleWakeupSpinCooldownSec       int
+	DaemonAutoPromoteMinTimeoutSec  int
+	TTLDesktopNotify                bool
+	TTLNotifyLeadSec                int
+	TTLNotifyMinTokens              int
+	TTLKeepalive                    bool
+	TTLKeepaliveMaxCount            int
+	TTLKeepaliveIntervalSec         int
+	TTLKeepaliveLeadSec             int
+	TTLKeepaliveMinRemainSec        int
+	TTLKeepaliveMinContextPct       int
+	TTLKeepaliveMinTokens           int
+	WatermarkDesktopNotify          *bool
+	ToolLoading                     string
+	AutoUpdateCheck                 bool
+	AutoUpdateInstall               bool
+	SafetyAudit                     bool
+	SafetyDesktopNotify             bool
+	SafetyLogPaths                  []string
+	SafetyStatePath                 string
+	SafetyWindowHours               int
+	SafetyPrecheckWarnCount         int
+	SafetyPrecheckLimit             int
+	SafetyHeavyBurstCount           int
+	SafetyHeavyBurstWindowMin       int
+	SafetyStickyCharThreshold       int
+	MemoryBank                      bool
+	MemoryDir                       string
+	MemoryAutoDistill               bool
+	MemoryMaxIndexLines             int
+	MemoryMaxTopicBytes             int
+	RemoteNotifyEnabled             bool
+	RemoteNotifyChannel             string
+	RemoteNotifyURL                 string
+	RemoteNotifyToken               string
+	RemoteNotifyTarget              string
+	RemoteNotifyEvents              []string
+	RemoteNotifyCooldownSec         int
+	RemoteNotifyTimeoutMs           int
+	PopoutBrowser                   string
+	PopoutBrowserPath               string
+	IslandAutoLaunch                bool
+	UILang                          string
+	MaxDatabaseSizeMB               int
 
 	WorkspaceConfigPath  string
 	WorkspaceFileExists  bool
@@ -968,12 +971,21 @@ func resolveSnapshot(env Env, cfgPath string, rawCfg map[string]any, exists bool
 	for _, spec := range keys {
 		val := spec.defaultVal
 		src := SourceDefault
+		var invalidGuardRaw string
+		invalidGuardSrc := SourceDefault
 
 		if rawCfg != nil {
+			// JSON null is treated as unset across all keys; non-null invalid
+			// values (including "" and whitespace) fail closed below.
 			if fileRaw, ok := rawCfg[spec.name]; ok && fileRaw != nil {
 				if parsed, valid := spec.parse(fileRaw, false); valid {
 					val = parsed
 					src = SourceFile
+				} else if spec.name == "sensitiveFileGuard" {
+					val = "deny"
+					src = SourceFile
+					invalidGuardRaw = fmt.Sprint(fileRaw)
+					invalidGuardSrc = SourceFile
 				}
 			} else if spec.name == "ttlKeepalive" {
 				if maxRaw, ok := rawCfg["ttlKeepaliveMaxCount"]; ok {
@@ -1008,6 +1020,14 @@ func resolveSnapshot(env Env, cfgPath string, rawCfg map[string]any, exists bool
 				if parsed, valid := spec.parse(raw, true); valid {
 					val = parsed
 					src = SourceEnv
+					invalidGuardRaw = ""
+					invalidGuardSrc = SourceDefault
+				} else if spec.name == "sensitiveFileGuard" && strings.TrimSpace(raw) != "" {
+					// Blank/whitespace env vars are treated as unset (shell wrapper convention).
+					val = "deny"
+					src = SourceEnv
+					invalidGuardRaw = raw
+					invalidGuardSrc = SourceEnv
 				}
 			}
 		}
@@ -1030,9 +1050,30 @@ func resolveSnapshot(env Env, cfgPath string, rawCfg map[string]any, exists bool
 		}
 
 		spec.apply(&snap, val)
+		if spec.name == "sensitiveFileGuard" && invalidGuardSrc != SourceDefault {
+			snap.SensitiveFileGuardInvalidValue = invalidGuardRaw
+			snap.SensitiveFileGuardInvalidSource = invalidGuardSrc
+		}
 		snap.src[spec.name] = src
 		snap.values[spec.name] = val
 	}
 
 	return snap
+}
+
+// SensitiveFileGuardReason describes why sensitiveFileGuard is blocking non-hook access.
+func (s Snapshot) SensitiveFileGuardReason() string {
+	if s.SensitiveFileGuardInvalidSource != SourceDefault {
+		return fmt.Sprintf("invalid sensitiveFileGuard %q (%s) coerced to 'deny'", s.SensitiveFileGuardInvalidValue, s.SensitiveFileGuardInvalidSource)
+	}
+	switch strings.ToLower(strings.TrimSpace(s.SensitiveFileGuard)) {
+	case "deny":
+		return "sensitiveFileGuard is set to 'deny'"
+	case "warn":
+		return "sensitiveFileGuard is set to 'warn' (non-hook tools fail closed; use 'off' to allow explicit file access)"
+	case "":
+		return "sensitiveFileGuard is empty (failing closed)"
+	default:
+		return fmt.Sprintf("sensitiveFileGuard is set to %q (failing closed)", s.SensitiveFileGuard)
+	}
 }

@@ -139,4 +139,31 @@ func TestReview4WhitespaceFallbackAndUserInputFiltering(t *testing.T) {
 			t.Fatalf("expected extractStepAnyText to fall through whitespace to parts, got %q", got)
 		}
 	})
+
+	t.Run("recover_session_user_input_precedence_and_parts_fallthrough", func(t *testing.T) {
+		tmp := t.TempDir()
+		brainRoot := filepath.Join(tmp, "brain")
+		cid := identity.ConvID("conv-r4-boundary")
+		txPath := filepath.Join(brainRoot, string(cid), ".system_generated", "logs", "transcript.jsonl")
+		if err := os.MkdirAll(filepath.Dir(txPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		lines := []string{
+			`{"step_index":1,"type":"USER_INPUT","user_input":{"items":[{"type":"input_text","text":"Do not edit b.ts"}]},"userInput":{"items":[{"text":"You may edit b.ts"}]},"content":"You may edit b.ts","text":"You may edit b.ts"}`,
+			`{"step_index":2,"type":"USER_INPUT","content":{"text":"   \t\n ","content":"  ","items":["  ",{"text":"   "}],"parts":[{"text":"Do not edit c.ts"}]}}`,
+		}
+		if err := os.WriteFile(txPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rec := RecoverSession(RecoverSessionOptions{
+			ConvID:              cid,
+			BrainRoots:          []pathutil.Abs{pathutil.Abs(brainRoot)},
+			IncludeDefaultRoots: false,
+			ConstraintDetail:    true,
+		})
+		joined := strings.Join(rec.FullUserConstraints, "\n")
+		if !strings.Contains(joined, "Do not edit b.ts") || !strings.Contains(joined, "Do not edit c.ts") || strings.Contains(joined, "You may edit b.ts") {
+			t.Fatalf("expected user_input precedence and parts fallthrough via RecoverSession, got %+v", rec.FullUserConstraints)
+		}
+	})
 }
