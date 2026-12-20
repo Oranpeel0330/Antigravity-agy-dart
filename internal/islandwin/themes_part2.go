@@ -291,16 +291,23 @@ func BuildPromptFromHandoff(snap map[string]any, isZh bool) string {
 	if snap == nil {
 		return ""
 	}
-	anchors, anchorsOK := jsonObject(snap["anchors"])
-	if _, present := snap["handoffPrompt"]; present {
-		if !isConfirmed(snap, "confirmedConversation") || !anchorsOK || !isConfirmed(anchors, "confirmed") {
+	if v, present := snap["ok"]; present {
+		if b, ok := jsonBool(v); !ok || !b {
 			return ""
 		}
+	}
+	if scope, present := snap["scope"]; present {
+		if s, ok := jsonString(scope); !ok || trimASCII(s) != "conversation" {
+			return ""
+		}
+	}
+	anchors, anchorsOK := jsonObject(snap["anchors"])
+	if !isConfirmed(snap, "confirmedConversation") || !anchorsOK || !isConfirmed(anchors, "confirmed") {
+		return ""
+	}
+	if _, present := snap["handoffPrompt"]; present {
 		text, _ := serverPrompt(snap, isZh)
 		return text
-	}
-	if !anchorsOK || !isConfirmed(anchors, "confirmed") {
-		return ""
 	}
 	return handoff.FormatSemanticPrompt(legacyPromptInput(anchors, isZh))
 }

@@ -18,9 +18,10 @@ const (
 	// MaxResponseBytes caps a buffered HTTP response body and the total size of
 	// one multi-line SSE event (including the "\n" separators between data lines).
 	MaxResponseBytes = 2 * 1024 * 1024
-	// MaxSSELineBytes caps one raw SSE line at 1 MiB (matching ApplySnapshotJSON's
-	// 1 MiB snapshot cap so single-line sidecar snapshots are never truncated);
-	// bytes past the cap are discarded until the next "\n".
+	// MaxSSELineBytes caps one raw SSE line's payload after any "data:" /
+	// "data: " prefix at 1 MiB (matching ApplySnapshotJSON's 1 MiB snapshot cap
+	// so single-line sidecar snapshots are never truncated); bytes past the cap
+	// are discarded until the next "\n".
 	MaxSSELineBytes = 1024 * 1024
 )
 
@@ -93,6 +94,29 @@ func (p *SseParser) Reset() {
 	p.overflow = false
 }
 
+func sseDataPrefixExtra(buf, seg []byte) int {
+	if len(buf) >= 6 {
+		if bytes.HasPrefix(buf, []byte("data: ")) {
+			return 6
+		}
+		if bytes.HasPrefix(buf, []byte("data:")) {
+			return 5
+		}
+		return 0
+	}
+	var head [6]byte
+	n := copy(head[:], buf)
+	n += copy(head[n:], seg)
+	h := head[:n]
+	if bytes.HasPrefix(h, []byte("data: ")) {
+		return 6
+	}
+	if bytes.HasPrefix(h, []byte("data:")) {
+		return 5
+	}
+	return 0
+}
+
 // FeedBytes consumes chunk and returns the events completed by it.
 func (p *SseParser) FeedBytes(chunk []byte) []string {
 	var out []string
@@ -103,7 +127,8 @@ func (p *SseParser) FeedBytes(chunk []byte) []string {
 		if nl >= 0 {
 			seg = chunk[:nl]
 		}
-		if room := lineCap - len(p.lineBuf); room > 0 {
+		effCap := lineCap + sseDataPrefixExtra(p.lineBuf, seg)
+		if room := effCap - len(p.lineBuf); room > 0 {
 			if len(seg) > room {
 				seg = seg[:room]
 			}
@@ -247,6 +272,9 @@ type NetClient struct {
 	stopped atomic.Bool
 	wg      sync.WaitGroup
 
+	genMu     sync.Mutex
+	genCtx    context.Context
+	genCancel context.CancelFunc
 	streamGen atomic.Int64
 	wake      chan struct{}
 
@@ -281,14 +309,22 @@ func NewNetClient(host string, port uint16, token string, onNotify func()) *NetC
 		DisableCompression:  true,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	genCtx, genCancel := context.WithCancel(ctx)
 	c := &NetClient{
-		token:      token,
-		onNotify:   onNotify,
-		enabled:    host != "" && port != 0,
-		transport:  transport,
-		client:     &http.Client{Transport: transport},
+		token:     token,
+		onNotify:  onNotify,
+		enabled:   host != "" && port != 0,
+		transport: transport,
+		client: &http.Client{
+			Transport: transport,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 		rootCtx:    ctx,
 		rootCancel: cancel,
+		genCtx:     genCtx,
+		genCancel:  genCancel,
 		wake:       make(chan struct{}, 1),
 		autoFollow: true,
 	}
@@ -388,11 +424,24 @@ func (c *NetClient) abortActiveStream() {
 	}
 }
 
+func (c *NetClient) currentGen() (int64, context.Context) {
+	c.genMu.Lock()
+	defer c.genMu.Unlock()
+	return c.streamGen.Load(), c.genCtx
+}
+
 // retarget resets dedupe, bumps the stream generation, cancels the live stream
-// and wakes the stream loop, starting it if needed.
+// and in-flight generation snapshot fetches, and wakes the stream loop.
 func (c *NetClient) retarget() {
+	c.genMu.Lock()
 	c.dedupe.Reset()
 	c.streamGen.Add(1)
+	oldGenCancel := c.genCancel
+	c.genCtx, c.genCancel = context.WithCancel(c.rootCtx)
+	c.genMu.Unlock()
+	if oldGenCancel != nil {
+		oldGenCancel()
+	}
 	c.abortActiveStream()
 	c.signalWake()
 	c.streamMu.Lock()
@@ -439,10 +488,14 @@ func (c *NetClient) UpdateStreamTarget(autoFollow bool, lockedConvID string) {
 // httpRequest performs one buffered request. ok is true only for a 2xx status
 // with a body read completely within MaxResponseBytes.
 func (c *NetClient) httpRequest(method, path string, body []byte, timeout time.Duration) (status int, payload string, ok bool) {
+	return c.httpRequestWithContext(c.rootCtx, method, path, body, timeout)
+}
+
+func (c *NetClient) httpRequestWithContext(parentCtx context.Context, method, path string, body []byte, timeout time.Duration) (status int, payload string, ok bool) {
 	if c.stopped.Load() || !c.enabled {
 		return 0, "", false
 	}
-	ctx, cancel := context.WithTimeout(c.rootCtx, timeout)
+	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 	var rd io.Reader
 	if body != nil {
@@ -470,15 +523,23 @@ func (c *NetClient) httpRequest(method, path string, body []byte, timeout time.D
 	return resp.StatusCode, string(raw), resp.StatusCode >= 200 && resp.StatusCode < 300
 }
 
-// fetchSnapshotSync GETs /api/island-state and queues the outcome. It reports
-// whether a snapshot was received.
-func (c *NetClient) fetchSnapshotSync(dedupe, autoFollow bool, lockedConvID string) bool {
-	status, payload, ok := c.httpRequest(http.MethodGet, buildStatePath("/api/island-state", autoFollow, lockedConvID), nil, snapshotFetchTimeout)
-	if c.stopped.Load() {
+// fetchSnapshotSync GETs /api/island-state and queues the outcome only if
+// myGen is still the active generation. It reports whether a snapshot was
+// received.
+func (c *NetClient) fetchSnapshotSync(parentCtx context.Context, myGen int64, dedupe, autoFollow bool, lockedConvID string) bool {
+	status, payload, ok := c.httpRequestWithContext(parentCtx, http.MethodGet, buildStatePath("/api/island-state", autoFollow, lockedConvID), nil, snapshotFetchTimeout)
+	if c.stopped.Load() || c.streamGen.Load() != myGen {
 		return false
 	}
 	if ok && payload != "" {
-		if c.dedupe.ShouldDispatch(payload, !dedupe) {
+		c.genMu.Lock()
+		if c.stopped.Load() || c.streamGen.Load() != myGen {
+			c.genMu.Unlock()
+			return false
+		}
+		dispatch := c.dedupe.ShouldDispatch(payload, !dedupe)
+		c.genMu.Unlock()
+		if dispatch && c.streamGen.Load() == myGen {
 			c.pushEvent(NetEvent{Kind: NetEventSnapshot, OK: true, Payload: payload})
 		}
 		return true
@@ -487,7 +548,15 @@ func (c *NetClient) fetchSnapshotSync(dedupe, autoFollow bool, lockedConvID stri
 		c.pushEvent(NetEvent{Kind: NetEventLegacyFallback})
 		return false
 	}
-	c.dedupe.Reset()
+	c.genMu.Lock()
+	stale := c.stopped.Load() || c.streamGen.Load() != myGen
+	if !stale {
+		c.dedupe.Reset()
+	}
+	c.genMu.Unlock()
+	if stale {
+		return false
+	}
 	c.pushEvent(NetEvent{Kind: NetEventError})
 	return false
 }
@@ -499,7 +568,8 @@ func (c *NetClient) FetchSnapshotNowAsync(dedupe bool) {
 		return
 	}
 	af, locked := c.target()
-	c.spawn(func() { c.fetchSnapshotSync(dedupe, af, locked) })
+	myGen, genCtx := c.currentGen()
+	c.spawn(func() { c.fetchSnapshotSync(genCtx, myGen, dedupe, af, locked) })
 }
 
 // PostJSONTaggedAsync POSTs jsonBody to route in the background and queues a
@@ -537,10 +607,10 @@ func (c *NetClient) PostJSONTaggedAsync(reqID int, route string, jsonBody string
 func (c *NetClient) streamLoop() {
 	backoff := streamBackoffStart
 	for !c.stopped.Load() {
-		myGen := c.streamGen.Load()
+		myGen, genCtx := c.currentGen()
 		af, locked := c.target()
 
-		ctx, cancel := context.WithCancel(c.rootCtx)
+		ctx, cancel := context.WithCancel(genCtx)
 		c.streamMu.Lock()
 		if c.stopped.Load() || c.streamGen.Load() != myGen {
 			c.streamMu.Unlock()
@@ -569,9 +639,13 @@ func (c *NetClient) streamLoop() {
 		}
 
 		if !supported {
-			c.dedupe.Reset()
+			c.genMu.Lock()
+			if c.streamGen.Load() == myGen {
+				c.dedupe.Reset()
+			}
+			c.genMu.Unlock()
 			for !c.stopped.Load() && c.streamGen.Load() == myGen {
-				c.fetchSnapshotSync(true, af, locked)
+				c.fetchSnapshotSync(genCtx, myGen, true, af, locked)
 				if c.stopped.Load() || c.streamGen.Load() != myGen {
 					break
 				}
@@ -670,7 +744,13 @@ func (c *NetClient) Stop() {
 	c.stopped.Store(true)
 	c.lifeMu.Unlock()
 
+	c.genMu.Lock()
 	c.streamGen.Add(1)
+	genCancel := c.genCancel
+	c.genMu.Unlock()
+	if genCancel != nil {
+		genCancel()
+	}
 	c.rootCancel()
 	c.abortActiveStream()
 	c.signalWake()
