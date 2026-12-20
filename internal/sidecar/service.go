@@ -562,7 +562,7 @@ func buildHandoffPromptAnchors(b handoff.Brief, convID string, confirmed bool) *
 	}
 }
 
-func buildHandoffCompactCommand(b handoff.Brief) HandoffCompactCommandDTO {
+func buildHandoffCompactCommand(b handoff.Brief) HandoffLocalizedTextDTO {
 	var parts []string
 	if b.Branch != "" {
 		parts = append(parts, "branch="+b.Branch)
@@ -587,13 +587,11 @@ func buildHandoffCompactCommand(b handoff.Brief) HandoffCompactCommandDTO {
 	if len(parts) > 0 {
 		suffix = " [" + strings.Join(parts, " | ") + "]"
 	}
-	return HandoffCompactCommandDTO{
+	return HandoffLocalizedTextDTO{
 		Zh: "/compact 保留红线约束、已改文件、失败报错与待办，压缩后使用 ctx_resume 恢复" + suffix,
 		En: "/compact preserve constraints, modified files, failing checks & open tasks, then recover via ctx_resume" + suffix,
 	}
 }
-
-type HandoffCompactCommandDTO = HandoffLocalizedTextDTO
 
 func (s *Service) handleHandoff(ctx context.Context, r *http.Request, data map[string]any) (any, error) {
 	if err := validateStringFields(data, "scope", "conversationId", "sessionId", "cwd", "mode"); err != nil {

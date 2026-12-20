@@ -25,7 +25,7 @@ func TestSidecarAPIRegressions(t *testing.T) {
 		HomeDir: t.TempDir(),
 		CwdDir:  t.TempDir(),
 		Vars: map[string]string{
-			"AGY_DART_DISABLE_POPOUT_SPAWN":  "1",
+			"AGY_DART_DISABLE_POPOUT_SPAWN":    "1",
 			"AGY_DART_WATCHDOG_DESKTOP_NOTIFY": "1",
 		},
 	}
@@ -70,7 +70,6 @@ func TestSidecarAPIRegressions(t *testing.T) {
 		return rec.Code, out
 	}
 
-	// D1a: UTF-8 rune-safe search truncation
 	doc := strings.Repeat("中", 90)
 	if _, err := db.IndexContent(store.IndexInput{SessionID: "s-utf8", Worktree: "/tmp/ws", Kind: "text", Label: "cjk", Content: doc}); err != nil {
 		t.Fatal(err)
@@ -80,7 +79,6 @@ func TestSidecarAPIRegressions(t *testing.T) {
 		t.Fatalf("CJK search failed: code=%d resp=%v", code, sr)
 	}
 
-	// D1b: cutoff overflow rejected
 	for _, bad := range []string{`{"cutoffBytes":1e30}`, `{"cutoffBytes":1.5}`, `{"cutoffBytes":-1}`, `{"cutoffBytes":1073741825}`} {
 		c, _ := post("/api/cutoff", bad)
 		if c != http.StatusBadRequest {
@@ -88,7 +86,6 @@ func TestSidecarAPIRegressions(t *testing.T) {
 		}
 	}
 
-	// D1c: uiAppearance merges omitted fields
 	if err := store.SetMeta(db.Q, store.KeyUIAppearance(), store.UIAppearance{
 		Theme:           "mocha",
 		Palette:         "sakura",
@@ -106,7 +103,6 @@ func TestSidecarAPIRegressions(t *testing.T) {
 		t.Fatalf("uiAppearance wiped omitted fields: %v", app)
 	}
 
-	// D1d: bogus popout action does not mutate alwaysOnTop
 	code, _ = post("/api/popout", `{"action":"bogus","alwaysOnTop":true}`)
 	if code != http.StatusBadRequest {
 		t.Fatalf("bogus popout action: got %d, want 400", code)
@@ -115,13 +111,11 @@ func TestSidecarAPIRegressions(t *testing.T) {
 		t.Fatal("bogus popout action mutated alwaysOnTop to true")
 	}
 
-	// D1e: popout open forwards hostOnly, showQuota, autoLaunch
 	code, popOpen := post("/api/popout", `{"action":"open","hostOnly":false,"showQuota":false,"autoLaunch":true}`)
 	if code != 200 || popOpen["hostOnly"] != false || popOpen["showQuota"] != false || popOpen["autoLaunch"] != true {
 		t.Fatalf("popout open dropped flags: code=%d resp=%v", code, popOpen)
 	}
 
-	// D1e: exemptions add/dedup/toggleCategory/reset
 	post("/api/exemptions", `{"action":"add","ext":".foo"}`)
 	post("/api/exemptions", `{"action":"add","ext":".foo"}`)
 	code, ex := post("/api/exemptions", `{"action":"toggleCategory","ext":"images"}`)
@@ -137,7 +131,6 @@ func TestSidecarAPIRegressions(t *testing.T) {
 		t.Fatalf("exemptions reset failed: code=%d resp=%v", code, ex)
 	}
 
-	// D1e: remote-notify honors enabled=false, url, cooldownSec
 	code, _ = post("/api/remote-notify", `{"action":"save","channel":"webhook","url":"https://example.com/hook","enabled":false,"cooldownSec":120}`)
 	if code != 200 {
 		t.Fatalf("remote-notify save failed: %d", code)
@@ -147,13 +140,11 @@ func TestSidecarAPIRegressions(t *testing.T) {
 		t.Fatalf("remote-notify config mismatch: ok=%v err=%v cfg=%+v", ok, err, rnCfg)
 	}
 
-	// D1e: setGlobalKeepalive honors enabled=false even when maxCount is set
 	code, kaResp := post("/api/watchdog/action", `{"action":"setGlobalKeepalive","maxCount":5,"enabled":false}`)
 	if code != 200 || kaResp["globalTtlKeepaliveMaxCount"] != float64(0) {
 		t.Fatalf("setGlobalKeepalive enabled=false failed: code=%d resp=%v", code, kaResp)
 	}
 
-	// D1e: setDesktopNotify, snooze, setConvKeepalive, focus forward parameters
 	cid := identity.ConvID("conv-wd-reg-1")
 	if err := db.Update(ctx, func(tx *store.Tx) error {
 		return store.SetMeta(tx.Q, store.KeyWatchdogLease(cid), lease.Lease{
@@ -185,7 +176,6 @@ func TestSidecarAPIRegressions(t *testing.T) {
 		t.Fatalf("focus skipOSFocus=true failed: code=%d focused=%d", code, focused)
 	}
 
-	// D3a: handleHandoff emits islandwin contract fields
 	code, ho := post("/api/handoff", `{"scope":"conversation","conversationId":"conv-wd-reg-1","conversationConfirmed":true,"mode":"agent","includeHandoffPrompt":true}`)
 	if code != 200 || ho["scope"] != "conversation" || ho["conversationId"] != "conv-wd-reg-1" || ho["confirmedConversation"] != true {
 		t.Fatalf("handoff envelope mismatch: code=%d resp=%v", code, ho)
@@ -200,7 +190,6 @@ func TestSidecarAPIRegressions(t *testing.T) {
 		t.Fatalf("handoff missing compactCommand: %v", ho["compactCommand"])
 	}
 
-	// D2b: buildMacOSIslandEnv omits ?token=
 	macEnv := buildMacOSIslandEnv("http://127.0.0.1:54321", "secret-tok", PopoutStatus{Theme: "light", Palette: "macaron", Lang: "en"}, PopoutRequest{}, 1234)
 	macMap := envSliceToMap(macEnv)
 	if strings.Contains(macMap["AGY_DART_ISLAND_URL"], "token=") {

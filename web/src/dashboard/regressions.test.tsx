@@ -140,7 +140,6 @@ describe('Dashboard contract and security regressions', () => {
     host.remove();
     host = null;
 
-    // Verify javascript: releaseUrl is stripped even when status === 'update', and HTTP 500 reverts globalKeepaliveMax.
     host = document.createElement('div');
     document.body.appendChild(host);
     const api2 = new ApiClient({
