@@ -419,44 +419,44 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmSco
 		segCtx.hasOuterSummaryLimiter = parentCtx.hasOuterSummaryLimiter || hasOuterSummaryLimiter
 
 		pipeStages := splitTopLevelPipeStages(seg)
-		for idx := range pipeStages {
+		for idx, stage := range pipeStages {
 			stageAndRest := strings.Join(pipeStages[idx:], " | ")
 			if res := inspectSingleShellDumpSegment(rt, activeCwd, sessionID, confirmScope, stageAndRest, segCtx, db); res.blocked || res.needDBForWarn {
 				return res
 			}
-		}
 
-		nestedItems, nmeta := extractNestedShellCommandsWithMeta(seg)
-		if nmeta.hitCap {
-			if res := wrapperCapExceededResult(rt, sessionID, confirmScope, db); res.blocked || res.needDBForWarn {
-				return res
-			}
-			continue
-		}
-		nestedCwd := applyChdirDirs(activeCwd, nmeta.chdirDirs)
-		if nmeta.usedEnvSplitString {
-			texts := make([]string, 0, 1+len(nmeta.decodedPayloads))
-			texts = append(texts, seg)
-			texts = append(texts, nmeta.decodedPayloads...)
-			if res := checkSensitiveFallback(rt, nestedCwd, sessionID, confirmScope, texts, "env split-string", db); res.blocked || res.needDBForWarn {
-				return res
-			}
-		}
-		if len(nestedItems) > 0 {
-			if depth+1 >= maxShellDumpInspectDepth {
+			nestedItems, nmeta := extractNestedShellCommandsWithMeta(stage)
+			if nmeta.hitCap {
 				if res := wrapperCapExceededResult(rt, sessionID, confirmScope, db); res.blocked || res.needDBForWarn {
 					return res
 				}
-			} else {
-				for _, nestedItem := range nestedItems {
-					mergedCtx := shellDumpContext{
-						isScalarOutput:         nestedItem.ctx.isScalarOutput || segCtx.isScalarOutput,
-						isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || segCtx.isOuterLimitedPipe,
-						isCapturedExpr:         nestedItem.ctx.isCapturedExpr || segCtx.isCapturedExpr,
-						hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
-					}
-					if res := inspectShellDumpRecursive(rt, nestedCwd, sessionID, confirmScope, nestedItem.command, depth+1, mergedCtx, db); res.blocked || res.needDBForWarn {
+				continue
+			}
+			nestedCwd := applyChdirDirs(activeCwd, nmeta.chdirDirs)
+			if nmeta.usedEnvSplitString {
+				texts := make([]string, 0, 1+len(nmeta.decodedPayloads))
+				texts = append(texts, stage)
+				texts = append(texts, nmeta.decodedPayloads...)
+				if res := checkSensitiveFallback(rt, nestedCwd, sessionID, confirmScope, texts, "env split-string", db); res.blocked || res.needDBForWarn {
+					return res
+				}
+			}
+			if len(nestedItems) > 0 {
+				if depth+1 >= maxShellDumpInspectDepth {
+					if res := wrapperCapExceededResult(rt, sessionID, confirmScope, db); res.blocked || res.needDBForWarn {
 						return res
+					}
+				} else {
+					for _, nestedItem := range nestedItems {
+						mergedCtx := shellDumpContext{
+							isScalarOutput:         nestedItem.ctx.isScalarOutput || segCtx.isScalarOutput,
+							isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || segCtx.isOuterLimitedPipe,
+							isCapturedExpr:         nestedItem.ctx.isCapturedExpr || segCtx.isCapturedExpr,
+							hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
+						}
+						if res := inspectShellDumpRecursive(rt, nestedCwd, sessionID, confirmScope, nestedItem.command, depth+1, mergedCtx, db); res.blocked || res.needDBForWarn {
+							return res
+						}
 					}
 				}
 			}
