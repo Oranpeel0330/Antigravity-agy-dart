@@ -30,6 +30,7 @@ const (
 	MaxSearchQueries       = 20
 	MaxSearchQueryChars    = 256
 	MaxIslandStreamClients = 16
+	MaxCutoffBytes         = 1 << 30
 )
 
 type ServiceDeps struct {
@@ -496,6 +497,104 @@ func (s *Service) handleCacheDiag(_ context.Context, _ *http.Request, data map[s
 	}, nil
 }
 
+func buildHandoffPromptAnchors(b handoff.Brief, convID string, confirmed bool) *handoff.PromptAnchors {
+	cp := b.Checkpoint
+	var failing, passing []handoff.PromptCheck
+	appendSlot := func(kind string, slot *store.VerificationSlot) {
+		if slot == nil {
+			return
+		}
+		chk := handoff.PromptCheck{
+			Kind:     kind,
+			Command:  slot.Command,
+			Summary:  slot.Summary,
+			SourceID: slot.SourceID,
+		}
+		if slot.OK {
+			passing = append(passing, chk)
+		} else {
+			failing = append(failing, chk)
+		}
+	}
+	appendSlot("test", cp.LastTest)
+	appendSlot("build", cp.LastBuild)
+
+	var sources []handoff.PromptSource
+	for i, src := range b.RecentSources {
+		if i >= 6 {
+			break
+		}
+		sources = append(sources, handoff.PromptSource{ID: src.ID, Label: src.Label})
+	}
+	modFiles := cp.ModifiedFiles
+	if len(modFiles) > 12 {
+		modFiles = modFiles[:12]
+	}
+	var modCount *int
+	if cp.ModifiedFileCount > 0 || len(modFiles) > 0 {
+		n := cp.ModifiedFileCount
+		if n < len(modFiles) {
+			n = len(modFiles)
+		}
+		modCount = &n
+	}
+	tasks := b.OpenTasks
+	if len(tasks) > 5 {
+		tasks = tasks[:5]
+	}
+	resumeSame := ""
+	if b.SessionID != "" {
+		resumeSame = fmt.Sprintf("ctx_resume(sessionId='%s')", b.SessionID)
+	}
+	return &handoff.PromptAnchors{
+		Confirmed:         confirmed,
+		ConversationID:    convID,
+		SessionID:         b.SessionID,
+		Workspace:         b.Workspace,
+		Branch:            b.Branch,
+		ModifiedFiles:     modFiles,
+		ModifiedFileCount: modCount,
+		FailingChecks:     failing,
+		PassingChecks:     passing,
+		RecentSources:     sources,
+		NextTasks:         tasks,
+		ResumeSameWindow:  resumeSame,
+	}
+}
+
+func buildHandoffCompactCommand(b handoff.Brief) HandoffCompactCommandDTO {
+	var parts []string
+	if b.Branch != "" {
+		parts = append(parts, "branch="+b.Branch)
+	}
+	if len(b.Checkpoint.ModifiedFiles) > 0 {
+		files := b.Checkpoint.ModifiedFiles
+		if len(files) > 6 {
+			files = files[:6]
+		}
+		parts = append(parts, "files="+strings.Join(files, ","))
+	}
+	if b.Checkpoint.LastTest != nil && !b.Checkpoint.LastTest.OK && b.Checkpoint.LastTest.Command != "" {
+		parts = append(parts, "failingTest="+b.Checkpoint.LastTest.Command)
+	}
+	if b.Checkpoint.LastBuild != nil && !b.Checkpoint.LastBuild.OK && b.Checkpoint.LastBuild.Command != "" {
+		parts = append(parts, "failingBuild="+b.Checkpoint.LastBuild.Command)
+	}
+	if b.SessionID != "" {
+		parts = append(parts, fmt.Sprintf("ctx_resume(%s)", b.SessionID))
+	}
+	suffix := ""
+	if len(parts) > 0 {
+		suffix = " [" + strings.Join(parts, " | ") + "]"
+	}
+	return HandoffCompactCommandDTO{
+		Zh: "/compact 保留红线约束、已改文件、失败报错与待办，压缩后使用 ctx_resume 恢复" + suffix,
+		En: "/compact preserve constraints, modified files, failing checks & open tasks, then recover via ctx_resume" + suffix,
+	}
+}
+
+type HandoffCompactCommandDTO = HandoffLocalizedTextDTO
+
 func (s *Service) handleHandoff(ctx context.Context, r *http.Request, data map[string]any) (any, error) {
 	if err := validateStringFields(data, "scope", "conversationId", "sessionId", "cwd", "mode"); err != nil {
 		return nil, err
@@ -504,20 +603,78 @@ func (s *Service) handleHandoff(ctx context.Context, r *http.Request, data map[s
 	if mode == "agent" && r.Method != http.MethodPost {
 		return nil, badRequest("mode=agent requires POST")
 	}
-	_, sess := resolveSessionScope(data)
+	includePrompt, hasIncludePrompt, err := boolField(data, "includeHandoffPrompt")
+	if err != nil {
+		return nil, err
+	}
+	reqConfirmed, hasReqConfirmed, err := boolField(data, "conversationConfirmed")
+	if err != nil {
+		return nil, err
+	}
+
+	resolvedScope, sess := resolveSessionScope(data)
+	convID := strField(data, "conversationId")
+	if convID == "" && resolvedScope == "conversation" {
+		convID = strField(data, "sessionId")
+	}
+	respScope := "global"
+	if resolvedScope == "conversation" && convID != "" && !isReservedIslandConvID(convID) && isSafeConvIDValue(convID) {
+		respScope = "conversation"
+	}
+	confirmedConv := respScope == "conversation"
+	if hasReqConfirmed && !reqConfirmed {
+		confirmedConv = false
+	}
+
 	var q store.Q
 	if s.deps.DB != nil {
 		q = s.deps.DB.Q
 	}
 	brief := handoff.BuildBrief(ctx, q, handoff.BriefOptions{
-		SessionID: sess,
-		Workspace: strField(data, "cwd"),
+		SessionID:             sess,
+		Workspace:             strField(data, "cwd"),
+		ConversationConfirmed: &confirmedConv,
 	})
+	anchors := buildHandoffPromptAnchors(brief, convID, confirmedConv)
+	compactCmd := buildHandoffCompactCommand(brief)
+
+	var promptDTO *HandoffLocalizedTextDTO
+	if confirmedConv && (!hasIncludePrompt || includePrompt) {
+		redaction := true
+		promptDTO = &HandoffLocalizedTextDTO{
+			Zh: handoff.FormatSemanticPrompt(handoff.PromptInput{
+				ConfirmedConversation:  true,
+				SecretRedactionEnabled: &redaction,
+				Lang:                   "zh",
+				Greeting:               handoff.GreetingPref{Mode: "none"},
+				Anchors:                anchors,
+			}),
+			En: handoff.FormatSemanticPrompt(handoff.PromptInput{
+				ConfirmedConversation:  true,
+				SecretRedactionEnabled: &redaction,
+				Lang:                   "en",
+				Greeting:               handoff.GreetingPref{Mode: "none"},
+				Anchors:                anchors,
+			}),
+		}
+	}
+
+	respConvID := ""
+	if respScope == "conversation" {
+		respConvID = convID
+	}
 	return HandoffResponse{
-		OK:        true,
-		SessionID: string(sess),
-		Mode:      mode,
-		Brief:     handoffBriefFromDomain(brief),
+		OK:                    true,
+		Scope:                 respScope,
+		ConversationID:        respConvID,
+		SessionID:             string(sess),
+		Mode:                  mode,
+		ConfirmedConversation: confirmedConv,
+		Markdown:              brief.Markdown,
+		Anchors:               anchors,
+		HandoffPrompt:         promptDTO,
+		CompactCommand:        &compactCmd,
+		Brief:                 handoffBriefFromDomain(brief),
 	}, nil
 }
 
@@ -941,6 +1098,17 @@ func (h *IslandStreamHub) remove(target *sseClient) {
 	}
 }
 
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || len(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes])
+}
+
 func (s *Service) handleSearch(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
 	if err := validateStringFields(data, "sourceId", "conversationId", "sessionId", "scope"); err != nil {
 		return nil, err
@@ -959,20 +1127,13 @@ func (s *Service) handleSearch(_ context.Context, _ *http.Request, data map[stri
 			if !ok {
 				return nil, badRequest("Each item in 'queries' must be a string")
 			}
-			if len(str) > MaxSearchQueryChars {
-				str = str[:MaxSearchQueryChars]
-			}
-			queries = append(queries, str)
+			queries = append(queries, truncateRunes(str, MaxSearchQueryChars))
 		}
 	} else {
 		if err := validateStringFields(data, "query"); err != nil {
 			return nil, err
 		}
-		q := strField(data, "query")
-		if len(q) > MaxSearchQueryChars {
-			q = q[:MaxSearchQueryChars]
-		}
-		queries = []string{q}
+		queries = []string{truncateRunes(strField(data, "query"), MaxSearchQueryChars)}
 	}
 	if s.deps.DB == nil {
 		return SearchResponse{
@@ -1142,18 +1303,29 @@ func (s *Service) handleCutoff(_ context.Context, _ *http.Request, data map[stri
 		return nil, badRequest("cutoffBytes is required")
 	}
 	num, ok := rawVal.(float64)
-	if !ok || num < 0 {
-		return nil, badRequest("cutoffBytes must be a non-negative number")
+	if !ok || math.IsNaN(num) || math.IsInf(num, 0) || math.Trunc(num) != num || num < 0 || num > MaxCutoffBytes {
+		return nil, badRequest(fmt.Sprintf("cutoffBytes must be an integer between 0 and %d", MaxCutoffBytes))
 	}
+	cutoff := int(num)
 	if s.deps.DB != nil {
 		scope, sess := resolveSessionScope(data)
 		if scope == "app" || scope == "lifetime" {
-			_ = store.SetMeta(s.deps.DB.Q, store.KeyCutoffGlobal(), int(num))
+			_ = store.SetMeta(s.deps.DB.Q, store.KeyCutoffGlobal(), cutoff)
 		} else {
-			_ = store.SetMeta(s.deps.DB.Q, store.KeyCutoffSession(sess), int(num))
+			_ = store.SetMeta(s.deps.DB.Q, store.KeyCutoffSession(sess), cutoff)
 		}
 	}
-	return CutoffResponse{OK: true, CutoffBytes: int(num)}, nil
+	return CutoffResponse{OK: true, CutoffBytes: cutoff}, nil
+}
+
+var exemptionCategories = map[string][]string{
+	"images":    {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico", ".tiff", ".psd"},
+	"documents": {".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".odt", ".rtf"},
+	"code":      {".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".rs", ".go", ".java", ".c", ".cpp", ".h", ".cs", ".html", ".css", ".yaml", ".yml", ".sh", ".ps1"},
+	"models3d":  {".blend", ".fbx", ".obj", ".gltf", ".glb", ".stl", ".dae", ".3ds", ".step", ".iges"},
+	"music":     {".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".midi"},
+	"video":     {".mp4", ".mov", ".avi", ".mkv", ".webm", ".flv", ".wmv", ".m4v"},
+	"archives":  {".zip", ".tar", ".gz", ".7z", ".rar", ".wasm"},
 }
 
 func (s *Service) handleExemptions(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
@@ -1164,16 +1336,68 @@ func (s *Service) handleExemptions(_ context.Context, _ *http.Request, data map[
 	ext := strField(data, "ext")
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if action == "add" && ext != "" {
-		s.exemptions = append(s.exemptions, ext)
-	} else if action == "remove" && ext != "" {
-		filtered := s.exemptions[:0]
-		for _, item := range s.exemptions {
-			if item != ext {
-				filtered = append(filtered, item)
+	switch action {
+	case "add":
+		if ext != "" {
+			exists := false
+			for _, item := range s.exemptions {
+				if item == ext {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				s.exemptions = append(s.exemptions, ext)
 			}
 		}
-		s.exemptions = filtered
+	case "remove":
+		if ext != "" {
+			filtered := s.exemptions[:0]
+			for _, item := range s.exemptions {
+				if item != ext {
+					filtered = append(filtered, item)
+				}
+			}
+			s.exemptions = filtered
+		}
+	case "toggleCategory":
+		catExts, ok := exemptionCategories[ext]
+		if !ok {
+			return nil, badRequest(fmt.Sprintf("Unknown exemption category %q", ext))
+		}
+		present := make(map[string]bool, len(s.exemptions))
+		for _, item := range s.exemptions {
+			present[item] = true
+		}
+		allPresent := true
+		for _, ce := range catExts {
+			if !present[ce] {
+				allPresent = false
+				break
+			}
+		}
+		if allPresent {
+			removeSet := make(map[string]bool, len(catExts))
+			for _, ce := range catExts {
+				removeSet[ce] = true
+			}
+			filtered := s.exemptions[:0]
+			for _, item := range s.exemptions {
+				if !removeSet[item] {
+					filtered = append(filtered, item)
+				}
+			}
+			s.exemptions = filtered
+		} else {
+			for _, ce := range catExts {
+				if !present[ce] {
+					s.exemptions = append(s.exemptions, ce)
+					present[ce] = true
+				}
+			}
+		}
+	case "reset":
+		s.exemptions = []string{}
 	}
 	out := make([]string, len(s.exemptions))
 	copy(out, s.exemptions)
@@ -1224,10 +1448,15 @@ func (s *Service) handleMaintenance(ctx context.Context, _ *http.Request, data m
 	}
 	action := strField(data, "action")
 	if action == "uiAppearance" && s.deps.DB != nil {
-		app := store.UIAppearance{
-			Theme:   strField(data, "theme"),
-			Palette: strField(data, "palette"),
-			Lang:    strField(data, "lang"),
+		app := s.currentUIAppearance()
+		if theme := strField(data, "theme"); theme != "" {
+			app.Theme = theme
+		}
+		if palette := strField(data, "palette"); palette != "" {
+			app.Palette = palette
+		}
+		if lang := strField(data, "lang"); lang != "" {
+			app.Lang = lang
 		}
 		if err := store.SetMeta(s.deps.DB.Q, store.KeyUIAppearance(), app); err != nil {
 			return nil, err

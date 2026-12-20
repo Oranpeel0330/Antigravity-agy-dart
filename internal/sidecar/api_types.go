@@ -189,11 +189,13 @@ type SourceChunksRequest struct {
 }
 
 type HandoffRequest struct {
-	Scope          SearchScope `json:"scope,omitempty"`
-	ConversationID string      `json:"conversationId,omitempty"`
-	SessionID      string      `json:"sessionId,omitempty"`
-	Cwd            string      `json:"cwd,omitempty"`
-	Mode           string      `json:"mode,omitempty"`
+	Scope                 SearchScope `json:"scope,omitempty"`
+	ConversationID        string      `json:"conversationId,omitempty"`
+	SessionID             string      `json:"sessionId,omitempty"`
+	Cwd                   string      `json:"cwd,omitempty"`
+	Mode                  string      `json:"mode,omitempty"`
+	ConversationConfirmed *bool       `json:"conversationConfirmed,omitempty"`
+	IncludeHandoffPrompt  *bool       `json:"includeHandoffPrompt,omitempty"`
 }
 
 type SafetyAuditRequest struct {
@@ -265,6 +267,9 @@ type WatchdogActionRequest struct {
 	Action         watchdog.UserActionKind `json:"action"`
 	ConversationID string                  `json:"conversationId,omitempty"`
 	SnoozeSec      *int                    `json:"snoozeSec,omitempty"`
+	Reason         string                  `json:"reason,omitempty"`
+	Source         string                  `json:"source,omitempty"`
+	SkipOSFocus    *bool                   `json:"skipOSFocus,omitempty"`
 	ThemeMode      UIThemeMode             `json:"themeMode,omitempty"`
 	Theme          UIThemeMode             `json:"theme,omitempty"`
 	Palette        UIPalette               `json:"palette,omitempty"`
@@ -278,10 +283,12 @@ type WatchdogActionRequest struct {
 }
 
 type RemoteNotifyRequest struct {
-	Action  string         `json:"action,omitempty"`
-	Channel notify.Channel `json:"channel,omitempty"`
-	Webhook string         `json:"webhook,omitempty"`
-	URL     string         `json:"url,omitempty"`
+	Action      string         `json:"action,omitempty"`
+	Enabled     *bool          `json:"enabled,omitempty"`
+	Channel     notify.Channel `json:"channel,omitempty"`
+	Webhook     string         `json:"webhook,omitempty"`
+	URL         string         `json:"url,omitempty"`
+	CooldownSec *int           `json:"cooldownSec,omitempty"`
 }
 
 type StarPromptRequest struct {
@@ -480,11 +487,23 @@ func handoffBriefFromDomain(b handoff.Brief) HandoffBriefDTO {
 	}
 }
 
+type HandoffLocalizedTextDTO struct {
+	Zh string `json:"zh"`
+	En string `json:"en"`
+}
+
 type HandoffResponse struct {
-	OK        bool            `json:"ok"`
-	SessionID string          `json:"sessionId"`
-	Mode      string          `json:"mode"`
-	Brief     HandoffBriefDTO `json:"brief"`
+	OK                    bool                     `json:"ok"`
+	Scope                 string                   `json:"scope"`
+	ConversationID        string                   `json:"conversationId,omitempty"`
+	SessionID             string                   `json:"sessionId"`
+	Mode                  string                   `json:"mode"`
+	ConfirmedConversation bool                     `json:"confirmedConversation"`
+	Markdown              string                   `json:"markdown"`
+	Anchors               *handoff.PromptAnchors   `json:"anchors,omitempty"`
+	HandoffPrompt         *HandoffLocalizedTextDTO `json:"handoffPrompt,omitempty"`
+	CompactCommand        *HandoffLocalizedTextDTO `json:"compactCommand,omitempty"`
+	Brief                 HandoffBriefDTO          `json:"brief"`
 }
 
 type WatchdogResponse struct {
@@ -667,6 +686,12 @@ type WatchdogKeepaliveResponse struct {
 	TTLKeepaliveIntervalSec *int   `json:"ttlKeepaliveIntervalSec,omitempty"`
 }
 
+type WatchdogGlobalKeepaliveResponse struct {
+	OK                         bool   `json:"ok"`
+	Action                     string `json:"action"`
+	GlobalTtlKeepaliveMaxCount int    `json:"globalTtlKeepaliveMaxCount"`
+}
+
 type WatchdogFallbackActionResponse struct {
 	OK     bool   `json:"ok"`
 	Action string `json:"action"`
@@ -771,6 +796,7 @@ func EndpointRegistry() []EndpointSpec {
 			ResponseVariants: []any{
 				watchdog.ActionResult{},
 				WatchdogFallbackActionResponse{},
+				WatchdogGlobalKeepaliveResponse{},
 				WatchdogKeepaliveResponse{},
 				WatchdogUIAppearanceResponse{},
 				WatchdogUILangResponse{},
@@ -803,7 +829,7 @@ func ActionOverloadRegistry() []OverloadGroup {
 				{Key: string(watchdog.ActionSetTTLKeepalive), Request: WatchdogActionRequest{}, Variants: []any{WatchdogKeepaliveResponse{}}},
 				{Key: string(watchdog.ActionResetTTLKeepalive), Request: WatchdogActionRequest{}, Variants: []any{WatchdogKeepaliveResponse{}}},
 				{Key: string(watchdog.ActionResetTTLKeepaliveOverride), Request: WatchdogActionRequest{}, Variants: []any{WatchdogKeepaliveResponse{}}},
-				{Key: string(watchdog.ActionSetGlobalKA), Request: WatchdogActionRequest{}, Variants: []any{watchdog.ActionResult{}, WatchdogFallbackActionResponse{}}},
+				{Key: string(watchdog.ActionSetGlobalKA), Request: WatchdogActionRequest{}, Variants: []any{WatchdogGlobalKeepaliveResponse{}}},
 				{Key: string(watchdog.ActionSetDesktopNotify), Request: WatchdogActionRequest{}, Variants: []any{watchdog.ActionResult{}, WatchdogFallbackActionResponse{}}},
 				{Key: string(watchdog.ActionSetUIAppearance), Request: WatchdogActionRequest{}, Variants: []any{WatchdogUIAppearanceResponse{}}},
 				{Key: string(watchdog.ActionSetUILang), Request: WatchdogActionRequest{}, Variants: []any{WatchdogUILangResponse{}}},

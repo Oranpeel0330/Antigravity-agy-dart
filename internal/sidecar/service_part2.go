@@ -174,19 +174,27 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 		}
 		if s.deps.Watchdog == nil {
 			maxVal := 0
-			if ua.MaxCount != nil {
+			if ua.Enabled != nil && !*ua.Enabled {
+				maxVal = 0
+			} else if ua.MaxCount != nil {
 				maxVal = *ua.MaxCount
+			} else if ua.Enabled != nil && *ua.Enabled {
+				maxVal = 1
 			}
-			return map[string]any{"ok": true, "action": action, "globalTtlKeepaliveMaxCount": maxVal}, nil
+			return WatchdogGlobalKeepaliveResponse{
+				OK:                         true,
+				Action:                     action,
+				GlobalTtlKeepaliveMaxCount: maxVal,
+			}, nil
 		}
 		if _, err := s.deps.Watchdog.Act(ctx, ua); err != nil {
 			return nil, badRequest(err.Error())
 		}
 		snap := s.deps.Watchdog.Snapshot()
-		return map[string]any{
-			"ok":                         true,
-			"action":                     action,
-			"globalTtlKeepaliveMaxCount": snap.GlobalKeepaliveMax,
+		return WatchdogGlobalKeepaliveResponse{
+			OK:                         true,
+			Action:                     action,
+			GlobalTtlKeepaliveMaxCount: snap.GlobalKeepaliveMax,
 		}, nil
 
 	case watchdog.ActionSetTTLKeepalive:
@@ -254,6 +262,66 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 			TTLKeepaliveMaxCount:    &kaMax,
 			TTLKeepaliveIntervalSec: &kaIv,
 		}, nil
+	case watchdog.ActionSetDesktopNotify:
+		if rawEnabled, exists := data["enabled"]; exists {
+			if rawEnabled == nil {
+				return nil, badRequest("Field 'enabled' must be a boolean")
+			}
+			en, _, err := boolField(data, "enabled")
+			if err != nil {
+				return nil, err
+			}
+			ua.Enabled = &en
+		}
+	case watchdog.ActionSnooze:
+		if err := validateStringFields(data, "reason", "source"); err != nil {
+			return nil, err
+		}
+		if rawSec, exists := data["snoozeSec"]; exists && rawSec != nil {
+			n, err := parseStrictKeepaliveInt(rawSec, 1, 86400, "Invalid 'snoozeSec' value: expected integer between 1 and 86400")
+			if err != nil {
+				return nil, err
+			}
+			ua.SnoozeSec = n
+		}
+		ua.Reason = strField(data, "reason")
+		ua.Source = strField(data, "source")
+	case watchdog.ActionSetConvKeepalive:
+		rawConv := strField(data, "conversationId")
+		if rawConv != "" && !isReservedIslandConvID(rawConv) && !isSafeConvIDValue(rawConv) {
+			return nil, badRequest("Invalid 'conversationId' value")
+		}
+		if rawEnabled, exists := data["enabled"]; exists && rawEnabled != nil {
+			en, _, err := boolField(data, "enabled")
+			if err != nil {
+				return nil, err
+			}
+			ua.Enabled = &en
+		}
+		if rawMax, exists := data["maxCount"]; exists && rawMax != nil {
+			n, err := parseStrictKeepaliveInt(rawMax, 1, 20, "Invalid 'maxCount' value: expected integer between 1 and 20")
+			if err != nil {
+				return nil, err
+			}
+			ua.MaxCount = &n
+		}
+		if rawInterval, exists := data["intervalSec"]; exists && rawInterval != nil {
+			n, err := parseStrictKeepaliveInterval(rawInterval)
+			if err != nil {
+				return nil, err
+			}
+			ua.IntervalSec = &n
+		}
+	case watchdog.ActionFocus:
+		if err := validateStringFields(data, "source"); err != nil {
+			return nil, err
+		}
+		if skip, hasSkip, err := boolField(data, "skipOSFocus"); err != nil {
+			return nil, err
+		} else if hasSkip {
+			ua.SkipOSFocus = skip
+		}
+		ua.Source = strField(data, "source")
 	}
 
 	if s.deps.Watchdog == nil {
@@ -309,11 +377,15 @@ func (s *Service) handleRemoteNotify(ctx context.Context, _ *http.Request, data 
 	if err := validateStringFields(data, "action", "channel", "webhook", "url"); err != nil {
 		return nil, err
 	}
+	targetURL := strField(data, "url")
+	if targetURL == "" {
+		targetURL = strField(data, "webhook")
+	}
 	if strField(data, "action") == "test" {
 		rn := notify.NewRemote(notify.RemoteConfig{
 			Enabled: true,
 			Channel: notify.Channel(strField(data, "channel")),
-			URL:     strField(data, "url"),
+			URL:     targetURL,
 		}, false)
 		if err := rn.TestSend(ctx); err != nil {
 			return nil, badRequest(err.Error())
@@ -321,12 +393,29 @@ func (s *Service) handleRemoteNotify(ctx context.Context, _ *http.Request, data 
 		tested := true
 		return RemoteNotifyResponse{OK: true, Tested: &tested}, nil
 	}
+	enabled, hasEnabled, err := boolField(data, "enabled")
+	if err != nil {
+		return nil, err
+	}
+	if !hasEnabled {
+		enabled = targetURL != ""
+	}
+	cooldownSec := 0
+	if rawCD, exists := data["cooldownSec"]; exists && rawCD != nil {
+		n, err := parseStrictKeepaliveInt(rawCD, 0, 86400, "Invalid 'cooldownSec' value: expected integer between 0 and 86400")
+		if err != nil {
+			return nil, err
+		}
+		cooldownSec = n
+	}
 	if s.deps.DB != nil {
 		cfg := store.RemoteNotifyConfig{
-			Enabled:   true,
-			Channel:   strField(data, "channel"),
-			Webhook:   strField(data, "webhook"),
-			UpdatedTs: time.Now().UnixMilli(),
+			Enabled:     enabled,
+			Channel:     strField(data, "channel"),
+			Webhook:     strField(data, "webhook"),
+			URL:         targetURL,
+			CooldownSec: cooldownSec,
+			UpdatedTs:   time.Now().UnixMilli(),
 		}
 		_ = store.SetMeta(s.deps.DB.Q, store.KeyRemoteNotifyConfig(), cfg)
 	}
@@ -379,13 +468,34 @@ func (s *Service) handlePopout(ctx context.Context, _ *http.Request, data map[st
 	} else if ok {
 		pinPtr = &v
 	}
+	var hostOnlyPtr *bool
+	if v, ok, err := boolField(data, "hostOnly"); err != nil {
+		return nil, err
+	} else if ok {
+		hostOnlyPtr = &v
+	}
+	var showQuotaPtr *bool
+	if v, ok, err := boolField(data, "showQuota"); err != nil {
+		return nil, err
+	} else if ok {
+		showQuotaPtr = &v
+	}
+	var autoLaunchPtr *bool
+	if v, ok, err := boolField(data, "autoLaunch"); err != nil {
+		return nil, err
+	} else if ok {
+		autoLaunchPtr = &v
+	}
 	res := s.deps.Popout.Handle(ctx, PopoutRequest{
 		Action:      PopoutAction(strField(data, "action")),
 		Enabled:     enabledPtr,
+		FocusOnly:   hostOnlyPtr,
 		AlwaysOnTop: pinPtr,
 		Theme:       strField(data, "theme"),
 		Palette:     strField(data, "palette"),
 		Lang:        strField(data, "lang"),
+		ShowQuota:   showQuotaPtr,
+		AutoLaunch:  autoLaunchPtr,
 		Browser:     strField(data, "browser"),
 	})
 	if !res.OK {
