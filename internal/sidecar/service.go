@@ -1299,8 +1299,8 @@ func (s *Service) handleCutoff(_ context.Context, _ *http.Request, data map[stri
 		return nil, badRequest("cutoffBytes is required")
 	}
 	num, ok := rawVal.(float64)
-	if !ok || math.IsNaN(num) || math.IsInf(num, 0) || num < 0 || num > float64(math.MaxInt32) {
-		return nil, badRequest("cutoffBytes must be a finite non-negative number within range")
+	if !ok || math.IsNaN(num) || math.IsInf(num, 0) || math.Trunc(num) != num || num < 0 || num > float64(math.MaxInt32) {
+		return nil, badRequest("cutoffBytes must be a finite non-negative integer within range")
 	}
 	cutoff := int(num)
 	if s.deps.DB != nil {

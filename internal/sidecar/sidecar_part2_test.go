@@ -941,11 +941,14 @@ func TestSidecarHardeningD1aToD1e(t *testing.T) {
 		t.Fatalf("handleSearch returned 0 hits for 90-rune CJK query")
 	}
 
-	// D1b: handleCutoff rejects NaN/Inf/negative/overflow floats.
-	for _, bad := range []any{float64(1e30), float64(-1), math.NaN(), math.Inf(1)} {
+	// D1b: handleCutoff rejects NaN/Inf/negative/overflow/fractional floats and accepts integers.
+	for _, bad := range []any{float64(1e30), float64(-1), float64(1.5), math.NaN(), math.Inf(1)} {
 		if _, err := svc.handleCutoff(context.Background(), nil, map[string]any{"cutoffBytes": bad}); err == nil {
 			t.Fatalf("handleCutoff(%v) unexpectedly succeeded", bad)
 		}
+	}
+	if res, err := svc.handleCutoff(context.Background(), nil, map[string]any{"cutoffBytes": float64(1024)}); err != nil || res.(CutoffResponse).CutoffBytes != 1024 {
+		t.Fatalf("handleCutoff(1024) failed: res=%+v err=%v", res, err)
 	}
 
 	// D1c: handleMaintenance uiAppearance merges omitted fields with existing values.
@@ -1002,6 +1005,16 @@ func TestSidecarHardeningD1aToD1e(t *testing.T) {
 	rnCfg, ok, err := store.GetMeta(db.Q, store.KeyRemoteNotifyConfig())
 	if err != nil || !ok || rnCfg.Enabled || rnCfg.Webhook != "https://example.invalid/hook" || rnCfg.CooldownSec != 120 {
 		t.Fatalf("handleRemoteNotify persisted wrong config: ok=%v err=%v cfg=%+v", ok, err, rnCfg)
+	}
+	// Partial update omitting enabled/channel/url must preserve previous values.
+	if _, err := svc.handleRemoteNotify(context.Background(), nil, map[string]any{
+		"cooldownSec": float64(60),
+	}); err != nil {
+		t.Fatalf("partial handleRemoteNotify failed: %v", err)
+	}
+	rnCfg2, ok, err := store.GetMeta(db.Q, store.KeyRemoteNotifyConfig())
+	if err != nil || !ok || rnCfg2.Enabled || rnCfg2.Channel != "webhook" || rnCfg2.Webhook != "https://example.invalid/hook" || rnCfg2.CooldownSec != 60 {
+		t.Fatalf("partial handleRemoteNotify clobbered existing fields: ok=%v err=%v cfg=%+v", ok, err, rnCfg2)
 	}
 
 	// D1e: handleWatchdogAction forwards params for setDesktopNotify, snooze, setConvKeepalive, focus.

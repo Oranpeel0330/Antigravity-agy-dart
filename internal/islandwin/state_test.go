@@ -409,7 +409,7 @@ func TestCopyControllerAndTooltips(t *testing.T) {
 			t.Errorf("IsValidTargetConvID(%q) = false", id)
 		}
 	}
-	for _, id := range []string{"", "default", "DEFAULT", "app", "all", "lifetime", "session", "__unbound__",
+	for _, id := range []string{"", "default", "DEFAULT", "app", "all", "lifetime", "session", "global", "GLOBAL", "__unbound__",
 		"null", "undefined", "bad..id", "bad/id", "bad space", strings.Repeat("a", 161)} {
 		if IsValidTargetConvID(id) {
 			t.Errorf("IsValidTargetConvID(%q) = true", id)

@@ -153,7 +153,7 @@ func ValidateReleaseURL(rawURL string) (*url.URL, error) {
 		return nil, ErrDisallowedURL
 	}
 	u, err := url.Parse(clean)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Port() != "" {
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Port() != "" || u.RawQuery != "" || u.ForceQuery {
 		return nil, ErrDisallowedURL
 	}
 	if strings.ToLower(u.Hostname()) != "github.com" {
@@ -168,7 +168,9 @@ func ValidateReleaseURL(rawURL string) (*url.URL, error) {
 func hasSafeRepoPathPrefix(u *url.URL, prefix string) bool {
 	escaped := u.EscapedPath()
 	lowerEsc := strings.ToLower(escaped)
-	if strings.Contains(escaped, "..") || strings.Contains(escaped, `\`) || strings.Contains(lowerEsc, "%2e") || strings.Contains(lowerEsc, "%2f") || strings.Contains(lowerEsc, "%5c") {
+	if strings.Contains(escaped, "..") || strings.Contains(escaped, `\`) ||
+		strings.Contains(lowerEsc, "%2e") || strings.Contains(lowerEsc, "%2f") || strings.Contains(lowerEsc, "%5c") ||
+		strings.Contains(lowerEsc, "%252e") || strings.Contains(lowerEsc, "%252f") || strings.Contains(lowerEsc, "%255c") {
 		return false
 	}
 	return strings.HasPrefix(strings.ToLower(u.Path), strings.ToLower(prefix))
@@ -187,6 +189,9 @@ func validateDownloadURLInternal(rawURL string, allowRedirectTargets bool, depth
 		return nil, ErrDisallowedURL
 	}
 	if u.Port() != "" {
+		return nil, ErrDisallowedURL
+	}
+	if !allowRedirectTargets && (u.RawQuery != "" || u.ForceQuery) {
 		return nil, ErrDisallowedURL
 	}
 	host := strings.ToLower(u.Hostname())

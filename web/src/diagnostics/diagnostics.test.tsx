@@ -422,6 +422,15 @@ describe('MCP App Diagnostics UI', () => {
         data: { jsonrpc: '2.0', id: 603, method: 'ping', params: {} },
       })
     );
+    for (const [idx, taintedOrigin] of ['http://evil.com ', 'https://good.local ', ' https://good.local'].entries()) {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeParent,
+          origin: taintedOrigin,
+          data: { jsonrpc: '2.0', id: 604 + idx, method: 'ping', params: {} },
+        })
+      );
+    }
     window.dispatchEvent(
       new MessageEvent('message', {
         source: fakeParent,
@@ -433,6 +442,9 @@ describe('MCP App Diagnostics UI', () => {
     expect(posted.find((m) => m.id === 601)).toBeUndefined();
     expect(posted.find((m) => m.id === 602)).toBeUndefined();
     expect(posted.find((m) => m.id === 603)).toBeUndefined();
+    expect(posted.find((m) => m.id === 604)).toBeUndefined();
+    expect(posted.find((m) => m.id === 605)).toBeUndefined();
+    expect(posted.find((m) => m.id === 606)).toBeUndefined();
     expect(posted.find((m) => m.method === 'ui/notifications/initialized')).toBeUndefined();
 
     // First legitimate origin can still lock and complete handshake.

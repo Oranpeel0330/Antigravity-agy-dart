@@ -410,6 +410,11 @@ func TestCoordinatorRequiresSignatureByDefaultAndRestrictsRepoURLs(t *testing.T)
 		"https://github.com/attacker/evil/releases/download/v99/agy-dart",
 		"https://github.com/" + Repo + "/releases/download/../../../attacker/evil/agy-dart",
 		"https://github.com/" + Repo + "/releases/download/%2e%2e/evil",
+		"https://github.com/" + Repo + "/releases/download/%252e%252e/evil",
+		"https://github.com/" + Repo + "/releases/download/v99/a%252fb",
+		"https://github.com/" + Repo + "/releases/download/v99/a%255cb",
+		"https://github.com/" + Repo + "/releases/download/v99/agy-dart?foo=bar",
+		"https://github.com/" + Repo + "/releases/download/v99/agy-dart?",
 		"https://ghfast.top/https://github.com/attacker/evil/releases/download/v99/agy-dart",
 		"https://ghfast.top/https://gh-proxy.com/https://github.com/" + Repo + "/releases/download/v99/agy-dart",
 		"https://objects.githubusercontent.com/attacker/evil",
@@ -428,6 +433,9 @@ func TestCoordinatorRequiresSignatureByDefaultAndRestrictsRepoURLs(t *testing.T)
 		"https://github.com/attacker/evil/releases/tag/v1.0.0",
 		"https://evil.example/releases/tag/v1.0.0",
 		"https://github.com/" + Repo + "/../../attacker/evil",
+		"https://github.com/" + Repo + "/releases/tag/%252e%252e/evil",
+		"https://github.com/" + Repo + "/releases/tag/v1.0.0?foo=bar",
+		"https://github.com/" + Repo + "/releases/tag/v1.0.0?",
 	} {
 		if _, err := ValidateReleaseURL(badRelease); !errors.Is(err, ErrDisallowedURL) {
 			t.Errorf("ValidateReleaseURL(%q) = %v, want ErrDisallowedURL", badRelease, err)
@@ -436,8 +444,8 @@ func TestCoordinatorRequiresSignatureByDefaultAndRestrictsRepoURLs(t *testing.T)
 	if _, err := ValidateReleaseURL("https://github.com/" + Repo + "/releases/tag/v1.22.2"); err != nil {
 		t.Fatalf("valid ReleaseURL rejected: %v", err)
 	}
-	if _, err := ValidateDownloadURL("https://objects.githubusercontent.com/github-production-release-asset/123"); err != nil {
-		t.Fatalf("valid redirect target rejected: %v", err)
+	if _, err := ValidateDownloadURL("https://objects.githubusercontent.com/github-production-release-asset/123?X-Amz-Signature=abc"); err != nil {
+		t.Fatalf("valid redirect target with query params rejected: %v", err)
 	}
 
 	pubPEM, priv := generateTestEd25519Keypair(t)
