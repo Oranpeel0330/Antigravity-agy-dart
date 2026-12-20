@@ -818,7 +818,7 @@ func (c *NetClient) runStream(ctx context.Context, cancel context.CancelFunc, my
 	var parser SseParser
 	var lastDrops int64
 	var lastTruncated int64
-	syncParserCounters := func() bool {
+	syncParserCounters := func(flushLog bool) bool {
 		var dDrop, dTrunc int64
 		if curDrops := parser.DroppedEvents(); curDrops > lastDrops {
 			dDrop = curDrops - lastDrops
@@ -830,7 +830,7 @@ func (c *NetClient) runStream(ctx context.Context, cancel context.CancelFunc, my
 			c.truncatedEvents.Add(dTrunc)
 			lastTruncated = curTrunc
 		}
-		if dDrop > 0 || dTrunc > 0 {
+		if flushLog && (dDrop > 0 || dTrunc > 0) {
 			c.logSSEAnomaly(false)
 			return true
 		}
@@ -838,7 +838,7 @@ func (c *NetClient) runStream(ctx context.Context, cancel context.CancelFunc, my
 	}
 	defer func() {
 		parser.Flush()
-		_ = syncParserCounters()
+		_ = syncParserCounters(false)
 		c.logSSEAnomaly(true)
 	}()
 	buf := make([]byte, streamReadChunkBytes)
@@ -847,7 +847,7 @@ func (c *NetClient) runStream(ctx context.Context, cancel context.CancelFunc, my
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			events := parser.FeedBytes(buf[:n])
-			if !syncParserCounters() && c.sseLogPending.Load() {
+			if !syncParserCounters(true) && c.sseLogPending.Load() {
 				c.logSSEAnomaly(false)
 			}
 			for _, ev := range events {
