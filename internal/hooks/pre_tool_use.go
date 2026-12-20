@@ -247,7 +247,11 @@ var (
 	legacyAgentInstRE       = regexp.MustCompile(`(?:^|/)\.agent/(?:skills|rules|agents)/`)
 )
 
-const maxShellDumpInspectDepth = 6
+const (
+	maxShellDumpInspectDepth = 6
+	maxFallbackDirCandidates = 1024
+	maxFallbackExistingDirs  = 16
+)
 
 type shellDumpContext struct {
 	isScalarOutput         bool
@@ -312,7 +316,16 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, paren
 		return PreToolVerdict{}, false
 	}
 	if depth >= maxShellDumpInspectDepth {
-		return checkSensitiveFallback(rt, cwdRaw, cmd, "exceeds wrapper/recursion depth limit", warnOut)
+		fbCwds := mergeUniqueDirs([]string{cwdRaw}, collectFallbackExistingDirs(rt, cmd, cwdRaw, cwdRaw))
+		for _, dir := range fbCwds {
+			if v, deny := checkSensitiveFallback(rt, dir, cmd, "exceeds wrapper/recursion depth limit", warnOut); deny {
+				return v, true
+			}
+			if warnOut != nil && warnOut.abs != "" {
+				return PreToolVerdict{}, false
+			}
+		}
+		return PreToolVerdict{}, false
 	}
 	cleanCmd := strings.TrimSpace(cmd)
 	if cleanCmd == "" {
@@ -391,20 +404,26 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, paren
 		} else {
 			for _, nestedItem := range extractNestedShellCommands(seg) {
 				nestedCwd := resolveWrapperCwd(rt, activeCwd, nestedItem.chdirs)
-				if v, deny := checkSensitiveFallback(rt, nestedCwd, nestedItem.command, "exceeds wrapper/recursion depth limit", warnOut); deny {
-					return v, true
-				}
-				if warnOut != nil && warnOut.abs != "" {
-					return PreToolVerdict{}, false
+				fbCwds := mergeUniqueDirs([]string{nestedCwd}, collectFallbackExistingDirs(rt, nestedItem.command, activeCwd, nestedCwd))
+				for _, dir := range fbCwds {
+					if v, deny := checkSensitiveFallback(rt, dir, nestedItem.command, "exceeds wrapper/recursion depth limit", warnOut); deny {
+						return v, true
+					}
+					if warnOut != nil && warnOut.abs != "" {
+						return PreToolVerdict{}, false
+					}
 				}
 			}
 			stages := splitTopLevelPipelineStages(seg)
 			for i := 1; i < len(stages); i++ {
-				if v, deny := checkSensitiveFallback(rt, activeCwd, stages[i], "exceeds wrapper/recursion depth limit", warnOut); deny {
-					return v, true
-				}
-				if warnOut != nil && warnOut.abs != "" {
-					return PreToolVerdict{}, false
+				fbCwds := mergeUniqueDirs([]string{activeCwd}, collectFallbackExistingDirs(rt, stages[i], activeCwd, activeCwd))
+				for _, dir := range fbCwds {
+					if v, deny := checkSensitiveFallback(rt, dir, stages[i], "exceeds wrapper/recursion depth limit", warnOut); deny {
+						return v, true
+					}
+					if warnOut != nil && warnOut.abs != "" {
+						return PreToolVerdict{}, false
+					}
 				}
 			}
 		}
@@ -1201,10 +1220,98 @@ func posixUnescapeSimple(tok string) string {
 	return b.String()
 }
 
+func isWinStylePath(s string) bool {
+	if len(s) >= 3 && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) && s[1] == ':' && s[2] == '\\' {
+		return true
+	}
+	if strings.HasPrefix(s, `\\`) || strings.HasPrefix(strings.ToLower(s), "$env:") {
+		return true
+	}
+	return len(s) >= 3 && s[0] == '%' && strings.ContainsRune(s[1:], '%')
+}
+
+func mergeUniqueDirs(base, extra []string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	seen := make(map[string]struct{}, len(base)+len(extra))
+	out := make([]string, 0, len(base)+len(extra))
+	for _, d := range base {
+		if d == "" {
+			continue
+		}
+		if _, ok := seen[d]; ok {
+			continue
+		}
+		seen[d] = struct{}{}
+		out = append(out, d)
+	}
+	for _, d := range extra {
+		if d == "" {
+			continue
+		}
+		if _, ok := seen[d]; ok {
+			continue
+		}
+		seen[d] = struct{}{}
+		out = append(out, d)
+	}
+	return out
+}
+
+func stripAttachedEnvChdirPrefix(tok string) (string, bool) {
+	if len(tok) < 3 || tok[0] != '-' || tok[1] == '-' {
+		return "", false
+	}
+	for i := 1; i < len(tok)-1; i++ {
+		switch tok[i] {
+		case 'i', '0', 'v':
+			continue
+		case 'C':
+			return tok[i+1:], true
+		default:
+			return "", false
+		}
+	}
+	return "", false
+}
+
+func extractQuotedDirSpans(payload string, add func(string)) {
+	for _, q := range []byte{'\'', '"'} {
+		for i := 0; i < len(payload); i++ {
+			if payload[i] != q {
+				continue
+			}
+			end := strings.IndexByte(payload[i+1:], q)
+			if end < 0 {
+				break
+			}
+			span := payload[i+1 : i+1+end]
+			if len(span) > 0 && len(span) <= 512 && strings.ContainsAny(span, " \t") && !strings.ContainsAny(span, "\r\n;|&") {
+				add(span)
+				if runtime.GOOS != "windows" && !isWinStylePath(span) && strings.ContainsRune(span, '\\') {
+					add(strings.Trim(span, "\\"))
+				}
+			}
+			i += end
+		}
+	}
+}
+
 func extractSensitiveFallbackCandidates(raw string) []string {
+	return extractSensitiveFallbackCandidatesBounded(raw, 0)
+}
+
+func extractSensitiveFallbackCandidatesBounded(raw string, maxUnique int) []string {
 	var candidates []string
 	seenCand := make(map[string]bool)
+	full := func() bool {
+		return maxUnique > 0 && len(candidates) >= maxUnique
+	}
 	add := func(tok string) {
+		if full() {
+			return
+		}
 		t := strings.TrimSpace(tok)
 		if t == "" || seenCand[t] {
 			return
@@ -1215,12 +1322,20 @@ func extractSensitiveFallbackCandidates(raw string) []string {
 
 	cur := raw
 	seenView := make(map[string]bool)
-	for pass := 0; pass < 32 && cur != "" && !seenView[cur]; pass++ {
+	for pass := 0; pass < 32 && cur != "" && !seenView[cur] && !full(); pass++ {
 		seenView[cur] = true
 		for _, tok := range splitEnvFallbackTokens(cur) {
+			if full() {
+				break
+			}
 			add(tok)
 			if strings.ContainsRune(tok, '\\') {
 				add(posixUnescapeSimple(tok))
+				if runtime.GOOS != "windows" && !isWinStylePath(tok) {
+					if trimmed := strings.Trim(tok, "\\"); trimmed != tok {
+						add(trimmed)
+					}
+				}
 			}
 		}
 		next := peelEnvEscapeLayer(cur)
@@ -1230,6 +1345,81 @@ func extractSensitiveFallbackCandidates(raw string) []string {
 		cur = next
 	}
 	return candidates
+}
+
+func collectFallbackExistingDirs(rt *Runtime, cmd, origCwd, activeCwd string) []string {
+	rawCands := extractSensitiveFallbackCandidatesBounded(cmd, maxFallbackDirCandidates)
+	dirCands := make([]string, 0, len(rawCands))
+	seenCand := make(map[string]struct{}, len(rawCands))
+	addDirCand := func(tok string) {
+		if len(dirCands) >= maxFallbackDirCandidates {
+			return
+		}
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			return
+		}
+		if _, ok := seenCand[tok]; ok {
+			return
+		}
+		seenCand[tok] = struct{}{}
+		dirCands = append(dirCands, tok)
+	}
+	for _, cand := range rawCands {
+		if stripped, ok := stripAttachedEnvChdirPrefix(cand); ok {
+			addDirCand(stripped)
+			if runtime.GOOS != "windows" && !isWinStylePath(stripped) && strings.ContainsRune(stripped, '\\') {
+				addDirCand(strings.Trim(stripped, "\\"))
+			}
+		}
+		addDirCand(cand)
+	}
+	extractQuotedDirSpans(cmd, addDirCand)
+
+	seenResolved := make(map[string]struct{})
+	bases := make([]string, 0, 2+maxFallbackExistingDirs)
+	for _, b := range []string{activeCwd, origCwd} {
+		if b == "" {
+			continue
+		}
+		if _, ok := seenResolved[b]; ok {
+			continue
+		}
+		seenResolved[b] = struct{}{}
+		bases = append(bases, b)
+	}
+
+	var dirs []string
+	seenStat := make(map[string]struct{})
+	for _, cand := range dirCands {
+		if len(dirs) >= maxFallbackExistingDirs {
+			break
+		}
+		cleanTarget := expandShellDumpPath(rt, cand)
+		if cleanTarget == "" {
+			continue
+		}
+		for i := 0; i < len(bases) && len(dirs) < maxFallbackExistingDirs; i++ {
+			absPath, err := pathutil.Resolve(bases[i], cleanTarget)
+			if err != nil {
+				continue
+			}
+			absStr := string(absPath)
+			if _, ok := seenResolved[absStr]; ok {
+				continue
+			}
+			if _, ok := seenStat[absStr]; ok {
+				continue
+			}
+			seenStat[absStr] = struct{}{}
+			if fi, sErr := os.Stat(absStr); sErr == nil && fi.IsDir() {
+				seenResolved[absStr] = struct{}{}
+				bases = append(bases, absStr)
+				dirs = append(dirs, absStr)
+			}
+		}
+	}
+	return dirs
 }
 
 func checkSensitiveFallback(rt *Runtime, cwdRaw, raw, ctxLabel string, warnOut *sensitiveFallbackHit) (PreToolVerdict, bool) {
@@ -1416,6 +1606,10 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, parentCtx sh
 				fallbackDirs = append(fallbackDirs, collectFallbackEnvChdirs(unwrapped)...)
 			}
 			searchDirs = fallbackEnvSearchDirs(rt, cwdRaw, activeCwd, fallbackDirs)
+			searchDirs = mergeUniqueDirs(searchDirs, collectFallbackExistingDirs(rt, cmdNoStderr, cwdRaw, activeCwd))
+			if unwrapped != "" && unwrapped != cmdNoStderr {
+				searchDirs = mergeUniqueDirs(searchDirs, collectFallbackExistingDirs(rt, unwrapped, cwdRaw, activeCwd))
+			}
 		}
 		for _, dir := range searchDirs {
 			if v, deny := checkSensitiveFallback(rt, dir, seg, ctxLabel, warnOut); deny {
@@ -1949,7 +2143,11 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 				if strings.HasPrefix(rest, "--") && (len(rest) == 2 || rest[2] == ' ' || rest[2] == '\t' || rest[2] == '\r' || rest[2] == '\n') {
 					rest = strings.TrimSpace(rest[2:])
 				}
-				if scriptTok := readShellRawToken(rest); scriptTok != "" {
+				if len(rest) > 0 && (rest[0] == '\'' || rest[0] == '"' || (len(rest) > 1 && rest[0] == '$' && rest[1] == '\'')) {
+					if script, _ := readShellLeadToken(rest); script != "" {
+						pushNestedWithChdirs(script, shellDumpContext{}, wrapMeta.chdirs)
+					}
+				} else if scriptTok := readShellRawToken(rest); scriptTok != "" {
 					pushNestedWithChdirs(unquoteShellScriptArg(scriptTok), shellDumpContext{}, wrapMeta.chdirs)
 				}
 				break
