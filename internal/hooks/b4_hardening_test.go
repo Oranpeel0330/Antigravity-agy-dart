@@ -394,6 +394,26 @@ func TestSensitiveFileGuardBypassesAndZeroSQLiteFastPath(t *testing.T) {
 		`command cat .env`,
 		`bash -lc 'cat .env'`,
 		`bash -ec 'cat .env'`,
+		`bash -O extglob -c 'cat .env'`,
+		`bash +O extglob -c 'cat .env'`,
+		`bash -o errexit -c 'cat .env'`,
+		`bash +o errexit -c 'cat .env'`,
+		`bash --rcfile /dev/null -c 'cat .env'`,
+		`bash --init-file /dev/null -c 'cat .env'`,
+		`bash -c -- 'cat .env'`,
+		`sh -c -- 'cat .env'`,
+		`bash -lc -- 'cat .env'`,
+		`env --split-string='cat .env'`,
+		`env --split-string='sh -c "cat .env"'`,
+		`env --split-string "cat .env"`,
+		`env --split-s='cat .env'`,
+		`env -iS 'cat .env'`,
+		`env -S'cat .env'`,
+		`env -iS'cat .env'`,
+		`env -S 'sh -c' 'cat .env'`,
+		`env -S 'env -S "cat .env"'`,
+		`agy-dart cli-filter "` + "`cat .env`" + `"`,
+		`node cli-filter.mjs "` + "`cat .env`" + `"`,
 		`cat .e\nv`,
 	} {
 		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
@@ -407,8 +427,8 @@ func TestSensitiveFileGuardBypassesAndZeroSQLiteFastPath(t *testing.T) {
 		}
 	}
 
-	// Benign AGENTS.md read must preserve 0-SQLite fast path under both warn and deny.
-	for _, mode := range []string{"warn", "deny"} {
+	// Benign AGENTS.md read must preserve 0-SQLite fast path under off, warn, and deny.
+	for _, mode := range []string{"off", "warn", "deny"} {
 		freshDB := filepath.Join(t.TempDir(), "should-not-exist-"+mode+".db")
 		envMode := config.MapEnv{
 			Vars: map[string]string{
@@ -429,6 +449,23 @@ func TestSensitiveFileGuardBypassesAndZeroSQLiteFastPath(t *testing.T) {
 		}
 		if _, err := os.Stat(freshDB); err == nil {
 			t.Fatalf("mode=%s AGENTS.md unexpectedly created SQLite DB %s", mode, freshDB)
+		}
+	}
+
+	// Benign command lookups and Windows-style paths must remain allowed.
+	for _, benignCmd := range []string{
+		`command -v cat`,
+		`"C:\bin\agy-dart.exe" cli-filter --rule git-status --b64 b:Z2l0IHN0YXR1cw`,
+		`echo $env:TEMP\notes.txt`,
+	} {
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-benign-cmd",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": benignCmd}},
+		}, envDeny)
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "allow" {
+			t.Fatalf("benign cmd=%q expected allow, got %v", benignCmd, m)
 		}
 	}
 

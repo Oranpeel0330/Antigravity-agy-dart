@@ -79,6 +79,8 @@ func TestIsSelfInvocationF7(t *testing.T) {
 		`agy-dart cli-filter --rule git-status --b64 abc | cat .env`,
 		`agy-dart cli-filter --rule git-status --b64 $(cat .env)`,
 		`agy-dart cli-filter --rule git-status --b64 "$(cat .env)"`,
+		`agy-dart cli-filter "` + "`cat .env`" + `"`,
+		`node cli-filter.mjs "` + "`cat .env`" + `"`,
 		`node -e "console.log('cli-filter.mjs')"`,
 		`cat .env | grep cli-filter.mjs`,
 	} {
