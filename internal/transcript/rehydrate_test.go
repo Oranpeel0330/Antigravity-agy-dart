@@ -382,26 +382,51 @@ func TestScanCoalescesSlashCompactAndImmediateCheckpoint(t *testing.T) {
 }
 
 func TestBuildInlineRehydrationRedactsWideStraddlingSecret(t *testing.T) {
-	dir := t.TempDir()
-	// Budget = 200 tokens -> perFileBudgetBytes = 800.
-	// Old read limit was 800 + 256 = 1056 bytes.
-	// Place a JWT starting at byte 600 (visible inside bodyCap ~703 B) whose third segment
-	// starts past byte 1056 so the old +256 read splits it before matching.
-	header := "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9"
-	payload := "eyJ" + strings.Repeat("a", 457)
-	sig := strings.Repeat("b", 120)
-	jwt := header + "." + payload + "." + sig
-	content := strings.Repeat("x", 599) + " " + jwt + "\ntrailing\n"
+	const (
+		maxTokens          = 200
+		perFileBudgetBytes = maxTokens * approxBytesPerToken
+		truncSuffix        = "\n... [truncated]"
+		oldReadMargin      = 256
+	)
+	run := func(t *testing.T, artifact string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(artifact), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		openTag := fmt.Sprintf("<%s path=%q status=%q>\n", "rehydrated_file", filepath.ToSlash(artifact), "artifact")
+		closeTag := "\n</rehydrated_file>\n"
+		overhead := len(openTag) + len(closeTag)
+		bodyCap := perFileBudgetBytes - overhead
+		visibleCap := bodyCap - len(truncSuffix)
+		padLen := max(0, visibleCap-64)
+		prefix := strings.Repeat("x", padLen) + " "
 
-	artifact := filepath.Join(dir, "plan.md")
-	if err := os.WriteFile(artifact, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
+		header := "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9"
+		minPayloadLen := max(4, (perFileBudgetBytes+oldReadMargin+16)-(len(prefix)+len(header)+1))
+		payload := "eyJ" + strings.Repeat("a", max(0, minPayloadLen-3))
+		if len(prefix)+len(header)+1+len(payload) <= perFileBudgetBytes+oldReadMargin {
+			t.Fatalf("expected JWT third segment past %d bytes, got %d", perFileBudgetBytes+oldReadMargin, len(prefix)+len(header)+1+len(payload))
+		}
+		sig := strings.Repeat("b", 120)
+		jwt := header + "." + payload + "." + sig
+		content := prefix + jwt + "\ntrailing\n"
+		if err := os.WriteFile(artifact, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		inline := BuildInlineRehydration(nil, artifact, maxTokens)
+		if strings.Contains(inline, "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.") {
+			t.Fatalf("JWT straddling perFileBudgetBytes+256 leaked:\n%s", inline)
+		}
+		if !strings.Contains(inline, "[REDACTED:JWT]") {
+			t.Fatalf("expected [REDACTED:JWT] marker in inline rehydration:\n%s", inline)
+		}
 	}
-	inline := BuildInlineRehydration(nil, artifact, 200)
-	if strings.Contains(inline, "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.") {
-		t.Fatalf("JWT straddling perFileBudgetBytes+256 leaked:\n%s", inline)
-	}
-	if !strings.Contains(inline, "[REDACTED:JWT]") {
-		t.Fatalf("expected [REDACTED:JWT] marker in inline rehydration:\n%s", inline)
-	}
+
+	t.Run("default-path", func(t *testing.T) {
+		run(t, filepath.Join(t.TempDir(), "plan.md"))
+	})
+	t.Run("macos-length-path", func(t *testing.T) {
+		nested := filepath.Join(t.TempDir(), "var", "folders", "kl", "lhh6k5f533nfshpqxfwsbm7r0000gn", "T", "plan.md")
+		run(t, nested)
+	})
 }
