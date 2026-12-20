@@ -1889,6 +1889,140 @@ func TestPreToolUseEnvChdirLastWinsAndChained(t *testing.T) {
 	}
 }
 
+func TestPreToolUseEnvDashSignalAndWarnIsolation(t *testing.T) {
+	cwd := t.TempDir()
+	otherCwd := t.TempDir()
+	dir2 := filepath.Join(cwd, "dir2")
+	if err := os.MkdirAll(dir2, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	envFile := filepath.Join(cwd, ".env")
+	if err := os.WriteFile(envFile, []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(otherCwd, ".env"), []byte("SECRET=2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(envFile, filepath.Join(dir2, "sym.txt")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+
+	envDeny := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                filepath.Join(cwd, "env-dash-deny.db"),
+			"AGY_DART_SENSITIVE_FILE_GUARD":   "deny",
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: cwd,
+		CwdDir:  cwd,
+	}
+
+	for _, cmd := range []string{
+		`env - cat .env`,
+		`env - FOO=1 cat .env`,
+		`env - FOO=1 bar=2 cat .env`,
+		`env -- FOO=1 cat .env`,
+		`env -C dir2 - cat sym.txt | head -n 5`,
+		`env -i - cat .env`,
+		`env -i0v cat .env`,
+		`env --ignore-signal=PIPE - cat .env`,
+		`env --block-signal cat .env`,
+		`env --block-signal=PIPE cat .env`,
+		`env --b=INT cat .env`,
+		`env --default-signal cat .env`,
+		`env --default-signal=PIPE cat .env`,
+		`env --def=PIPE cat .env`,
+		`env --ignore-signal cat .env`,
+		`env --ignore-signal=PIPE cat .env`,
+		`env --ignore-s=PIPE cat .env`,
+		`env --list-signal-handling cat .env`,
+		`env --l cat .env`,
+		`env --debug cat .env`,
+		`env --deb cat .env`,
+		`env --ignore-environment cat .env`,
+		`env --ignore-e cat .env`,
+		`env --null cat .env`,
+		`env --n cat .env`,
+		`env -C dir2 --block-signal cat sym.txt | head -n 5`,
+		`env -C dir2 --ignore-signal=PIPE cat sym.txt | head -n 5`,
+		`env -C dir2 -S '-i - cat sym.txt'`,
+	} {
+		code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-env-dash-deny",
+			"cwd":            cwd,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, envDeny)
+		if code != 0 || !strings.Contains(out, `"decision":"deny"`) || !strings.Contains(out, "[agy-dart sensitive-file]") {
+			t.Errorf("deny %q: got code=%d out=%s, want sensitive-file deny", cmd, code, out)
+		}
+	}
+
+	for _, cmd := range []string{
+		`env - -C dir2 cat sym.txt`,
+		`env -- -C dir2 cat sym.txt`,
+		`env - --ignore-environment cat .env`,
+		`env --de cat .env`,
+		`env --ignore-environment=1 cat .env`,
+		`env --list-signal-handling=1 cat .env`,
+		`env --unknown-flag cat .env`,
+		`env -x cat .env`,
+	} {
+		code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-env-dash-allow",
+			"cwd":            cwd,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, envDeny)
+		if code != 0 || !strings.Contains(out, `"decision":"allow"`) {
+			t.Errorf("allow %q: got code=%d out=%s, want allow", cmd, code, out)
+		}
+	}
+
+	warnDB := filepath.Join(cwd, "warn-iso.db")
+	envWarn := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                warnDB,
+			"AGY_DART_SENSITIVE_FILE_GUARD":   "warn",
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: cwd,
+		CwdDir:  cwd,
+	}
+	cmdA := `env -S "head\_.env"`
+	cmdATrimmed := `  env -S "head\_.env"  `
+	cmdB := `env -S "tail\_.env"`
+	callWarn := func(dir, cmd string) string {
+		t.Helper()
+		code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-warn-iso",
+			"cwd":            dir,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, envWarn)
+		if code != 0 {
+			t.Fatalf("warn %q in %s: exit code %d, out=%s", cmd, dir, code, out)
+		}
+		return out
+	}
+
+	if out := callWarn(cwd, cmdA); !strings.Contains(out, `"decision":"deny"`) || !strings.Contains(out, "Re-run") {
+		t.Fatalf("cmdA first in cwd: got %s, want warn deny", out)
+	}
+	if out := callWarn(cwd, cmdB); !strings.Contains(out, `"decision":"deny"`) || !strings.Contains(out, "Re-run") {
+		t.Fatalf("cmdB first in cwd (same .env): got %s, want warn deny", out)
+	}
+	if out := callWarn(otherCwd, cmdA); !strings.Contains(out, `"decision":"deny"`) || !strings.Contains(out, "Re-run") {
+		t.Fatalf("cmdA first in otherCwd: got %s, want warn deny", out)
+	}
+	if out := callWarn(cwd, cmdATrimmed); !strings.Contains(out, `"decision":"allow"`) {
+		t.Fatalf("cmdA second in cwd (trimmed): got %s, want allow", out)
+	}
+	if out := callWarn(cwd, cmdB); !strings.Contains(out, `"decision":"allow"`) {
+		t.Fatalf("cmdB second in cwd: got %s, want allow", out)
+	}
+	if out := callWarn(otherCwd, cmdA); !strings.Contains(out, `"decision":"allow"`) {
+		t.Fatalf("cmdA second in otherCwd: got %s, want allow", out)
+	}
+}
+
 func TestPostToolUseApplyEditsVerifyKindAndSpoofedDashFail(t *testing.T) {
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "verify.db")

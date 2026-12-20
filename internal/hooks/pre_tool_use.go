@@ -297,7 +297,9 @@ func maybeSensitiveFallbackWarn(rt *Runtime, c Call, db *store.DB, cmd string) (
 	if hit.abs == "" {
 		return PreToolVerdict{}, false
 	}
-	confirmKey := store.KeySensitiveReadConfirm(string(c.ID.Session)+":cmd", hit.abs)
+	sum := sha256.Sum256([]byte(c.CwdRaw + "\x00" + strings.TrimSpace(cmd)))
+	confirmScope := pathutil.Abs("cmd-warn:" + hex.EncodeToString(sum[:]))
+	confirmKey := store.KeySensitiveReadConfirm(string(c.ID.Session), confirmScope)
 	if prev, ok, _ := store.GetMeta(db.Q, confirmKey); !ok || rt.Now()-prev.Ts > defaultConfirmTTLMs {
 		_ = store.SetMeta(db.Q, confirmKey, store.Timed[int]{V: 1, Ts: rt.Now()})
 		return Deny(fmt.Sprintf("[agy-dart sensitive-file] Command %s and references sensitive file '%s' (%s). Re-run the exact same command to confirm.", hit.context, hit.label, hit.reason)), true
@@ -867,6 +869,10 @@ func prependEnvSplitArgs(splitRaw, afterArg string) string {
 	}
 }
 
+func matchGNUEnvLongOpt(name, full, minPrefix string) bool {
+	return len(name) >= len(minPrefix) && strings.HasPrefix(full, name) && strings.HasPrefix(name, minPrefix)
+}
+
 func skipEnvWrapperArgs(rest string) (out string, meta shellWrapperMeta) {
 	s := rest
 	afterDash := false
@@ -883,22 +889,52 @@ func skipEnvWrapperArgs(rest string) (out string, meta shellWrapperMeta) {
 		}
 		rem := strings.TrimSpace(s[nextPos:])
 		if !afterDash {
-			if tok == "--" {
+			if tok == "--" || tok == "-" {
 				afterDash = true
 				s = rem
 				continue
 			}
-			if strings.HasPrefix(tok, "--") {
-				flagName := tok
-				eq := strings.IndexByte(tok, '=')
-				if eq >= 0 {
-					flagName = tok[:eq]
-				}
-				if len(flagName) >= 3 && strings.HasPrefix("--split-string", flagName) {
+			if strings.HasPrefix(tok, "--") && len(tok) > 2 {
+				optName, optVal, hasEq := strings.Cut(tok[2:], "=")
+				switch {
+				case !hasEq && (matchGNUEnvLongOpt(optName, "ignore-environment", "ignore-e") ||
+					matchGNUEnvLongOpt(optName, "null", "n") ||
+					matchGNUEnvLongOpt(optName, "debug", "deb") ||
+					matchGNUEnvLongOpt(optName, "list-signal-handling", "l")):
+					s = rem
+					continue
+				case matchGNUEnvLongOpt(optName, "block-signal", "b") ||
+					matchGNUEnvLongOpt(optName, "default-signal", "def") ||
+					matchGNUEnvLongOpt(optName, "ignore-signal", "ignore-s"):
+					s = rem
+					continue
+				case matchGNUEnvLongOpt(optName, "unset", "u"):
+					if hasEq {
+						s = rem
+					} else {
+						_, skipPos := readShellLeadToken(rem)
+						s = strings.TrimSpace(rem[skipPos:])
+					}
+					continue
+				case matchGNUEnvLongOpt(optName, "chdir", "c"):
+					if hasEq {
+						if optVal != "" {
+							lastChdir = optVal
+						}
+						s = rem
+					} else {
+						dir, skipPos := readShellLeadToken(rem)
+						if dir != "" {
+							lastChdir = dir
+						}
+						s = strings.TrimSpace(rem[skipPos:])
+					}
+					continue
+				case matchGNUEnvLongOpt(optName, "split-string", "s"):
 					meta.usedEnvSplit = true
 					var next string
-					if eq >= 0 {
-						next = prependEnvSplitArgs(tok[eq+1:], rem)
+					if hasEq {
+						next = prependEnvSplitArgs(optVal, rem)
 					} else {
 						splitVal, skipPos := readShellLeadToken(rem)
 						afterArg := strings.TrimSpace(rem[skipPos:])
@@ -911,37 +947,15 @@ func skipEnvWrapperArgs(rest string) (out string, meta shellWrapperMeta) {
 					s = next
 					continue
 				}
-				if len(flagName) >= 3 && strings.HasPrefix("--unset", flagName) {
-					if eq >= 0 {
-						s = rem
-					} else {
-						_, skipPos := readShellLeadToken(rem)
-						s = strings.TrimSpace(rem[skipPos:])
-					}
-					continue
-				}
-				if len(flagName) >= 3 && strings.HasPrefix("--chdir", flagName) {
-					if eq >= 0 {
-						if dir := tok[eq+1:]; dir != "" {
-							lastChdir = dir
-						}
-						s = rem
-					} else {
-						dir, skipPos := readShellLeadToken(rem)
-						if dir != "" {
-							lastChdir = dir
-						}
-						s = strings.TrimSpace(rem[skipPos:])
-					}
-					continue
-				}
-				s = rem
-				continue
+				return s, meta
 			}
 			if strings.HasPrefix(tok, "-") && len(tok) > 1 {
 				consumed := false
+				known := true
 				for j := 1; j < len(tok); j++ {
 					switch tok[j] {
+					case 'i', '0', 'v':
+						continue
 					case 'S':
 						meta.usedEnvSplit = true
 						var next string
@@ -980,20 +994,26 @@ func skipEnvWrapperArgs(rest string) (out string, meta shellWrapperMeta) {
 							s = strings.TrimSpace(rem[skipPos:])
 						}
 						consumed = true
+					default:
+						known = false
 					}
-					if consumed {
+					if consumed || !known {
 						break
 					}
 				}
-				if !consumed {
-					s = rem
+				if consumed {
+					continue
 				}
-				continue
+				if known {
+					s = rem
+					continue
+				}
+				return s, meta
 			}
-			if tok == "-" || isShellAssignment(tok) {
-				s = rem
-				continue
-			}
+		}
+		if isShellAssignment(tok) {
+			s = rem
+			continue
 		}
 		return s, meta
 	}
