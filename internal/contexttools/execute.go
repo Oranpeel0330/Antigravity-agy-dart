@@ -2,7 +2,9 @@ package contexttools
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -55,7 +57,20 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 		}
 		absFile = filepath.Clean(absFile)
 		realFile := absFile
-		if resolved, rErr := filepath.EvalSymlinks(absFile); rErr == nil {
+		if denySensitiveFor(snap) {
+			resolved, rErr := filepath.EvalSymlinks(absFile)
+			if rErr != nil {
+				isSymlink := false
+				if fi, lErr := os.Lstat(absFile); lErr == nil && fi.Mode()&os.ModeSymlink != 0 {
+					isSymlink = true
+				}
+				if !errors.Is(rErr, os.ErrNotExist) || isSymlink {
+					return mcp.Errorf("Tool error (ctx_execute): Blocked executing %q because symlink resolution failed under sensitive file guard: %v.", filepath.Base(absFile), rErr)
+				}
+			} else {
+				realFile = resolved
+			}
+		} else if resolved, rErr := filepath.EvalSymlinks(absFile); rErr == nil {
 			realFile = resolved
 		}
 		if (security.IsSensitivePath(absFile) || security.IsSensitivePath(realFile)) &&

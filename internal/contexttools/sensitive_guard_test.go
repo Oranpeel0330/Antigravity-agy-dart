@@ -178,3 +178,32 @@ func TestSensitiveFileGuardFailClosedAndDirWalkConsistency(t *testing.T) {
 		t.Fatalf("expected ctx_doctor to surface sensitiveFileGuardWarning for invalid guard, got (err=%v): %s", badDoc.IsError, badDoc.Text)
 	}
 }
+
+func TestCtxExecuteFailsClosedOnUnresolvableSymlink(t *testing.T) {
+	h := newTestHarness(t, mcp.Full, map[string]string{
+		"AGY_DART_SENSITIVE_FILE_GUARD": "deny",
+	})
+	linkPath := filepath.Join(h.wsDir, "dangling_script.sh")
+	if err := os.Symlink(filepath.Join(h.wsDir, "missing-target.sh"), linkPath); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink creation unavailable on Windows without privilege: %v", err)
+		}
+		t.Fatalf("create dangling symlink: %v", err)
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"cwd":      h.wsDir,
+		"file":     "dangling_script.sh",
+		"language": "shell",
+	})
+	var execTool mcp.Tool
+	for _, tl := range Tools(h.deps) {
+		if tl.Name == "ctx_execute" {
+			execTool = tl
+			break
+		}
+	}
+	resp := execTool.Call(context.Background(), mcp.Call{Args: raw}).Fit(utf8cap.Budget(utf8cap.MaxWireBytes))
+	if !resp.IsError || !strings.Contains(resp.Text, "symlink resolution failed") {
+		t.Fatalf("expected ctx_execute to fail closed on dangling symlink, got (err=%v): %s", resp.IsError, resp.Text)
+	}
+}
