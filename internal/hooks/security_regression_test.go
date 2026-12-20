@@ -213,6 +213,26 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 		`bash --norc -c '--' 'cat .env'`,
 		`bash $'-c' 'cat .env'`,
 		`bash $'-lc' $'--' 'cat .env'`,
+		`env - cat .env`,
+		`env - FOO=1 cat .env`,
+		`env --block-signal cat .env`,
+		`env --block-signal=INT cat .env`,
+		`env --default-signal=HUP cat .env`,
+		`env --ignore-signal=TERM cat .env`,
+		`env --list-signal-handling cat .env`,
+		`env --debug cat .env`,
+		`env --ignore-environment cat .env`,
+		`env --null cat .env`,
+		`env --b cat .env`,
+		`env --def cat .env`,
+		`env --ignore-s cat .env`,
+		`env --l cat .env`,
+		`env --deb cat .env`,
+		`env --ignore-e cat .env`,
+		`env --n cat .env`,
+		`env --unset=FOO cat .env`,
+		strings.Repeat(`env -S 'env' `, 513)+`env -S 'cat .""env'`,
+		strings.Repeat(`env -S 'env' `, 520)+`env -S 'cat .env'`,
 		strings.Repeat(`env -S 'env' `, 64)+`env -S 'cat .""env'`,
 		strings.Repeat(`env -S 'env' `, 64)+`env -S "cat .''env"`,
 		strings.Repeat(`env -S 'env' `, 64)+`env -S 'cat' $'\x2e'env`,
@@ -265,6 +285,9 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 		`env -S 'cat big.log' | head -n 50`,
 		`bash -c '--'`,
 		`"C:\bin\agy-dart.exe" cli-filter --rule git-status`,
+		`env - -C dir2 cat sym.txt`,
+		`env -a foo cat .env`,
+		`env --argv0 foo cat .env`,
 		`agy-dart cli-filter --rule "$env:TEMP\a.txt"`,
 	} {
 		env, _ := newEnv("deny")
@@ -279,26 +302,67 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 		}
 	}
 
-	for _, warnCmd := range []string{
-		`env -S 'echo .env'`,
-		`env -S 'bash\_-lc\_"cat\_.env"'`,
-		strings.Repeat(`env -S 'env' `, 70) + `env -S 'cat .env'`,
-		strings.Repeat(`env -S 'env' `, 64) + `env -S 'cat .""env'`,
-		wrapBashShlex(`cat .''env`, 8),
-	} {
+	benignWarnEnv, benignWarnDB := newEnv("warn")
+	benignWarnEnv.Vars["AGY_DART_DISABLE_STALL_WATCHDOG"] = "1"
+	benignCode, benignOut, benignErr := runHookJSON(t, PreToolUse, map[string]any{
+		"conversationId": "c1",
+		"cwd":            ws,
+		"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": `echo hello`}},
+	}, benignWarnEnv)
+	assertSingleJSONLineZeroStderr(t, benignCode, benignOut, benignErr)
+	if dec := extractDecision(t, benignOut); dec != "allow" {
+		t.Errorf("benign warn cmd: got %q, want allow (raw=%s)", dec, benignOut)
+	}
+	if _, err := os.Stat(benignWarnDB); !os.IsNotExist(err) {
+		t.Errorf("benign warn cmd broke 0-SQLite fast path (db stat err=%v)", err)
+	}
+
+	assertTwoStrikeWarn := func(cwd, warnCmd string) {
+		t.Helper()
 		env, dbPath := newEnv("warn")
 		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
 			"conversationId": "c1",
-			"cwd":            ws,
+			"cwd":            cwd,
 			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": warnCmd}},
 		}, env)
 		assertSingleJSONLineZeroStderr(t, code, out, errStr)
-		if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "Warning:") {
-			t.Errorf("warn cmd %q: got %q, want deny with Warning: (raw=%s)", warnCmd, dec, out)
+		if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "Sensitive file guard warning") {
+			t.Errorf("warn cmd 1st %q: got %q, want sensitive-file warning deny (raw=%s)", warnCmd, dec, out)
 		}
-		if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
-			t.Errorf("warn cmd %q broke 0-SQLite fast path (db stat err=%v)", warnCmd, err)
+		if _, err := os.Stat(dbPath); err != nil {
+			t.Errorf("warn cmd 1st %q did not persist confirm DB (err=%v)", warnCmd, err)
 		}
+
+		diffCmd := warnCmd + " # other"
+		code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            cwd,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": diffCmd}},
+		}, env)
+		assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "Sensitive file guard warning") {
+			t.Errorf("warn distinct cmd %q: got %q, want warning deny not pre-confirmed (raw=%s)", diffCmd, dec, out)
+		}
+
+		code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            cwd,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": warnCmd}},
+		}, env)
+		assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if dec := extractDecision(t, out); dec != "allow" {
+			t.Errorf("warn cmd 2nd %q: got %q, want allow after confirmation (raw=%s)", warnCmd, dec, out)
+		}
+	}
+
+	for _, warnCmd := range []string{
+		`env -S 'echo .env'`,
+		`env -S 'bash\_-lc\_"cat\_.env"'`,
+		strings.Repeat(`env -S 'env' `, 520) + `env -S 'cat .env'`,
+		strings.Repeat(`env -S 'env' `, 64) + `env -S 'cat .""env'`,
+		wrapBashShlex(`cat .''env`, 8),
+	} {
+		assertTwoStrikeWarn(ws, warnCmd)
 	}
 
 	for _, offCmd := range []string{
@@ -318,6 +382,8 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 
 	if hasChdirSymlink {
 		chdirDenyCmds := []string{
+			`env -C ` + chdirDir + ` - cat sym.txt | head -n 5`,
+			`env -C ` + chdirDir + ` - FOO=1 cat sym.txt | head -n 5`,
 			`env -C ` + chdirDir + ` -S 'cat\_sym.txt' | head -n 5`,
 			`env -C` + chdirDir + ` -S 'cat\_sym.txt' | head -n 5`,
 			`env --chdir=` + chdirDir + ` -S 'cat\_sym.txt' | head -n 5`,
@@ -361,21 +427,10 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 			`env --chdir=` + chdirDir + ` -S 'cat\_sym.txt' | head -n 5`,
 			`env --ch=` + chdirDir + ` -S 'cat\_sym.txt' | head -n 5`,
 		} {
-			env, dbPath := newEnv("warn")
-			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
-				"conversationId": "c1",
-				"cwd":            benignCwd,
-				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
-			}, env)
-			assertSingleJSONLineZeroStderr(t, code, out, errStr)
-			if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "Warning:") {
-				t.Errorf("chdir warn cmd %q: got %q, want deny with Warning: (raw=%s)", cmd, dec, out)
-			}
-			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
-				t.Errorf("chdir warn cmd %q broke 0-SQLite fast path (db stat err=%v)", cmd, err)
-			}
+			assertTwoStrikeWarn(benignCwd, cmd)
 		}
 		for _, cmd := range []string{
+			`env - -C ` + chdirDir + ` cat sym.txt`,
 			`env -C ` + chdirDir + ` echo hello`,
 			`env --ch=` + chdirDir + ` echo hello`,
 			`env --u FOO echo hello`,
@@ -479,19 +534,7 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 		for _, cmd := range []string{
 			`env -C sub1 -S '-C sub2 cat\_sym.txt' | head -n 5`,
 		} {
-			env, dbPath := newEnv("warn")
-			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
-				"conversationId": "c1",
-				"cwd":            chainRoot,
-				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
-			}, env)
-			assertSingleJSONLineZeroStderr(t, code, out, errStr)
-			if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "Warning:") {
-				t.Errorf("chdir precedence warn cmd %q: got %q, want deny with Warning: (raw=%s)", cmd, dec, out)
-			}
-			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
-				t.Errorf("chdir precedence warn cmd %q broke 0-SQLite fast path (db stat err=%v)", cmd, err)
-			}
+			assertTwoStrikeWarn(chainRoot, cmd)
 		}
 	}
 }
