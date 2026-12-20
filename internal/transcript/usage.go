@@ -734,11 +734,52 @@ func isSubagentStepMap(step map[string]any) bool {
 	if src == "SUBAGENT" || src == "SUB_AGENT" || role == "subagent" || role == "sub_agent" {
 		return true
 	}
+	planner := strings.EqualFold(strField(step, "type"), "PLANNER_RESPONSE")
 	for _, k := range []string{"agent_name", "agent"} {
 		name := strings.ToLower(strField(step, k))
-		if name != "" && name != "primary" && name != "main" && name != "antigravity" && name != "default" {
+		if name != "" && name != "primary" && name != "main" && name != "antigravity" && name != "default" && !(planner && name == "orchestrator") {
 			return true
 		}
 	}
 	return false
+}
+
+func parsePositiveTokenLimit(v any) int {
+	n, ok := toNonNegInt(v)
+	if !ok || n <= 0 {
+		return 0
+	}
+	return n
+}
+
+func extractStepTokenLimit(step map[string]any, keys []string) int {
+	if step == nil {
+		return 0
+	}
+	sources := []map[string]any{
+		step,
+		mapField(step, "model_config"),
+		mapField(step, "modelConfig"),
+		mapField(step, "config"),
+		mapField(step, "metadata"),
+	}
+	for _, src := range sources {
+		if src == nil {
+			continue
+		}
+		for _, k := range keys {
+			if n := parsePositiveTokenLimit(src[k]); n > 0 {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func ExtractStepMaxTokenLimit(step map[string]any) int {
+	return extractStepTokenLimit(step, []string{"max_token_limit", "maxTokenLimit"})
+}
+
+func ExtractStepMaxOutputTokens(step map[string]any) int {
+	return extractStepTokenLimit(step, []string{"max_output_tokens", "maxOutputTokens", "defaultMaxTokens", "default_max_tokens"})
 }

@@ -292,6 +292,7 @@ type ModelProfile struct {
 }
 
 type ModelProfileOptions struct {
+	WindowTokens    int
 	MaxOutputTokens int
 	AtMs            int64
 }
@@ -442,18 +443,22 @@ func ResolveModelProfile(modelName string, opts ...ModelProfileOptions) ModelPro
 		minCacheable = MinCacheableContextTokens
 	}
 
+	windowTokens := matched.windowTokens
+	if opt.WindowTokens > 0 {
+		windowTokens = opt.WindowTokens
+	}
 	reserved := 0
-	if matched.reservedOutputTokens > 0 && float64(matched.reservedOutputTokens) < float64(matched.windowTokens)*0.5 {
+	if matched.reservedOutputTokens > 0 && float64(matched.reservedOutputTokens) < float64(windowTokens)*0.5 {
 		reserved = matched.reservedOutputTokens
 	}
-	if opt.MaxOutputTokens > 0 && float64(opt.MaxOutputTokens) < float64(matched.windowTokens)*0.5 {
+	if opt.MaxOutputTokens > 0 && float64(opt.MaxOutputTokens) < float64(windowTokens)*0.5 {
 		reserved = opt.MaxOutputTokens
 	}
-	effective := max(4096, matched.windowTokens-reserved)
+	effective := max(4096, windowTokens-reserved)
 
 	return ModelProfile{
 		ID:                       matched.id,
-		WindowTokens:             matched.windowTokens,
+		WindowTokens:             windowTokens,
 		ReservedOutputTokens:     reserved,
 		EffectiveInputWindow:     effective,
 		TTLSec:                   matched.ttlSec,

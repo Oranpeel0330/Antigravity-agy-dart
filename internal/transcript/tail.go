@@ -162,22 +162,18 @@ func ReadTail(path pathutil.Abs, maxBytes int64) (Tail, error) {
 		}
 
 		steps = parseJSONLLines(chunk)
-		hasUsage := false
+		hasPrimaryUsage := false
 		for _, s := range steps {
 			var m map[string]any
 			if json.Unmarshal(s, &m) != nil || m == nil {
 				continue
 			}
-			if strings.EqualFold(strField(m, "type"), "CHECKPOINT") {
-				continue
-			}
-			u := extractStepUsageMap(m, "")
-			if u.ContextTokens > 0 || u.OutputTokens > 0 {
-				hasUsage = true
+			if hasPrimaryPlannerUsageMap(m) {
+				hasPrimaryUsage = true
 				break
 			}
 		}
-		if hasUsage || offset == 0 || window >= hardCapTailBytes {
+		if hasPrimaryUsage || offset == 0 || window >= hardCapTailBytes {
 			truncated = offset > 0
 			break
 		}
@@ -210,7 +206,25 @@ func parseJSONLLines(data []byte) []json.RawMessage {
 	return out
 }
 
+func hasPrimaryPlannerUsageMap(m map[string]any) bool {
+	return strings.EqualFold(strField(m, "type"), "PLANNER_RESPONSE") &&
+		!isSubagentStepMap(m) &&
+		extractStepUsageMap(m, "").ContextTokens > 0
+}
+
 func populateTailSummary(t *Tail) {
+	hasPrimaryUsage := false
+	for _, raw := range t.Steps {
+		var m map[string]any
+		if json.Unmarshal(raw, &m) != nil || m == nil {
+			continue
+		}
+		if hasPrimaryPlannerUsageMap(m) {
+			hasPrimaryUsage = true
+			break
+		}
+	}
+
 	pending := make(map[string]struct{})
 	var order []string
 	for _, raw := range t.Steps {
@@ -218,12 +232,16 @@ func populateTailSummary(t *Tail) {
 		if json.Unmarshal(raw, &m) != nil || m == nil {
 			continue
 		}
-		if model := firstNonEmptyStr(strField(m, "model"), strField(m, "model_name"), strField(mapField(m, "message"), "model")); model != "" {
-			t.Model = model
+		ownsContext := !isSubagentStepMap(m) || !hasPrimaryUsage
+		stepModel := firstNonEmptyStr(strField(m, "model"), strField(m, "model_name"), strField(mapField(m, "message"), "model"))
+		if ownsContext && stepModel != "" {
+			t.Model = stepModel
 		}
-		u := extractStepUsageMap(m, t.Model)
-		if u.ContextTokens > 0 || u.OutputTokens > 0 {
-			t.Usage = u
+		if ownsContext {
+			u := extractStepUsageMap(m, firstNonEmptyStr(stepModel, t.Model))
+			if u.ContextTokens > 0 || u.OutputTokens > 0 {
+				t.Usage = u
+			}
 		}
 		if calls, ok := m["tool_calls"].([]any); ok {
 			for _, c := range calls {
