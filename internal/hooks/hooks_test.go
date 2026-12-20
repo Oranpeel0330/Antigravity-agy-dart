@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -1572,6 +1573,88 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 		m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
 		if m["decision"] != "allow" {
 			t.Fatalf("off mode expected allow, got %v", m)
+		}
+	})
+
+	t.Run("env_chdir_propagates_to_sensitive_resolution", func(t *testing.T) {
+		symPath := filepath.Join(ws, "sym.txt")
+		if err := os.Symlink(filepath.Join(ws, ".env"), symPath); err != nil {
+			t.Fatalf("symlink sym.txt: %v", err)
+		}
+		subDir := filepath.Join(ws, "sub")
+		if err := os.MkdirAll(subDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		subSym := filepath.Join(subDir, "sym2.txt")
+		if err := os.Symlink(filepath.Join(ws, ".env"), subSym); err != nil {
+			t.Fatalf("symlink sym2.txt: %v", err)
+		}
+		benignSym := filepath.Join(benignWS, "sym.txt")
+		if err := os.WriteFile(benignSym, []byte("hello\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		denyCmds := []string{
+			fmt.Sprintf(`env -C %s -S 'cat\_sym.txt | head -n 50'`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env -C %s -S 'bash\_-lc\_"cat\_sym.txt | head -n 50"'`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env -C %s cat sym.txt | head -n 50`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env -C%s cat sym.txt | head -n 50`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env --chdir=%s cat sym.txt | head -n 50`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env --chdir %s cat sym.txt | head -n 50`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env -iC %s -S 'cat\_sym.txt'`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env -C %s -C sub cat sym2.txt | head -n 50`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env -C %s bash -c 'cat sym.txt | head -n 50'`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env -C %s -S '-C\_sub\_cat\_sym2.txt'`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`echo ok | env -C %s cat sym.txt | head -n 50`, strconvQuotePOSIX(ws)),
+		}
+		for _, cmd := range denyCmds {
+			t.Run("deny_"+cmd, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            benignWS,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+				}, makeEnv("deny", dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if m["decision"] != "deny" {
+					t.Fatalf("cmd %q from benign cwd expected deny, got %v", cmd, m)
+				}
+			})
+		}
+
+		t.Run("warn_env_chdir_split", func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+			cmd := fmt.Sprintf(`env -C %s -S 'bash\_-lc\_"cat\_sym.txt | head -n 50"'`, strconvQuotePOSIX(ws))
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            benignWS,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+			}, makeEnv("warn", dbPath))
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			reason, _ := m["reason"].(string)
+			if m["decision"] != "deny" || !strings.Contains(reason, "Warning:") {
+				t.Fatalf("warn mode expected warning deny, got %v", m)
+			}
+		})
+
+		allowCmds := []string{
+			fmt.Sprintf(`env -C %s -S 'echo hello'`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env -C %s -S 'echo hi' | cat sym.txt | head -n 50`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env -C %s cat sym.txt | head -n 50`, strconvQuotePOSIX(benignWS)),
+		}
+		for _, cmd := range allowCmds {
+			t.Run("allow_"+cmd, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            benignWS,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+				}, makeEnv("deny", dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if m["decision"] != "allow" {
+					t.Fatalf("cmd %q expected allow, got %v", cmd, m)
+				}
+			})
 		}
 	})
 
