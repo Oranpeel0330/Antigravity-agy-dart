@@ -405,6 +405,12 @@ func TestValidateReadOnlyGitArgs(t *testing.T) {
 		{"shortlog", "-O/etc/hostname", "-sn"},
 		{"log", "-p", "--decorate-refs", "--", "--orderfile=/etc/hostname", "HEAD"},
 		{"log", "-c", "MakeWidget"},
+		{"ls-files", "--others", "--ignored", "-X", "/tmp/secret_pat.txt"},
+		{"ls-files", "-X/tmp/secret_pat.txt"},
+		{"ls-files", "-oX", "/tmp/secret_pat.txt"},
+		{"ls-files", "--others", "--exclude-from=/tmp/secret_pat.txt"},
+		{"ls-files", "--others", "--exclude-from", "/tmp/secret_pat.txt"},
+		{"ls-files", "--exclude-f=/tmp/secret_pat.txt"},
 	} {
 		if _, err := ValidateReadOnlyGitArgs(bad); err == nil {
 			t.Errorf("ValidateReadOnlyGitArgs(%v) unexpectedly succeeded", bad)
@@ -432,6 +438,9 @@ func TestValidateReadOnlyGitArgs(t *testing.T) {
 		{"cat-file", "--allow-unknown-type", "-t", "HEAD"},
 		{"rev-list", "-n", "5", "HEAD"},
 		{"rev-list", "--count", "--first-parent", "HEAD"},
+		{"ls-files", "--others", "--exclude-standard"},
+		{"ls-files", "-o", "-x", "*.X"},
+		{"ls-files", "--", "-X"},
 	} {
 		if _, err := ValidateReadOnlyGitArgs(good); err != nil {
 			t.Errorf("ValidateReadOnlyGitArgs(%v) failed: %v", good, err)
