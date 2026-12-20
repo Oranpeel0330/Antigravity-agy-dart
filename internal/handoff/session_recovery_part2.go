@@ -726,7 +726,7 @@ func LegacyCheckEvidence(id identity.ConvID, cp store.SessionCheckpoint, opts Le
 		full := match.scope
 		line := firstNonEmptyLine(item.FailureExcerpt)
 		for _, r := range match.results {
-			if item.ExitCode != nil && r.exitCode != nil && *item.ExitCode != *r.exitCode {
+			if item.ExitCode != nil && (r.exitCode == nil || *item.ExitCode != *r.exitCode) {
 				return item, nil
 			}
 			if line != "" && !strings.Contains(r.excerpt, line) {
