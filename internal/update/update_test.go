@@ -355,11 +355,111 @@ func TestApplyRefusesNonSingleBinaryForGoExecutable(t *testing.T) {
 	)
 	err := coord.Apply(context.Background(), Release{
 		Version:      "2.0.0",
-		AssetURL:     "https://github.com/example/repo/releases/download/v2.0.0/node.tar.gz",
+		AssetURL:     "https://github.com/zou172866/Antigravity-agy-dart/releases/download/v2.0.0/node.tar.gz",
 		AssetSHA256:  hex.EncodeToString(sum[:]),
 		SingleBinary: false,
 	})
 	if !errors.Is(err, ErrNonSingleBinaryRelease) {
 		t.Fatalf("expected ErrNonSingleBinaryRelease, got %v", err)
+	}
+}
+
+func TestCoordinatorRequiresSignatureByDefaultAndRestrictsRepoURLs(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "agy-dart")
+	if err := os.WriteFile(exe, []byte("legit-v1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	evil := []byte("attacker-binary")
+	sum := sha256.Sum256(evil)
+	hexSum := hex.EncodeToString(sum[:])
+
+	unsignedOfficial, _ := json.Marshal(Release{
+		Version:      "99.0.0",
+		Tag:          "v99.0.0",
+		AssetName:    "agy-dart",
+		AssetURL:     "https://github.com/" + Repo + "/releases/download/v99.0.0/agy-dart",
+		AssetSHA256:  hexSum,
+		SingleBinary: true,
+	})
+	c := NewCoordinator(
+		WithCurrentVersion("1.0.0"),
+		WithExecutablePath(exe),
+		WithFetcher(func(_ context.Context, rawURL string, _ int64) ([]byte, error) {
+			if bytes.Contains([]byte(rawURL), []byte("latest.json")) {
+				return unsignedOfficial, nil
+			}
+			return evil, nil
+		}),
+	)
+	if _, err := c.Check(context.Background(), SourceAuto); !errors.Is(err, ErrSignature) {
+		t.Fatalf("expected ErrSignature for unsigned manifest by default, got %v", err)
+	}
+	if err := c.Apply(context.Background(), Release{
+		Version:      "99.0.0",
+		Tag:          "v99.0.0",
+		AssetName:    "agy-dart",
+		AssetURL:     "https://github.com/" + Repo + "/releases/download/v99.0.0/agy-dart",
+		AssetSHA256:  hexSum,
+		SingleBinary: true,
+	}); !errors.Is(err, ErrSignature) {
+		t.Fatalf("expected Apply ErrSignature for unsigned manifest by default, got %v", err)
+	}
+
+	for _, badAsset := range []string{
+		"https://github.com/attacker/evil/releases/download/v99/agy-dart",
+		"https://github.com/" + Repo + "/releases/download/../../../attacker/evil/agy-dart",
+		"https://github.com/" + Repo + "/releases/download/%2e%2e/evil",
+		"https://ghfast.top/https://github.com/attacker/evil/releases/download/v99/agy-dart",
+		"https://ghfast.top/https://gh-proxy.com/https://github.com/" + Repo + "/releases/download/v99/agy-dart",
+		"https://objects.githubusercontent.com/attacker/evil",
+	} {
+		if _, err := ValidateAssetURL(badAsset); !errors.Is(err, ErrDisallowedURL) {
+			t.Errorf("ValidateAssetURL(%q) = %v, want ErrDisallowedURL", badAsset, err)
+		}
+		if cands := BuildDownloadCandidates(badAsset, SourceCN, "zh"); len(cands) > 1 {
+			t.Errorf("BuildDownloadCandidates(%q) unexpectedly added mirrors: %v", badAsset, cands)
+		}
+	}
+
+	for _, badRelease := range []string{
+		"javascript:alert(1)",
+		"http://github.com/" + Repo + "/releases/tag/v1.0.0",
+		"https://github.com/attacker/evil/releases/tag/v1.0.0",
+		"https://evil.example/releases/tag/v1.0.0",
+		"https://github.com/" + Repo + "/../../attacker/evil",
+	} {
+		if _, err := ValidateReleaseURL(badRelease); !errors.Is(err, ErrDisallowedURL) {
+			t.Errorf("ValidateReleaseURL(%q) = %v, want ErrDisallowedURL", badRelease, err)
+		}
+	}
+	if _, err := ValidateReleaseURL("https://github.com/" + Repo + "/releases/tag/v1.22.2"); err != nil {
+		t.Fatalf("valid ReleaseURL rejected: %v", err)
+	}
+	if _, err := ValidateDownloadURL("https://objects.githubusercontent.com/github-production-release-asset/123"); err != nil {
+		t.Fatalf("valid redirect target rejected: %v", err)
+	}
+
+	pubPEM, priv := generateTestEd25519Keypair(t)
+	badRel := Release{
+		Version:        "99.0.0",
+		Tag:            "v99.0.0",
+		AssetName:      "agy-dart",
+		AssetURL:       "https://github.com/" + Repo + "/releases/download/v99.0.0/agy-dart",
+		AssetSHA256:    hexSum,
+		ReleaseURL:     "javascript:alert(1)",
+		SignatureAlg:   ManifestSignatureAlg,
+		SignatureKeyID: ManifestKeyID,
+	}
+	sigPayload, _ := BuildManifestSigningPayload(badRel)
+	badRel.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(sigPayload)))
+	badRelJSON, _ := json.Marshal(badRel)
+	c2 := NewCoordinator(
+		WithCurrentVersion("1.0.0"),
+		WithPublicKeyPEM(pubPEM),
+		WithFetcher(func(_ context.Context, _ string, _ int64) ([]byte, error) { return badRelJSON, nil }),
+	)
+	if _, err := c2.Check(context.Background(), SourceOfficial); !errors.Is(err, ErrDisallowedURL) {
+		t.Fatalf("expected ErrDisallowedURL for javascript: ReleaseURL, got %v", err)
 	}
 }
