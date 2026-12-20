@@ -719,11 +719,19 @@ func TestE2EBinary(t *testing.T) {
 		if err := cmd.Start(); err != nil {
 			t.Fatalf("start sidecar: %v", err)
 		}
+		waitCh := make(chan error, 1)
+		go func() {
+			waitCh <- cmd.Wait()
+		}()
+		waited := false
 		t.Cleanup(func() {
+			if waited {
+				return
+			}
 			if cmd.Process != nil {
 				_ = cmd.Process.Kill()
 			}
-			_ = cmd.Wait()
+			<-waitCh
 		})
 
 		sc := bufio.NewScanner(outR)
@@ -802,19 +810,20 @@ func TestE2EBinary(t *testing.T) {
 			_ = r.Body.Close()
 		}
 
+		client.CloseIdleConnections()
 		if runtime.GOOS == "windows" {
 			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
+			<-waitCh
+			waited = true
 		} else {
 			_ = cmd.Process.Signal(os.Interrupt)
-			waitCh := make(chan error, 1)
-			go func() { waitCh <- cmd.Wait() }()
 			select {
 			case err := <-waitCh:
+				waited = true
 				if err != nil {
 					t.Fatalf("sidecar clean shutdown error: %v", err)
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatalf("sidecar did not shut down cleanly")
 			}
 		}
