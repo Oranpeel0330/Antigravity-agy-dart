@@ -836,4 +836,71 @@ func TestFramingShortFrameAndOversizedNDJSONDrain(t *testing.T) {
 			t.Fatalf("expected valid leading-space Content-Length ping response for id 201, got %q", got)
 		}
 	})
+
+	t.Run("oversized_header_name_spaces_before_colon_fast_fail", func(t *testing.T) {
+		fastCases := []struct {
+			name    string
+			payload string
+		}{
+			{
+				name:    "cl_17k_spaces_before_colon",
+				payload: "Content-Length" + strings.Repeat(" ", 17*1024) + ": 42\n" + followUp,
+			},
+			{
+				name:    "cl_16m_spaces_before_colon",
+				payload: "Content-Length" + strings.Repeat(" ", maxFrameBytes+4096) + ": 42\n" + followUp,
+			},
+			{
+				name:    "ct_16m_spaces_before_colon",
+				payload: "Content-Type" + strings.Repeat(" ", maxFrameBytes+4096) + ": application/json\n" + followUp,
+			},
+			{
+				name:    "cl_nbsp_16m_spaces_before_colon",
+				payload: "Content-Length\u00a0" + strings.Repeat(" ", maxFrameBytes+4096) + ": 42\n" + followUp,
+			},
+			{
+				name:    "leading_ws_cl_16m_spaces_before_colon",
+				payload: strings.Repeat(" ", maxHeaderBytes-4) + "Content-Length" + strings.Repeat(" ", maxFrameBytes+4096) + ": 42\n" + followUp,
+			},
+		}
+		for _, tc := range fastCases {
+			t.Run(tc.name, func(t *testing.T) {
+				outBuf.Reset()
+				start := time.Now()
+				rc := srv.ServeStream(context.Background(), strings.NewReader(tc.payload), &outBuf)
+				elapsed := time.Since(start)
+				if rc != 0 {
+					t.Fatalf("ServeStream rc = %d, want 0", rc)
+				}
+				got := outBuf.String()
+				if strings.Contains(got, `"id":100`) {
+					t.Fatalf("oversized header executed trailing id:100: %q", got)
+				}
+				if !strings.Contains(got, "-32600") || !strings.Contains(got, "oversized header") {
+					t.Fatalf("expected fatal -32600 oversized header, got %q", got)
+				}
+				if elapsed > 2*time.Second {
+					t.Fatalf("expected fast fail < 2s, took %v", elapsed)
+				}
+			})
+		}
+
+		t.Run("non_header_cl_suffix_drains_nonfatally", func(t *testing.T) {
+			payload := "Content-Lengthfoo" + strings.Repeat(" ", maxFrameBytes+4096) + "\n" + followUp
+			outBuf.Reset()
+			start := time.Now()
+			rc := srv.ServeStream(context.Background(), strings.NewReader(payload), &outBuf)
+			elapsed := time.Since(start)
+			if rc != 0 {
+				t.Fatalf("ServeStream rc = %d, want 0", rc)
+			}
+			got := outBuf.String()
+			if !strings.Contains(got, "-32600") || !strings.Contains(got, "frame exceeds size limit") || !strings.Contains(got, `"id":100`) {
+				t.Fatalf("expected non-fatal drain serving id:100, got %q", got)
+			}
+			if elapsed > 2*time.Second {
+				t.Fatalf("expected fast drain < 2s, took %v", elapsed)
+			}
+		})
+	})
 }
