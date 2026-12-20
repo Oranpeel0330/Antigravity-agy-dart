@@ -535,8 +535,12 @@ func NewHandler(
 			if !runGuards(w, r, rt) {
 				return
 			}
+			if strings.ContainsAny(reqPath, "\\\x00") || assets == nil {
+				http.Error(w, f.NotFoundBody, http.StatusNotFound)
+				return
+			}
 			cleanRel := strings.TrimPrefix(path.Clean(reqPath), "/")
-			if cleanRel == "" || strings.Contains(cleanRel, "..") || assets == nil {
+			if !strings.HasPrefix(cleanRel, "ui/") || cleanRel == "ui/" || strings.Contains(cleanRel, "..") {
 				http.Error(w, f.NotFoundBody, http.StatusNotFound)
 				return
 			}
