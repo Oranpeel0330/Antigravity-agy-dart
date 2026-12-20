@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"agy-dart/internal/clifilter"
@@ -101,6 +102,9 @@ func (preToolUseHandler) Fast(rt *Runtime, c Call) Step[PreToolVerdict] {
 			}
 			return Continue[PreToolVerdict]()
 		}
+		if hasSensitiveFallbackWarn(rt, c, cmd) {
+			return Continue[PreToolVerdict]()
+		}
 		if !rt.Config.CLIFilter && !rt.Config.StallWatchdog {
 			return Done(Allow())
 		}
@@ -127,7 +131,7 @@ func (preToolUseHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreTool
 	case "read_file", "view_file":
 		v = handleReadSlow(rt, c, db)
 	case "run_command":
-		v = handleCommandSlow(rt, c)
+		v = handleCommandSlow(rt, c, db)
 	default:
 		v = Allow()
 	}
@@ -149,7 +153,7 @@ func (preToolUseHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreTool
 	return Emit(v)
 }
 
-func handleCommandSlow(rt *Runtime, c Call) PreToolVerdict {
+func handleCommandSlow(rt *Runtime, c Call, db *store.DB) PreToolVerdict {
 	cmd := firstNonEmptyStr(c.Tool.Args, "CommandLine", "command", "cmd")
 	if cmd == "" || clifilter.IsSelfInvocation(cmd) {
 		return Allow()
@@ -158,6 +162,9 @@ func handleCommandSlow(rt *Runtime, c Call) PreToolVerdict {
 		return v
 	}
 	if v, ok := maybeShellDumpDeny(rt, c, cmd); ok {
+		return v
+	}
+	if v, ok := maybeSensitiveFallbackWarn(rt, c, db, cmd); ok {
 		return v
 	}
 	if rt.Config.CLIFilter {
@@ -254,13 +261,54 @@ type nestedShellCmd struct {
 	ctx     shellDumpContext
 }
 
-func maybeShellDumpDeny(rt *Runtime, c Call, cmd string) (PreToolVerdict, bool) {
-	return inspectShellDumpRecursive(rt, c.CwdRaw, cmd, 0, shellDumpContext{})
+type shellWrapperMeta struct {
+	usedEnvSplit bool
+	hitDepthCap  bool
 }
 
-func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, parentCtx shellDumpContext) (PreToolVerdict, bool) {
-	if depth >= maxShellDumpInspectDepth {
+type sensitiveFallbackHit struct {
+	abs     pathutil.Abs
+	label   string
+	reason  string
+	context string
+}
+
+func maybeShellDumpDeny(rt *Runtime, c Call, cmd string) (PreToolVerdict, bool) {
+	return inspectShellDumpRecursive(rt, c.CwdRaw, cmd, 0, shellDumpContext{}, nil)
+}
+
+func hasSensitiveFallbackWarn(rt *Runtime, c Call, cmd string) bool {
+	if !strings.EqualFold(strings.TrimSpace(rt.Config.SensitiveFileGuard), "warn") {
+		return false
+	}
+	var hit sensitiveFallbackHit
+	inspectShellDumpRecursive(rt, c.CwdRaw, cmd, 0, shellDumpContext{}, &hit)
+	return hit.abs != ""
+}
+
+func maybeSensitiveFallbackWarn(rt *Runtime, c Call, db *store.DB, cmd string) (PreToolVerdict, bool) {
+	if !strings.EqualFold(strings.TrimSpace(rt.Config.SensitiveFileGuard), "warn") {
 		return PreToolVerdict{}, false
+	}
+	var hit sensitiveFallbackHit
+	inspectShellDumpRecursive(rt, c.CwdRaw, cmd, 0, shellDumpContext{}, &hit)
+	if hit.abs == "" {
+		return PreToolVerdict{}, false
+	}
+	confirmKey := store.KeySensitiveReadConfirm(string(c.ID.Session)+":cmd", hit.abs)
+	if prev, ok, _ := store.GetMeta(db.Q, confirmKey); !ok || rt.Now()-prev.Ts > defaultConfirmTTLMs {
+		_ = store.SetMeta(db.Q, confirmKey, store.Timed[int]{V: 1, Ts: rt.Now()})
+		return Deny(fmt.Sprintf("[agy-dart sensitive-file] Command %s and references sensitive file '%s' (%s). Re-run the exact same command to confirm.", hit.context, hit.label, hit.reason)), true
+	}
+	return PreToolVerdict{}, false
+}
+
+func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, parentCtx shellDumpContext, warnOut *sensitiveFallbackHit) (PreToolVerdict, bool) {
+	if warnOut != nil && warnOut.abs != "" {
+		return PreToolVerdict{}, false
+	}
+	if depth >= maxShellDumpInspectDepth {
+		return checkSensitiveFallback(rt, cwdRaw, cmd, "exceeds wrapper/recursion depth limit", warnOut)
 	}
 	cleanCmd := strings.TrimSpace(cmd)
 	if cleanCmd == "" {
@@ -293,8 +341,11 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, paren
 		segCtx := parentCtx
 		segCtx.hasOuterSummaryLimiter = parentCtx.hasOuterSummaryLimiter || hasOuterSummaryLimiter
 
-		if v, deny := inspectSingleShellDumpSegment(rt, activeCwd, seg, segCtx); deny {
+		if v, deny := inspectSingleShellDumpSegment(rt, activeCwd, seg, segCtx, warnOut); deny {
 			return v, true
+		}
+		if warnOut != nil && warnOut.abs != "" {
+			return PreToolVerdict{}, false
 		}
 
 		if depth+1 < maxShellDumpInspectDepth {
@@ -305,8 +356,11 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, paren
 					isCapturedExpr:         nestedItem.ctx.isCapturedExpr || segCtx.isCapturedExpr,
 					hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
 				}
-				if v, deny := inspectShellDumpRecursive(rt, activeCwd, nestedItem.command, depth+1, mergedCtx); deny {
+				if v, deny := inspectShellDumpRecursive(rt, activeCwd, nestedItem.command, depth+1, mergedCtx, warnOut); deny {
 					return v, true
+				}
+				if warnOut != nil && warnOut.abs != "" {
+					return PreToolVerdict{}, false
 				}
 			}
 			stages := splitTopLevelPipelineStages(seg)
@@ -322,8 +376,29 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, paren
 					isCapturedExpr:         segCtx.isCapturedExpr,
 					hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || tailLimited,
 				}
-				if v, deny := inspectShellDumpRecursive(rt, activeCwd, stages[i], depth+1, stageCtx); deny {
+				if v, deny := inspectShellDumpRecursive(rt, activeCwd, stages[i], depth+1, stageCtx, warnOut); deny {
 					return v, true
+				}
+				if warnOut != nil && warnOut.abs != "" {
+					return PreToolVerdict{}, false
+				}
+			}
+		} else {
+			for _, nestedItem := range extractNestedShellCommands(seg) {
+				if v, deny := checkSensitiveFallback(rt, activeCwd, nestedItem.command, "exceeds wrapper/recursion depth limit", warnOut); deny {
+					return v, true
+				}
+				if warnOut != nil && warnOut.abs != "" {
+					return PreToolVerdict{}, false
+				}
+			}
+			stages := splitTopLevelPipelineStages(seg)
+			for i := 1; i < len(stages); i++ {
+				if v, deny := checkSensitiveFallback(rt, activeCwd, stages[i], "exceeds wrapper/recursion depth limit", warnOut); deny {
+					return v, true
+				}
+				if warnOut != nil && warnOut.abs != "" {
+					return PreToolVerdict{}, false
 				}
 			}
 		}
@@ -407,12 +482,13 @@ func expandShellDumpPath(rt *Runtime, raw string) string {
 	return p
 }
 
-func stripShellCommandWrappers(cmd string) string {
+func stripShellCommandWrappers(cmd string) (string, shellWrapperMeta) {
 	s := strings.TrimSpace(cmd)
+	var meta shellWrapperMeta
 	for depth := 0; depth < 8 && s != ""; depth++ {
 		tok, restPos := readShellLeadToken(s)
 		if tok == "" {
-			return ""
+			return "", meta
 		}
 		base := shellCmdBase(tok)
 		rest := strings.TrimSpace(s[restPos:])
@@ -422,34 +498,184 @@ func stripShellCommandWrappers(cmd string) string {
 		}
 		switch base {
 		case "env":
-			next := skipEnvWrapperArgs(rest)
+			next, envMeta := skipEnvWrapperArgs(rest)
+			meta.usedEnvSplit = meta.usedEnvSplit || envMeta.usedEnvSplit
+			meta.hitDepthCap = meta.hitDepthCap || envMeta.hitDepthCap
 			if next == "" || next == s {
-				return ""
+				return "", meta
 			}
 			s = next
 		case "command":
 			next, inspectOnly := skipCommandWrapperArgs(rest)
 			if inspectOnly || next == "" || next == s {
-				return ""
+				return "", meta
 			}
 			s = next
 		case "exec":
 			next := skipExecWrapperArgs(rest)
 			if next == "" || next == s {
-				return ""
+				return "", meta
 			}
 			s = next
 		case "nohup":
 			next := skipNohupWrapperArgs(rest)
 			if next == "" || next == s {
-				return ""
+				return "", meta
 			}
 			s = next
 		default:
-			return s
+			return s, meta
 		}
 	}
-	return s
+	if s != "" {
+		meta.hitDepthCap = true
+	}
+	return s, meta
+}
+
+func decodeAnsiCQuote(s string, start int) (string, int) {
+	n := len(s)
+	if start+1 >= n || s[start] != '$' || s[start+1] != '\'' {
+		return "", start
+	}
+	var b strings.Builder
+	i := start + 2
+	for i < n {
+		ch := s[i]
+		if ch == '\'' {
+			return b.String(), i + 1
+		}
+		if ch == '\\' && i+1 < n {
+			next := s[i+1]
+			switch next {
+			case 'a':
+				b.WriteByte('\a')
+				i += 2
+			case 'b':
+				b.WriteByte('\b')
+				i += 2
+			case 'e', 'E':
+				b.WriteByte(0x1b)
+				i += 2
+			case 'f':
+				b.WriteByte('\f')
+				i += 2
+			case 'n':
+				b.WriteByte('\n')
+				i += 2
+			case 'r':
+				b.WriteByte('\r')
+				i += 2
+			case 't':
+				b.WriteByte('\t')
+				i += 2
+			case 'v':
+				b.WriteByte('\v')
+				i += 2
+			case '\\', '\'', '"', '?':
+				b.WriteByte(next)
+				i += 2
+			case 'x':
+				j := i + 2
+				for j < n && j < i+4 && isHexDigit(s[j]) {
+					j++
+				}
+				if j > i+2 {
+					if v, err := strconv.ParseUint(s[i+2:j], 16, 8); err == nil {
+						b.WriteByte(byte(v))
+						i = j
+						continue
+					}
+				}
+				b.WriteByte(ch)
+				b.WriteByte(next)
+				i += 2
+			case 'u', 'U':
+				maxDigits := 4
+				if next == 'U' {
+					maxDigits = 8
+				}
+				j := i + 2
+				for j < n && j < i+2+maxDigits && isHexDigit(s[j]) {
+					j++
+				}
+				if j > i+2 {
+					if v, err := strconv.ParseUint(s[i+2:j], 16, 32); err == nil {
+						b.WriteRune(rune(v))
+						i = j
+						continue
+					}
+				}
+				b.WriteByte(ch)
+				b.WriteByte(next)
+				i += 2
+			case 'c':
+				if i+2 < n {
+					b.WriteByte(s[i+2] & 0x1f)
+					i += 3
+					continue
+				}
+				b.WriteByte(ch)
+				b.WriteByte(next)
+				i += 2
+			case '0', '1', '2', '3', '4', '5', '6', '7':
+				j := i + 1
+				for j < n && j < i+4 && s[j] >= '0' && s[j] <= '7' {
+					j++
+				}
+				if v, err := strconv.ParseUint(s[i+1:j], 8, 16); err == nil {
+					b.WriteByte(byte(v))
+					i = j
+					continue
+				}
+				b.WriteByte(ch)
+				b.WriteByte(next)
+				i += 2
+			default:
+				// Bash preserves unknown ANSI-C escapes like \_ literally so env -S sees them.
+				b.WriteByte(ch)
+				b.WriteByte(next)
+				i += 2
+			}
+			continue
+		}
+		b.WriteByte(ch)
+		i++
+	}
+	return b.String(), n
+}
+
+func isHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+func readShellRawToken(s string) string {
+	n := len(s)
+	i := 0
+	for i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+		i++
+	}
+	start := i
+	for i < n && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n' {
+		if s[i] == '$' && i+1 < n && s[i+1] == '\'' {
+			_, i = decodeAnsiCQuote(s, i)
+			continue
+		}
+		if s[i] == '"' {
+			i = scanDoubleQuotedEnd(s, i)
+			continue
+		}
+		if s[i] == '\'' {
+			i = scanSingleQuotedEnd(s, i)
+			continue
+		}
+		if s[i] == '\\' && i+1 < n {
+			i += 2
+			continue
+		}
+		i++
+	}
+	return s[start:i]
 }
 
 func readShellLeadToken(s string) (string, int) {
@@ -466,11 +692,32 @@ func readShellLeadToken(s string) (string, int) {
 	for i < n {
 		ch := s[i]
 		if quote != 0 {
-			if quote == '"' && (ch == '\\' || ch == '`') && i+1 < n {
-				i++
-				b.WriteByte(s[i])
-				i++
-				continue
+			if quote == '"' {
+				// POSIX double quotes only escape ", \, $, `, and line continuations.
+				if ch == '\\' && i+1 < n {
+					next := s[i+1]
+					if next == '\n' {
+						i += 2
+						continue
+					}
+					if next == '\r' && i+2 < n && s[i+2] == '\n' {
+						i += 3
+						continue
+					}
+					if next == '"' || next == '\\' || next == '$' || next == '`' {
+						b.WriteByte(next)
+						i += 2
+						continue
+					}
+					b.WriteByte(ch)
+					i++
+					continue
+				}
+				if ch == '`' && i+1 < n && (s[i+1] == '"' || s[i+1] == '`' || s[i+1] == '$') {
+					b.WriteByte(s[i+1])
+					i += 2
+					continue
+				}
 			}
 			if ch == quote {
 				quote = 0
@@ -483,6 +730,12 @@ func readShellLeadToken(s string) (string, int) {
 		}
 		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '<' || ch == '>' || ch == '|' || ch == ';' || ch == '&' {
 			break
+		}
+		if ch == '$' && i+1 < n && s[i+1] == '\'' {
+			decoded, nextIdx := decodeAnsiCQuote(s, i)
+			b.WriteString(decoded)
+			i = nextIdx
+			continue
 		}
 		if ch == '\'' || ch == '"' {
 			quote = ch
@@ -593,13 +846,14 @@ func prependEnvSplitArgs(splitRaw, afterArg string) string {
 	}
 }
 
-func skipEnvWrapperArgs(rest string) string {
+func skipEnvWrapperArgs(rest string) (string, shellWrapperMeta) {
 	s := rest
 	afterDash := false
-	for steps := 0; steps < 16 && s != ""; steps++ {
+	var meta shellWrapperMeta
+	for s != "" {
 		tok, nextPos := readShellLeadToken(s)
 		if tok == "" {
-			return ""
+			return "", meta
 		}
 		rem := strings.TrimSpace(s[nextPos:])
 		if !afterDash {
@@ -615,13 +869,20 @@ func skipEnvWrapperArgs(rest string) string {
 					flagName = tok[:eq]
 				}
 				if len(flagName) >= 3 && strings.HasPrefix("--split-string", flagName) {
+					meta.usedEnvSplit = true
+					var next string
 					if eq >= 0 {
-						s = prependEnvSplitArgs(tok[eq+1:], rem)
+						next = prependEnvSplitArgs(tok[eq+1:], rem)
 					} else {
 						splitVal, skipPos := readShellLeadToken(rem)
 						afterArg := strings.TrimSpace(rem[skipPos:])
-						s = prependEnvSplitArgs(splitVal, afterArg)
+						next = prependEnvSplitArgs(splitVal, afterArg)
 					}
+					if len(next) >= len(s) {
+						meta.hitDepthCap = true
+						return s, meta
+					}
+					s = next
 					continue
 				}
 				if (len(flagName) >= 3 && strings.HasPrefix("--unset", flagName)) ||
@@ -642,13 +903,20 @@ func skipEnvWrapperArgs(rest string) string {
 				for j := 1; j < len(tok); j++ {
 					switch tok[j] {
 					case 'S':
+						meta.usedEnvSplit = true
+						var next string
 						if j+1 < len(tok) {
-							s = prependEnvSplitArgs(tok[j+1:], rem)
+							next = prependEnvSplitArgs(tok[j+1:], rem)
 						} else {
 							splitVal, skipPos := readShellLeadToken(rem)
 							afterArg := strings.TrimSpace(rem[skipPos:])
-							s = prependEnvSplitArgs(splitVal, afterArg)
+							next = prependEnvSplitArgs(splitVal, afterArg)
 						}
+						if len(next) >= len(s) {
+							meta.hitDepthCap = true
+							return s, meta
+						}
+						s = next
 						consumed = true
 					case 'u', 'C':
 						if j+1 < len(tok) {
@@ -673,9 +941,9 @@ func skipEnvWrapperArgs(rest string) string {
 				continue
 			}
 		}
-		return s
+		return s, meta
 	}
-	return ""
+	return "", meta
 }
 
 func skipNohupWrapperArgs(rest string) string {
@@ -742,29 +1010,235 @@ func skipExecWrapperArgs(rest string) string {
 	return ""
 }
 
-func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, parentCtx shellDumpContext) (PreToolVerdict, bool) {
+func isFallbackDelimiter(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\r', '\f', '\v', '"', '\'', '`', '=', ';', '|', '&', '<', '>', '(', ')', '{', '}', ',':
+		return true
+	}
+	return false
+}
+
+func isWindowsDriveColon(s string, idx int) bool {
+	if idx <= 0 || idx+1 >= len(s) {
+		return false
+	}
+	drive := s[idx-1]
+	isAlpha := (drive >= 'a' && drive <= 'z') || (drive >= 'A' && drive <= 'Z')
+	if !isAlpha || (s[idx+1] != '\\' && s[idx+1] != '/') {
+		return false
+	}
+	return idx == 1 || isFallbackDelimiter(s[idx-2])
+}
+
+func isEnvPrefixColon(s string, idx int) bool {
+	if idx >= 4 && strings.EqualFold(s[idx-4:idx], "$env") && (idx == 4 || isFallbackDelimiter(s[idx-5])) {
+		return true
+	}
+	return idx >= 5 && strings.EqualFold(s[idx-5:idx], "${env") && (idx == 5 || isFallbackDelimiter(s[idx-6]))
+}
+
+func splitEnvFallbackTokens(s string) []string {
+	var out []string
+	start := -1
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		sep := isFallbackDelimiter(ch) || (ch == ':' && !isWindowsDriveColon(s, i) && !isEnvPrefixColon(s, i))
+		if sep {
+			if start >= 0 {
+				out = append(out, s[start:i])
+				start = -1
+			}
+			continue
+		}
+		if start < 0 {
+			start = i
+		}
+	}
+	if start >= 0 {
+		out = append(out, s[start:])
+	}
+	return out
+}
+
+func decodeAnsiCSpans(s string) string {
+	if !strings.Contains(s, "$'") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '$' && i+1 < len(s) && s[i+1] == '\'' {
+			decoded, nextIdx := decodeAnsiCQuote(s, i)
+			b.WriteString(decoded)
+			i = nextIdx
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func peelEnvEscapeLayer(s string) string {
+	cur := decodeAnsiCSpans(s)
+	var b strings.Builder
+	b.Grow(len(cur))
+	for i := 0; i < len(cur); i++ {
+		if cur[i] == '\\' && i+1 < len(cur) {
+			next := cur[i+1]
+			switch next {
+			case '_', 't', 'n', 'r', 'f', 'v', 'c':
+				b.WriteByte(' ')
+				i++
+				continue
+			case '\\', '"', '\'':
+				b.WriteByte(next)
+				i++
+				continue
+			}
+		}
+		b.WriteByte(cur[i])
+	}
+	return b.String()
+}
+
+func posixUnescapeSimple(tok string) string {
+	var b strings.Builder
+	b.Grow(len(tok))
+	for i := 0; i < len(tok); i++ {
+		if tok[i] == '\\' && i+1 < len(tok) {
+			b.WriteByte(tok[i+1])
+			i++
+			continue
+		}
+		b.WriteByte(tok[i])
+	}
+	return b.String()
+}
+
+func extractSensitiveFallbackCandidates(raw string) []string {
+	var candidates []string
+	seenCand := make(map[string]bool)
+	add := func(tok string) {
+		t := strings.TrimSpace(tok)
+		if t == "" || seenCand[t] {
+			return
+		}
+		seenCand[t] = true
+		candidates = append(candidates, t)
+	}
+
+	cur := raw
+	seenView := make(map[string]bool)
+	for pass := 0; pass < 32 && cur != "" && !seenView[cur]; pass++ {
+		seenView[cur] = true
+		for _, tok := range splitEnvFallbackTokens(cur) {
+			add(tok)
+			if strings.ContainsRune(tok, '\\') {
+				add(posixUnescapeSimple(tok))
+			}
+		}
+		next := peelEnvEscapeLayer(cur)
+		if next == cur || len(next) > len(raw)+64 {
+			break
+		}
+		cur = next
+	}
+	return candidates
+}
+
+func checkSensitiveFallback(rt *Runtime, cwdRaw, raw, ctxLabel string, warnOut *sensitiveFallbackHit) (PreToolVerdict, bool) {
+	guard := strings.ToLower(strings.TrimSpace(rt.Config.SensitiveFileGuard))
+	if guard != "deny" && guard != "warn" {
+		return PreToolVerdict{}, false
+	}
+	record := func(abs pathutil.Abs, label, reason string) (PreToolVerdict, bool) {
+		if guard == "deny" {
+			return Deny(fmt.Sprintf("[agy-dart sensitive-file] Command %s and references sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", ctxLabel, label, reason)), true
+		}
+		if warnOut != nil && warnOut.abs == "" {
+			*warnOut = sensitiveFallbackHit{abs: abs, label: label, reason: reason, context: ctxLabel}
+		}
+		return PreToolVerdict{}, false
+	}
+	for _, candidate := range extractSensitiveFallbackCandidates(raw) {
+		cleanTarget := expandShellDumpPath(rt, candidate)
+		if cleanTarget == "" {
+			continue
+		}
+		if strings.ContainsAny(candidate, "*?") {
+			absPat, err := pathutil.Resolve(cwdRaw, cleanTarget)
+			if err != nil {
+				continue
+			}
+			if sens, reason := security.DetectSensitiveFile(string(absPat)); sens {
+				return record(absPat, candidate, reason)
+			}
+			if matches, gErr := filepath.Glob(string(absPat)); gErr == nil {
+				for _, match := range matches {
+					if sens, reason := detectSensitiveResolved(match); sens {
+						return record(pathutil.Abs(match), candidate, reason)
+					}
+				}
+			}
+			continue
+		}
+		absPath, err := pathutil.Resolve(cwdRaw, cleanTarget)
+		if err != nil {
+			continue
+		}
+		if sens, reason := detectSensitiveResolved(string(absPath)); sens {
+			return record(absPath, cleanTarget, reason)
+		}
+	}
+	return PreToolVerdict{}, false
+}
+
+func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, parentCtx shellDumpContext, warnOut *sensitiveFallbackHit) (PreToolVerdict, bool) {
 	cleanCmd := strings.TrimSpace(seg)
 	if cleanCmd == "" {
 		return PreToolVerdict{}, false
 	}
 
 	cmdNoStderr := stderrRedirRE.ReplaceAllString(cleanCmd, " ")
-	unwrapped := stripShellCommandWrappers(cmdNoStderr)
-	if unwrapped == "" {
+	unwrapped, wrapMeta := stripShellCommandWrappers(cmdNoStderr)
+	fallback := func() (PreToolVerdict, bool) {
+		if !wrapMeta.usedEnvSplit && !wrapMeta.hitDepthCap {
+			return PreToolVerdict{}, false
+		}
+		ctxLabel := "uses env split-string"
+		switch {
+		case wrapMeta.usedEnvSplit && wrapMeta.hitDepthCap:
+			ctxLabel = "uses env split-string and exceeds wrapper depth limit"
+		case wrapMeta.hitDepthCap:
+			ctxLabel = "exceeds wrapper depth limit"
+		}
+		if v, deny := checkSensitiveFallback(rt, cwdRaw, seg, ctxLabel, warnOut); deny {
+			return v, true
+		}
+		if warnOut != nil && warnOut.abs != "" {
+			return PreToolVerdict{}, false
+		}
+		if unwrapped != "" && unwrapped != seg {
+			return checkSensitiveFallback(rt, cwdRaw, unwrapped, ctxLabel, warnOut)
+		}
 		return PreToolVerdict{}, false
+	}
+	if unwrapped == "" {
+		return fallback()
 	}
 	verbTok, verbEnd := readShellLeadToken(unwrapped)
 	verb := shellCmdBase(verbTok)
 	if verb != "cat" && verb != "type" && verb != "get-content" && verb != "gc" {
-		return PreToolVerdict{}, false
+		return fallback()
 	}
 	if verb == "type" && runtime.GOOS != "windows" {
-		return PreToolVerdict{}, false
+		return fallback()
 	}
 	restAfterVerb := unwrapped[verbEnd:]
 	rawTargets := extractFileDumpTargets(restAfterVerb, verb)
 	if len(rawTargets) == 0 {
-		return PreToolVerdict{}, false
+		return fallback()
 	}
 
 	if strings.EqualFold(rt.Config.SensitiveFileGuard, "deny") {
@@ -797,6 +1271,9 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, parentCtx sh
 				return Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", cleanTarget, reason)), true
 			}
 		}
+	}
+	if v, deny := fallback(); deny || (warnOut != nil && warnOut.abs != "") {
+		return v, deny
 	}
 
 	unquotedNoStderr := stripQuotedLiterals(cmdNoStderr)
@@ -1066,6 +1543,11 @@ func unquoteShellScriptArg(raw string) string {
 	if len(s) < 2 {
 		return s
 	}
+	if len(s) >= 3 && s[0] == '$' && s[1] == '\'' {
+		if decoded, end := decodeAnsiCQuote(s, 0); end == len(s) {
+			return decoded
+		}
+	}
 	if s[0] == '\'' && s[len(s)-1] == '\'' && scanSingleQuotedEnd(s, 0) == len(s) {
 		return strings.ReplaceAll(s[1:len(s)-1], "''", "'")
 	}
@@ -1212,7 +1694,7 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 		pushNested(unquoteShellScriptArg(m[1]), shellDumpContext{})
 	}
 
-	unwrappedSeg := stripShellCommandWrappers(seg)
+	unwrappedSeg, _ := stripShellCommandWrappers(seg)
 	if m := shellLeadRE.FindStringSubmatchIndex(unwrappedSeg); m != nil {
 		shellName := strings.ToLower(unwrappedSeg[m[2]:m[3]])
 		isPs := shellName == "powershell" || shellName == "pwsh"
@@ -1233,7 +1715,9 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 			}
 			tokStart := pos
 			for pos < len(unwrappedSeg) && unwrappedSeg[pos] != ' ' && unwrappedSeg[pos] != '\t' && unwrappedSeg[pos] != '\r' && unwrappedSeg[pos] != '\n' {
-				if unwrappedSeg[pos] == '"' {
+				if unwrappedSeg[pos] == '$' && pos+1 < len(unwrappedSeg) && unwrappedSeg[pos+1] == '\'' {
+					_, pos = decodeAnsiCQuote(unwrappedSeg, pos)
+				} else if unwrappedSeg[pos] == '"' {
 					pos = scanDoubleQuotedEnd(unwrappedSeg, pos)
 				} else if unwrappedSeg[pos] == '\'' {
 					pos = scanSingleQuotedEnd(unwrappedSeg, pos)
@@ -1244,7 +1728,17 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 			tok := unwrappedSeg[tokStart:pos]
 			lowerTok := strings.ToLower(tok)
 			isPosixDashC := !isPs && strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--") && len(tok) >= 2 && strings.ContainsRune(tok[1:], 'c')
-			if (isPs && (lowerTok == "-command" || lowerTok == "-c")) || isPosixDashC {
+			if isPosixDashC {
+				rest := strings.TrimSpace(unwrappedSeg[pos:])
+				if strings.HasPrefix(rest, "--") && (len(rest) == 2 || rest[2] == ' ' || rest[2] == '\t' || rest[2] == '\r' || rest[2] == '\n') {
+					rest = strings.TrimSpace(rest[2:])
+				}
+				if scriptTok := readShellRawToken(rest); scriptTok != "" {
+					pushNested(unquoteShellScriptArg(scriptTok), shellDumpContext{})
+				}
+				break
+			}
+			if isPs && (lowerTok == "-command" || lowerTok == "-c") {
 				pushNested(unquoteShellScriptArg(unwrappedSeg[pos:]), shellDumpContext{})
 				break
 			}
@@ -1253,7 +1747,9 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 					pos++
 				}
 				for pos < len(unwrappedSeg) && unwrappedSeg[pos] != ' ' && unwrappedSeg[pos] != '\t' && unwrappedSeg[pos] != '\r' && unwrappedSeg[pos] != '\n' {
-					if unwrappedSeg[pos] == '"' {
+					if unwrappedSeg[pos] == '$' && pos+1 < len(unwrappedSeg) && unwrappedSeg[pos+1] == '\'' {
+						_, pos = decodeAnsiCQuote(unwrappedSeg, pos)
+					} else if unwrappedSeg[pos] == '"' {
 						pos = scanDoubleQuotedEnd(unwrappedSeg, pos)
 					} else if unwrappedSeg[pos] == '\'' {
 						pos = scanSingleQuotedEnd(unwrappedSeg, pos)

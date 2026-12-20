@@ -1421,6 +1421,44 @@ func TestPreToolUseSecurityAndFastPathRegressions(t *testing.T) {
 		"env -S'cat .env'",
 		"env -S 'cat' .env",
 		`env -S 'cat\_.env'`,
+		`env -S "cat\_.env"`,
+		`env --split-string="cat\_.env"`,
+		`env -S"cat\_.env"`,
+		`env --split-s="cat\_.env"`,
+		`env -iS"cat\_.env"`,
+		`env -S $'cat\n.env'`,
+		`env -S $'cat\t.env'`,
+		`env -S $'cat\x20.env'`,
+		`env -S $'cat\x5c_.env'`,
+		`env -S$'cat\n.env'`,
+		`env $'-\x53' $'cat\x5c_.env'`,
+		"env " + strings.Repeat("-i ", 20) + "cat .env",
+		"env " + strings.Repeat("-i ", 100) + "cat .env",
+		func() string {
+			cmd := "cat .env"
+			for range 10 {
+				cmd = `env -S "` + strings.ReplaceAll(strings.ReplaceAll(cmd, `\`, `\\`), `"`, `\"`) + `"`
+			}
+			return cmd
+		}(),
+		func() string {
+			cmd := `cat\_.env`
+			for range 10 {
+				cmd = `env -S "` + strings.ReplaceAll(strings.ReplaceAll(cmd, `\`, `\\`), `"`, `\"`) + `"`
+			}
+			return cmd
+		}(),
+		func() string {
+			cmd := "cat .env"
+			for range 8 {
+				cmd = `bash -c "` + strings.ReplaceAll(strings.ReplaceAll(cmd, `\`, `\\`), `"`, `\"`) + `"`
+			}
+			return cmd
+		}(),
+		"env -S 'head .env'",
+		"env -S 'xxd .env'",
+		"env -S 'FOO=.env env'",
+		`env -S 'python3 -c "print(open(\".env\").read())"'`,
 		`env -S 'cat .env\cignored'`,
 		"env -S 'cat .env # ignored'",
 		"env -S 'env -i cat .env'",
@@ -1446,6 +1484,12 @@ func TestPreToolUseSecurityAndFastPathRegressions(t *testing.T) {
 		"exec cat .env",
 		"bash -lc 'cat .env'",
 		"bash -ec 'cat .env'",
+		"bash -O extglob -c 'cat .env'",
+		"bash --rcfile /dev/null -c 'cat .env'",
+		"bash -c -- 'cat .env'",
+		`bash -c -- "cat .env"`,
+		`bash -c $'cat\x20.env'`,
+		`bash -c $'cat\t.env'`,
 		"sh -eu -c 'cat .env'",
 		`cat .e\nv`,
 		`c\at .env`,
@@ -1459,6 +1503,45 @@ func TestPreToolUseSecurityAndFastPathRegressions(t *testing.T) {
 			t.Errorf("run_command %q: got code=%d out=%s, want deny", cmd, code, out)
 		}
 	}
+	// Warn mode: env -S sensitive fallback warns once and confirms on re-run; benign stays 0-SQLite allow.
+	warnDB := filepath.Join(tmp, "warn-fallback.db")
+	envWarn := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                warnDB,
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+			"AGY_DART_SENSITIVE_FILE_GUARD":   "warn",
+		},
+		HomeDir: tmp,
+		CwdDir:  tmp,
+	}
+	if code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
+		"conversationId": "conv-warn-benign",
+		"cwd":            tmp,
+		"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": "env -S 'echo hello'"}},
+	}, envWarn); code != 0 || !strings.Contains(out, `"decision":"allow"`) {
+		t.Errorf("warn benign env -S: got code=%d out=%s, want allow", code, out)
+	}
+	if _, err := os.Stat(warnDB); !os.IsNotExist(err) {
+		t.Errorf("warn benign env -S created SQLite DB at %s", warnDB)
+	}
+	warnPayload := map[string]any{
+		"conversationId": "conv-warn-env-s",
+		"cwd":            tmp,
+		"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": `env -S "head\_.env"`}},
+	}
+	if code, out, _ := runHookJSON(t, PreToolUse, warnPayload, envWarn); code != 0 || !strings.Contains(out, `"decision":"deny"`) || !strings.Contains(out, "Re-run") {
+		t.Errorf("warn env -S first call: got code=%d out=%s, want warn deny", code, out)
+	}
+	if code, out, _ := runHookJSON(t, PreToolUse, warnPayload, envWarn); code != 0 || !strings.Contains(out, `"decision":"allow"`) {
+		t.Errorf("warn env -S second call (confirm): got code=%d out=%s, want allow", code, out)
+	}
+	// POSIX double-quote backslash preservation keeps Windows quoted paths intact.
+	if tok, _ := readShellLeadToken(`"C:\bin\agy-dart.exe"`); tok != `C:\bin\agy-dart.exe` {
+		t.Errorf(`readShellLeadToken("\"C:\\bin\\agy-dart.exe\"") = %q, want C:\bin\agy-dart.exe`, tok)
+	}
+	if tok, _ := readShellLeadToken(`"$env:TEMP\a.txt"`); tok != `$env:TEMP\a.txt` {
+		t.Errorf(`readShellLeadToken("\"$env:TEMP\\a.txt\"") = %q, want $env:TEMP\a.txt`, tok)
+	}
 	// Benign wrapper, stdin passthrough, quoted pipe, and paged dump controls must remain allowed.
 	bigNonSensitive := filepath.Join(tmp, "big.log")
 	if err := os.WriteFile(bigNonSensitive, []byte(strings.Repeat("ok line\n", 4000)), 0o600); err != nil {
@@ -1467,6 +1550,19 @@ func TestPreToolUseSecurityAndFastPathRegressions(t *testing.T) {
 	for _, cmd := range []string{
 		"command -v cat",
 		"env -S 'command -v cat'",
+		"env -S 'echo hello'",
+		"env -S 'echo --env=dev'",
+		`env -S 'echo "C:\bin\agy-dart.exe"'`,
+		`env -S 'echo $env:TEMP\a.txt'`,
+		"env " + strings.Repeat("-i ", 20) + "echo hello",
+		func() string {
+			cmd := "echo hello"
+			for range 10 {
+				cmd = `env -S "` + strings.ReplaceAll(strings.ReplaceAll(cmd, `\`, `\\`), `"`, `\"`) + `"`
+			}
+			return cmd
+		}(),
+		`echo "env -S .env"`,
 		"echo ok | cat",
 		`echo "foo | cat .env"`,
 		"cat big.log | head -n 50",
