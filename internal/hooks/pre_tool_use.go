@@ -286,7 +286,12 @@ func inspectShellDump(rt *Runtime, c Call, cmd string, db *store.DB) shellDumpRe
 
 func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, cmd string, depth int, parentCtx shellDumpContext, db *store.DB) shellDumpResult {
 	if depth >= maxShellDumpInspectDepth {
-		return checkFailClosedSensitiveFallback(rt, cwdRaw, sessionID, confirmScope, "wrapper recursion depth limit", db, cmd)
+		for _, candCwd := range fallbackCwds(rt, cwdRaw, cwdRaw, true, cmd) {
+			if res := checkFailClosedSensitiveFallback(rt, candCwd, sessionID, confirmScope, "wrapper recursion depth limit", db, cmd); res.blocked || res.needDBForWarn {
+				return res
+			}
+		}
+		return shellDumpResult{}
 	}
 	cleanCmd := strings.TrimSpace(cmd)
 	if cleanCmd == "" {
@@ -453,7 +458,22 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 		texts := make([]string, 0, 2+len(unwrapRes.splitArgs))
 		texts = append(texts, cleanCmd, unwrapRes.effective)
 		texts = append(texts, unwrapRes.splitArgs...)
-		return checkFailClosedSensitiveFallback(rt, activeCwd, sessionID, confirmScope, trigger, db, texts...)
+		var dirTexts []string
+		if unwrapRes.hitLimit {
+			dirTexts = make([]string, 0, len(texts)+len(unwrapRes.splitArgs))
+			dirTexts = append(dirTexts, texts...)
+			for _, sa := range unwrapRes.splitArgs {
+				if dec := decodeEnvSplitArg(sa); dec != sa {
+					dirTexts = append(dirTexts, dec)
+				}
+			}
+		}
+		for _, candCwd := range fallbackCwds(rt, cwdRaw, activeCwd, unwrapRes.hitLimit, dirTexts...) {
+			if res := checkFailClosedSensitiveFallback(rt, candCwd, sessionID, confirmScope, trigger, db, texts...); res.blocked || res.needDBForWarn {
+				return res
+			}
+		}
+		return shellDumpResult{}
 	}
 
 	verb, restAfterVerb, matched := matchFileDumpVerbEffective(unwrapRes.effective)
@@ -1369,7 +1389,10 @@ func stripQuotedLiterals(cmd string) string {
 	return b.String()
 }
 
-const maxEnvSplices = 512
+const (
+	maxEnvSplices     = 512
+	maxLinearEnvSteps = 512
+)
 
 func matchGNUEnvLongOpt(name, full, minPrefix string) bool {
 	return len(name) >= len(minPrefix) && strings.HasPrefix(full, name) && strings.HasPrefix(name, minPrefix)
@@ -1530,6 +1553,7 @@ func unwrapCommandWrappers(cmd string) unwrapResult {
 	cur := cmd
 	pos := 0
 	splices := 0
+	linearEnvSteps := 0
 	lastChdir := ""
 	res := unwrapResult{}
 	flushChdir := func() {
@@ -1578,6 +1602,12 @@ func unwrapCommandWrappers(cmd string) unwrapResult {
 		case "env":
 			restarted := false
 			for {
+				if linearEnvSteps >= maxLinearEnvSteps {
+					res.hitLimit = true
+					flushChdir()
+					return res
+				}
+				linearEnvSteps++
 				flagSaved := pos
 				flagTok, flagEnd := readShellToken(cur, pos)
 				if flagTok == "" {
@@ -1946,6 +1976,132 @@ func sensitiveGuardVerdict(rt *Runtime, sessionID string, confirmScope pathutil.
 		blocked: true,
 		verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command uses %s referencing sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", trigger, cand, reason)),
 	}
+}
+
+func collectFallbackEnvChdirs(texts ...string) []string {
+	type textItem struct {
+		raw   string
+		depth int
+	}
+	seen := make(map[string]bool)
+	seenTexts := make(map[string]bool)
+	var out []string
+	queue := make([]textItem, 0, len(texts))
+	enqueue := func(raw string, depth int) {
+		if raw == "" || depth > 4 || seenTexts[raw] {
+			return
+		}
+		seenTexts[raw] = true
+		queue = append(queue, textItem{raw: raw, depth: depth})
+	}
+	add := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" || seen[dir] {
+			return
+		}
+		seen[dir] = true
+		out = append(out, dir)
+	}
+	for _, raw := range texts {
+		enqueue(raw, 0)
+	}
+	for qi := 0; qi < len(queue); qi++ {
+		item := queue[qi]
+		raw := item.raw
+		pos := 0
+		for pos < len(raw) {
+			tok, end := readShellToken(raw, pos)
+			if end <= pos {
+				pos++
+				continue
+			}
+			pos = end
+			if tok == "" {
+				continue
+			}
+			if strings.HasPrefix(tok, "--") && len(tok) > 2 {
+				optName, optVal, hasEq := strings.Cut(tok[2:], "=")
+				if matchGNUEnvLongOpt(optName, "chdir", "c") {
+					dir := optVal
+					if !hasEq {
+						dir, pos = readShellToken(raw, pos)
+					}
+					add(dir)
+				} else if matchGNUEnvLongOpt(optName, "split-string", "s") {
+					splitArg := optVal
+					if !hasEq {
+						splitArg, pos = readShellToken(raw, pos)
+					}
+					if dec := decodeEnvSplitArg(splitArg); dec != "" {
+						enqueue(dec, item.depth+1)
+					}
+				}
+				continue
+			}
+			if strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--") && len(tok) > 1 {
+				for i := 1; i < len(tok); i++ {
+					ch := tok[i]
+					if ch == 'i' || ch == '0' || ch == 'v' {
+						continue
+					}
+					if ch == 'C' {
+						dir := ""
+						if i+1 < len(tok) {
+							dir = tok[i+1:]
+						} else {
+							dir, pos = readShellToken(raw, pos)
+						}
+						add(dir)
+						break
+					}
+					if ch == 'S' {
+						splitArg := ""
+						if i+1 < len(tok) {
+							splitArg = tok[i+1:]
+						} else {
+							splitArg, pos = readShellToken(raw, pos)
+						}
+						if dec := decodeEnvSplitArg(splitArg); dec != "" {
+							enqueue(dec, item.depth+1)
+						}
+						break
+					}
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
+func fallbackCwds(rt *Runtime, cwdRaw, activeCwd string, hitLimit bool, dirTexts ...string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" || seen[dir] {
+			return
+		}
+		seen[dir] = true
+		out = append(out, dir)
+	}
+	add(activeCwd)
+	if !hitLimit {
+		return out
+	}
+	add(cwdRaw)
+	for _, rawDir := range collectFallbackEnvChdirs(dirTexts...) {
+		dir := expandShellDumpPath(rt, rawDir)
+		if dir == "" {
+			continue
+		}
+		for _, base := range []string{cwdRaw, activeCwd} {
+			if resolved, err := pathutil.Resolve(base, dir); err == nil {
+				add(string(resolved))
+			}
+		}
+	}
+	return out
 }
 
 func checkFailClosedSensitiveFallback(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, trigger string, db *store.DB, texts ...string) shellDumpResult {

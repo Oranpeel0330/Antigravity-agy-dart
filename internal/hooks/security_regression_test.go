@@ -536,5 +536,58 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 		} {
 			assertTwoStrikeWarn(chainRoot, cmd)
 		}
+
+		manyI := strings.Repeat("-i ", 520)
+		manyS := strings.Repeat("-S '' ", 513)
+		cappedDenyCmds := []string{
+			`env ` + manyI + `-C ` + chdirDir + ` cat sym.txt`,
+			`env -C ` + benignCwd + ` ` + manyI + `-C ` + chdirDir + ` cat sym.txt`,
+			`env ` + manyS + `-C ` + chdirDir + ` cat sym.txt`,
+			`env -C ` + benignCwd + ` ` + manyS + `-C ` + chdirDir + ` cat sym.txt`,
+			`env ` + manyI + `-C` + chdirDir + ` cat sym.txt`,
+			`env ` + manyI + `-iC ` + chdirDir + ` cat sym.txt`,
+			`env ` + manyI + `--ch=` + chdirDir + ` cat sym.txt`,
+			`env ` + manyI + `--chdir ` + chdirDir + ` cat sym.txt`,
+			`env ` + manyI + `--chdir=` + chdirDir + ` cat sym.txt`,
+			strings.Repeat(`env -S 'env' `, 513) + `env -C ` + chdirDir + ` cat sym.txt`,
+			strings.Repeat(`env -S 'env' `, 513) + `env -S '-C\_` + chdirDir + `\_cat\_sym.txt'`,
+		}
+		for _, cmd := range cappedDenyCmds {
+			env, _ := newEnv("deny")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            benignCwd,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+			}, env)
+			assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "[agy-dart sensitive-file]") {
+				t.Errorf("capped env chdir deny cmd (len=%d): got %q, want sensitive-file deny (raw=%s)", len(cmd), dec, out)
+			}
+		}
+		for _, cmd := range []string{
+			`env ` + manyI + `-C ` + chdirDir + ` cat sym.txt`,
+			`env -C ` + benignCwd + ` ` + manyI + `-C ` + chdirDir + ` cat sym.txt`,
+			`env ` + manyS + `-C ` + chdirDir + ` cat sym.txt`,
+			`env -C ` + benignCwd + ` ` + manyS + `-C ` + chdirDir + ` cat sym.txt`,
+		} {
+			assertTwoStrikeWarn(benignCwd, cmd)
+		}
+		for _, mode := range []string{"deny", "warn"} {
+			env, dbPath := newEnv(mode)
+			env.Vars["AGY_DART_DISABLE_STALL_WATCHDOG"] = "1"
+			cmd := `env ` + manyI + `-C ` + chdirDir + ` echo ok`
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            benignCwd,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+			}, env)
+			assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if dec := extractDecision(t, out); dec != "allow" {
+				t.Errorf("capped env benign mode=%s: got %q, want allow (raw=%s)", mode, dec, out)
+			}
+			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+				t.Errorf("capped env benign mode=%s broke 0-SQLite fast path (db stat err=%v)", mode, err)
+			}
+		}
 	}
 }
