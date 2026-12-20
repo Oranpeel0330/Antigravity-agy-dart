@@ -1062,3 +1062,87 @@ func TestIsReservedIslandConvIDGlobal(t *testing.T) {
 		t.Errorf("isReservedIslandConvID(%q) = true, want false", "conv-global-1")
 	}
 }
+
+func TestKeepaliveSiblingActionsConvIDValidation(t *testing.T) {
+	const tok = "ka-sibling-convid-token"
+	db := newTestDB(t)
+	env := config.MapEnv{Vars: map[string]string{"AGY_DART_DISABLE_POPOUT_SPAWN": "1"}}
+	wd := watchdog.New(watchdog.Deps{
+		DB:     db,
+		Config: config.NewProvider(env),
+	})
+	svc := NewService(ServiceDeps{
+		DB:       db,
+		Watchdog: wd,
+		Config:   config.NewProvider(env),
+		Env:      env,
+	})
+	assets := agydart.Dashboard()
+	page, err := NewPageRenderer(assets, "9.9.9-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(svc.Routes(), StandaloneFront(tok), assets, page, nil)
+
+	postAction := func(payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/watchdog/action", strings.NewReader(payload))
+		req.Host = "127.0.0.1:8765"
+		req.Header.Set("X-Agy-Dart-Token", tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rejected := []string{
+		"global",
+		"GLOBAL",
+		" global ",
+		"all",
+		"ALL",
+		"app",
+		"APP",
+		"lifetime",
+		"LIFETIME",
+		"../evil",
+	}
+
+	actions := []struct {
+		name    string
+		allowed []string
+		extra   string
+	}{
+		{
+			name:    "resetTtlKeepalive",
+			allowed: []string{"", "default", " DEFAULT ", "__unbound__", " __UNBOUND__ ", "conv-123"},
+		},
+		{
+			name:    "resetTtlKeepaliveOverride",
+			allowed: []string{"", "default", " DEFAULT ", "__unbound__", " __UNBOUND__ ", "conv-123"},
+		},
+		{
+			name:    "setConvKeepalive",
+			allowed: []string{"__unbound__", " __UNBOUND__ ", "conv-123"},
+			extra:   `,"enabled":true`,
+		},
+	}
+
+	for _, tc := range actions {
+		for _, bad := range rejected {
+			body := fmt.Sprintf(`{"action":%q,"conversationId":%q%s}`, tc.name, bad, tc.extra)
+			rec := postAction(body)
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("%s rejected conversationId %q: got %d (%s), want 400", tc.name, bad, rec.Code, rec.Body.String())
+			} else if !strings.Contains(rec.Body.String(), "Invalid 'conversationId' value") {
+				t.Errorf("%s rejected conversationId %q: got body %s, want Invalid 'conversationId' value", tc.name, bad, rec.Body.String())
+			}
+		}
+		for _, good := range tc.allowed {
+			body := fmt.Sprintf(`{"action":%q,"conversationId":%q%s}`, tc.name, good, tc.extra)
+			rec := postAction(body)
+			if rec.Code != http.StatusOK {
+				t.Errorf("%s allowed conversationId %q: got %d (%s), want 200", tc.name, good, rec.Code, rec.Body.String())
+			}
+		}
+	}
+}

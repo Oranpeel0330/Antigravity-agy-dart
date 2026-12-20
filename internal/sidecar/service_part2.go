@@ -129,7 +129,7 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 
 	case watchdog.ActionResetTTLKeepalive, watchdog.ActionResetTTLKeepaliveOverride:
 		rawConv := strField(data, "conversationId")
-		if rawConv != "" && !isReservedIslandConvID(rawConv) && !isSafeConvIDValue(rawConv) {
+		if !isAllowedKeepaliveConvID(rawConv) {
 			return nil, badRequest("Invalid 'conversationId' value")
 		}
 		if s.deps.Watchdog == nil {
@@ -195,8 +195,7 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 
 	case watchdog.ActionSetTTLKeepalive:
 		rawConv := strField(data, "conversationId")
-		lowConv := strings.ToLower(rawConv)
-		if lowConv != "" && lowConv != "default" && lowConv != "__unbound__" && (isReservedIslandConvID(rawConv) || !isSafeConvIDValue(rawConv)) {
+		if !isAllowedKeepaliveConvID(rawConv) {
 			return nil, badRequest("Invalid 'conversationId' value")
 		}
 		if rawEnabled, exists := data["enabled"]; exists {
@@ -282,7 +281,7 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 
 	case watchdog.ActionSetConvKeepalive:
 		rawConv := strField(data, "conversationId")
-		if rawConv != "" && !isReservedIslandConvID(rawConv) && !isSafeConvIDValue(rawConv) {
+		if !isAllowedKeepaliveConvID(rawConv) {
 			return nil, badRequest("Invalid 'conversationId' value")
 		}
 		if rawEnabled, exists := data["enabled"]; exists {
@@ -329,6 +328,15 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 		return WatchdogFallbackActionResponse{OK: true, Action: action}, nil
 	}
 	return s.deps.Watchdog.Act(ctx, ua)
+}
+
+func isAllowedKeepaliveConvID(rawConv string) bool {
+	trimmed := strings.TrimSpace(rawConv)
+	low := strings.ToLower(trimmed)
+	if low == "" || low == "default" || low == "__unbound__" {
+		return true
+	}
+	return !isReservedIslandConvID(trimmed) && isSafeConvIDValue(trimmed)
 }
 
 func parseStrictKeepaliveInt(raw any, minVal, maxVal int, errMsg string) (int, error) {
