@@ -126,6 +126,7 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 	}
 
 	var constraints []string
+	var disputed bool
 	if confirmedConv && opts.TranscriptPath != "" {
 		rawCP := cp
 		if q != (store.Q{}) {
@@ -139,10 +140,12 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 			Checkpoint:          rawCP,
 			CheckpointSessionID: sid,
 			TranscriptPath:      opts.TranscriptPath,
+			IncludeDefaultRoots: true,
 			ConstraintDetail:    false,
 		})
 		constraints = rec.UserConstraints
 		cp = rec.Checkpoint
+		disputed = rec.Disputed
 	}
 
 	openTasks := cleanStringList(opts.OpenTasks, 8)
@@ -315,13 +318,18 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 		summaryParts = append(summaryParts, fmt.Sprintf("%d FTS5 %s", len(sources), unit))
 	}
 
-	if len(constraints) > 0 {
-		cLines := make([]string, 0, len(constraints))
+	if disputed || len(constraints) > 0 {
+		cLines := make([]string, 0, len(constraints)+1)
+		if disputed {
+			cLines = append(cLines, "- Transcript records disagree. Verify permissions with the user before acting.")
+		}
 		for _, c := range constraints {
 			cLines = append(cLines, "- "+cleanInline(c, 220))
 		}
 		sections = append(sections, "## User Constraints\n"+strings.Join(cLines, "\n"))
-		summaryParts = append(summaryParts, fmt.Sprintf("%d constraints", len(constraints)))
+		if len(constraints) > 0 {
+			summaryParts = append(summaryParts, fmt.Sprintf("%d constraints", len(constraints)))
+		}
 	}
 
 	if len(openTasks) > 0 {

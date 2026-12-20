@@ -331,15 +331,33 @@ func rhLatestMeasuredBoundary(turns []*rhMeasuredTurn) *rhMeasuredTurn {
 	return boundary
 }
 
-func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, convID, wsKey, cwd string, ig *ignore.Matcher, mirrors map[string]*rhMirrorEntry, plainSlices *[]*rhPair) (readHistoryLogMeta, []*rhPair, int64, int64, int64, bool, bool) {
+type rhScanFileResult struct {
+	lm                 readHistoryLogMeta
+	pairs              []*rhPair
+	boundary           int64
+	boundaryTime       int64
+	fileCheckpointTime int64
+	ambiguousWS        bool
+	unfinishedGroups   int
+	snapshotFailed     bool
+	ok                 bool
+}
+
+var rhSnapshotMatches = matchesRHSnapshot
+
+func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, convID, wsKey, cwd string, ig *ignore.Matcher, mirrors map[string]*rhMirrorEntry, plainSlices *[]*rhPair) rhScanFileResult {
 	f, err := os.Open(string(txPath))
 	if err != nil {
-		return readHistoryLogMeta{}, nil, -1, 0, 0, false, false
+		return rhScanFileResult{boundary: -1}
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() {
-		return readHistoryLogMeta{}, nil, -1, 0, 0, false, false
+		return rhScanFileResult{boundary: -1}
+	}
+	startStat, hasStartStat := fstatIdentity(f)
+	if !hasStartStat {
+		return rhScanFileResult{boundary: -1, snapshotFailed: true}
 	}
 
 	type rhPendingLaunch struct {
@@ -361,6 +379,7 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 	var boundary int64 = -1
 	var boundaryTime int64
 	var fileCheckpointTime int64
+	var unfinishedGroups int
 	ambiguousWS := false
 	reader := bufio.NewReaderSize(f, 64*1024)
 	var offset int64
@@ -439,7 +458,11 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 							if clear {
 								batch = nil
 							} else if matched {
-								if !ambiguousWS && idx >= 0 && idx < len(batch.calls) {
+								if idx == groupBatchIndex {
+									if len(batch.receipts) == 0 {
+										unfinishedGroups++
+									}
+								} else if !ambiguousWS && idx >= 0 && idx < len(batch.calls) {
 									ambiguousWS = rhConfirmsOtherWorkspace(batch.planner, batch.calls[idx], step, cwd)
 								}
 								proof := rhSha256Hex(batch.plannerRaw, rawTrim)
@@ -513,6 +536,7 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 									if rec == nil {
 										batch = nil
 									} else if len(batch.receipts) >= len(batch.calls) {
+										unfinishedGroups--
 										pairs = append(pairs, batch.receipts...)
 										batch = nil
 									}
@@ -551,24 +575,29 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 		}
 	}
 
-	fstat, hasFstat := fstatIdentity(f)
-	if !hasFstat {
-		return readHistoryLogMeta{}, nil, -1, 0, 0, false, false
-	}
-	devCopy := fstat.Dev
-	inoCopy := fstat.Ino
+	devCopy := startStat.Dev
+	inoCopy := startStat.Ino
 	logMeta := readHistoryLogMeta{
 		Location:    location,
 		Dev:         &devCopy,
 		Ino:         &inoCopy,
-		BirthtimeMs: fstat.BirthtimeMs,
-		Size:        fstat.Size,
-		MtimeMs:     fstat.MtimeMs,
+		BirthtimeMs: startStat.BirthtimeMs,
+		Size:        startStat.Size,
+		MtimeMs:     startStat.MtimeMs,
 	}
-	if afterStat, okAfter := fstatIdentity(f); !okAfter || !matchesRHSnapshot(logMeta, afterStat, true) {
-		return readHistoryLogMeta{}, nil, -1, 0, 0, false, false
+	if afterStat, okAfter := fstatIdentity(f); !okAfter || !rhSnapshotMatches(logMeta, afterStat, true) {
+		return rhScanFileResult{boundary: -1, snapshotFailed: true}
 	}
-	return logMeta, pairs, boundary, boundaryTime, fileCheckpointTime, ambiguousWS, true
+	return rhScanFileResult{
+		lm:                 logMeta,
+		pairs:              pairs,
+		boundary:           boundary,
+		boundaryTime:       boundaryTime,
+		fileCheckpointTime: fileCheckpointTime,
+		ambiguousWS:        ambiguousWS,
+		unfinishedGroups:   unfinishedGroups,
+		ok:                 true,
+	}
 }
 
 var rhTranscriptCandidates = [][]string{
@@ -657,35 +686,44 @@ func indexReadHistory(db *store.DB, convID identity.ConvID, cwd string, extraRoo
 	var plainSlices []*rhPair
 
 	type scannedFile struct {
-		lm           readHistoryLogMeta
-		pairs        []*rhPair
-		boundary     int64
-		boundaryTime int64
+		lm               readHistoryLogMeta
+		pairs            []*rhPair
+		boundary         int64
+		boundaryTime     int64
+		unfinishedGroups int
 	}
 	var scanned []scannedFile
 	var latestCheckpointTime int64
 	for _, loc := range locs {
-		lm, pairs, boundary, boundaryTime, fileCpTime, fileAmb, ok := scanTranscriptFileForRH(loc.path, loc.location, loc.isCompact, string(convID), wsKey, cwd, ig, mirrors, &plainSlices)
-		if !ok {
+		res := scanTranscriptFileForRH(loc.path, loc.location, loc.isCompact, string(convID), wsKey, cwd, ig, mirrors, &plainSlices)
+		if res.snapshotFailed {
+			incomplete = true
 			continue
 		}
-		if fileAmb {
+		if !res.ok {
+			continue
+		}
+		if res.ambiguousWS {
 			ambiguousWorkspace = true
 		}
-		if fileCpTime > latestCheckpointTime {
-			latestCheckpointTime = fileCpTime
+		if res.fileCheckpointTime > latestCheckpointTime {
+			latestCheckpointTime = res.fileCheckpointTime
 		}
 		scanned = append(scanned, scannedFile{
-			lm:           lm,
-			pairs:        pairs,
-			boundary:     boundary,
-			boundaryTime: boundaryTime,
+			lm:               res.lm,
+			pairs:            res.pairs,
+			boundary:         res.boundary,
+			boundaryTime:     res.boundaryTime,
+			unfinishedGroups: res.unfinishedGroups,
 		})
 	}
 
 	var fileLogs []readHistoryLogMeta
 	var filePairs [][]*rhPair
 	for _, sf := range scanned {
+		if sf.unfinishedGroups > 0 && (sf.boundary >= 0 || latestCheckpointTime > 0) {
+			incomplete = true
+		}
 		var kept []*rhPair
 		for _, p := range sf.pairs {
 			var replyOffset int64 = -1

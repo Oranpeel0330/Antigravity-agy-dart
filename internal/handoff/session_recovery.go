@@ -1157,6 +1157,7 @@ type RecoverSessionResult struct {
 	OpenTasksResolved         bool
 	Checkpoint                store.SessionCheckpoint
 	AuthorityUnverified       bool
+	Disputed                  bool
 }
 
 // RecoverSession performs cold-path session recovery for a confirmed conversation.
@@ -1214,6 +1215,7 @@ func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 	res.UserConstraintsOmitted = res.UserConstraintsIncomplete || previewOmitted || len(res.FullUserConstraints) > len(res.UserConstraints)
 	res.HasUserDecision = cRes.HasUserDecision
 	res.AuthorityUnverified = reconciled.disputed || cRes.AuthorityUnverified
+	res.Disputed = reconciled.disputed
 
 	if hasDir {
 		taskFile := filepath.Join(string(dir.RealConvDir), "task.md")

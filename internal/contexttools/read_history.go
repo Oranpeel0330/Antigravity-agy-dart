@@ -42,7 +42,7 @@ var (
 	reRHNumberedFirst       = regexp.MustCompile(`^\s*(\d+): `)
 	reRHLineRange           = regexp.MustCompile(`^(.*):\s*[Ll]?\d+(?:\s*[-,]\s*[Ll]?\d+)*\s*$`)
 	reRHSliceError          = regexp.MustCompile(`(?im)^## (?:Slice|Outline): [^\n]+\r?\nERROR:`)
-	reRHSliceNumbered       = regexp.MustCompile(`(?m)^--- L(\d+)-L\d+ \(of \d+\) ---\r?\n[ \t]*\d+: `)
+	reRHSliceRangeStart     = regexp.MustCompile(`(?m)^--- L(\d+)-L\d+ \(of \d+\) ---\r?\n`)
 	reRHDotSecretDir        = regexp.MustCompile(`(?i)(?:^|/)\.(?:git|gemini|ssh|gnupg|aws)(?:/|$)`)
 	reRHSubagentChildID     = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	reRHReservedChildID     = regexp.MustCompile(`(?i)^(?:system|user|default|all|none|null|unknown|__unbound__)$`)
@@ -1043,6 +1043,21 @@ func rhSplitSliceSections(text string) []string {
 	return sections
 }
 
+func rhSliceHasNumberedRange(sec string) bool {
+	matches := reRHSliceRangeStart.FindAllStringSubmatchIndex(sec, -1)
+	for _, m := range matches {
+		if len(m) < 4 {
+			continue
+		}
+		startLine := sec[m[2]:m[3]]
+		rest := strings.TrimLeft(sec[m[1]:], " \t")
+		if strings.HasPrefix(rest, startLine+": ") {
+			return true
+		}
+	}
+	return false
+}
+
 func rhDeliveredBody(step map[string]any, target *rhTarget, cwd string, plainOnly bool) string {
 	if rhFailedDelivery(step) {
 		return ""
@@ -1086,7 +1101,7 @@ func rhDeliveredBody(step map[string]any, target *rhTarget, cwd string, plainOnl
 				if len(head) < 3 || (plainOnly && head[2] != "") {
 					continue
 				}
-				if reRHSliceError.MatchString(sec) && !reRHSliceNumbered.MatchString(sec) {
+				if reRHSliceError.MatchString(sec) && !rhSliceHasNumberedRange(sec) {
 					continue
 				}
 				shownAbs, err := pathutil.Resolve(cwd, head[1])
