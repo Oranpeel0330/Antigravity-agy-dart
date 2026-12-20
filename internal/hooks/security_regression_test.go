@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -743,5 +744,206 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 				})
 			}
 		}
+
+		satCwd := t.TempDir()
+		decoyNames := make([]string, 20)
+		for i := range decoyNames {
+			decoyNames[i] = fmt.Sprintf("d%02d", i)
+			if err := os.MkdirAll(filepath.Join(satCwd, decoyNames[i]), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		uDecoys := func(n int) string {
+			parts := make([]string, n)
+			for i := 0; i < n; i++ {
+				parts[i] = "-u " + decoyNames[i]
+			}
+			return strings.Join(parts, " ")
+		}
+		trueDecoys := func(n int) string {
+			return "true " + strings.Join(decoyNames[:n], " ")
+		}
+		tok1025Parts := make([]string, 1025)
+		for i := range tok1025Parts {
+			tok1025Parts[i] = fmt.Sprintf("tok%04d", i)
+		}
+		tok1025 := strings.Join(tok1025Parts, " ")
+
+		capSatCases := []struct {
+			name       string
+			cmd        string
+			wantBudget bool
+		}{
+			{"k16_env_S_u_sym_cat", `env ` + manyI + `-S 'env -S "` + uDecoys(16) + ` -C ` + chdirDir + ` cat sym.txt"'`, false},
+			{"k20_env_S_u_sym_cat", `env ` + manyI + `-S 'env -S "` + uDecoys(20) + ` -C ` + chdirDir + ` cat sym.txt"'`, false},
+			{"k16_env_S_true_sym_cat", `env ` + manyI + `-S 'env -S "` + trueDecoys(16) + `; env -C ` + chdirDir + ` cat sym.txt"'`, false},
+			{"k20_env_S_true_sym_cat", `env ` + manyI + `-S 'env -S "` + trueDecoys(20) + `; env -C ` + chdirDir + ` cat sym.txt"'`, false},
+			{"k16_env_S_u_sym_echo", `env ` + manyI + `-S 'env -S "` + uDecoys(16) + ` -C ` + chdirDir + ` echo ok"'`, true},
+			{"k20_env_S_u_echo", `env ` + manyI + `-S 'env -S "` + uDecoys(20) + ` echo ok"'`, true},
+			{"k16_sh_c_7x_true_sym_cat", wrapSingleSh(trueDecoys(16)+`; env -C `+quotePOSIX(chdirDir)+` cat sym.txt`, 7), true},
+			{"k20_sh_c_7x_true_sym_cat", wrapSingleSh(trueDecoys(20)+`; env -C `+quotePOSIX(chdirDir)+` cat sym.txt`, 7), true},
+			{"k16_sh_c_10x_true_sym_cat", wrapSingleSh(trueDecoys(16)+`; env -C `+quotePOSIX(chdirDir)+` cat sym.txt`, 10), true},
+			{"k20_sh_c_10x_true_sym_cat", wrapSingleSh(trueDecoys(20)+`; env -C `+quotePOSIX(chdirDir)+` cat sym.txt`, 10), true},
+			{"tok1025_env_S_sym_cat", `env ` + manyI + `-S 'env -S "` + tok1025 + ` -C ` + chdirDir + ` cat sym.txt"'`, false},
+			{"tok1025_env_S_echo", `env ` + manyI + `-S 'env -S "` + tok1025 + ` echo ok"'`, true},
+			{"tok1025_sh_c_10x_sym_cat", wrapSingleSh(tok1025+`; env -C `+quotePOSIX(chdirDir)+` cat sym.txt`, 10), true},
+		}
+		for _, tc := range capSatCases {
+			t.Run("cap_sat_deny_"+tc.name, func(t *testing.T) {
+				env, dbPath := newEnv("deny")
+				env.Vars["AGY_DART_DISABLE_STALL_WATCHDOG"] = "1"
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            satCwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+				}, env)
+				assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				dec := extractDecision(t, out)
+				if dec != "deny" || !strings.Contains(out, "[agy-dart sensitive-file]") {
+					t.Errorf("%s deny: got %q, want sensitive-file deny (raw=%s)", tc.name, dec, out)
+				}
+				if tc.wantBudget && !strings.Contains(out, "fallback directory/candidate inspection limit") {
+					t.Errorf("%s deny: expected fallback budget limit reason (raw=%s)", tc.name, out)
+				}
+				if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+					t.Errorf("%s deny broke 0-SQLite fast path (db stat err=%v)", tc.name, err)
+				}
+			})
+			t.Run("cap_sat_warn_"+tc.name, func(t *testing.T) {
+				env, dbPath := newEnv("warn")
+				env.Vars["AGY_DART_DISABLE_STALL_WATCHDOG"] = "1"
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            satCwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+				}, env)
+				assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "Sensitive file guard warning") || !strings.Contains(out, "Re-run the exact same command to confirm.") {
+					t.Errorf("%s warn call 1: got %q, want warning deny (raw=%s)", tc.name, dec, out)
+				}
+				if tc.wantBudget && !strings.Contains(out, "fallback directory/candidate inspection limit") {
+					t.Errorf("%s warn call 1: expected fallback budget limit reason (raw=%s)", tc.name, out)
+				}
+				if _, err := os.Stat(dbPath); err != nil {
+					t.Errorf("%s warn call 1 did not persist confirm DB (err=%v)", tc.name, err)
+				}
+				diffCmd := tc.cmd + " # other"
+				code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            satCwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": diffCmd}},
+				}, env)
+				assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "Sensitive file guard warning") {
+					t.Errorf("%s warn distinct: got %q, want warning deny (raw=%s)", tc.name, dec, out)
+				}
+				code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            satCwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+				}, env)
+				assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if dec := extractDecision(t, out); dec != "allow" {
+					t.Errorf("%s warn call 2: got %q, want allow (raw=%s)", tc.name, dec, out)
+				}
+			})
+			t.Run("cap_sat_off_"+tc.name, func(t *testing.T) {
+				env, dbPath := newEnv("off")
+				env.Vars["AGY_DART_DISABLE_STALL_WATCHDOG"] = "1"
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            satCwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+				}, env)
+				assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if dec := extractDecision(t, out); dec != "allow" {
+					t.Errorf("%s off: got %q, want allow (raw=%s)", tc.name, dec, out)
+				}
+				if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+					t.Errorf("%s off broke 0-SQLite fast path (db stat err=%v)", tc.name, err)
+				}
+			})
+		}
+
+		dup16 := strings.Join(decoyNames[:16], " ") + " " + strings.Join(decoyNames[:16], " ")
+		capSatBenign := []struct {
+			name string
+			cmd  string
+		}{
+			{"uncapped_echo_d00_d19", "echo " + strings.Join(decoyNames, " ")},
+			{"capped_env_symdir_echo_ok", `env ` + manyI + `-C ` + chdirDir + ` echo ok`},
+			{"nested_sh_c_10x_echo_ok", wrapSingleSh("echo ok", 10)},
+			{"capped_100kb_repeated_tok_echo", `env ` + manyI + strings.Repeat("tok ", 25000) + `echo ok`},
+			{"capped_16_existing_dirs_with_dups", `env ` + manyI + `echo ` + dup16},
+		}
+		for _, mode := range []string{"deny", "warn"} {
+			for _, tc := range capSatBenign {
+				t.Run("cap_sat_benign_"+mode+"_"+tc.name, func(t *testing.T) {
+					env, dbPath := newEnv(mode)
+					env.Vars["AGY_DART_DISABLE_STALL_WATCHDOG"] = "1"
+					code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+						"conversationId": "c1",
+						"cwd":            satCwd,
+						"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+					}, env)
+					assertSingleJSONLineZeroStderr(t, code, out, errStr)
+					if dec := extractDecision(t, out); dec != "allow" {
+						t.Errorf("%s mode=%s: got %q, want allow (raw=%s)", tc.name, mode, dec, out)
+					}
+					if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+						t.Errorf("%s mode=%s broke 0-SQLite fast path (db stat err=%v)", tc.name, mode, err)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestFallbackBudgetOverflowBoundaries(t *testing.T) {
+	exact1024 := make([]string, maxFallbackDirCandidates)
+	for i := range exact1024 {
+		exact1024[i] = fmt.Sprintf("cand%04d", i)
+	}
+	withDups := strings.Join(exact1024, " ") + " . / \\ " + exact1024[0] + " " + exact1024[1023]
+	got, truncated := extractSensitiveFallbackCandidatesBounded(maxFallbackDirCandidates, withDups)
+	if truncated || len(got) != maxFallbackDirCandidates {
+		t.Fatalf("exact 1024 with dups: got len=%d truncated=%v, want len=%d truncated=false", len(got), truncated, maxFallbackDirCandidates)
+	}
+
+	with1025 := strings.Join(exact1024, " ") + " cand1024"
+	got, truncated = extractSensitiveFallbackCandidatesBounded(maxFallbackDirCandidates, with1025)
+	if !truncated || len(got) != maxFallbackDirCandidates {
+		t.Fatalf("1025 unique: got len=%d truncated=%v, want len=%d truncated=true", len(got), truncated, maxFallbackDirCandidates)
+	}
+
+	got, truncated = extractSensitiveFallbackCandidatesBounded(0, with1025)
+	if truncated || len(got) != maxFallbackDirCandidates+1 {
+		t.Fatalf("unbounded 1025: got len=%d truncated=%v, want len=%d truncated=false", len(got), truncated, maxFallbackDirCandidates+1)
+	}
+
+	rt := &Runtime{Config: config.Snapshot{SensitiveFileGuard: "deny"}}
+	quotedOverflow := strings.Join(exact1024[:maxFallbackDirCandidates-2], " ") + " 'alpha beta'"
+	_, exceeded := collectFallbackExistingDirs(rt, t.TempDir(), "", quotedOverflow)
+	if !exceeded {
+		t.Fatalf("quoted dir span pushing dirCands to 1025 did not set budgetExceeded")
+	}
+
+	ws := t.TempDir()
+	names := make([]string, maxFallbackExistingDirs+1)
+	for i := range names {
+		names[i] = fmt.Sprintf("dir%02d", i)
+		if err := os.MkdirAll(filepath.Join(ws, names[i]), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dup16 := strings.Join(names[:maxFallbackExistingDirs], " ") + " " + strings.Join(names[:maxFallbackExistingDirs], " ")
+	dirs, exceeded := collectFallbackExistingDirs(rt, ws, ws, dup16)
+	if exceeded || len(dirs) != maxFallbackExistingDirs {
+		t.Fatalf("16 existing dirs with duplicates: got len=%d exceeded=%v, want len=%d exceeded=false", len(dirs), exceeded, maxFallbackExistingDirs)
+	}
+	overflow17 := dup16 + " " + names[maxFallbackExistingDirs]
+	dirs, exceeded = collectFallbackExistingDirs(rt, ws, ws, overflow17)
+	if !exceeded || len(dirs) != maxFallbackExistingDirs {
+		t.Fatalf("17th existing dir after duplicates: got len=%d exceeded=%v, want len=%d exceeded=true", len(dirs), exceeded, maxFallbackExistingDirs)
 	}
 }

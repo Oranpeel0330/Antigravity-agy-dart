@@ -286,10 +286,14 @@ func inspectShellDump(rt *Runtime, c Call, cmd string, db *store.DB) shellDumpRe
 
 func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, cmd string, depth int, parentCtx shellDumpContext, db *store.DB) shellDumpResult {
 	if depth >= maxShellDumpInspectDepth {
-		for _, candCwd := range fallbackCwds(rt, cwdRaw, cwdRaw, true, cmd) {
+		cwds, budgetExceeded := fallbackCwds(rt, cwdRaw, cwdRaw, true, cmd)
+		for _, candCwd := range cwds {
 			if res := checkFailClosedSensitiveFallback(rt, candCwd, sessionID, confirmScope, "wrapper recursion depth limit", db, cmd); res.blocked || res.needDBForWarn {
 				return res
 			}
+		}
+		if budgetExceeded {
+			return checkFallbackBudgetVerdict(rt, sessionID, confirmScope, "wrapper recursion depth limit", db)
 		}
 		return shellDumpResult{}
 	}
@@ -468,10 +472,14 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 				}
 			}
 		}
-		for _, candCwd := range fallbackCwds(rt, cwdRaw, activeCwd, unwrapRes.hitLimit, dirTexts...) {
+		cwds, budgetExceeded := fallbackCwds(rt, cwdRaw, activeCwd, unwrapRes.hitLimit, dirTexts...)
+		for _, candCwd := range cwds {
 			if res := checkFailClosedSensitiveFallback(rt, candCwd, sessionID, confirmScope, trigger, db, texts...); res.blocked || res.needDBForWarn {
 				return res
 			}
+		}
+		if budgetExceeded {
+			return checkFallbackBudgetVerdict(rt, sessionID, confirmScope, trigger, db)
 		}
 		return shellDumpResult{}
 	}
@@ -1835,21 +1843,24 @@ func extractQuotedDirSpans(payload string, add func(string)) {
 }
 
 func extractSensitiveFallbackCandidates(texts ...string) []string {
-	return extractSensitiveFallbackCandidatesBounded(0, texts...)
+	out, _ := extractSensitiveFallbackCandidatesBounded(0, texts...)
+	return out
 }
 
-func extractSensitiveFallbackCandidatesBounded(maxUnique int, texts ...string) []string {
+func extractSensitiveFallbackCandidatesBounded(maxUnique int, texts ...string) ([]string, bool) {
 	seen := make(map[string]bool)
 	var out []string
-	full := func() bool {
-		return maxUnique > 0 && len(out) >= maxUnique
-	}
+	truncated := false
 	add := func(cand string) {
-		if full() {
+		if truncated {
 			return
 		}
 		cand = strings.TrimSpace(cand)
 		if cand == "" || cand == "." || cand == "/" || cand == `\` || seen[cand] {
+			return
+		}
+		if maxUnique > 0 && len(out) >= maxUnique {
+			truncated = true
 			return
 		}
 		seen[cand] = true
@@ -1857,6 +1868,9 @@ func extractSensitiveFallbackCandidatesBounded(maxUnique int, texts ...string) [
 	}
 	addWithTrim := func(tok string) {
 		add(tok)
+		if truncated {
+			return
+		}
 		if runtime.GOOS != "windows" && !isWinStylePath(tok) && strings.ContainsRune(tok, '\\') {
 			if trimmed := strings.Trim(tok, "\\"); trimmed != tok {
 				add(trimmed)
@@ -1864,7 +1878,7 @@ func extractSensitiveFallbackCandidatesBounded(maxUnique int, texts ...string) [
 		}
 	}
 	splitInto := func(s string) {
-		if full() {
+		if truncated {
 			return
 		}
 		tokens := strings.FieldsFunc(s, func(r rune) bool {
@@ -1878,10 +1892,10 @@ func extractSensitiveFallbackCandidatesBounded(maxUnique int, texts ...string) [
 			return false
 		})
 		for _, tok := range tokens {
-			if full() {
+			addWithTrim(tok)
+			if truncated {
 				break
 			}
-			addWithTrim(tok)
 		}
 	}
 	replaceEscSeparators := func(s string) string {
@@ -1962,8 +1976,14 @@ func extractSensitiveFallbackCandidatesBounded(maxUnique int, texts ...string) [
 	}
 	emitVariants := func(s string) {
 		splitInto(s)
+		if truncated {
+			return
+		}
 		if joined := decodeQuotesKeepWords(s); joined != "" {
 			splitInto(joined)
+			if truncated {
+				return
+			}
 			if stripped := stripBackslashes(joined); stripped != joined {
 				splitInto(stripped)
 			}
@@ -2000,18 +2020,21 @@ func extractSensitiveFallbackCandidatesBounded(maxUnique int, texts ...string) [
 		return b.String(), true
 	}
 	for _, raw := range texts {
-		if full() {
+		if truncated {
 			break
 		}
 		if raw == "" {
 			continue
 		}
 		emitVariants(raw)
-		if full() {
+		if truncated {
 			break
 		}
 		if sep := replaceEscSeparators(raw); sep != raw {
 			emitVariants(sep)
+			if truncated {
+				break
+			}
 			if stripped := stripBackslashes(sep); stripped != sep {
 				emitVariants(stripped)
 			}
@@ -2019,35 +2042,41 @@ func extractSensitiveFallbackCandidatesBounded(maxUnique int, texts ...string) [
 			emitVariants(stripped)
 		}
 		cur := raw
-		for i := 0; i < 4 && !full(); i++ {
+		for i := 0; i < 4 && !truncated; i++ {
 			next, changed := unwrapShellLayer(cur)
 			if !changed || next == "" {
 				break
 			}
 			emitVariants(next)
+			if truncated {
+				break
+			}
 			if sep := replaceEscSeparators(next); sep != next {
 				emitVariants(sep)
 			}
 			cur = next
 		}
-		if !full() {
+		if !truncated {
 			if ansi := decodeANSICSpans(raw); ansi != "" {
 				emitVariants(ansi)
+				if truncated {
+					break
+				}
 				if sep := replaceEscSeparators(ansi); sep != ansi {
 					emitVariants(sep)
 				}
 			}
 		}
 	}
-	return out
+	return out, truncated
 }
 
-func collectFallbackExistingDirs(rt *Runtime, origCwd, activeCwd string, dirTexts ...string) []string {
-	rawCands := extractSensitiveFallbackCandidatesBounded(maxFallbackDirCandidates, dirTexts...)
+func collectFallbackExistingDirs(rt *Runtime, origCwd, activeCwd string, dirTexts ...string) ([]string, bool) {
+	rawCands, budgetExceeded := extractSensitiveFallbackCandidatesBounded(maxFallbackDirCandidates, dirTexts...)
 	dirCands := make([]string, 0, len(rawCands))
 	seenCand := make(map[string]struct{}, len(rawCands))
 	addDirCand := func(tok string) {
-		if len(dirCands) >= maxFallbackDirCandidates {
+		if budgetExceeded && len(dirCands) >= maxFallbackDirCandidates {
 			return
 		}
 		tok = strings.TrimSpace(tok)
@@ -2055,6 +2084,10 @@ func collectFallbackExistingDirs(rt *Runtime, origCwd, activeCwd string, dirText
 			return
 		}
 		if _, ok := seenCand[tok]; ok {
+			return
+		}
+		if len(dirCands) >= maxFallbackDirCandidates {
+			budgetExceeded = true
 			return
 		}
 		seenCand[tok] = struct{}{}
@@ -2091,14 +2124,14 @@ func collectFallbackExistingDirs(rt *Runtime, origCwd, activeCwd string, dirText
 	var dirs []string
 	seenStat := make(map[string]struct{})
 	for _, cand := range dirCands {
-		if len(dirs) >= maxFallbackExistingDirs {
+		if budgetExceeded && len(dirs) >= maxFallbackExistingDirs {
 			break
 		}
 		cleanTarget := expandShellDumpPath(rt, cand)
 		if cleanTarget == "" {
 			continue
 		}
-		for i := 0; i < len(bases) && len(dirs) < maxFallbackExistingDirs; i++ {
+		for i := 0; i < len(bases); i++ {
 			absPath, err := pathutil.Resolve(bases[i], cleanTarget)
 			if err != nil {
 				continue
@@ -2112,13 +2145,41 @@ func collectFallbackExistingDirs(rt *Runtime, origCwd, activeCwd string, dirText
 			}
 			seenStat[absStr] = struct{}{}
 			if fi, sErr := os.Stat(absStr); sErr == nil && fi.IsDir() {
+				if len(dirs) >= maxFallbackExistingDirs {
+					return dirs, true
+				}
 				seenResolved[absStr] = struct{}{}
 				bases = append(bases, absStr)
 				dirs = append(dirs, absStr)
 			}
 		}
 	}
-	return dirs
+	return dirs, budgetExceeded
+}
+
+func checkFallbackBudgetVerdict(rt *Runtime, sessionID string, confirmScope pathutil.Abs, trigger string, db *store.DB) shellDumpResult {
+	guard := strings.ToLower(strings.TrimSpace(rt.Config.SensitiveFileGuard))
+	if guard != "deny" && guard != "warn" {
+		return shellDumpResult{}
+	}
+	if guard == "warn" {
+		if db == nil {
+			return shellDumpResult{needDBForWarn: true}
+		}
+		confirmKey := store.KeySensitiveReadConfirm(sessionID, confirmScope)
+		if prev, ok, _ := store.GetMeta(db.Q, confirmKey); !ok || rt.Now()-prev.Ts > defaultConfirmTTLMs {
+			_ = store.SetMeta(db.Q, confirmKey, store.Timed[int]{V: 1, Ts: rt.Now()})
+			return shellDumpResult{
+				blocked: true,
+				verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Sensitive file guard warning: fallback directory/candidate inspection limit exceeded via %s. Re-run the exact same command to confirm.", trigger)),
+			}
+		}
+		return shellDumpResult{}
+	}
+	return shellDumpResult{
+		blocked: true,
+		verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command uses %s and exceeds fallback directory/candidate inspection limit, blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", trigger)),
+	}
 }
 
 func sensitiveGuardVerdict(rt *Runtime, sessionID string, confirmScope pathutil.Abs, db *store.DB, cand, reason, trigger string) shellDumpResult {
@@ -2239,7 +2300,7 @@ func collectFallbackEnvChdirs(texts ...string) []string {
 	return out
 }
 
-func fallbackCwds(rt *Runtime, cwdRaw, activeCwd string, hitLimit bool, dirTexts ...string) []string {
+func fallbackCwds(rt *Runtime, cwdRaw, activeCwd string, hitLimit bool, dirTexts ...string) ([]string, bool) {
 	seen := make(map[string]bool)
 	var out []string
 	add := func(dir string) {
@@ -2252,7 +2313,7 @@ func fallbackCwds(rt *Runtime, cwdRaw, activeCwd string, hitLimit bool, dirTexts
 	}
 	add(activeCwd)
 	if !hitLimit {
-		return out
+		return out, false
 	}
 	add(cwdRaw)
 	for _, rawDir := range collectFallbackEnvChdirs(dirTexts...) {
@@ -2266,10 +2327,11 @@ func fallbackCwds(rt *Runtime, cwdRaw, activeCwd string, hitLimit bool, dirTexts
 			}
 		}
 	}
-	for _, existingDir := range collectFallbackExistingDirs(rt, cwdRaw, activeCwd, dirTexts...) {
+	extraDirs, budgetExceeded := collectFallbackExistingDirs(rt, cwdRaw, activeCwd, dirTexts...)
+	for _, existingDir := range extraDirs {
 		add(existingDir)
 	}
-	return out
+	return out, budgetExceeded
 }
 
 func checkFailClosedSensitiveFallback(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, trigger string, db *store.DB, texts ...string) shellDumpResult {
