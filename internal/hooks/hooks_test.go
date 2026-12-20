@@ -1947,6 +1947,107 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("linear_env_step_cap_fail_closed", func(t *testing.T) {
+		envChain := strings.Repeat("env -i ", 520)
+		flagChain := "env " + strings.Repeat("-i ", 520)
+		splitByRedir := "env " + strings.Repeat("-i ", 200) + "2>/dev/null " + strings.Repeat("-i ", 350)
+
+		scan, hasVerb := scanShellCommandPrefixes(envChain + "cat .env")
+		if hasVerb || !scan.hitCap {
+			t.Fatalf("scanShellCommandPrefixes(520x env -i) = (hasVerb=%v, hitCap=%v), want (false, true)", hasVerb, scan.hitCap)
+		}
+
+		for _, tc := range []struct {
+			name string
+			cmd  string
+		}{
+			{"chained_env_i_cat_env", envChain + "cat .env"},
+			{"chained_env_i_cat_env_piped", envChain + "cat .env | head -n 50"},
+			{"single_env_520_flags_cat_env", flagChain + "cat .env"},
+			{"stderr_split_env_flags_cat_env", splitByRedir + "cat .env"},
+		} {
+			t.Run("deny_"+tc.name, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            ws,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+				}, makeEnv("deny", dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				reason, _ := m["reason"].(string)
+				if m["decision"] != "deny" || !strings.Contains(reason, "env prefix limit") {
+					t.Fatalf("cmd %s expected deny via env prefix limit, got %v", tc.name, m)
+				}
+			})
+
+			t.Run("warn_"+tc.name, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            ws,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+				}, makeEnv("warn", dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				reason, _ := m["reason"].(string)
+				if m["decision"] != "deny" || !strings.Contains(strings.ToLower(reason), "warning") || !strings.Contains(reason, "env prefix limit") || !strings.Contains(reason, "Re-run the exact same command to confirm.") {
+					t.Fatalf("warn call 1 %s expected env prefix limit warning deny, got %v", tc.name, m)
+				}
+				code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            ws,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+				}, makeEnv("warn", dbPath))
+				m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if m["decision"] != "allow" {
+					t.Fatalf("warn call 2 %s expected allow, got %v", tc.name, m)
+				}
+			})
+		}
+
+		symDir := t.TempDir()
+		if err := os.Symlink(filepath.Join(ws, ".env"), filepath.Join(symDir, "sym.txt")); err != nil {
+			t.Fatal(err)
+		}
+		chdirCapCmd := fmt.Sprintf("env -C %s %scat sym.txt", strconvQuotePOSIX(symDir), strings.Repeat("-i ", 520))
+		dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            benignWS,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": chdirCapCmd}},
+		}, makeEnv("deny", dbPath))
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		reason, _ := m["reason"].(string)
+		if m["decision"] != "deny" || !strings.Contains(reason, "env prefix limit") {
+			t.Fatalf("chdir+cap cmd expected deny via env prefix limit, got %v", m)
+		}
+
+		for _, mode := range []string{"deny", "warn"} {
+			for _, tc := range []struct {
+				name string
+				cmd  string
+			}{
+				{"chained_echo", envChain + "echo ok"},
+				{"flags_echo", flagChain + "echo ok"},
+			} {
+				t.Run("benign_"+mode+"_"+tc.name, func(t *testing.T) {
+					benignDB := filepath.Join(t.TempDir(), "db.sqlite")
+					code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+						"conversationId": "c1",
+						"cwd":            ws,
+						"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+					}, makeEnv(mode, benignDB))
+					m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+					if m["decision"] != "allow" {
+						t.Fatalf("benign %s (%s) expected allow, got %v", tc.name, mode, m)
+					}
+					if _, err := os.Stat(benignDB); !os.IsNotExist(err) {
+						t.Fatalf("benign %s (%s) created SQLite DB: err=%v", tc.name, mode, err)
+					}
+				})
+			}
+		}
+	})
 }
 
 func strconvQuotePOSIX(s string) string {
