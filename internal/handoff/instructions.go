@@ -6,7 +6,6 @@ import (
 	"agy-dart/internal/utf8cap"
 	"path"
 	"regexp"
-	"runtime"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -66,7 +65,8 @@ var (
 	reRoundPrefix      = regexp.MustCompile(`^(?:这次交接|这次|此次|本次|本轮|这一轮|这轮)[，,：:\s]*`)
 	reCodePause        = regexp.MustCompile(`^(?:(?:源码|源代码|代码)也?(?:先|暂时)?(?:别|不要)(?:再)?(?:改动|修改|改|动)|(?:请)?(?:先|暂时)?(?:别|不要)(?:再)?(?:改动|修改|改|动)(?:源码|源代码|代码))了?(?:$|[，,])`)
 	reReadOnlyInspect  = regexp.MustCompile(`^[，,]\s*(?:帮我)?(?:只|就)?(?:看看|看一下|检查一下|只读检查)(?:就行|即可|就好)?$`)
-	reReadOnlySwitch   = regexp.MustCompile(`(?i)^(?:(?:请)?(?:现在|目前|暂时|先)?(?:(?:改为|切换到|切换为|保持)?只读(?:检查|审查|模式)?(?:[，,]\s*)?)?(?:禁止|不要|不得|不能|别)(?:再)?(?:修改|编辑|改动|改)(?:任何|所有)?文件|(?:请)?(?:现在|目前|暂时|先)?(?:改为|切换到|切换为|保持)?只读(?:检查|审查|模式)?|(?:please\s+)?(?:(?:switch\s+to\s+|stay\s+|remain\s+)?read[- ]only(?:\s+mode|\s+review)?|(?:do\s+not|don't|never|you\s+must\s+not)\s+(?:edit|modify|change|touch)\s+(?:any\s+)?files))$`)
+	reReadOnlySwitch   = regexp.MustCompile(`(?i)^(?:(?:请)?(?:现在|目前|暂时|先)?(?:(?:改为|切换到|切换为|保持)?只读(?:检查|审查|模式)?(?:[，,]\s*)?)?(?:禁止|不要|不得|不能|别)(?:再)?(?:修改|编辑|改动|改)(?:(?:任何|所有)?文件|任何内容|任何东西)|(?:请)?(?:现在|目前|暂时|先)?(?:改为|切换到|切换为|保持)?只读(?:检查|审查|模式)?|(?:please\s+)?(?:(?:switch\s+to\s+|stay\s+|remain\s+)?read[- ]only(?:\s+mode|\s+review)?|(?:do\s+not|don't|never|you\s+must\s+not)\s+(?:edit|modify|change|touch)\s+(?:any\s+files?|anything|files?)))$`)
+	reRevokeAllPerms   = regexp.MustCompile(`(?i)^(?:(?:please\s+|i\s+(?:now\s+|hereby\s+)?)?(?:revoke|withdraw|rescind|cancel)\s+all\s+(?:previous|prior|earlier)?\s*(?:permissions?|authorizations?)|(?:请)?(?:撤销|撤回|收回|取消)(?:所有|全部)(?:之前|此前|先前|刚才)?(?:的)?(?:权限|授权|许可))$`)
 	rePrevSrcRevoked   = regexp.MustCompile(`(?i)^(?:(?:上一轮|之前|此前|先前|上次)的?(?:源码|源文件|源代码)(?:修改)?授权(?:到此结束|已撤销|已失效)|(?:the\s+)?(?:previous|prior)\s+(?:source(?:[- ]code)?|source[- ]file)\s+(?:edit\s+)?(?:authorization|permission)\s+(?:has\s+ended|is\s+revoked|is\s+withdrawn))$`)
 	reTrailingQuestion = regexp.MustCompile(`(?:\?|？|(?:吗|么|呢))$`)
 	rePriorApprovalQ   = regexp.MustCompile(`(?:^|[、，,\s])之前[^，,]*(?:是否(?:允许|可以|批准)?|能否|可否)(?:发布|上线|部署)$`)
@@ -129,7 +129,7 @@ var (
 	reMultiFileSplit = regexp.MustCompile(`(?i)\s*[,，、]\s*(?:(?:and|or)\s+)?|\s+(?:和|与|及|and|or)\s+`)
 	reTaskChecklist  = regexp.MustCompile(`^(\s*)[-*+]\s+\[([ xX~/-])\]\s*(.*)$`)
 	reSiblingList    = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s+`)
-	reDocPath        = regexp.MustCompile(`(?i)^(?:docs?|documentation)[/\\]|\.(?:md|mdx|txt|rst|adoc)$`)
+	reDocPath        = regexp.MustCompile(`(?i)\.(?:md|mdx|txt|rst|adoc)$`)
 
 	reCmdLimitStopLead   = regexp.MustCompile(`^(?:请)?(?:先|暂时)?(?:禁止|严禁|不得|不要|别|请勿|切勿|不可)\s*`)
 	reCmdLimitWaitSuffix = regexp.MustCompile(`[，,]\s*(?:请)?等我(?:确认|批准|同意|点头|通知|消息)$`)
@@ -265,10 +265,7 @@ func cleanSlashPathPreservingPrefix(p string) string {
 }
 
 func normalizeDecisionFilePath(rawFile string) string {
-	p := rawFile
-	if runtime.GOOS == "windows" {
-		p = strings.ReplaceAll(p, "\\", "/")
-	}
+	p := strings.ReplaceAll(rawFile, "\\", "/")
 	uncPrefix := ""
 	if strings.HasPrefix(p, "//") && (len(p) == 2 || p[2] != '/') {
 		uncPrefix = "//"
@@ -645,7 +642,8 @@ func decisionClauses(masked string, q maskedLine) []string {
 		tail := strings.TrimSpace(masked[after:end])
 		stop, stopOK := ClassifyRecoveryInstruction(q.toOriginalText(tail))
 		condition := needsConfirmation(q.toTriggerText(tail))
-		if !condition && (!stopOK || (stop.Kind != transcript.InstructionRevocation && stop.Kind != transcript.InstructionRestriction)) {
+		tailIsGrant := stopOK && (stop.Kind == transcript.InstructionGrant || stop.Kind == transcript.InstructionScope)
+		if !condition && !tailIsGrant && (!stopOK || (stop.Kind != transcript.InstructionRevocation && stop.Kind != transcript.InstructionRestriction)) {
 			continue
 		}
 		lead := strings.TrimSpace(masked[start:sep[0]])
@@ -654,9 +652,12 @@ func decisionClauses(masked string, q maskedLine) []string {
 		}
 		earlier, earlierOK := ClassifyRecoveryInstruction(q.toOriginalText(lead))
 		if !earlierOK ||
-			(earlier.Action != "edit" && earlier.Action != "read" && earlier.Action != "file" && earlier.Action != "release" && earlier.Action != "append") ||
+			(earlier.Action != "edit" && earlier.Action != "read" && earlier.Action != "file" && earlier.Action != "release" && earlier.Action != "append" && earlier.Action != "all") ||
 			earlier.Kind == transcript.InstructionReleaseCondition || earlier.Uncertain ||
 			(earlier.Exclusive && !earlier.Grant && stopOK && stop.Exclusive) {
+			continue
+		}
+		if tailIsGrant && !condition && earlier.Kind != transcript.InstructionRestriction && earlier.Kind != transcript.InstructionRevocation {
 			continue
 		}
 		if earlier.Kind == transcript.InstructionGrant || earlier.Kind == transcript.InstructionScope {
@@ -801,6 +802,9 @@ func ClassifyRecoveryInstruction(text string) (RecoveryDecision, bool) {
 
 	if reReadOnlySwitch.MatchString(s) {
 		return RecoveryDecision{Kind: transcript.InstructionRestriction, Action: "edit", Exclusive: true, Grant: false}, true
+	}
+	if reRevokeAllPerms.MatchString(s) {
+		return RecoveryDecision{Kind: transcript.InstructionRevocation, Action: "all", Unresolved: true}, true
 	}
 	if rePrevSrcRevoked.MatchString(s) {
 		return RecoveryDecision{Kind: transcript.InstructionRevocation, Action: "previous-source-edit"}, true
