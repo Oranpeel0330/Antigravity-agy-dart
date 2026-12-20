@@ -858,3 +858,25 @@ func TestSidecarInterrogateB1Fixes(t *testing.T) {
 		t.Fatalf("bogus popout action mutated alwaysOnTop: badRes=%+v status=%+v", badRes, pm.Status())
 	}
 }
+
+func TestIsReservedIslandConvID(t *testing.T) {
+	for _, id := range []string{"", " ", "default", "__unbound__", "all", "app", "lifetime", "global", "GLOBAL", " global "} {
+		if !isReservedIslandConvID(id) {
+			t.Fatalf("isReservedIslandConvID(%q) = false, want true", id)
+		}
+	}
+	for _, id := range []string{"conv-123", "global-session-1", "my-global"} {
+		if isReservedIslandConvID(id) {
+			t.Fatalf("isReservedIslandConvID(%q) = true, want false", id)
+		}
+	}
+	svc := NewService(ServiceDeps{})
+	snap := svc.buildIslandSnapshot(context.Background(), "GLOBAL", false)
+	if got, _ := snap["activeConversationId"].(string); got != "" {
+		t.Fatalf("buildIslandSnapshot accepted reserved id GLOBAL: got %q", got)
+	}
+	snapValid := svc.buildIslandSnapshot(context.Background(), "conv-123", false)
+	if got, _ := snapValid["activeConversationId"].(string); got != "conv-123" {
+		t.Fatalf("buildIslandSnapshot rejected valid id conv-123: got %q", got)
+	}
+}
