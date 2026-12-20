@@ -675,6 +675,51 @@ func TestFramingShortFrameAndOversizedNDJSONDrain(t *testing.T) {
 			payload: fmt.Sprintf("Content-Length: abc\r\n\r\n%s%s", smuggledBody, followUp),
 			wantMsg: "frame exceeds size limit",
 		},
+		{
+			name:    "plus_signed_cl",
+			payload: fmt.Sprintf("Content-Length: +42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "frame exceeds size limit",
+		},
+		{
+			name:    "minus_zero_cl",
+			payload: fmt.Sprintf("Content-Length: -0\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "frame exceeds size limit",
+		},
+		{
+			name:    "missing_cl_header",
+			payload: fmt.Sprintf("Content-Type: application/json\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "missing Content-Length header",
+		},
+		{
+			name:    "duplicate_cl_header",
+			payload: fmt.Sprintf("Content-Length: %d\r\nContent-Length: %d\r\n\r\n%s%s", len(smuggledBody), maxFrameBytes+1, smuggledBody, followUp),
+			wantMsg: "duplicate Content-Length header",
+		},
+		{
+			name:    "oversized_cl_42_line_16mb",
+			payload: fmt.Sprintf("Content-Length: 42%s\r\n\r\n%s%s", strings.Repeat(" ", maxFrameBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "oversized_cl_neg1_line_16mb",
+			payload: fmt.Sprintf("Content-Length: -1%s\r\n\r\n%s%s", strings.Repeat(" ", maxFrameBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "oversized_cl_gt_max_line_16mb",
+			payload: fmt.Sprintf("Content-Length: %d%s\r\n\r\n%s%s", maxFrameBytes+1, strings.Repeat(" ", maxFrameBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "oversized_ct_line_16mb",
+			payload: fmt.Sprintf("Content-Type: application/json%s\r\n\r\n%s%s", strings.Repeat(" ", maxFrameBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "oversized_leading_ws_cl_line",
+			payload: fmt.Sprintf("%sContent-Length: 42%s\r\n\r\n%s%s", strings.Repeat(" \t", maxHeaderBytes/2), strings.Repeat(" ", 1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
