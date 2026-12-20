@@ -3,9 +3,11 @@ package proc
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -417,20 +419,41 @@ func TestPowerShellPoolRunspaceIsolationErrorsWarningsAndBreak(t *testing.T) {
 			}
 
 			// N3b: Non-success streams (Write-Host/Write-Error/Write-Warning) must flush live before timeout.
+			var liveMu sync.Mutex
+			var liveOut, liveErr strings.Builder
 			resLiveTmo, _ := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
 				Code:       `Write-Host 'progress-1'; Write-Error 'early-failure'; Write-Warning 'early-warn'; Start-Sleep -Seconds 20`,
 				Dir:        dir,
 				PreferPwsh: sh.preferPwsh,
-				Timeout:    1500 * time.Millisecond,
+				Timeout:    5 * time.Second,
+				OnStdout: func(p []byte) {
+					liveMu.Lock()
+					liveOut.Write(p)
+					liveMu.Unlock()
+				},
+				OnStderr: func(p []byte) {
+					liveMu.Lock()
+					liveErr.Write(p)
+					liveMu.Unlock()
+				},
 			})
 			if !resLiveTmo.TimedOut {
 				t.Fatalf("expected timeout for live-stream probe")
 			}
+			liveMu.Lock()
+			gotLiveOut, gotLiveErr := liveOut.String(), liveErr.String()
+			liveMu.Unlock()
 			if !strings.Contains(resLiveTmo.Stdout.String(), "progress-1") {
 				t.Fatalf("Write-Host lost on timeout: stdout=%q", resLiveTmo.Stdout.String())
 			}
+			if !strings.Contains(gotLiveOut, "progress-1") {
+				t.Fatalf("Write-Host did not arrive live before timeout: liveStdout=%q", gotLiveOut)
+			}
 			if !strings.Contains(resLiveTmo.Stderr.String(), "early-failure") || !strings.Contains(resLiveTmo.Stderr.String(), "WARNING: early-warn") {
 				t.Fatalf("Write-Error/Write-Warning lost on timeout: stderr=%q", resLiveTmo.Stderr.String())
+			}
+			if !strings.Contains(gotLiveErr, "early-failure") || !strings.Contains(gotLiveErr, "WARNING: early-warn") {
+				t.Fatalf("Write-Error/Write-Warning did not arrive live before timeout: liveStderr=%q", gotLiveErr)
 			}
 
 			// Watch List #1 & #3: Trailing whitespace on plain strings preserved; Write-Error precedes throw.
@@ -456,5 +479,81 @@ func TestPowerShellPoolRunspaceIsolationErrorsWarningsAndBreak(t *testing.T) {
 				t.Fatalf("stderr order inverted on throw: %q", errThrow)
 			}
 		})
+	}
+}
+
+func TestPwshWorkerPipeHelperProcess(t *testing.T) {
+	if os.Getenv("AGY_PWSH_PIPE_HELPER") != "1" {
+		return
+	}
+	payload := "early-failure\nWARNING: early-warn\n" + strings.Repeat("Z", 16*1024) + "\n"
+	_, _ = os.Stderr.WriteString(payload)
+	os.Exit(0)
+}
+
+func TestPwshWorkerPipesDrainBufferedStderrOnWait(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		outR, outW, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("stdout os.Pipe: %v", err)
+		}
+		errR, errW, err := os.Pipe()
+		if err != nil {
+			_ = outR.Close()
+			_ = outW.Close()
+			t.Fatalf("stderr os.Pipe: %v", err)
+		}
+
+		cmd := exec.Command(os.Args[0], "-test.run=^TestPwshWorkerPipeHelperProcess$")
+		cmd.Env = append(os.Environ(), "AGY_PWSH_PIPE_HELPER=1")
+		cmd.Stdout = outW
+		cmd.Stderr = errW
+
+		killFn, err := startPersistentProcess(cmd)
+		_ = outW.Close()
+		_ = errW.Close()
+		if err != nil {
+			_ = outR.Close()
+			_ = errR.Close()
+			t.Fatalf("startPersistentProcess: %v", err)
+		}
+
+		outCap := newCaptureWriter(Capture{})
+		errCap := newCaptureWriter(Capture{})
+		w := &pwshWorker{
+			cmd:           cmd,
+			killFn:        killFn,
+			waitCh:        make(chan struct{}),
+			outReaderDone: make(chan struct{}),
+			errReaderDone: make(chan struct{}),
+			sink: &pwshRunSink{
+				outCap:      outCap,
+				errCap:      errCap,
+				outSentinel: []byte("__AGY_OUT_NEVER__"),
+				errSentinel: []byte("__AGY_ERR_NEVER__"),
+				outDone:     make(chan int, 1),
+				errDone:     make(chan struct{}, 1),
+			},
+		}
+
+		go func() {
+			_ = cmd.Wait()
+			w.dead.Store(true)
+			close(w.waitCh)
+		}()
+		go w.readStdout(outR)
+		go w.readStderr(errR)
+
+		<-w.waitCh
+		<-w.outReaderDone
+		<-w.errReaderDone
+
+		gotErr := errCap.snapshot().String()
+		if !strings.Contains(gotErr, "early-failure") || !strings.Contains(gotErr, "WARNING: early-warn") {
+			t.Fatalf("iter %d: buffered stderr lost across Wait: len=%d", i, len(gotErr))
+		}
+		if wantTail := strings.Repeat("Z", 16*1024); !strings.Contains(gotErr, wantTail) {
+			t.Fatalf("iter %d: stderr tail truncated across Wait: len=%d", i, len(gotErr))
+		}
 	}
 }

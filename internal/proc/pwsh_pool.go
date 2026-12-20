@@ -376,21 +376,29 @@ func spawnPwshWorker(ctx context.Context, key pwshPoolKey, env []string) (*pwshW
 	if len(env) > 0 {
 		cmd.Env = env
 	}
-	stdout, err := cmd.StdoutPipe()
+	outR, outW, err := os.Pipe()
 	if err != nil {
 		_ = ln.Close()
 		_ = os.Remove(bootstrapPath)
 		return nil, fmt.Errorf("proc: pwsh stdout pipe: %w", err)
 	}
-	stderr, err := cmd.StderrPipe()
+	errR, errW, err := os.Pipe()
 	if err != nil {
+		_ = outR.Close()
+		_ = outW.Close()
 		_ = ln.Close()
 		_ = os.Remove(bootstrapPath)
 		return nil, fmt.Errorf("proc: pwsh stderr pipe: %w", err)
 	}
+	cmd.Stdout = outW
+	cmd.Stderr = errW
 
 	killFn, err := startPersistentProcess(cmd)
+	_ = outW.Close()
+	_ = errW.Close()
 	if err != nil {
+		_ = outR.Close()
+		_ = errR.Close()
 		_ = ln.Close()
 		_ = os.Remove(bootstrapPath)
 		return nil, fmt.Errorf("proc: start persistent pwsh: %w", err)
@@ -413,8 +421,8 @@ func spawnPwshWorker(ctx context.Context, key pwshPoolKey, env []string) (*pwshW
 		close(w.waitCh)
 	}()
 
-	go w.readStdout(stdout)
-	go w.readStderr(stderr)
+	go w.readStdout(outR)
+	go w.readStderr(errR)
 
 	// Accept the single authenticated loopback control connection, verifying each peer
 	// concurrently with a short deadline so an unrelated local connection cannot stall startup.
@@ -537,8 +545,9 @@ func (w *pwshWorker) activeSink() *pwshRunSink {
 	return s
 }
 
-func (w *pwshWorker) readStdout(r io.Reader) {
+func (w *pwshWorker) readStdout(r *os.File) {
 	defer close(w.outReaderDone)
+	defer func() { _ = r.Close() }()
 	tmp := make([]byte, pwshReadChunkBytes)
 	var pending []byte
 	for {
@@ -609,8 +618,9 @@ func (w *pwshWorker) drainStdoutBuffer(s *pwshRunSink, buf []byte) []byte {
 	return buf
 }
 
-func (w *pwshWorker) readStderr(r io.Reader) {
+func (w *pwshWorker) readStderr(r *os.File) {
 	defer close(w.errReaderDone)
+	defer func() { _ = r.Close() }()
 	tmp := make([]byte, pwshReadChunkBytes)
 	var pending []byte
 	for {
