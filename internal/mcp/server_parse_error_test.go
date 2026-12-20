@@ -295,6 +295,21 @@ func TestFramingFatalHeaderHardeningAndNDJSONDrain(t *testing.T) {
 			wantMsg:   "oversized header",
 			wantIDOne: true,
 		},
+		{
+			name:    "whitespace_before_colon_after_ct",
+			payload: fmt.Sprintf("Content-Type: application/json\r\nContent-Length : 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "malformed Content-Length header",
+		},
+		{
+			name:    "tab_before_colon_after_ct",
+			payload: fmt.Sprintf("Content-Type: application/json\r\nContent-Length\t: 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "malformed Content-Length header",
+		},
+		{
+			name:    "whitespace_before_colon_after_valid_cl",
+			payload: fmt.Sprintf("Content-Length: 42\r\nContent-Length : 99\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "malformed Content-Length header",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
