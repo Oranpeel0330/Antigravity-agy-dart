@@ -1430,10 +1430,11 @@ func findGitCoChanges(ctx context.Context, relTarget, rootAbs string, denySensit
 			continue
 		}
 		if denySensitive {
-			realAbs := abs
-			if resolved, rErr := pathutil.Real(pathutil.Abs(abs)); rErr == nil {
-				realAbs = string(resolved)
+			resolved, rErr := pathutil.Real(pathutil.Abs(abs))
+			if rErr != nil {
+				continue
 			}
+			realAbs := string(resolved)
 			if security.IsSensitivePath(abs) || security.IsSensitivePath(realAbs) {
 				continue
 			}

@@ -118,3 +118,85 @@ func TestBatchSearchCacheKeyIncludesDenySensitive(t *testing.T) {
 		t.Fatalf("expected ok.txt match under deny, got:\n%s", denyOut)
 	}
 }
+
+func TestApplyEditsBlocksSensitivePathWhenResolveSafeFails(t *testing.T) {
+	ws := t.TempDir()
+	env := config.MapEnv{
+		HomeDir: ws,
+		CwdDir:  ws,
+		Vars: map[string]string{
+			"AGY_DART_SENSITIVE_FILE_GUARD": "deny",
+		},
+	}
+	prov := config.NewProvider(env)
+	d := Deps{
+		Config:    prov,
+		Workspace: workspace.NewResolver(prov, env),
+	}
+	var editTool mcp.Tool
+	for _, tl := range Tools(d) {
+		if tl.Name == "apply_edits" {
+			editTool = tl
+			break
+		}
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"cwd": ws,
+		"edits": []map[string]any{
+			{
+				"path": "../outside/.env",
+				"hunks": []map[string]any{
+					{"target": "a", "replacement": "b"},
+				},
+			},
+		},
+	})
+	resp := editTool.Call(context.Background(), mcp.Call{Args: raw}).Fit(defaultInlineCap)
+	if !resp.IsError || !strings.Contains(strings.ToLower(resp.Text), "blocked sensitive file") {
+		t.Fatalf("expected apply_edits to block sensitive path even when ResolveSafe fails, got (err=%v): %s", resp.IsError, resp.Text)
+	}
+}
+
+func TestFindGitCoChangesFailsClosedOnMissingPath(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init", "-q")
+	if err := os.WriteFile(filepath.Join(dir, "app.go"), []byte("package main\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "helper.go"), []byte("package main\nfunc help() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "removed.go"), []byte("package main\nfunc old() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", ".")
+	runGit("commit", "-q", "-m", "initial")
+	if err := os.Remove(filepath.Join(dir, "removed.go")); err != nil {
+		t.Fatal(err)
+	}
+
+	got := findGitCoChanges(context.Background(), "app.go", dir, true)
+	joined := strings.Join(got, "\n")
+	if strings.Contains(joined, "removed.go") {
+		t.Fatalf("expected unresolvable co-change skipped under denySensitive=true, got: %v", got)
+	}
+	if !strings.Contains(joined, "helper.go") {
+		t.Fatalf("expected resolvable co-change helper.go kept, got: %v", got)
+	}
+}

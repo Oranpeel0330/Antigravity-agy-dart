@@ -207,6 +207,8 @@ func runApplyEdits(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 				if security.IsSensitivePath(sp.Rel()) || security.IsSensitivePath(string(sp.Real())) {
 					return mcp.Errorf("Validation failed (0 files modified):\n- %s: blocked sensitive file because %s", sp.Rel(), cfg.SensitiveFileGuardReason())
 				}
+			} else if security.IsSensitivePath(ed.Path) {
+				return mcp.Errorf("Validation failed (0 files modified):\n- %s: blocked sensitive file because %s", ed.Path, cfg.SensitiveFileGuardReason())
 			}
 		}
 		hunks := make([]edit.Hunk, len(ed.Hunks))
