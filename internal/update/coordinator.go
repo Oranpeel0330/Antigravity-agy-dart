@@ -492,10 +492,12 @@ func BuildDownloadCandidates(assetURL string, source Source, lang string) []stri
 			effective = SourceCN
 		}
 	}
+	const ghPrefix = "https://github.com/"
 	var mirrors []string
-	if strings.HasPrefix(clean, "https://github.com/") {
+	if strings.HasPrefix(strings.ToLower(clean), ghPrefix) {
+		canonical := ghPrefix + clean[len(ghPrefix):]
 		for _, pfx := range CNMirrorPrefixes {
-			mirrors = append(mirrors, pfx+clean)
+			mirrors = append(mirrors, pfx+canonical)
 		}
 	}
 	if effective == SourceCN {

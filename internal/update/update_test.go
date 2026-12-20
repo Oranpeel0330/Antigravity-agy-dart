@@ -428,3 +428,22 @@ func TestDefaultCoordinatorRequiresSignatureAndCanonicalURLs(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildDownloadCandidatesCaseInsensitiveGitHubPrefix(t *testing.T) {
+	tail := Repo + "/releases/download/v1.22.2/Agy-Dart-1.22.2.tgz"
+	wantMirror := CNMirrorPrefixes[0] + "https://github.com/" + tail
+	for _, raw := range []string{
+		"HTTPS://github.com/" + tail,
+		"https://GitHub.com/" + tail,
+		"HTTPS://GITHUB.COM/" + tail,
+	} {
+		cn := BuildDownloadCandidates(raw, SourceCN, "zh")
+		if len(cn) != len(CNMirrorPrefixes)+1 || cn[0] != wantMirror || cn[len(cn)-1] != raw {
+			t.Fatalf("BuildDownloadCandidates(%q, SourceCN) = %v, want first=%q last=%q", raw, cn, wantMirror, raw)
+		}
+		official := BuildDownloadCandidates(raw, SourceOfficial, "en")
+		if len(official) != len(CNMirrorPrefixes)+1 || official[0] != raw || official[1] != wantMirror {
+			t.Fatalf("BuildDownloadCandidates(%q, SourceOfficial) = %v, want first=%q second=%q", raw, official, raw, wantMirror)
+		}
+	}
+}
