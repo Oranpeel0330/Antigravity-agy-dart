@@ -571,3 +571,16 @@ func TestUserActionsAndArchivedDistill(t *testing.T) {
 		t.Fatalf("expected 1 distill call for archived conv, got %v", dist.calls)
 	}
 }
+
+func TestSetGlobalKeepaliveEnabledFalseOverridesMaxCount(t *testing.T) {
+	db := openTestDB(t)
+	m := New(Deps{DB: db})
+	max5 := 5
+	off := false
+	if _, err := m.Act(context.Background(), UserAction{Kind: ActionSetGlobalKA, MaxCount: &max5, Enabled: &off}); err != nil {
+		t.Fatalf("Act failed: %v", err)
+	}
+	if got := m.Snapshot().GlobalKeepaliveMax; got != 0 {
+		t.Fatalf("expected GlobalKeepaliveMax=0 when Enabled=false even with MaxCount=5, got %d", got)
+	}
+}

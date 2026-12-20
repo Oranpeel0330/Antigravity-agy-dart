@@ -330,6 +330,10 @@ func (m *PopoutManager) Close() {
 	srv := m.companionSv
 	m.companionSv = nil
 	m.companionLn = nil
+	if srv != nil && m.mode == ModeSidecarApp {
+		m.baseURL = ""
+		m.token = ""
+	}
 	m.mu.Unlock()
 	if srv != nil {
 		_ = srv.Close()
@@ -341,14 +345,18 @@ func (m *PopoutManager) Handle(ctx context.Context, req PopoutRequest) PopoutSta
 	if action == "" {
 		action = "status"
 	}
-	if req.AlwaysOnTop != nil {
-		m.mu.Lock()
-		m.alwaysOnTop = *req.AlwaysOnTop
-		m.mu.Unlock()
+	applyPendingPin := func(st PopoutStatus) PopoutStatus {
+		if st.OK && req.AlwaysOnTop != nil && action != "setalwaysontop" {
+			m.mu.Lock()
+			m.alwaysOnTop = *req.AlwaysOnTop
+			st.AlwaysOnTop = m.alwaysOnTop
+			m.mu.Unlock()
+		}
+		return st
 	}
 	switch action {
 	case "status", "pin":
-		return m.Status()
+		return applyPendingPin(m.Status())
 	case "setalwaysontop":
 		if req.Enabled == nil {
 			return PopoutStatus{OK: false, Error: "Field 'enabled' must be a boolean"}
@@ -438,7 +446,7 @@ func (m *PopoutManager) Handle(ctx context.Context, req PopoutRequest) PopoutSta
 		return st
 	case "close":
 		m.Close()
-		return m.Status()
+		return applyPendingPin(m.Status())
 	case "open":
 		baseURL, token, err := m.EnsureCompanion()
 		if err != nil {
@@ -459,7 +467,7 @@ func (m *PopoutManager) Handle(ctx context.Context, req PopoutRequest) PopoutSta
 			m.mu.Unlock()
 			st.PopoutURL = popURL
 			st.SuppressedInTest = true
-			return st
+			return applyPendingPin(st)
 		}
 		browserName, launchErr := m.launchCompanionProcess(popURL, token, req)
 		if launchErr != nil {
@@ -473,7 +481,7 @@ func (m *PopoutManager) Handle(ctx context.Context, req PopoutRequest) PopoutSta
 		st := m.statusLocked()
 		m.mu.Unlock()
 		st.PopoutURL = popURL
-		return st
+		return applyPendingPin(st)
 	default:
 		return PopoutStatus{OK: false, Error: "unknown popout action"}
 	}

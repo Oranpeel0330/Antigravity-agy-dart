@@ -707,3 +707,140 @@ func TestSetGlobalKeepalivePersistsAcrossRestartAndHydratesWatchdog(t *testing.T
 		t.Fatalf("expected persisted global max 0, got saved=%d ok=%v err=%v", saved, ok, err)
 	}
 }
+
+func TestSidecarInterrogateB1Fixes(t *testing.T) {
+	const tok = "b1-fixes-tok"
+	db := newTestDB(t)
+	var focusSkipOS bool
+	wd := watchdog.New(watchdog.Deps{
+		DB: db,
+		FocusFn: func(_ context.Context, _ watchdog.FocusRequest) error {
+			focusSkipOS = true
+			return nil
+		},
+	})
+	assets := agydart.Dashboard()
+	page, err := NewPageRenderer(assets, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(ServiceDeps{DB: db, Watchdog: wd})
+	h := NewHandler(svc.Routes(), StandaloneFront(tok), assets, page, nil)
+	post := func(path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Host = "127.0.0.1:4242"
+		req.Header.Set("X-Agy-Dart-Token", tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	doc := strings.Repeat("中", 90)
+	if _, err := db.IndexContent(store.IndexInput{SessionID: "s1", Worktree: "/tmp/ws", Kind: "text", Label: "cjk", Content: doc}); err != nil {
+		t.Fatal(err)
+	}
+	recSearch := post("/api/search", `{"query":"`+doc+`","sessionId":"s1"}`)
+	var sResp struct {
+		TotalMatches int `json:"totalMatches"`
+	}
+	if err := json.Unmarshal(recSearch.Body.Bytes(), &sResp); err != nil || recSearch.Code != 200 || sResp.TotalMatches != 1 {
+		t.Fatalf("UTF-8 search failed: code=%d body=%s", recSearch.Code, recSearch.Body.String())
+	}
+
+	for _, badCutoff := range []string{`{"cutoffBytes":1e30}`, `{"cutoffBytes":-5}`, `{"cutoffBytes":2147483648}`} {
+		if r := post("/api/cutoff", badCutoff); r.Code != http.StatusBadRequest {
+			t.Fatalf("cutoff %s: got %d (%s), want 400", badCutoff, r.Code, r.Body.String())
+		}
+	}
+
+	_ = store.SetMeta(db.Q, store.KeyUIAppearance(), store.UIAppearance{Theme: "mocha", Palette: "sakura", Lang: "zh", HandoffGreeting: "partner"})
+	if r := post("/api/maintenance", `{"action":"uiAppearance","theme":"light"}`); r.Code != 200 {
+		t.Fatalf("uiAppearance merge failed: %d %s", r.Code, r.Body.String())
+	}
+	app, _, _ := store.GetMeta(db.Q, store.KeyUIAppearance())
+	if app.Theme != "light" || app.Palette != "sakura" || app.Lang != "zh" || app.HandoffGreeting != "partner" {
+		t.Fatalf("uiAppearance wiped omitted fields: %+v", app)
+	}
+
+	if r := post("/api/exemptions", `{"action":"add","ext":".foo"}`); r.Code != 200 {
+		t.Fatalf("exemptions add failed: %d %s", r.Code, r.Body.String())
+	}
+	rCat := post("/api/exemptions", `{"action":"toggleCategory","category":"logs","enabled":true}`)
+	if rCat.Code != 200 || !strings.Contains(rCat.Body.String(), `"logs"`) {
+		t.Fatalf("exemptions toggleCategory failed: %d %s", rCat.Code, rCat.Body.String())
+	}
+	rReset := post("/api/exemptions", `{"action":"reset"}`)
+	if rReset.Code != 200 || !strings.Contains(rReset.Body.String(), `"exemptions":[]`) || !strings.Contains(rReset.Body.String(), `"exemptCategories":[]`) {
+		t.Fatalf("exemptions reset failed: %d %s", rReset.Code, rReset.Body.String())
+	}
+
+	rRN := post("/api/remote-notify", `{"enabled":false,"channel":"webhook","url":"https://example.com/hook","cooldownSec":120}`)
+	if rRN.Code != 200 {
+		t.Fatalf("remote-notify failed: %d %s", rRN.Code, rRN.Body.String())
+	}
+	rnCfg, ok, _ := store.GetMeta(db.Q, store.KeyRemoteNotifyConfig())
+	if !ok || rnCfg.Enabled || rnCfg.Webhook != "https://example.com/hook" || rnCfg.CooldownSec != 120 {
+		t.Fatalf("unexpected persisted remote notify config: ok=%v cfg=%+v", ok, rnCfg)
+	}
+
+	rAU := post("/api/auto-update", `{"enabled":true}`)
+	if rAU.Code != 200 || !strings.Contains(rAU.Body.String(), `"autoUpdateInstall":{"enabled":true,"source":"sqlite"}`) {
+		t.Fatalf("auto-update missing autoUpdateInstall: %d %s", rAU.Code, rAU.Body.String())
+	}
+
+	cid := identity.ConvID("conv-wd-params")
+	_ = store.SetMeta(db.Q, store.KeyWatchdogLease(cid), lease.Lease{V: 1, ConversationID: cid, Phase: lease.Idle})
+	if r := post("/api/watchdog/action", `{"action":"snooze","conversationId":"conv-wd-params","snoozeSec":120}`); r.Code != 200 {
+		t.Fatalf("snooze failed: %d %s", r.Code, r.Body.String())
+	}
+	if r := post("/api/watchdog/action", `{"action":"setDesktopNotify","enabled":false}`); r.Code != 200 {
+		t.Fatalf("setDesktopNotify failed: %d %s", r.Code, r.Body.String())
+	}
+	if r := post("/api/watchdog/action", `{"action":"setConvKeepalive","conversationId":"conv-wd-params","enabled":true,"maxCount":3,"intervalSec":120}`); r.Code != 200 {
+		t.Fatalf("setConvKeepalive failed: %d %s", r.Code, r.Body.String())
+	}
+	ka := wd.KeepaliveInfo(cid)
+	if !ka.Enabled || ka.MaxCount != 3 || ka.IntervalSec != 120 {
+		t.Fatalf("setConvKeepalive dropped params: %+v", ka)
+	}
+	if r := post("/api/watchdog/action", `{"action":"focus","conversationId":"conv-wd-params","skipOSFocus":true}`); r.Code != 200 {
+		t.Fatalf("focus failed: %d %s", r.Code, r.Body.String())
+	}
+	if focusSkipOS {
+		t.Fatal("focus with skipOSFocus=true still called FocusFn")
+	}
+	if r := post("/api/watchdog/action", `{"action":"setGlobalKeepalive","maxCount":5,"enabled":false}`); r.Code != 200 {
+		t.Fatalf("setGlobalKeepalive enabled=false failed: %d %s", r.Code, r.Body.String())
+	}
+	if got := wd.Snapshot().GlobalKeepaliveMax; got != 0 {
+		t.Fatalf("setGlobalKeepalive enabled=false with maxCount=5 got %d, want 0", got)
+	}
+
+	env := config.MapEnv{Vars: map[string]string{"AGY_DART_DISABLE_POPOUT_SPAWN": "1"}}
+	pm := NewPopoutManager(env, ModeSidecarApp, "", "", func(_ string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})
+	})
+	st1 := pm.Handle(context.Background(), PopoutRequest{Action: "open"})
+	resp1, err := http.Get(st1.PopoutURL)
+	if err != nil {
+		t.Fatalf("first companion open unreachable: %v", err)
+	}
+	_ = resp1.Body.Close()
+	pm.Handle(context.Background(), PopoutRequest{Action: "close"})
+	st2 := pm.Handle(context.Background(), PopoutRequest{Action: "open"})
+	resp2, err := http.Get(st2.PopoutURL)
+	if err != nil {
+		t.Fatalf("second companion open after close unreachable: %v", err)
+	}
+	_ = resp2.Body.Close()
+	pm.Close()
+
+	pinTrue := true
+	badRes := pm.Handle(context.Background(), PopoutRequest{Action: "bogus", AlwaysOnTop: &pinTrue})
+	if badRes.OK || pm.Status().AlwaysOnTop {
+		t.Fatalf("bogus popout action mutated alwaysOnTop: badRes=%+v status=%+v", badRes, pm.Status())
+	}
+}
