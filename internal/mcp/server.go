@@ -337,7 +337,7 @@ func (s *Server) ServeStream(ctx context.Context, in io.Reader, out io.Writer) i
 			m, useCL, err := fr.Next()
 			readCh <- readItem{msg: m, useCL: useCL, err: err}
 			if err != nil && err != io.EOF {
-				if _, ok := err.(*framingErr); ok {
+				if fe, ok := err.(*framingErr); ok && !fe.fatal {
 					continue
 				}
 				return
@@ -364,6 +364,9 @@ loop:
 				if fe, isFE := item.err.(*framingErr); isFE {
 					errFrame := s.makeErrorFrame(json.RawMessage("null"), fe.code, fe.message)
 					send(outboundMsg{payload: errFrame, useContentLength: fe.useContentLength})
+					if fe.fatal {
+						break loop
+					}
 					continue
 				}
 				if item.err == io.EOF {
