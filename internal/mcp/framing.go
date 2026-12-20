@@ -32,39 +32,62 @@ func newFramer(r io.Reader) *framer {
 
 func (f *framer) Next() (msg []byte, useContentLength bool, err error) {
 	for {
+		var firstByte byte
 		for {
 			b, peekErr := f.r.Peek(1)
 			if peekErr != nil {
 				return nil, false, peekErr
 			}
 			if b[0] != '\r' && b[0] != '\n' {
+				firstByte = b[0]
 				break
 			}
 			_, _ = f.r.ReadByte()
 		}
 
-		peek, _ := f.r.Peek(16)
-		lower := strings.ToLower(string(peek))
-		if strings.HasPrefix(lower, "content-length:") || strings.HasPrefix(lower, "content-type:") {
-			headerBytes, hErr := f.readHeaders()
-			if hErr != nil {
-				return nil, true, hErr
+		var prefix []byte
+		if firstByte == 'c' || firstByte == 'C' {
+			p, isHeader, pErr := f.readHeaderPrefix()
+			if isHeader {
+				headerRest, hErr := f.readHeaders()
+				if hErr != nil {
+					return nil, true, hErr
+				}
+				headerBytes := append(p, headerRest...)
+				contentLen, ok := parseContentLength(headerBytes)
+				if !ok {
+					continue
+				}
+				if contentLen < 0 || contentLen > maxFrameBytes {
+					return nil, true, &framingErr{code: -32600, message: "Invalid Request: frame exceeds size limit", useContentLength: true}
+				}
+				body := make([]byte, contentLen)
+				if _, rErr := io.ReadFull(f.r, body); rErr != nil {
+					return nil, true, rErr
+				}
+				return body, true, nil
 			}
-			contentLen, ok := parseContentLength(headerBytes)
-			if !ok {
-				continue
+			if pErr != nil && pErr != io.EOF {
+				return nil, false, pErr
 			}
-			if contentLen < 0 || contentLen > maxFrameBytes {
-				return nil, true, &framingErr{code: -32600, message: "Invalid Request: frame exceeds size limit", useContentLength: true}
+			if pErr == io.EOF {
+				trimmed := bytes.TrimSpace(p)
+				if len(trimmed) == 0 {
+					return nil, false, io.EOF
+				}
+				return trimmed, false, nil
 			}
-			body := make([]byte, contentLen)
-			if _, rErr := io.ReadFull(f.r, body); rErr != nil {
-				return nil, true, rErr
+			if len(p) > 0 && p[len(p)-1] == '\n' {
+				trimmed := bytes.TrimSpace(p)
+				if len(trimmed) == 0 {
+					continue
+				}
+				return trimmed, false, nil
 			}
-			return body, true, nil
+			prefix = p
 		}
 
-		line, lErr := f.readNDJSONLine()
+		line, lErr := f.readNDJSONLine(prefix)
 		if lErr != nil {
 			return nil, false, lErr
 		}
@@ -74,6 +97,28 @@ func (f *framer) Next() (msg []byte, useContentLength bool, err error) {
 		}
 		return trimmed, false, nil
 	}
+}
+
+func (f *framer) readHeaderPrefix() ([]byte, bool, error) {
+	var buf bytes.Buffer
+	for buf.Len() < 16 {
+		b, err := f.r.ReadByte()
+		if err != nil {
+			return buf.Bytes(), false, err
+		}
+		buf.WriteByte(b)
+		if b == '\n' {
+			return buf.Bytes(), false, nil
+		}
+		lower := strings.ToLower(buf.String())
+		if !strings.HasPrefix("content-length:", lower) && !strings.HasPrefix("content-type:", lower) {
+			return buf.Bytes(), false, nil
+		}
+		if lower == "content-length:" || lower == "content-type:" {
+			return buf.Bytes(), true, nil
+		}
+	}
+	return buf.Bytes(), false, nil
 }
 
 func (f *framer) readHeaders() ([]byte, error) {
@@ -97,21 +142,33 @@ func (f *framer) readHeaders() ([]byte, error) {
 	}
 }
 
-func (f *framer) readNDJSONLine() ([]byte, error) {
+func (f *framer) readNDJSONLine(prefix []byte) ([]byte, error) {
 	var buf bytes.Buffer
+	buf.Write(prefix)
+	oversized := false
 	for {
 		frag, err := f.r.ReadSlice('\n')
-		if buf.Len()+len(frag) > maxFrameBytes {
-			return nil, &framingErr{code: -32600, message: "Invalid Request: frame exceeds size limit", useContentLength: false}
+		if !oversized {
+			if buf.Len()+len(frag) > maxFrameBytes {
+				oversized = true
+				buf.Reset()
+			} else {
+				buf.Write(frag)
+			}
 		}
-		buf.Write(frag)
 		if err == nil {
+			if oversized {
+				return nil, &framingErr{code: -32600, message: "Invalid Request: frame exceeds size limit", useContentLength: false}
+			}
 			return buf.Bytes(), nil
 		}
 		if err == bufio.ErrBufferFull {
 			continue
 		}
 		if err == io.EOF {
+			if oversized {
+				return nil, &framingErr{code: -32600, message: "Invalid Request: frame exceeds size limit", useContentLength: false}
+			}
 			if buf.Len() > 0 {
 				return buf.Bytes(), nil
 			}

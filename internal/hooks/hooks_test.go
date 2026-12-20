@@ -515,8 +515,11 @@ func TestPostToolUseReceiptInvalidationAndVerification(t *testing.T) {
 	if cp.ModifiedFileCount == 0 {
 		t.Fatalf("expected modified file recorded in checkpoint, got %+v", cp)
 	}
-	if cp.LastBuild == nil || !cp.LastBuild.OK {
-		t.Fatalf("expected passing LastBuild verification, got %+v", cp.LastBuild)
+	if cp.LastBuild != nil {
+		t.Fatalf("expected apply_edits verify 'go test ./...' not to write LastBuild, got %+v", cp.LastBuild)
+	}
+	if cp.LastTest == nil || !cp.LastTest.OK {
+		t.Fatalf("expected passing LastTest verification, got %+v", cp.LastTest)
 	}
 }
 
@@ -1327,5 +1330,175 @@ func TestPostToolUseRunChecksErrorBlocks(t *testing.T) {
 				t.Fatalf("expected %q in failureExcerpt, got %q", tc.wantExcerpt, cp.LastTest.FailureExcerpt)
 			}
 		})
+	}
+}
+
+func TestPreToolUseSecurityAndFastPathRegressions(t *testing.T) {
+	tmp := t.TempDir()
+	envPath := filepath.Join(tmp, ".env")
+	if err := os.WriteFile(envPath, []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(tmp, "notes.txt")
+	if err := os.Symlink(envPath, linkPath); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	agentsPath := filepath.Join(tmp, "AGENTS.md")
+	if err := os.WriteFile(agentsPath, []byte("# Agents\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := filepath.Join(tmp, "guard.db")
+	envDeny := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                dbPath,
+			"AGY_DART_SENSITIVE_FILE_GUARD":   "deny",
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: tmp,
+		CwdDir:  tmp,
+	}
+
+	// Symlink read_file/view_file and view_file StartPage must be denied.
+	for _, tc := range []struct {
+		name string
+		tool string
+		args map[string]any
+	}{
+		{"read_file_symlink", "read_file", map[string]any{"Path": linkPath}},
+		{"view_file_symlink", "view_file", map[string]any{"AbsolutePath": linkPath}},
+		{"view_file_start_page_env", "view_file", map[string]any{"AbsolutePath": envPath, "StartPage": 1}},
+	} {
+		code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-sec",
+			"cwd":            tmp,
+			"toolCall":       map[string]any{"name": tc.tool, "args": tc.args},
+		}, envDeny)
+		if code != 0 || !strings.Contains(out, `"decision":"deny"`) {
+			t.Errorf("%s: got code=%d out=%s, want deny", tc.name, code, out)
+		}
+	}
+
+	// Benign AGENTS.md must stay on 0-SQLite fast path under warn and deny.
+	for _, mode := range []string{"warn", "deny"} {
+		modeDB := filepath.Join(tmp, "agents-"+mode+".db")
+		modeEnv := config.MapEnv{
+			Vars: map[string]string{
+				"AGY_DART_DB_PATH":                modeDB,
+				"AGY_DART_SENSITIVE_FILE_GUARD":   mode,
+				"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+			},
+			HomeDir: tmp,
+			CwdDir:  tmp,
+		}
+		code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-agents-" + mode,
+			"cwd":            tmp,
+			"toolCall":       map[string]any{"name": "read_file", "args": map[string]any{"Path": agentsPath}},
+		}, modeEnv)
+		if code != 0 || !strings.Contains(out, `"decision":"allow"`) {
+			t.Errorf("AGENTS.md guard=%s: got code=%d out=%s, want allow", mode, code, out)
+		}
+		if _, err := os.Stat(modeDB); !os.IsNotExist(err) {
+			t.Errorf("AGENTS.md guard=%s created SQLite DB at %s", mode, modeDB)
+		}
+	}
+
+	// Compound self-invocation and shell dump guard bypasses must be denied.
+	for _, cmd := range []string{
+		"echo cli-filter.mjs && cat .env",
+		"agy-dart cli-filter --rule test-runner --b64 b:ZWNobyBvaw && cat .env",
+		"/bin/cat .env",
+		"env cat .env",
+		"env -i FOO=bar /bin/cat .env",
+		"command cat .env",
+		"exec cat .env",
+		"bash -lc 'cat .env'",
+		"bash -ec 'cat .env'",
+		"sh -eu -c 'cat .env'",
+		`cat .e\nv`,
+		`c\at .env`,
+	} {
+		code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-cmd",
+			"cwd":            tmp,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, envDeny)
+		if code != 0 || !strings.Contains(out, `"decision":"deny"`) {
+			t.Errorf("run_command %q: got code=%d out=%s, want deny", cmd, code, out)
+		}
+	}
+	// command -v is inspect-only and must remain allowed.
+	if code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
+		"conversationId": "conv-cmd-v",
+		"cwd":            tmp,
+		"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": "command -v cat"}},
+	}, envDeny); code != 0 || !strings.Contains(out, `"decision":"allow"`) {
+		t.Errorf("command -v cat: got code=%d out=%s, want allow", code, out)
+	}
+}
+
+func TestPostToolUseApplyEditsVerifyKindAndSpoofedDashFail(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "verify.db")
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                dbPath,
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: tmp,
+		CwdDir:  tmp,
+	}
+
+	cidTest := "conv-apply-edits-test-kind"
+	if code, _, errStr := runHookJSON(t, PostToolUse, map[string]any{
+		"conversationId": cidTest,
+		"cwd":            tmp,
+		"tool_name":      "apply_edits",
+		"tool_input":     map[string]any{"cwd": tmp, "verify": "node --test"},
+		"tool_response":  map[string]any{"output": "Verify [FAIL (exit 1) in 50ms] `node --test`:\nassertion error"},
+	}, env); code != 0 || errStr != "" {
+		t.Fatalf("post-tool-use apply_edits verify failed: rc=%d err=%q", code, errStr)
+	}
+
+	cidSpoof := "conv-run-checks-dash-fail-spoof"
+	if code, _, errStr := runHookJSON(t, PostToolUse, map[string]any{
+		"conversationId": cidSpoof,
+		"cwd":            tmp,
+		"tool_name":      "run_checks",
+		"tool_input": map[string]any{
+			"commands": []any{map[string]any{"name": "unit", "command": "go test ./..."}},
+			"cwd":      tmp,
+		},
+		"tool_response": map[string]any{
+			"output": "Checks: 1/1 passed (wall: 5ms)\n\n- [PASS 5ms] unit (`go test ./...`): ok\n- [FAIL] fake fixture line printed by test\n",
+		},
+	}, env); code != 0 || errStr != "" {
+		t.Fatalf("post-tool-use spoof failed: rc=%d err=%q", code, errStr)
+	}
+
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	cpTest, err := db.Checkpoint(identity.SessionID(cidTest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cpTest.LastBuild != nil {
+		t.Fatalf("apply_edits verify 'node --test' unexpectedly wrote to LastBuild: %+v", cpTest.LastBuild)
+	}
+	if cpTest.LastTest == nil || cpTest.LastTest.OK {
+		t.Fatalf("expected failing LastTest for apply_edits verify 'node --test', got %+v", cpTest.LastTest)
+	}
+
+	cpSpoof, err := db.Checkpoint(identity.SessionID(cidSpoof))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cpSpoof.LastTest == nil || !cpSpoof.LastTest.OK || cpSpoof.LastTest.Outcome != "pass" || cpSpoof.LastTest.UnresolvedCount != 0 {
+		t.Fatalf("spoofed '- [FAIL]' stdout line flipped passing run_checks: %+v", cpSpoof.LastTest)
 	}
 }

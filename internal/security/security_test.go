@@ -294,3 +294,48 @@ func TestSSRFIPsAndFetch(t *testing.T) {
 		t.Errorf("expected MaxBodyBytes error")
 	}
 }
+
+func TestValidateReadOnlyGitArgsBlocksGrepAndLsFilesFileRead(t *testing.T) {
+	blocked := [][]string{
+		{"grep", "-O", "sh", "pattern"},
+		{"grep", "-Osh", "pattern"},
+		{"grep", "-nO", "sh", "pattern"},
+		{"grep", "--open-files-in-pager", "sh", "pattern"},
+		{"grep", "--open-files-in-pager=sh", "pattern"},
+		{"grep", "--open=sh", "pattern"},
+		{"grep", "-f", "/etc/passwd"},
+		{"grep", "-f/etc/passwd"},
+		{"grep", "-nf", "/etc/passwd"},
+		{"grep", "--file", "/etc/passwd"},
+		{"grep", "--file=/etc/passwd"},
+		{"grep", "--fil=/etc/passwd"},
+		{"grep", "-efoo", "-f", "/etc/passwd"},
+		{"ls-files", "-X", "/tmp/patterns"},
+		{"ls-files", "-X/tmp/patterns"},
+		{"ls-files", "-cX", "/tmp/patterns"},
+		{"ls-files", "--exclude-from", "/tmp/patterns"},
+		{"ls-files", "--exclude-from=/tmp/patterns"},
+		{"ls-files", "--exclude-f=/tmp/patterns"},
+	}
+	for _, args := range blocked {
+		if got, err := ValidateReadOnlyGitArgs(args); err == nil {
+			t.Errorf("ValidateReadOnlyGitArgs(%v) succeeded (%v), want error", args, got)
+		}
+	}
+
+	allowed := [][]string{
+		{"grep", "--files-with-matches", "foo"},
+		{"grep", "--fixed-strings", "foo"},
+		{"grep", "-e", "-f"},
+		{"grep", "--", "-O", "-f"},
+		{"ls-files", "--exclude-standard"},
+		{"ls-files", "--exclude=*.log"},
+		{"ls-files", "-x", "-X"},
+		{"ls-files", "--", "-X"},
+	}
+	for _, args := range allowed {
+		if _, err := ValidateReadOnlyGitArgs(args); err != nil {
+			t.Errorf("ValidateReadOnlyGitArgs(%v) rejected (%v), want allowed", args, err)
+		}
+	}
+}

@@ -148,6 +148,14 @@ func ValidateReadOnlyGitArgs(rawArgs []string) ([]string, error) {
 				return nil, fmt.Errorf("flag %q is not allowed in read-only git blame query", arg)
 			}
 		}
+	case "grep":
+		if err := validateGrepArgs(rest); err != nil {
+			return nil, err
+		}
+	case "ls-files":
+		if err := validateLsFilesArgs(rest); err != nil {
+			return nil, err
+		}
 	case "branch":
 		if err := validateBranchArgs(rest); err != nil {
 			return nil, err
@@ -177,6 +185,87 @@ func ValidateReadOnlyGitArgs(rawArgs []string) ([]string, error) {
 	}
 	out = append(out, rest...)
 	return out, nil
+}
+
+func validateGrepArgs(rest []string) error {
+	skipNext := false
+	for _, arg := range rest {
+		if skipNext {
+			skipNext = false
+			continue
+		}
+		if arg == "--" {
+			break
+		}
+		if strings.HasPrefix(arg, "--") {
+			flagName := arg
+			if eq := strings.IndexByte(arg, '='); eq != -1 {
+				flagName = arg[:eq]
+			}
+			if (len(flagName) >= 3 && strings.HasPrefix("--open-files-in-pager", flagName)) ||
+				flagName == "--file" || flagName == "--fil" {
+				return fmt.Errorf("flag %q is not allowed in read-only git grep query", arg)
+			}
+			if flagName == "--regexp" && !strings.ContainsRune(arg, '=') {
+				skipNext = true
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+			for i := 1; i < len(arg); i++ {
+				switch arg[i] {
+				case 'O', 'f':
+					return fmt.Errorf("flag %q is not allowed in read-only git grep query", arg)
+				case 'e':
+					if i == len(arg)-1 {
+						skipNext = true
+					}
+					i = len(arg)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validateLsFilesArgs(rest []string) error {
+	skipNext := false
+	for _, arg := range rest {
+		if skipNext {
+			skipNext = false
+			continue
+		}
+		if arg == "--" {
+			break
+		}
+		if strings.HasPrefix(arg, "--") {
+			flagName := arg
+			if eq := strings.IndexByte(arg, '='); eq != -1 {
+				flagName = arg[:eq]
+			}
+			if len(flagName) >= 10 && strings.HasPrefix("--exclude-from", flagName) {
+				return fmt.Errorf("flag %q is not allowed in read-only git ls-files query", arg)
+			}
+			if flagName == "--exclude" && !strings.ContainsRune(arg, '=') {
+				skipNext = true
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+			for i := 1; i < len(arg); i++ {
+				switch arg[i] {
+				case 'X':
+					return fmt.Errorf("flag %q is not allowed in read-only git ls-files query", arg)
+				case 'x':
+					if i == len(arg)-1 {
+						skipNext = true
+					}
+					i = len(arg)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func validateBranchArgs(rest []string) error {

@@ -583,3 +583,56 @@ func TestDispatchInvalidMethodWithoutIDReturns32600AndPreservesNotificationSilen
 		t.Fatalf("expected no response for notifications/roots/list_changed, got %d", len(notifOut))
 	}
 }
+
+func TestFramingShortNDJSONDoesNotStall(t *testing.T) {
+	for _, frame := range []string{"[]\n", "cat\n", "content\n", "{}\n"} {
+		pr, pw := io.Pipe()
+		fr := newFramer(pr)
+		resCh := make(chan struct {
+			msg []byte
+			cl  bool
+			err error
+		}, 1)
+		go func() {
+			msg, cl, err := fr.Next()
+			resCh <- struct {
+				msg []byte
+				cl  bool
+				err error
+			}{msg: msg, cl: cl, err: err}
+		}()
+		if _, err := io.WriteString(pw, frame); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case res := <-resCh:
+			if res.err != nil || res.cl || string(res.msg) != strings.TrimSpace(frame) {
+				t.Fatalf("frame %q: got msg=%q cl=%v err=%v", frame, string(res.msg), res.cl, res.err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("framer.Next stalled on short NDJSON frame %q", frame)
+		}
+		_ = pw.Close()
+		_ = pr.Close()
+	}
+}
+
+func TestFramingDrainsOversizedNDJSONLine(t *testing.T) {
+	oversized := strings.Repeat(" ", maxFrameBytes+65536) + `{"jsonrpc":"2.0","id":99,"method":"ping"}` + "\n"
+	followUp := `{"jsonrpc":"2.0","id":100,"method":"ping"}` + "\n"
+	srv := NewServer(Options{Name: "test-mcp", Version: "1.0.0"})
+	var out bytes.Buffer
+	if code := srv.ServeStream(context.Background(), strings.NewReader(oversized+followUp), &out); code != 0 {
+		t.Fatalf("ServeStream exit = %d", code)
+	}
+	got := out.String()
+	if !strings.Contains(got, "-32600") {
+		t.Fatalf("expected -32600 for oversized frame, got %s", got)
+	}
+	if strings.Contains(got, `"id":99`) {
+		t.Fatalf("smuggled trailing payload id:99 executed: %s", got)
+	}
+	if !strings.Contains(got, `"id":100`) {
+		t.Fatalf("expected subsequent frame id:100 to succeed, got %s", got)
+	}
+}
