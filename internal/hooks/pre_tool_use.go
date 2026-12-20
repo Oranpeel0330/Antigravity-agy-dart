@@ -1390,8 +1390,10 @@ func stripQuotedLiterals(cmd string) string {
 }
 
 const (
-	maxEnvSplices     = 512
-	maxLinearEnvSteps = 512
+	maxEnvSplices            = 512
+	maxLinearEnvSteps        = 512
+	maxFallbackDirCandidates = 1024
+	maxFallbackExistingDirs  = 16
 )
 
 func matchGNUEnvLongOpt(name, full, minPrefix string) bool {
@@ -1780,10 +1782,72 @@ func unwrapCommandWrappers(cmd string) unwrapResult {
 	}
 }
 
+func isWinStylePath(s string) bool {
+	if strings.HasPrefix(s, `\\`) {
+		return true
+	}
+	if len(s) >= 3 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' && s[2] == '\\' {
+		return true
+	}
+	if strings.HasPrefix(strings.ToLower(s), "$env:") {
+		return true
+	}
+	return len(s) >= 3 && s[0] == '%' && strings.ContainsRune(s[1:], '%')
+}
+
+func stripAttachedEnvChdirPrefix(tok string) (string, bool) {
+	if len(tok) < 3 || tok[0] != '-' || tok[1] == '-' {
+		return "", false
+	}
+	for i := 1; i < len(tok)-1; i++ {
+		switch tok[i] {
+		case 'i', '0', 'v':
+			continue
+		case 'C':
+			return tok[i+1:], true
+		default:
+			return "", false
+		}
+	}
+	return "", false
+}
+
+func extractQuotedDirSpans(payload string, add func(string)) {
+	for _, q := range []byte{'\'', '"'} {
+		for i := 0; i < len(payload); i++ {
+			if payload[i] != q {
+				continue
+			}
+			end := strings.IndexByte(payload[i+1:], q)
+			if end < 0 {
+				break
+			}
+			span := payload[i+1 : i+1+end]
+			if len(span) > 0 && len(span) <= 512 && strings.ContainsAny(span, " \t") && !strings.ContainsAny(span, "\r\n;|&") {
+				add(span)
+				if runtime.GOOS != "windows" && !isWinStylePath(span) && strings.ContainsRune(span, '\\') {
+					add(strings.Trim(span, "\\"))
+				}
+			}
+			i += end
+		}
+	}
+}
+
 func extractSensitiveFallbackCandidates(texts ...string) []string {
+	return extractSensitiveFallbackCandidatesBounded(0, texts...)
+}
+
+func extractSensitiveFallbackCandidatesBounded(maxUnique int, texts ...string) []string {
 	seen := make(map[string]bool)
 	var out []string
+	full := func() bool {
+		return maxUnique > 0 && len(out) >= maxUnique
+	}
 	add := func(cand string) {
+		if full() {
+			return
+		}
 		cand = strings.TrimSpace(cand)
 		if cand == "" || cand == "." || cand == "/" || cand == `\` || seen[cand] {
 			return
@@ -1791,7 +1855,18 @@ func extractSensitiveFallbackCandidates(texts ...string) []string {
 		seen[cand] = true
 		out = append(out, cand)
 	}
+	addWithTrim := func(tok string) {
+		add(tok)
+		if runtime.GOOS != "windows" && !isWinStylePath(tok) && strings.ContainsRune(tok, '\\') {
+			if trimmed := strings.Trim(tok, "\\"); trimmed != tok {
+				add(trimmed)
+			}
+		}
+	}
 	splitInto := func(s string) {
+		if full() {
+			return
+		}
 		tokens := strings.FieldsFunc(s, func(r rune) bool {
 			switch r {
 			case ' ', '\t', '\n', '\r', '\v', '\f',
@@ -1803,7 +1878,10 @@ func extractSensitiveFallbackCandidates(texts ...string) []string {
 			return false
 		})
 		for _, tok := range tokens {
-			add(tok)
+			if full() {
+				break
+			}
+			addWithTrim(tok)
 		}
 	}
 	replaceEscSeparators := func(s string) string {
@@ -1922,10 +2000,16 @@ func extractSensitiveFallbackCandidates(texts ...string) []string {
 		return b.String(), true
 	}
 	for _, raw := range texts {
+		if full() {
+			break
+		}
 		if raw == "" {
 			continue
 		}
 		emitVariants(raw)
+		if full() {
+			break
+		}
 		if sep := replaceEscSeparators(raw); sep != raw {
 			emitVariants(sep)
 			if stripped := stripBackslashes(sep); stripped != sep {
@@ -1935,7 +2019,7 @@ func extractSensitiveFallbackCandidates(texts ...string) []string {
 			emitVariants(stripped)
 		}
 		cur := raw
-		for i := 0; i < 4; i++ {
+		for i := 0; i < 4 && !full(); i++ {
 			next, changed := unwrapShellLayer(cur)
 			if !changed || next == "" {
 				break
@@ -1946,14 +2030,95 @@ func extractSensitiveFallbackCandidates(texts ...string) []string {
 			}
 			cur = next
 		}
-		if ansi := decodeANSICSpans(raw); ansi != "" {
-			emitVariants(ansi)
-			if sep := replaceEscSeparators(ansi); sep != ansi {
-				emitVariants(sep)
+		if !full() {
+			if ansi := decodeANSICSpans(raw); ansi != "" {
+				emitVariants(ansi)
+				if sep := replaceEscSeparators(ansi); sep != ansi {
+					emitVariants(sep)
+				}
 			}
 		}
 	}
 	return out
+}
+
+func collectFallbackExistingDirs(rt *Runtime, origCwd, activeCwd string, dirTexts ...string) []string {
+	rawCands := extractSensitiveFallbackCandidatesBounded(maxFallbackDirCandidates, dirTexts...)
+	dirCands := make([]string, 0, len(rawCands))
+	seenCand := make(map[string]struct{}, len(rawCands))
+	addDirCand := func(tok string) {
+		if len(dirCands) >= maxFallbackDirCandidates {
+			return
+		}
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			return
+		}
+		if _, ok := seenCand[tok]; ok {
+			return
+		}
+		seenCand[tok] = struct{}{}
+		dirCands = append(dirCands, tok)
+	}
+	for _, cand := range rawCands {
+		if stripped, ok := stripAttachedEnvChdirPrefix(cand); ok {
+			addDirCand(stripped)
+			if runtime.GOOS != "windows" && !isWinStylePath(stripped) && strings.ContainsRune(stripped, '\\') {
+				addDirCand(strings.Trim(stripped, "\\"))
+			}
+		}
+		addDirCand(cand)
+	}
+	for _, text := range dirTexts {
+		if text != "" {
+			extractQuotedDirSpans(text, addDirCand)
+		}
+	}
+
+	seenResolved := make(map[string]struct{})
+	bases := make([]string, 0, 2+maxFallbackExistingDirs)
+	for _, b := range []string{activeCwd, origCwd} {
+		if b == "" {
+			continue
+		}
+		if _, ok := seenResolved[b]; ok {
+			continue
+		}
+		seenResolved[b] = struct{}{}
+		bases = append(bases, b)
+	}
+
+	var dirs []string
+	seenStat := make(map[string]struct{})
+	for _, cand := range dirCands {
+		if len(dirs) >= maxFallbackExistingDirs {
+			break
+		}
+		cleanTarget := expandShellDumpPath(rt, cand)
+		if cleanTarget == "" {
+			continue
+		}
+		for i := 0; i < len(bases) && len(dirs) < maxFallbackExistingDirs; i++ {
+			absPath, err := pathutil.Resolve(bases[i], cleanTarget)
+			if err != nil {
+				continue
+			}
+			absStr := string(absPath)
+			if _, ok := seenResolved[absStr]; ok {
+				continue
+			}
+			if _, ok := seenStat[absStr]; ok {
+				continue
+			}
+			seenStat[absStr] = struct{}{}
+			if fi, sErr := os.Stat(absStr); sErr == nil && fi.IsDir() {
+				seenResolved[absStr] = struct{}{}
+				bases = append(bases, absStr)
+				dirs = append(dirs, absStr)
+			}
+		}
+	}
+	return dirs
 }
 
 func sensitiveGuardVerdict(rt *Runtime, sessionID string, confirmScope pathutil.Abs, db *store.DB, cand, reason, trigger string) shellDumpResult {
@@ -2100,6 +2265,9 @@ func fallbackCwds(rt *Runtime, cwdRaw, activeCwd string, hitLimit bool, dirTexts
 				add(string(resolved))
 			}
 		}
+	}
+	for _, existingDir := range collectFallbackExistingDirs(rt, cwdRaw, activeCwd, dirTexts...) {
+		add(existingDir)
 	}
 	return out
 }
