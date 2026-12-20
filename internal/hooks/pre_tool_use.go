@@ -1279,6 +1279,116 @@ func checkSensitiveFallback(rt *Runtime, cwdRaw, raw, ctxLabel string, warnOut *
 	return PreToolVerdict{}, false
 }
 
+func collectFallbackEnvChdirs(raw string) []string {
+	var dirs []string
+	s := strings.TrimSpace(raw)
+	for s != "" {
+		tok, nextPos := readShellLeadToken(s)
+		if tok == "" || nextPos <= 0 {
+			break
+		}
+		rem := strings.TrimSpace(s[nextPos:])
+		if strings.HasPrefix(tok, "--") && len(tok) > 2 {
+			optName, optVal, hasEq := strings.Cut(tok[2:], "=")
+			if matchGNUEnvLongOpt(optName, "chdir", "c") {
+				if hasEq {
+					if optVal != "" {
+						dirs = append(dirs, optVal)
+					}
+					s = rem
+					continue
+				}
+				dir, skipPos := readShellLeadToken(rem)
+				if dir != "" {
+					dirs = append(dirs, dir)
+				}
+				if skipPos <= 0 {
+					break
+				}
+				s = strings.TrimSpace(rem[skipPos:])
+				continue
+			}
+			if (matchGNUEnvLongOpt(optName, "unset", "u") || matchGNUEnvLongOpt(optName, "split-string", "s")) && !hasEq {
+				_, skipPos := readShellLeadToken(rem)
+				if skipPos <= 0 {
+					break
+				}
+				s = strings.TrimSpace(rem[skipPos:])
+				continue
+			}
+			s = rem
+			continue
+		}
+		if strings.HasPrefix(tok, "-") && len(tok) > 1 {
+			for j := 1; j < len(tok); j++ {
+				switch tok[j] {
+				case 'i', '0', 'v':
+					continue
+				case 'C':
+					if j+1 < len(tok) {
+						if dir := tok[j+1:]; dir != "" {
+							dirs = append(dirs, dir)
+						}
+					} else {
+						dir, skipPos := readShellLeadToken(rem)
+						if dir != "" {
+							dirs = append(dirs, dir)
+						}
+						if skipPos <= 0 {
+							return dirs
+						}
+						rem = strings.TrimSpace(rem[skipPos:])
+					}
+					j = len(tok)
+				case 'u', 'S':
+					if j+1 >= len(tok) {
+						_, skipPos := readShellLeadToken(rem)
+						if skipPos <= 0 {
+							return dirs
+						}
+						rem = strings.TrimSpace(rem[skipPos:])
+					}
+					j = len(tok)
+				default:
+					j = len(tok)
+				}
+			}
+			s = rem
+			continue
+		}
+		s = rem
+	}
+	return dirs
+}
+
+func fallbackEnvSearchDirs(rt *Runtime, cwdRaw, activeCwd string, fallbackDirs []string) []string {
+	seen := make(map[string]bool)
+	var dirs []string
+	add := func(d string) {
+		if d == "" || seen[d] {
+			return
+		}
+		seen[d] = true
+		dirs = append(dirs, d)
+	}
+	add(activeCwd)
+	for _, rawDir := range fallbackDirs {
+		dir := expandShellDumpPath(rt, rawDir)
+		if dir == "" {
+			continue
+		}
+		if resolved, err := pathutil.Resolve(cwdRaw, dir); err == nil {
+			add(string(resolved))
+		}
+		if activeCwd != cwdRaw {
+			if resolved, err := pathutil.Resolve(activeCwd, dir); err == nil {
+				add(string(resolved))
+			}
+		}
+	}
+	return dirs
+}
+
 func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, parentCtx shellDumpContext, warnOut *sensitiveFallbackHit) (PreToolVerdict, bool) {
 	cleanCmd := strings.TrimSpace(seg)
 	if cleanCmd == "" {
@@ -1299,14 +1409,31 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, parentCtx sh
 		case wrapMeta.hitDepthCap:
 			ctxLabel = "exceeds wrapper depth limit"
 		}
-		if v, deny := checkSensitiveFallback(rt, activeCwd, seg, ctxLabel, warnOut); deny {
-			return v, true
+		searchDirs := []string{activeCwd}
+		if wrapMeta.hitDepthCap {
+			fallbackDirs := collectFallbackEnvChdirs(cmdNoStderr)
+			if unwrapped != "" && unwrapped != cmdNoStderr {
+				fallbackDirs = append(fallbackDirs, collectFallbackEnvChdirs(unwrapped)...)
+			}
+			searchDirs = fallbackEnvSearchDirs(rt, cwdRaw, activeCwd, fallbackDirs)
 		}
-		if warnOut != nil && warnOut.abs != "" {
-			return PreToolVerdict{}, false
+		for _, dir := range searchDirs {
+			if v, deny := checkSensitiveFallback(rt, dir, seg, ctxLabel, warnOut); deny {
+				return v, true
+			}
+			if warnOut != nil && warnOut.abs != "" {
+				return PreToolVerdict{}, false
+			}
 		}
 		if unwrapped != "" && unwrapped != seg {
-			return checkSensitiveFallback(rt, activeCwd, unwrapped, ctxLabel, warnOut)
+			for _, dir := range searchDirs {
+				if v, deny := checkSensitiveFallback(rt, dir, unwrapped, ctxLabel, warnOut); deny {
+					return v, true
+				}
+				if warnOut != nil && warnOut.abs != "" {
+					return PreToolVerdict{}, false
+				}
+			}
 		}
 		return PreToolVerdict{}, false
 	}

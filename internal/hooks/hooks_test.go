@@ -2238,3 +2238,101 @@ func TestPreToolUseLinearEnvWrapperCap(t *testing.T) {
 		t.Fatalf("benign 520x env created SQLite DB at %s", benignDB)
 	}
 }
+
+func TestPreToolUseLinearEnvWrapperCapTrailingChdir(t *testing.T) {
+	cwd := t.TempDir()
+	benignWS := filepath.Join(cwd, "benign")
+	symDir := filepath.Join(cwd, "symdir")
+	if err := os.MkdirAll(benignWS, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(symDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	envFile := filepath.Join(cwd, ".env")
+	if err := os.WriteFile(envFile, []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(envFile, filepath.Join(symDir, "sym.txt")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+
+	envDeny := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                filepath.Join(cwd, "deny-chdir.db"),
+			"AGY_DART_SENSITIVE_FILE_GUARD":   "deny",
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: cwd,
+		CwdDir:  cwd,
+	}
+	envWarn := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                filepath.Join(cwd, "warn-chdir.db"),
+			"AGY_DART_SENSITIVE_FILE_GUARD":   "warn",
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: cwd,
+		CwdDir:  cwd,
+	}
+
+	cases := []struct {
+		name string
+		cmd  string
+	}{
+		{"trailing_C_after_520_i", "env " + strings.Repeat("-i ", 520) + "-C " + symDir + " cat sym.txt"},
+		{"leading_benign_C_then_520_i_then_sym_C", "env -C " + benignWS + " " + strings.Repeat("-i ", 520) + "-C " + symDir + " cat sym.txt"},
+		{"trailing_gnu_ch_eq_after_520_i", "env " + strings.Repeat("-i ", 520) + "--ch=" + symDir + " cat sym.txt"},
+		{"trailing_iC_attached_after_520_i", "env " + strings.Repeat("-i ", 520) + "-iC" + symDir + " cat sym.txt"},
+		{"trailing_gnu_c_space_after_520_i", "env " + strings.Repeat("-i ", 520) + "--c " + symDir + " cat sym.txt"},
+	}
+	for _, tc := range cases {
+		code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-cap-chdir-deny-" + tc.name,
+			"cwd":            cwd,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+		}, envDeny)
+		if code != 0 || !strings.Contains(out, `"decision":"deny"`) || !strings.Contains(out, "[agy-dart sensitive-file]") {
+			t.Fatalf("%s deny: code=%d out=%s", tc.name, code, out)
+		}
+		code1, out1, _ := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-cap-chdir-warn-" + tc.name,
+			"cwd":            cwd,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+		}, envWarn)
+		if code1 != 0 || !strings.Contains(out1, `"decision":"deny"`) || !strings.Contains(out1, "Re-run") {
+			t.Fatalf("%s warn strike 1: code=%d out=%s", tc.name, code1, out1)
+		}
+		code2, out2, _ := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-cap-chdir-warn-" + tc.name,
+			"cwd":            cwd,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+		}, envWarn)
+		if code2 != 0 || !strings.Contains(out2, `"decision":"allow"`) {
+			t.Fatalf("%s warn strike 2: code=%d out=%s", tc.name, code2, out2)
+		}
+	}
+
+	benignDB := filepath.Join(cwd, "benign-chdir.db")
+	envBenign := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                benignDB,
+			"AGY_DART_SENSITIVE_FILE_GUARD":   "deny",
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: cwd,
+		CwdDir:  cwd,
+	}
+	benignCmd := "env " + strings.Repeat("-i ", 520) + "-C " + symDir + " echo ok"
+	code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
+		"conversationId": "conv-cap-chdir-benign",
+		"cwd":            cwd,
+		"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": benignCmd}},
+	}, envBenign)
+	if code != 0 || !strings.Contains(out, `"decision":"allow"`) {
+		t.Fatalf("benign trailing chdir: code=%d out=%s", code, out)
+	}
+	if _, err := os.Stat(benignDB); !os.IsNotExist(err) {
+		t.Fatalf("benign trailing chdir created SQLite DB at %s", benignDB)
+	}
+}
