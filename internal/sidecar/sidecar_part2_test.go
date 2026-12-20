@@ -316,6 +316,26 @@ func TestWatchdogCamelCaseAndSetTTLKeepalive(t *testing.T) {
 		}
 	}
 
+	for _, invalid := range []string{"global", "GLOBAL", " global ", "all", "app", "lifetime", "../evil"} {
+		body := fmt.Sprintf(`{"action":"setConvKeepalive","conversationId":%q,"enabled":true}`, invalid)
+		recBad := doPost("/api/watchdog/action", body)
+		if recBad.Code != http.StatusBadRequest || !strings.Contains(recBad.Body.String(), "Invalid 'conversationId' value") {
+			t.Fatalf("invalid setConvKeepalive %q: got %d (%s), want 400 Invalid 'conversationId' value", invalid, recBad.Code, recBad.Body.String())
+		}
+	}
+
+	for _, defID := range []string{"", "default"} {
+		body := fmt.Sprintf(`{"action":"setConvKeepalive","conversationId":%q,"enabled":true}`, defID)
+		recBad := doPost("/api/watchdog/action", body)
+		if recBad.Code == http.StatusOK {
+			t.Fatalf("setConvKeepalive %q: unexpectedly succeeded with 200 (%s)", defID, recBad.Body.String())
+		}
+	}
+
+	if recOK := doPost("/api/watchdog/action", `{"action":"setConvKeepalive","conversationId":"conv-parity-1","enabled":true,"maxCount":3}`); recOK.Code != http.StatusOK {
+		t.Fatalf("allowed setConvKeepalive conv-parity-1: got %d (%s), want 200", recOK.Code, recOK.Body.String())
+	}
+
 	for _, allowed := range []string{"", "default", "__unbound__", "conv-123"} {
 		body := fmt.Sprintf(`{"action":"setTtlKeepalive","conversationId":%q,"enabled":true}`, allowed)
 		recOK := doPost("/api/watchdog/action", body)
