@@ -173,7 +173,8 @@ func ValidateCanonicalAssetURL(rawURL string) (*url.URL, error) {
 		return nil, fmt.Errorf("%w: assetUrl must use github.com canonical repo", ErrDisallowedURL)
 	}
 	prefix := "/" + Repo + "/releases/download/"
-	if !strings.HasPrefix(u.Path, prefix) || strings.Contains(u.Path, "..") || u.RawQuery != "" || u.Fragment != "" {
+	if strings.ContainsRune(rawURL, '\\') || strings.ContainsRune(u.Path, '\\') ||
+		!strings.HasPrefix(u.Path, prefix) || strings.Contains(u.Path, "..") || u.RawQuery != "" || u.Fragment != "" {
 		return nil, fmt.Errorf("%w: assetUrl outside canonical repo %s", ErrDisallowedURL, Repo)
 	}
 	return u, nil
@@ -192,7 +193,8 @@ func ValidateCanonicalReleaseURL(rawURL string) error {
 		return ErrDisallowedURL
 	}
 	prefix := "/" + Repo + "/releases/"
-	if !strings.HasPrefix(u.Path, prefix) || strings.Contains(u.Path, "..") {
+	if strings.ContainsRune(clean, '\\') || strings.ContainsRune(u.Path, '\\') ||
+		!strings.HasPrefix(u.Path, prefix) || strings.Contains(u.Path, "..") {
 		return ErrDisallowedURL
 	}
 	return nil

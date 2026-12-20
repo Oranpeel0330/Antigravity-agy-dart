@@ -392,4 +392,21 @@ func TestDefaultCoordinatorRequiresSignatureAndCanonicalURLs(t *testing.T) {
 	if err := VerifyManifestSignature(attackerAsset, pubPEM, ManifestKeyID); !errors.Is(err, ErrDisallowedURL) {
 		t.Fatalf("expected ErrDisallowedURL for non-canonical assetUrl, got %v", err)
 	}
+
+	for _, badRel := range []string{
+		"https://github.com/" + Repo + `/releases/tag/v1\evil`,
+		"https://github.com/" + Repo + "/releases/tag/v1%5cevil",
+	} {
+		if err := ValidateCanonicalReleaseURL(badRel); !errors.Is(err, ErrDisallowedURL) {
+			t.Fatalf("ValidateCanonicalReleaseURL(%q) = %v, want ErrDisallowedURL", badRel, err)
+		}
+	}
+	for _, badAsset := range []string{
+		"https://github.com/" + Repo + `/releases/download/v1/a\b.exe`,
+		"https://github.com/" + Repo + "/releases/download/v1/a%5cb.exe",
+	} {
+		if _, err := ValidateCanonicalAssetURL(badAsset); !errors.Is(err, ErrDisallowedURL) {
+			t.Fatalf("ValidateCanonicalAssetURL(%q) = %v, want ErrDisallowedURL", badAsset, err)
+		}
+	}
 }

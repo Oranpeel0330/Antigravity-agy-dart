@@ -316,6 +316,9 @@ func TestValidateReadOnlyGitArgsBlocksGrepAndLsFilesFileRead(t *testing.T) {
 		{"ls-files", "--exclude-from", "/tmp/patterns"},
 		{"ls-files", "--exclude-from=/tmp/patterns"},
 		{"ls-files", "--exclude-f=/tmp/patterns"},
+		{"ls-files", "--exclude-per-directory", "/tmp/patterns"},
+		{"ls-files", "--exclude-per-directory=/tmp/patterns"},
+		{"ls-files", "--exclude-p=/tmp/patterns"},
 	}
 	for _, args := range blocked {
 		if got, err := ValidateReadOnlyGitArgs(args); err == nil {
@@ -329,6 +332,7 @@ func TestValidateReadOnlyGitArgsBlocksGrepAndLsFilesFileRead(t *testing.T) {
 		{"grep", "-e", "-f"},
 		{"grep", "--", "-O", "-f"},
 		{"ls-files", "--exclude-standard"},
+		{"ls-files", "--no-exclude-per-directory"},
 		{"ls-files", "--exclude=*.log"},
 		{"ls-files", "-x", "-X"},
 		{"ls-files", "--", "-X"},

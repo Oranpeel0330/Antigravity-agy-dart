@@ -758,12 +758,15 @@ func TestSidecarInterrogateB2Regressions(t *testing.T) {
 		t.Fatalf("expected 1 hit for 90 CJK runes, got %d %s", recSearch.Code, recSearch.Body.String())
 	}
 
-	// /api/cutoff rejects negative and overflow floats.
-	for _, body := range []string{`{"cutoffBytes":-1}`, `{"cutoffBytes":1e30}`} {
+	// /api/cutoff rejects negative, fractional, and overflow floats.
+	for _, body := range []string{`{"cutoffBytes":-1}`, `{"cutoffBytes":1.5}`, `{"cutoffBytes":1e30}`} {
 		rec := doReq(http.MethodPost, "/api/cutoff", body)
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("cutoff %s: got %d (%s), want 400", body, rec.Code, rec.Body.String())
 		}
+	}
+	if rec := doReq(http.MethodPost, "/api/cutoff", `{"cutoffBytes":1024}`); rec.Code != http.StatusOK {
+		t.Errorf("cutoff 1024: got %d (%s), want 200", rec.Code, rec.Body.String())
 	}
 
 	// /api/maintenance uiAppearance merges partial fields instead of wiping omitted ones.
