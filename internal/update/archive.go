@@ -149,11 +149,11 @@ func ValidateAssetURL(rawURL string) (*url.URL, error) {
 
 func ValidateReleaseURL(rawURL string) (*url.URL, error) {
 	clean := strings.TrimSpace(rawURL)
-	if clean == "" {
+	if clean == "" || hasUnsafeCanonicalURL(clean) {
 		return nil, ErrDisallowedURL
 	}
 	u, err := url.Parse(clean)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Port() != "" || u.RawQuery != "" || u.ForceQuery {
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Port() != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
 		return nil, ErrDisallowedURL
 	}
 	if strings.ToLower(u.Hostname()) != "github.com" {
@@ -163,6 +163,15 @@ func ValidateReleaseURL(rawURL string) (*url.URL, error) {
 		return nil, fmt.Errorf("%w: release path %s", ErrDisallowedURL, u.Path)
 	}
 	return u, nil
+}
+
+func hasUnsafeCanonicalURL(raw string) bool {
+	if strings.ContainsAny(raw, "?#\\") {
+		return true
+	}
+	lower := strings.ToLower(raw)
+	return strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") ||
+		strings.Contains(lower, "%252e") || strings.Contains(lower, "%252f") || strings.Contains(lower, "%255c")
 }
 
 func hasSafeRepoPathPrefix(u *url.URL, prefix string) bool {
@@ -191,7 +200,7 @@ func validateDownloadURLInternal(rawURL string, allowRedirectTargets bool, depth
 	if u.Port() != "" {
 		return nil, ErrDisallowedURL
 	}
-	if !allowRedirectTargets && (u.RawQuery != "" || u.ForceQuery) {
+	if !allowRedirectTargets && (u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || hasUnsafeCanonicalURL(clean)) {
 		return nil, ErrDisallowedURL
 	}
 	host := strings.ToLower(u.Hostname())
