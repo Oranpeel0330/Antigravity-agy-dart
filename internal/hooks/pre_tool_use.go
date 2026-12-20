@@ -354,7 +354,24 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, paren
 		segCtx := parentCtx
 		segCtx.hasOuterSummaryLimiter = parentCtx.hasOuterSummaryLimiter || hasOuterSummaryLimiter
 
-		if v, deny := inspectSingleShellDumpSegment(rt, activeCwd, seg, segCtx, warnOut); deny {
+		stages := splitTopLevelPipelineStages(seg)
+		firstTailLimited := false
+		if len(stages) > 1 {
+			firstTailPipe := "| " + strings.Join(stages[1:], " | ")
+			firstTailLimited = pipeLimiterRE.MatchString(stripQuotedLiterals(firstTailPipe))
+		}
+		firstCtx := shellDumpContext{
+			isScalarOutput:         segCtx.isScalarOutput,
+			isOuterLimitedPipe:     segCtx.isOuterLimitedPipe || firstTailLimited,
+			isCapturedExpr:         segCtx.isCapturedExpr,
+			hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || firstTailLimited,
+		}
+		firstStage := seg
+		if len(stages) > 0 {
+			firstStage = stages[0]
+		}
+
+		if v, deny := inspectSingleShellDumpSegment(rt, activeCwd, seg, firstCtx, warnOut); deny {
 			return v, true
 		}
 		if warnOut != nil && warnOut.abs != "" {
@@ -362,12 +379,12 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, paren
 		}
 
 		if depth+1 < maxShellDumpInspectDepth {
-			for _, nestedItem := range extractNestedShellCommands(seg) {
+			for _, nestedItem := range extractNestedShellCommands(firstStage) {
 				mergedCtx := shellDumpContext{
-					isScalarOutput:         nestedItem.ctx.isScalarOutput || segCtx.isScalarOutput,
-					isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || segCtx.isOuterLimitedPipe,
-					isCapturedExpr:         nestedItem.ctx.isCapturedExpr || segCtx.isCapturedExpr,
-					hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
+					isScalarOutput:         nestedItem.ctx.isScalarOutput || firstCtx.isScalarOutput,
+					isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || firstCtx.isOuterLimitedPipe,
+					isCapturedExpr:         nestedItem.ctx.isCapturedExpr || firstCtx.isCapturedExpr,
+					hasOuterSummaryLimiter: firstCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
 				}
 				nestedCwd := resolveWrapperCwd(rt, activeCwd, nestedItem.chdirs)
 				if v, deny := inspectShellDumpRecursive(rt, nestedCwd, nestedItem.command, depth+1, mergedCtx, warnOut); deny {
@@ -377,7 +394,6 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, paren
 					return PreToolVerdict{}, false
 				}
 			}
-			stages := splitTopLevelPipelineStages(seg)
 			for i := 1; i < len(stages); i++ {
 				tailLimited := false
 				if i+1 < len(stages) {
@@ -499,7 +515,9 @@ func resolveWrapperCwd(rt *Runtime, baseCwd string, chdirs []string) string {
 func stripShellCommandWrappers(cmd string) (string, shellWrapperMeta) {
 	s := strings.TrimSpace(cmd)
 	var meta shellWrapperMeta
-	for depth := 0; depth < 8 && s != ""; depth++ {
+	linearSteps := 0
+	splitDepth := 0
+	for s != "" {
 		tok, restPos := readShellLeadToken(s)
 		if tok == "" {
 			return "", meta
@@ -507,37 +525,64 @@ func stripShellCommandWrappers(cmd string) (string, shellWrapperMeta) {
 		base := shellCmdBase(tok)
 		rest := strings.TrimSpace(s[restPos:])
 		if isShellAssignment(tok) {
+			linearSteps++
+			if linearSteps > maxLinearEnvSteps {
+				meta.hitDepthCap = true
+				return s, meta
+			}
 			s = rest
 			continue
 		}
 		switch base {
 		case "env":
-			next, envMeta := skipEnvWrapperArgs(rest)
+			linearSteps++
+			if linearSteps > maxLinearEnvSteps {
+				meta.hitDepthCap = true
+				return s, meta
+			}
+			next, envMeta, nextLinear, nextSplit := skipEnvWrapperArgsWithBudget(rest, linearSteps, splitDepth)
+			linearSteps = nextLinear
+			splitDepth = nextSplit
 			meta.usedEnvSplit = meta.usedEnvSplit || envMeta.usedEnvSplit
 			meta.hitDepthCap = meta.hitDepthCap || envMeta.hitDepthCap
 			if len(envMeta.chdirs) > 0 {
 				meta.chdirs = append(meta.chdirs, envMeta.chdirs...)
 			}
-			if next == "" || next == s {
-				return "", meta
-			}
 			if envMeta.hitDepthCap {
 				return next, meta
 			}
+			if next == "" || next == s {
+				return "", meta
+			}
 			s = next
 		case "command":
+			linearSteps++
+			if linearSteps > maxLinearEnvSteps {
+				meta.hitDepthCap = true
+				return s, meta
+			}
 			next, inspectOnly := skipCommandWrapperArgs(rest)
 			if inspectOnly || next == "" || next == s {
 				return "", meta
 			}
 			s = next
 		case "exec":
+			linearSteps++
+			if linearSteps > maxLinearEnvSteps {
+				meta.hitDepthCap = true
+				return s, meta
+			}
 			next := skipExecWrapperArgs(rest)
 			if next == "" || next == s {
 				return "", meta
 			}
 			s = next
 		case "nohup":
+			linearSteps++
+			if linearSteps > maxLinearEnvSteps {
+				meta.hitDepthCap = true
+				return s, meta
+			}
 			next := skipNohupWrapperArgs(rest)
 			if next == "" || next == s {
 				return "", meta
@@ -546,9 +591,6 @@ func stripShellCommandWrappers(cmd string) (string, shellWrapperMeta) {
 		default:
 			return s, meta
 		}
-	}
-	if s != "" {
-		meta.hitDepthCap = true
 	}
 	return s, meta
 }
@@ -873,6 +915,11 @@ func matchGNUEnvLongOpt(name, full, minPrefix string) bool {
 const maxLinearEnvSteps = 512
 
 func skipEnvWrapperArgs(rest string) (out string, meta shellWrapperMeta) {
+	out, meta, _, _ = skipEnvWrapperArgsWithBudget(rest, 0, 0)
+	return out, meta
+}
+
+func skipEnvWrapperArgsWithBudget(rest string, linearSteps, splitDepth int) (out string, meta shellWrapperMeta, outLinear, outSplit int) {
 	s := rest
 	afterDash := false
 	var lastChdir string
@@ -880,21 +927,36 @@ func skipEnvWrapperArgs(rest string) (out string, meta shellWrapperMeta) {
 		if lastChdir != "" {
 			meta.chdirs = []string{lastChdir}
 		}
+		outLinear = linearSteps
+		outSplit = splitDepth
 	}()
-	steps := 0
-	for s != "" {
-		steps++
-		if steps > maxLinearEnvSteps {
+	consumeStep := func() bool {
+		linearSteps++
+		if linearSteps > maxLinearEnvSteps {
 			meta.hitDepthCap = true
-			return s, meta
+			return false
 		}
+		return true
+	}
+	consumeSplit := func() bool {
+		splitDepth++
+		if splitDepth >= maxShellDumpInspectDepth {
+			meta.hitDepthCap = true
+			return false
+		}
+		return true
+	}
+	for s != "" {
 		tok, nextPos := readShellLeadToken(s)
 		if tok == "" {
-			return "", meta
+			return "", meta, linearSteps, splitDepth
 		}
 		rem := strings.TrimSpace(s[nextPos:])
 		if !afterDash {
 			if tok == "--" || tok == "-" {
+				if !consumeStep() {
+					return s, meta, linearSteps, splitDepth
+				}
 				afterDash = true
 				s = rem
 				continue
@@ -906,14 +968,23 @@ func skipEnvWrapperArgs(rest string) (out string, meta shellWrapperMeta) {
 					matchGNUEnvLongOpt(optName, "null", "n") ||
 					matchGNUEnvLongOpt(optName, "debug", "deb") ||
 					matchGNUEnvLongOpt(optName, "list-signal-handling", "l")):
+					if !consumeStep() {
+						return s, meta, linearSteps, splitDepth
+					}
 					s = rem
 					continue
 				case matchGNUEnvLongOpt(optName, "block-signal", "b") ||
 					matchGNUEnvLongOpt(optName, "default-signal", "def") ||
 					matchGNUEnvLongOpt(optName, "ignore-signal", "ignore-s"):
+					if !consumeStep() {
+						return s, meta, linearSteps, splitDepth
+					}
 					s = rem
 					continue
 				case matchGNUEnvLongOpt(optName, "unset", "u"):
+					if !consumeStep() {
+						return s, meta, linearSteps, splitDepth
+					}
 					if hasEq {
 						s = rem
 					} else {
@@ -922,6 +993,9 @@ func skipEnvWrapperArgs(rest string) (out string, meta shellWrapperMeta) {
 					}
 					continue
 				case matchGNUEnvLongOpt(optName, "chdir", "c"):
+					if !consumeStep() {
+						return s, meta, linearSteps, splitDepth
+					}
 					if hasEq {
 						if optVal != "" {
 							lastChdir = optVal
@@ -937,6 +1011,9 @@ func skipEnvWrapperArgs(rest string) (out string, meta shellWrapperMeta) {
 					continue
 				case matchGNUEnvLongOpt(optName, "split-string", "s"):
 					meta.usedEnvSplit = true
+					if !consumeStep() || !consumeSplit() {
+						return s, meta, linearSteps, splitDepth
+					}
 					var next string
 					if hasEq {
 						next = prependEnvSplitArgs(optVal, rem)
@@ -947,12 +1024,12 @@ func skipEnvWrapperArgs(rest string) (out string, meta shellWrapperMeta) {
 					}
 					if len(next) >= len(s) {
 						meta.hitDepthCap = true
-						return s, meta
+						return s, meta, linearSteps, splitDepth
 					}
 					s = next
 					continue
 				}
-				return s, meta
+				return s, meta, linearSteps, splitDepth
 			}
 			if strings.HasPrefix(tok, "-") && len(tok) > 1 {
 				consumed := false
@@ -963,6 +1040,9 @@ func skipEnvWrapperArgs(rest string) (out string, meta shellWrapperMeta) {
 						continue
 					case 'S':
 						meta.usedEnvSplit = true
+						if !consumeStep() || !consumeSplit() {
+							return s, meta, linearSteps, splitDepth
+						}
 						var next string
 						if j+1 < len(tok) {
 							next = prependEnvSplitArgs(tok[j+1:], rem)
@@ -973,11 +1053,14 @@ func skipEnvWrapperArgs(rest string) (out string, meta shellWrapperMeta) {
 						}
 						if len(next) >= len(s) {
 							meta.hitDepthCap = true
-							return s, meta
+							return s, meta, linearSteps, splitDepth
 						}
 						s = next
 						consumed = true
 					case 'u':
+						if !consumeStep() {
+							return s, meta, linearSteps, splitDepth
+						}
 						if j+1 < len(tok) {
 							s = rem
 						} else {
@@ -986,6 +1069,9 @@ func skipEnvWrapperArgs(rest string) (out string, meta shellWrapperMeta) {
 						}
 						consumed = true
 					case 'C':
+						if !consumeStep() {
+							return s, meta, linearSteps, splitDepth
+						}
 						if j+1 < len(tok) {
 							if dir := tok[j+1:]; dir != "" {
 								lastChdir = dir
@@ -1010,19 +1096,25 @@ func skipEnvWrapperArgs(rest string) (out string, meta shellWrapperMeta) {
 					continue
 				}
 				if known {
+					if !consumeStep() {
+						return s, meta, linearSteps, splitDepth
+					}
 					s = rem
 					continue
 				}
-				return s, meta
+				return s, meta, linearSteps, splitDepth
 			}
 		}
 		if isShellAssignment(tok) {
+			if !consumeStep() {
+				return s, meta, linearSteps, splitDepth
+			}
 			s = rem
 			continue
 		}
-		return s, meta
+		return s, meta, linearSteps, splitDepth
 	}
-	return "", meta
+	return "", meta, linearSteps, splitDepth
 }
 
 func skipNohupWrapperArgs(rest string) string {
