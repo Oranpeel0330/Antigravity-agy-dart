@@ -875,3 +875,16 @@ func TestSidecarInterrogateB2Regressions(t *testing.T) {
 		t.Fatalf("remote-notify save lost fields: ok=%v rn=%+v", ok, rn)
 	}
 }
+
+func TestIsReservedIslandConvIDReservesGlobal(t *testing.T) {
+	for _, reserved := range []string{"", " ", "default", "__unbound__", "all", "app", "lifetime", "global", "GLOBAL", " Global "} {
+		if !isReservedIslandConvID(reserved) {
+			t.Errorf("isReservedIslandConvID(%q) = false, want true", reserved)
+		}
+	}
+	for _, normal := range []string{"conv-123", "global-1", "my-global"} {
+		if isReservedIslandConvID(normal) {
+			t.Errorf("isReservedIslandConvID(%q) = true, want false", normal)
+		}
+	}
+}
