@@ -348,6 +348,20 @@ type wrapperMeta struct {
 	usedEnvSplitString bool
 	hitCap             bool
 	decodedPayloads    []string
+	chdirDirs          []string
+}
+
+func applyChdirDirs(base string, dirs []string) string {
+	cur := base
+	for _, d := range dirs {
+		if d == "" {
+			continue
+		}
+		if resolved, err := pathutil.Resolve(cur, d); err == nil {
+			cur = string(resolved)
+		}
+	}
+	return cur
 }
 
 type shellDumpResult struct {
@@ -413,11 +427,12 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmSco
 		}
 
 		nestedItems, nmeta := extractNestedShellCommandsWithMeta(seg)
+		nestedCwd := applyChdirDirs(activeCwd, nmeta.chdirDirs)
 		if nmeta.usedEnvSplitString || nmeta.hitCap {
 			texts := make([]string, 0, 1+len(nmeta.decodedPayloads))
 			texts = append(texts, seg)
 			texts = append(texts, nmeta.decodedPayloads...)
-			if res := checkSensitiveFallback(rt, activeCwd, sessionID, confirmScope, texts, "env split-string or wrapper limit", db); res.blocked || res.needDBForWarn {
+			if res := checkSensitiveFallback(rt, nestedCwd, sessionID, confirmScope, texts, "env split-string or wrapper limit", db); res.blocked || res.needDBForWarn {
 				return res
 			}
 		}
@@ -428,7 +443,7 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmSco
 				for _, ni := range nestedItems {
 					texts = append(texts, ni.command)
 				}
-				if res := checkSensitiveFallback(rt, activeCwd, sessionID, confirmScope, texts, "nested wrapper depth limit", db); res.blocked || res.needDBForWarn {
+				if res := checkSensitiveFallback(rt, nestedCwd, sessionID, confirmScope, texts, "nested wrapper depth limit", db); res.blocked || res.needDBForWarn {
 					return res
 				}
 			} else {
@@ -439,7 +454,7 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmSco
 						isCapturedExpr:         nestedItem.ctx.isCapturedExpr || segCtx.isCapturedExpr,
 						hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
 					}
-					if res := inspectShellDumpRecursive(rt, activeCwd, sessionID, confirmScope, nestedItem.command, depth+1, mergedCtx, db); res.blocked || res.needDBForWarn {
+					if res := inspectShellDumpRecursive(rt, nestedCwd, sessionID, confirmScope, nestedItem.command, depth+1, mergedCtx, db); res.blocked || res.needDBForWarn {
 						return res
 					}
 				}
@@ -532,6 +547,7 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 
 	cmdNoStderr := stderrRedirRE.ReplaceAllString(cleanCmd, " ")
 	cmdNormalized, meta := normalizeShellDumpCommandPrefixWithMeta(cmdNoStderr)
+	effectiveCwd := applyChdirDirs(cwdRaw, meta.chdirDirs)
 	runFallback := func() shellDumpResult {
 		if !meta.usedEnvSplitString && !meta.hitCap {
 			return shellDumpResult{}
@@ -539,7 +555,7 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 		texts := make([]string, 0, 2+len(meta.decodedPayloads))
 		texts = append(texts, cleanCmd, cmdNormalized)
 		texts = append(texts, meta.decodedPayloads...)
-		return checkSensitiveFallback(rt, cwdRaw, sessionID, confirmScope, texts, "env split-string or wrapper limit", db)
+		return checkSensitiveFallback(rt, effectiveCwd, sessionID, confirmScope, texts, "env split-string or wrapper limit", db)
 	}
 
 	m := fileDumpVerbRE.FindStringSubmatchIndex(cmdNormalized)
@@ -567,7 +583,7 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 			if cleanTarget == "" {
 				continue
 			}
-			cands := resolveDumpTargetCandidates(cwdRaw, cleanTarget, verb)
+			cands := resolveDumpTargetCandidates(effectiveCwd, cleanTarget, verb)
 			if strings.ContainsAny(rawTarget, "*?") {
 				for _, absPat := range cands {
 					if sens, reason := security.DetectSensitiveFile(string(absPat)); sens {
@@ -618,7 +634,7 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 		var maxNonExemptSize int64
 		sawNonExempt := false
 		if cleanTarget != "" {
-			for _, absPath := range resolveDumpTargetCandidates(cwdRaw, cleanTarget, verb) {
+			for _, absPath := range resolveDumpTargetCandidates(effectiveCwd, cleanTarget, verb) {
 				info, sErr := os.Stat(string(absPath))
 				if sErr != nil {
 					continue
@@ -1278,13 +1294,19 @@ func stripShellWrapperPrefixWithMeta(s string) (string, wrapperMeta, bool) {
 				}
 				if flagName == "--unset" || flagName == "--chdir" {
 					if hasEq {
+						if flagName == "--chdir" && val != "" {
+							meta.chdirDirs = append(meta.chdirDirs, val)
+						}
 						after = strings.TrimLeft(optRest, " \t\r\n")
 						continue
 					}
 					next := strings.TrimLeft(optRest, " \t\r\n")
-					_, _, nextRest, ok2 := leadingShellToken(next)
+					_, nextVal, nextRest, ok2 := leadingShellToken(next)
 					if !ok2 {
 						return s, meta, false
+					}
+					if flagName == "--chdir" && nextVal != "" {
+						meta.chdirDirs = append(meta.chdirDirs, nextVal)
 					}
 					after = strings.TrimLeft(nextRest, " \t\r\n")
 					continue
@@ -1338,12 +1360,17 @@ func stripShellWrapperPrefixWithMeta(s string) (string, wrapperMeta, bool) {
 					if ch == 'u' || ch == 'C' {
 						if j == len(chars)-1 {
 							next := strings.TrimLeft(optRest, " \t\r\n")
-							_, _, nextRest, ok2 := leadingShellToken(next)
+							_, nextVal, nextRest, ok2 := leadingShellToken(next)
 							if !ok2 {
 								return s, meta, false
 							}
+							if ch == 'C' && nextVal != "" {
+								meta.chdirDirs = append(meta.chdirDirs, nextVal)
+							}
 							after = strings.TrimLeft(nextRest, " \t\r\n")
 							consumedNext = true
+						} else if ch == 'C' {
+							meta.chdirDirs = append(meta.chdirDirs, chars[j+1:])
 						}
 						break
 					}
@@ -1439,6 +1466,9 @@ func normalizeShellDumpCommandPrefixWithMeta(cmd string) (string, wrapperMeta) {
 			s = strings.TrimLeft(s[loc[1]:], " \t\r\n")
 		}
 		unwrapped, wmeta, changed := stripShellWrapperPrefixWithMeta(s)
+		if len(wmeta.chdirDirs) > 0 {
+			meta.chdirDirs = append(meta.chdirDirs, wmeta.chdirDirs...)
+		}
 		if wmeta.usedEnvSplitString {
 			meta.usedEnvSplitString = true
 			meta.decodedPayloads = append(meta.decodedPayloads, wmeta.decodedPayloads...)
@@ -2009,6 +2039,9 @@ func extractNestedShellCommandsWithMeta(seg string) ([]nestedShellCmd, wrapperMe
 			continue
 		}
 		next, wmeta, changed := stripShellWrapperPrefixWithMeta(trimmedSeg)
+		if len(wmeta.chdirDirs) > 0 {
+			meta.chdirDirs = append(meta.chdirDirs, wmeta.chdirDirs...)
+		}
 		if wmeta.usedEnvSplitString {
 			meta.usedEnvSplitString = true
 			meta.decodedPayloads = append(meta.decodedPayloads, wmeta.decodedPayloads...)

@@ -622,3 +622,135 @@ func TestPOSIXDoubleQuoteAndANSICDecoding(t *testing.T) {
 		}
 	}
 }
+
+func TestEnvChdirPropagationAndControls(t *testing.T) {
+	parent := t.TempDir()
+	benignCwd := filepath.Join(parent, "benign-cwd")
+	targetWS := filepath.Join(parent, "target-ws")
+	subDir := filepath.Join(targetWS, "sub")
+	if err := os.MkdirAll(benignCwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	envFile := filepath.Join(targetWS, ".env")
+	symFile := filepath.Join(targetWS, "sym.txt")
+	subSymFile := filepath.Join(subDir, "subsym.txt")
+	benignFile := filepath.Join(targetWS, "benign.txt")
+	if err := os.WriteFile(envFile, []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(envFile, symFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(envFile, subSymFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(benignFile, []byte("hello world\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	denyDB := filepath.Join(t.TempDir(), "deny.db")
+	envDeny := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                denyDB,
+			"AGY_DART_SENSITIVE_FILE_GUARD":   "deny",
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: benignCwd,
+		CwdDir:  benignCwd,
+	}
+
+	for _, cmd := range []string{
+		`env -C ` + targetWS + ` -S 'cat\_sym.txt' | head -n 5`,
+		`env -C` + targetWS + ` -S 'cat\_sym.txt' | head -n 5`,
+		`env -iC ` + targetWS + ` -S 'cat\_sym.txt' | head -n 5`,
+		`env -iC` + targetWS + ` -S 'cat\_sym.txt' | head -n 5`,
+		`env --chdir=` + targetWS + ` cat sym.txt | head -n 5`,
+		`env --chdir ` + targetWS + ` cat sym.txt | head -n 5`,
+		`env -C ` + targetWS + ` cat sym.txt | head -n 5`,
+		`env -C` + targetWS + ` cat sym.txt | head -n 5`,
+		`env -iC ` + targetWS + ` cat sym.txt | head -n 5`,
+		`env -C ` + targetWS + ` -C sub cat subsym.txt | head -n 5`,
+		`env -C ` + targetWS + ` bash -lc 'cat sym.txt | head -n 5'`,
+		`env -C ` + targetWS + ` -S 'obscured\_sym.txt'`,
+		`env -C ` + targetWS + ` -S 'cat\_sym.txt`,
+		`env -C ../target-ws cat sym.txt | head -n 5`,
+		`env --chdir=../target-ws -S 'cat\_sym.txt' | head -n 5`,
+		`env --chdir ` + targetWS + ` -S 'cat\_sym.txt' | head -n 5`,
+	} {
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-env-chdir-deny",
+			"cwd":            benignCwd,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, envDeny)
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "deny" {
+			t.Errorf("deny cmd=%q: expected deny, got %v", cmd, m)
+		}
+	}
+
+	warnDB := filepath.Join(t.TempDir(), "warn.db")
+	envWarn := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":              warnDB,
+			"AGY_DART_SENSITIVE_FILE_GUARD": "warn",
+		},
+		HomeDir: benignCwd,
+		CwdDir:  benignCwd,
+	}
+	for i, cmd := range []string{
+		`env -C ` + targetWS + ` -S 'cat\_sym.txt' | head -n 5`,
+		`env --chdir=` + targetWS + ` -S 'cat\_sym.txt' | head -n 5`,
+		`env -iC ` + targetWS + ` -S 'obscured\_sym.txt'`,
+	} {
+		payload := map[string]any{
+			"conversationId": "conv-env-chdir-warn-" + string(rune('a'+i)),
+			"cwd":            benignCwd,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}
+		code, out, errStr := runHookJSON(t, PreToolUse, payload, envWarn)
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		reason, _ := m["reason"].(string)
+		if m["decision"] != "deny" || !strings.Contains(reason, "warning") {
+			t.Errorf("warn cmd=%q call 1: expected warning/deny, got %v", cmd, m)
+			continue
+		}
+		code, out, errStr = runHookJSON(t, PreToolUse, payload, envWarn)
+		m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "allow" {
+			t.Errorf("warn cmd=%q call 2: expected allow, got %v", cmd, m)
+		}
+	}
+
+	for _, mode := range []string{"deny", "warn"} {
+		for _, cmd := range []string{
+			`env -C ` + targetWS + ` -S 'cat\_benign.txt' | head -n 5`,
+			`env --chdir=` + targetWS + ` cat benign.txt | head -n 5`,
+		} {
+			freshDB := filepath.Join(t.TempDir(), "benign-"+mode+".db")
+			envMode := config.MapEnv{
+				Vars: map[string]string{
+					"AGY_DART_DB_PATH":                freshDB,
+					"AGY_DART_SENSITIVE_FILE_GUARD":   mode,
+					"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+				},
+				HomeDir: benignCwd,
+				CwdDir:  benignCwd,
+			}
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "conv-env-chdir-benign-" + mode,
+				"cwd":            benignCwd,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+			}, envMode)
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if m["decision"] != "allow" {
+				t.Errorf("mode=%s benign cmd=%q: expected allow, got %v", mode, cmd, m)
+			}
+			if _, err := os.Stat(freshDB); err == nil {
+				t.Errorf("mode=%s benign cmd=%q: unexpectedly created SQLite DB %s", mode, cmd, freshDB)
+			}
+		}
+	}
+}
