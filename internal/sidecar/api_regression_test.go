@@ -206,7 +206,11 @@ func TestSidecarAPIRegressions(t *testing.T) {
 			badExtra = `,"enabled":false`
 			okExtra = `,"enabled":true`
 		}
-		for _, badConv := range []string{"global", "GLOBAL", " global ", "all", "ALL", "app", "lifetime", "../evil"} {
+		badConvs := []string{"global", "GLOBAL", " global ", "all", "ALL", "app", "lifetime", "../evil"}
+		if act == "setConvKeepalive" {
+			badConvs = append([]string{"", "   ", "default", "DEFAULT", " default "}, badConvs...)
+		}
+		for _, badConv := range badConvs {
 			c, resp := post("/api/watchdog/action", `{"action":"`+act+`","conversationId":"`+badConv+`"`+badExtra+`}`)
 			if c != http.StatusBadRequest {
 				t.Errorf("%s(%q): got %d (%v), want 400", act, badConv, c, resp)
