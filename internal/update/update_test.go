@@ -355,11 +355,97 @@ func TestApplyRefusesNonSingleBinaryForGoExecutable(t *testing.T) {
 	)
 	err := coord.Apply(context.Background(), Release{
 		Version:      "2.0.0",
-		AssetURL:     "https://github.com/example/repo/releases/download/v2.0.0/node.tar.gz",
+		AssetURL:     "https://github.com/zou172866/Antigravity-agy-dart/releases/download/v2.0.0/node.tar.gz",
 		AssetSHA256:  hex.EncodeToString(sum[:]),
 		SingleBinary: false,
 	})
 	if !errors.Is(err, ErrNonSingleBinaryRelease) {
 		t.Fatalf("expected ErrNonSingleBinaryRelease, got %v", err)
+	}
+}
+
+func TestCoordinatorRequiresSignatureAndCanonicalURLsByDefault(t *testing.T) {
+	dir := t.TempDir()
+	exePath := filepath.Join(dir, "agy-dart")
+	if err := os.WriteFile(exePath, []byte("old-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	evil := []byte("UNSIGNED-EVIL")
+	sum := sha256.Sum256(evil)
+	unsignedJSON, _ := json.Marshal(Release{
+		Version:      "9.9.9",
+		Tag:          "v9.9.9",
+		AssetName:    "agy-dart",
+		AssetURL:     "https://github.com/" + Repo + "/releases/download/v9.9.9/agy-dart",
+		AssetSHA256:  hex.EncodeToString(sum[:]),
+		SingleBinary: true,
+	})
+	coord := NewCoordinator(
+		WithCurrentVersion("1.0.0"),
+		WithExecutablePath(exePath),
+		WithFetcher(func(_ context.Context, rawURL string, _ int64) ([]byte, error) {
+			if rawURL == CNMirrorPrefixes[0]+LatestManifestRawURL || rawURL == LatestManifestJsdelivr || rawURL == LatestManifestRawURL {
+				return unsignedJSON, nil
+			}
+			return evil, nil
+		}),
+	)
+	if _, err := coord.Check(context.Background(), SourceAuto); !errors.Is(err, ErrSignature) {
+		t.Fatalf("expected default coordinator Check to fail with ErrSignature, got %v", err)
+	}
+
+	var unsignedRel Release
+	_ = json.Unmarshal(unsignedJSON, &unsignedRel)
+	if err := coord.Apply(context.Background(), unsignedRel); !errors.Is(err, ErrSignature) {
+		t.Fatalf("expected default coordinator Apply to fail with ErrSignature, got %v", err)
+	}
+	got, _ := os.ReadFile(exePath)
+	if string(got) != "old-binary" {
+		t.Fatalf("executable was overwritten on unsigned manifest: %q", string(got))
+	}
+
+	for _, bad := range []string{
+		"https://github.com/attacker/evil/releases/download/v1.0.0/agy-dart",
+		"https://raw.githubusercontent.com/attacker/evil/main/latest.json",
+		"https://cdn.jsdelivr.net/gh/attacker/evil@main/latest.json",
+		"https://ghfast.top/https://github.com/attacker/evil/releases/download/v1.0.0/agy-dart",
+		"https://ghfast.top/https://gh-proxy.com/https://github.com/" + Repo + "/releases/download/v1.0.0/agy-dart",
+		"https://github.com/" + Repo + "/%2e%2e/attacker/evil/releases/download/v1.0.0/agy-dart",
+	} {
+		if _, err := ValidateDownloadURL(bad); !errors.Is(err, ErrDisallowedURL) {
+			t.Errorf("ValidateDownloadURL(%q) = %v, want ErrDisallowedURL", bad, err)
+		}
+	}
+	for _, good := range []string{
+		LatestManifestRawURL,
+		LatestManifestJsdelivr,
+		CNMirrorPrefixes[0] + LatestManifestRawURL,
+		"https://github.com/" + Repo + "/releases/download/v1.22.2/agy-dart-1.22.2.tgz",
+		"https://ghfast.top/https://github.com/" + Repo + "/releases/download/v1.22.2/agy-dart-1.22.2.tgz",
+		"https://release-assets.githubusercontent.com/abc/def",
+	} {
+		if _, err := ValidateDownloadURL(good); err != nil {
+			t.Errorf("ValidateDownloadURL(%q) unexpected err: %v", good, err)
+		}
+	}
+
+	for _, badRel := range []string{
+		"javascript:alert(1)",
+		"http://github.com/" + Repo + "/releases/tag/v1.0.0",
+		"https://evil.example/releases/tag/v1.0.0",
+		"https://github.com/attacker/evil/releases/tag/v1.0.0",
+	} {
+		if err := ValidateReleaseURL(badRel); !errors.Is(err, ErrDisallowedURL) {
+			t.Errorf("ValidateReleaseURL(%q) = %v, want ErrDisallowedURL", badRel, err)
+		}
+	}
+	for _, goodRel := range []string{
+		"",
+		"https://github.com/" + Repo + "/releases",
+		"https://github.com/" + Repo + "/releases/tag/v1.22.2",
+	} {
+		if err := ValidateReleaseURL(goodRel); err != nil {
+			t.Errorf("ValidateReleaseURL(%q) unexpected err: %v", goodRel, err)
+		}
 	}
 }

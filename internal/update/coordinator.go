@@ -120,11 +120,12 @@ type checkCall struct {
 
 func NewCoordinator(opts ...Option) *Coordinator {
 	c := &Coordinator{
-		currentVersion: buildinfo.Version,
-		publicKeyPEM:   DefaultPublicKeyPEM,
-		lang:           "zh",
-		nowFn:          time.Now,
-		status:         "idle",
+		currentVersion:   buildinfo.Version,
+		publicKeyPEM:     DefaultPublicKeyPEM,
+		lang:             "zh",
+		nowFn:            time.Now,
+		status:           "idle",
+		requireSignature: true,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -216,6 +217,14 @@ func (c *Coordinator) doCheck(ctx context.Context, source Source) (Release, erro
 			}
 			rel.SignatureVerified = true
 		}
+		if _, err := ValidateDownloadURL(rel.AssetURL); err != nil {
+			lastErr = err
+			continue
+		}
+		if err := ValidateReleaseURL(rel.ReleaseURL); err != nil {
+			lastErr = err
+			continue
+		}
 
 		curVer, err := ParseSemVer(c.currentVersion)
 		if err == nil {
@@ -289,6 +298,12 @@ func (c *Coordinator) doApply(ctx context.Context, release Release) error {
 		if err := VerifyManifestSignature(release, c.publicKeyPEM, ManifestKeyID); err != nil {
 			return err
 		}
+	}
+	if _, err := ValidateDownloadURL(release.AssetURL); err != nil {
+		return err
+	}
+	if err := ValidateReleaseURL(release.ReleaseURL); err != nil {
+		return err
 	}
 
 	candidates := BuildDownloadCandidates(release.AssetURL, SourceAuto, c.lang)

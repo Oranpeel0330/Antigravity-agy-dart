@@ -309,6 +309,7 @@ func TestVersionEndpointCamelCase(t *testing.T) {
 	relJSON := `{"version":"99.0.0","tag":"v99.0.0","assetName":"agy-dart-99.0.0.tar.gz","assetUrl":"https://github.com/zou172866/Antigravity-agy-dart/releases/download/v99.0.0/agy-dart-99.0.0.tar.gz","assetSha256":"` + strings.Repeat("a", 64) + `"}`
 	coord := update.NewCoordinator(
 		update.WithCurrentVersion("1.0.0"),
+		update.WithRequireSignature(false),
 		update.WithFetcher(func(_ context.Context, _ string, _ int64) ([]byte, error) {
 			return []byte(relJSON), nil
 		}),
