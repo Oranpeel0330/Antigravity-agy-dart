@@ -217,7 +217,7 @@ func (c *Coordinator) doCheck(ctx context.Context, source Source) (Release, erro
 			}
 			rel.SignatureVerified = true
 		}
-		if _, err := ValidateDownloadURL(rel.AssetURL); err != nil {
+		if _, err := ValidateAssetURL(rel.AssetURL); err != nil {
 			lastErr = err
 			continue
 		}
@@ -299,7 +299,7 @@ func (c *Coordinator) doApply(ctx context.Context, release Release) error {
 			return err
 		}
 	}
-	if _, err := ValidateDownloadURL(release.AssetURL); err != nil {
+	if _, err := ValidateAssetURL(release.AssetURL); err != nil {
 		return err
 	}
 	if err := ValidateReleaseURL(release.ReleaseURL); err != nil {
@@ -314,7 +314,7 @@ func (c *Coordinator) doApply(ctx context.Context, release Release) error {
 	var payload []byte
 	var dlErr error
 	for _, u := range candidates {
-		if _, err := ValidateDownloadURL(u); err != nil {
+		if _, err := ValidateAssetURL(u); err != nil {
 			dlErr = err
 			continue
 		}
@@ -492,7 +492,7 @@ func BuildDownloadCandidates(assetURL string, source Source, lang string) []stri
 		}
 	}
 	var mirrors []string
-	if strings.HasPrefix(clean, "https://github.com/") {
+	if strings.HasPrefix(strings.ToLower(clean), "https://github.com/") {
 		for _, pfx := range CNMirrorPrefixes {
 			mirrors = append(mirrors, pfx+clean)
 		}

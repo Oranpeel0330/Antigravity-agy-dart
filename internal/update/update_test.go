@@ -16,6 +16,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -404,6 +405,31 @@ func TestCoordinatorRequiresSignatureAndCanonicalURLsByDefault(t *testing.T) {
 		t.Fatalf("executable was overwritten on unsigned manifest: %q", string(got))
 	}
 
+	for _, badAsset := range []string{
+		"https://github.com/attacker/evil/releases/download/v1.0.0/agy-dart",
+		"https://github.com/" + Repo + "/releases/download/../../../attacker/evil/agy-dart",
+		"https://github.com/" + Repo + "/%2e%2e/attacker/evil/releases/download/v1.0.0/agy-dart",
+		"https://github.com/" + Repo + "/releases/download/%252e%252e/evil",
+		"https://github.com/" + Repo + "/releases/download/v1.0.0/a%252fb",
+		"https://github.com/" + Repo + "/releases/download/v1.0.0/a%255cb",
+		"https://github.com/" + Repo + `/releases/download/v1.0.0/a\b.exe`,
+		"https://github.com/" + Repo + "/releases/download/v1.0.0/a.exe?foo=bar",
+		"https://github.com/" + Repo + "/releases/download/v1.0.0/a.exe?x=%5c",
+		"https://github.com/" + Repo + "/releases/download/v1.0.0/a.exe?x=%5C",
+		"https://github.com/" + Repo + "/releases/download/v1.0.0/a.exe#a%5cb",
+		"https://github.com/" + Repo + "/releases/download/v1.0.0/a.exe#a%5Cb",
+		"https://github.com/" + Repo + "/releases/download/v1.0.0/a.exe#frag",
+		"https://github.com/" + Repo + "/releases/download/v1.0.0/a.exe#",
+		"https://github.com/" + Repo + "/releases/download/v1.0.0/a.exe?",
+		"https://ghfast.top/https://github.com/attacker/evil/releases/download/v1.0.0/agy-dart",
+		"https://ghfast.top/https://gh-proxy.com/https://github.com/" + Repo + "/releases/download/v1.0.0/agy-dart",
+		"https://ghfast.top/https://github.com/" + Repo + "/releases/download/v1.0.0/agy-dart?x=%5c",
+		"https://objects.githubusercontent.com/attacker/evil",
+	} {
+		if _, err := ValidateAssetURL(badAsset); !errors.Is(err, ErrDisallowedURL) {
+			t.Errorf("ValidateAssetURL(%q) = %v, want ErrDisallowedURL", badAsset, err)
+		}
+	}
 	for _, bad := range []string{
 		"https://github.com/attacker/evil/releases/download/v1.0.0/agy-dart",
 		"https://raw.githubusercontent.com/attacker/evil/main/latest.json",
@@ -411,6 +437,9 @@ func TestCoordinatorRequiresSignatureAndCanonicalURLsByDefault(t *testing.T) {
 		"https://ghfast.top/https://github.com/attacker/evil/releases/download/v1.0.0/agy-dart",
 		"https://ghfast.top/https://gh-proxy.com/https://github.com/" + Repo + "/releases/download/v1.0.0/agy-dart",
 		"https://github.com/" + Repo + "/%2e%2e/attacker/evil/releases/download/v1.0.0/agy-dart",
+		"https://github.com/" + Repo + "/releases/download/%252e%252e/evil",
+		"https://github.com/" + Repo + "/releases/download/v1.0.0/a%255cb",
+		"https://github.com/" + Repo + "/releases/download/v1.0.0/a%252fb",
 		"https://github.com/" + Repo + `/releases/download/v1.0.0/a\b.exe`,
 		"https://github.com/" + Repo + `/releases/download/v1.0.0/a.exe?redirect=\evil`,
 	} {
@@ -425,10 +454,15 @@ func TestCoordinatorRequiresSignatureAndCanonicalURLsByDefault(t *testing.T) {
 		"https://github.com/" + Repo + "/releases/download/v1.22.2/agy-dart-1.22.2.tgz",
 		"https://ghfast.top/https://github.com/" + Repo + "/releases/download/v1.22.2/agy-dart-1.22.2.tgz",
 		"https://release-assets.githubusercontent.com/abc/def",
+		"https://objects.githubusercontent.com/github-production-release-asset/123?X-Amz-Signature=abc",
 	} {
 		if _, err := ValidateDownloadURL(good); err != nil {
 			t.Errorf("ValidateDownloadURL(%q) unexpected err: %v", good, err)
 		}
+	}
+	candsUpper := BuildDownloadCandidates("HTTPS://github.com/"+Repo+"/releases/download/v1.22.2/agy-dart-1.22.2.tgz", SourceCN, "zh")
+	if len(candsUpper) < 2 || !strings.HasPrefix(candsUpper[0], CNMirrorPrefixes[0]) {
+		t.Errorf("BuildDownloadCandidates uppercase github.com missing mirrors: %v", candsUpper)
 	}
 
 	for _, badRel := range []string{
@@ -436,8 +470,20 @@ func TestCoordinatorRequiresSignatureAndCanonicalURLsByDefault(t *testing.T) {
 		"http://github.com/" + Repo + "/releases/tag/v1.0.0",
 		"https://evil.example/releases/tag/v1.0.0",
 		"https://github.com/attacker/evil/releases/tag/v1.0.0",
+		"https://github.com/" + Repo + "/releases/tag/%252e%252e/evil",
+		"https://github.com/" + Repo + "/releases/tag/v1%255cfoo",
+		"https://github.com/" + Repo + "/releases/tag/v1%252ffoo",
+		"https://github.com/" + Repo + "/releases/tag/v1%5cfoo",
+		"https://github.com/" + Repo + "/releases/tag/v1%5Cfoo",
 		"https://github.com/" + Repo + `/releases/tag/v1.0.0\evil`,
 		"https://github.com/" + Repo + `/releases/tag/v1.0.0?x=\evil`,
+		"https://github.com/" + Repo + "/releases/tag/v1.0.0?x=%5c",
+		"https://github.com/" + Repo + "/releases/tag/v1.0.0?x=%5C",
+		"https://github.com/" + Repo + "/releases/tag/v1.0.0?foo=bar",
+		"https://github.com/" + Repo + "/releases/tag/v1.0.0?",
+		"https://github.com/" + Repo + "/releases/tag/v1.0.0#a%5cb",
+		"https://github.com/" + Repo + "/releases/tag/v1.0.0#frag",
+		"https://github.com/" + Repo + "/releases/tag/v1.0.0#",
 	} {
 		if err := ValidateReleaseURL(badRel); !errors.Is(err, ErrDisallowedURL) {
 			t.Errorf("ValidateReleaseURL(%q) = %v, want ErrDisallowedURL", badRel, err)
