@@ -16,6 +16,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -389,6 +390,12 @@ func TestDefaultSignatureAndURLValidation(t *testing.T) {
 		"https://ghfast.top/https://github.com/evil/other-repo/releases/download/v1.0.0/agy-dart",
 		"https://github.com/" + Repo + "/releases/download/../../evil/repo/releases/download/v1/x",
 		"https://github.com/" + Repo + "/releases/download/%2e%2e/evil",
+		"https://github.com/" + Repo + "/releases/download/%252e%252e/evil",
+		"https://github.com/" + Repo + "/releases/download/%252f/evil",
+		"https://github.com/" + Repo + "/releases/download/%255c/evil",
+		"https://github.com/" + Repo + `\releases\download\v1.0.0\agy-dart`,
+		"https://github.com/" + Repo + "/releases/download/v1.0.0/agy-dart?next=https://evil.com",
+		"https://ghfast.top/https://github.com/" + Repo + "/releases/download/v1.0.0/agy-dart?next=https://evil.com",
 		"http://github.com/" + Repo + "/releases/download/v1.0.0/agy-dart",
 	} {
 		if _, err := ValidateAssetURL(badAsset); !errors.Is(err, ErrDisallowedURL) {
@@ -405,12 +412,20 @@ func TestDefaultSignatureAndURLValidation(t *testing.T) {
 	if _, err := ValidateAssetURL("https://ghfast.top/" + goodAsset); err != nil {
 		t.Fatalf("ValidateAssetURL(mirrored canonical) failed: %v", err)
 	}
+	upperAsset := "HTTPS://github.com/" + Repo + "/releases/download/v1.22.0/agy-dart"
+	cands := BuildDownloadCandidates(upperAsset, SourceCN, "zh")
+	if len(cands) < 2 || !strings.HasPrefix(cands[0], CNMirrorPrefixes[0]+"https://github.com/") || cands[len(cands)-1] != goodAsset {
+		t.Fatalf("BuildDownloadCandidates(uppercase scheme) = %v, want mirrors + canonical", cands)
+	}
 
 	for _, badRel := range []string{
 		"javascript:alert(1)",
 		"http://github.com/" + Repo + "/releases/tag/v1.0.0",
 		"https://github.com/evil/repo/releases/tag/v1.0.0",
 		"https://github.com/" + Repo + "/releases/tag/../../evil/repo",
+		"https://github.com/" + Repo + "/releases/tag/%252e%252e/evil",
+		"https://github.com/" + Repo + `\releases\tag\v1.0.0`,
+		"https://github.com/" + Repo + "/releases/tag/v1.0.0?next=https://evil.com",
 	} {
 		if err := ValidateReleaseURL(badRel); !errors.Is(err, ErrDisallowedURL) {
 			t.Errorf("ValidateReleaseURL(%q) = %v, want ErrDisallowedURL", badRel, err)

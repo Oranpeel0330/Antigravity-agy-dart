@@ -144,7 +144,8 @@ func hasUnsafeURLPath(raw string, u *url.URL) bool {
 		return true
 	}
 	lowerRaw := strings.ToLower(raw)
-	if strings.Contains(lowerRaw, "%2e") || strings.Contains(lowerRaw, "%2f") || strings.Contains(lowerRaw, "%5c") {
+	if strings.Contains(lowerRaw, "%2e") || strings.Contains(lowerRaw, "%2f") || strings.Contains(lowerRaw, "%5c") ||
+		strings.Contains(lowerRaw, "%252e") || strings.Contains(lowerRaw, "%252f") || strings.Contains(lowerRaw, "%255c") {
 		return true
 	}
 	for _, seg := range strings.Split(u.Path, "/") {
@@ -203,13 +204,13 @@ func parseStrictHTTPSURL(clean string) (*url.URL, error) {
 func ValidateAssetURL(rawURL string) (*url.URL, error) {
 	clean := strings.TrimSpace(rawURL)
 	u, err := parseStrictHTTPSURL(clean)
-	if err != nil {
-		return nil, err
+	if err != nil || u.RawQuery != "" {
+		return nil, ErrDisallowedURL
 	}
 	if inner, mirrored := stripMirrorPrefix(clean); mirrored {
 		innerURL, err := parseStrictHTTPSURL(inner)
-		if err != nil {
-			return nil, err
+		if err != nil || innerURL.RawQuery != "" {
+			return nil, ErrDisallowedURL
 		}
 		if !isCanonicalRepoPath(strings.ToLower(innerURL.Hostname()), innerURL.Path, true) {
 			return nil, fmt.Errorf("%w: %s", ErrDisallowedURL, inner)
@@ -229,8 +230,8 @@ func ValidateReleaseURL(rawURL string) error {
 		return nil
 	}
 	u, err := parseStrictHTTPSURL(clean)
-	if err != nil {
-		return err
+	if err != nil || u.RawQuery != "" {
+		return ErrDisallowedURL
 	}
 	if strings.ToLower(u.Hostname()) != "github.com" || !isCanonicalRepoPath("github.com", u.Path, false) {
 		return fmt.Errorf("%w: %s", ErrDisallowedURL, clean)

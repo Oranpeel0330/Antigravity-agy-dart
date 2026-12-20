@@ -499,7 +499,8 @@ func BuildDownloadCandidates(assetURL string, source Source, lang string) []stri
 		}
 	}
 	var mirrors []string
-	if strings.HasPrefix(canonical, "https://github.com/") {
+	if strings.HasPrefix(strings.ToLower(canonical), "https://github.com/") {
+		canonical = "https://github.com/" + canonical[len("https://github.com/"):]
 		for _, pfx := range CNMirrorPrefixes {
 			mirrors = append(mirrors, pfx+canonical)
 		}
