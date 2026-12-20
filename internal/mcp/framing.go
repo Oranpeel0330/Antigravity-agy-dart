@@ -18,6 +18,7 @@ type framingErr struct {
 	code             int
 	message          string
 	useContentLength bool
+	fatal            bool
 }
 
 func (e *framingErr) Error() string { return e.message }
@@ -32,58 +33,41 @@ func newFramer(r io.Reader) *framer {
 
 func (f *framer) Next() (msg []byte, useContentLength bool, err error) {
 	for {
-		var firstByte byte
 		for {
 			b, peekErr := f.r.Peek(1)
 			if peekErr != nil {
 				return nil, false, peekErr
 			}
 			if b[0] != '\r' && b[0] != '\n' {
-				firstByte = b[0]
 				break
 			}
 			_, _ = f.r.ReadByte()
 		}
 
-		if firstByte == 'c' || firstByte == 'C' {
-			firstLine, lErr := f.readNDJSONLine()
-			if lErr != nil {
-				return nil, false, lErr
+		firstLine, lErr := f.readNDJSONLine()
+		if lErr != nil {
+			return nil, lErrIsHeader(lErr), lErr
+		}
+		if hasHeaderPrefix(firstLine) {
+			headerBytes, hErr := f.readHeadersFromFirstLine(firstLine)
+			if hErr != nil {
+				return nil, true, hErr
 			}
-			lower := strings.ToLower(string(firstLine))
-			if strings.HasPrefix(lower, "content-length:") || strings.HasPrefix(lower, "content-type:") {
-				if len(firstLine) > maxHeaderBytes {
-					return nil, true, &framingErr{code: -32600, message: "Invalid Request: oversized header", useContentLength: true}
-				}
-				headerBytes, hErr := f.readHeadersWithPrefix(firstLine)
-				if hErr != nil {
-					return nil, true, hErr
-				}
-				contentLen, ok := parseContentLength(headerBytes)
-				if !ok {
-					continue
-				}
-				if contentLen < 0 || contentLen > maxFrameBytes {
-					return nil, true, &framingErr{code: -32600, message: "Invalid Request: frame exceeds size limit", useContentLength: true}
-				}
-				body := make([]byte, contentLen)
-				if _, rErr := io.ReadFull(f.r, body); rErr != nil {
-					return nil, true, rErr
-				}
-				return body, true, nil
+			contentLen, pErr := parseContentLength(headerBytes)
+			if pErr != nil {
+				return nil, true, pErr
 			}
-			trimmed := bytes.TrimSpace(firstLine)
-			if len(trimmed) == 0 {
-				continue
+			if contentLen > maxFrameBytes {
+				return nil, true, &framingErr{code: -32600, message: "Invalid Request: frame exceeds size limit", useContentLength: true, fatal: true}
 			}
-			return trimmed, false, nil
+			body := make([]byte, contentLen)
+			if _, rErr := io.ReadFull(f.r, body); rErr != nil {
+				return nil, true, rErr
+			}
+			return body, true, nil
 		}
 
-		line, lErr := f.readNDJSONLine()
-		if lErr != nil {
-			return nil, false, lErr
-		}
-		trimmed := bytes.TrimSpace(line)
+		trimmed := bytes.TrimSpace(firstLine)
 		if len(trimmed) == 0 {
 			continue
 		}
@@ -91,10 +75,21 @@ func (f *framer) Next() (msg []byte, useContentLength bool, err error) {
 	}
 }
 
-func (f *framer) readHeadersWithPrefix(prefix []byte) ([]byte, error) {
+func (f *framer) readHeadersFromFirstLine(firstLine []byte) ([]byte, error) {
 	var buf bytes.Buffer
-	buf.Write(prefix)
+	buf.Write(firstLine)
+	if buf.Len() > maxHeaderBytes {
+		return nil, &framingErr{code: -32600, message: "Invalid Request: oversized header", useContentLength: true, fatal: true}
+	}
 	for {
+		b, err := f.r.ReadByte()
+		if err != nil {
+			return nil, err
+		}
+		buf.WriteByte(b)
+		if buf.Len() > maxHeaderBytes {
+			return nil, &framingErr{code: -32600, message: "Invalid Request: oversized header", useContentLength: true, fatal: true}
+		}
 		raw := buf.Bytes()
 		if bytes.HasSuffix(raw, []byte("\r\n\r\n")) {
 			return raw[:len(raw)-4], nil
@@ -102,50 +97,94 @@ func (f *framer) readHeadersWithPrefix(prefix []byte) ([]byte, error) {
 		if bytes.HasSuffix(raw, []byte("\n\n")) {
 			return raw[:len(raw)-2], nil
 		}
-		b, err := f.r.ReadByte()
-		if err != nil {
-			return nil, err
-		}
-		buf.WriteByte(b)
-		if buf.Len() > maxHeaderBytes {
-			return nil, &framingErr{code: -32600, message: "Invalid Request: oversized header", useContentLength: true}
-		}
 	}
 }
 
-func (f *framer) drainLine() error {
-	for {
-		_, err := f.r.ReadSlice('\n')
-		if err == nil {
-			return nil
-		}
-		if err == bufio.ErrBufferFull {
-			continue
-		}
-		return err
+func lErrIsHeader(err error) bool {
+	fe, ok := err.(*framingErr)
+	return ok && fe.useContentLength
+}
+
+func hasHeaderPrefix(line []byte) bool {
+	trimmed := bytes.TrimLeft(line, " \t")
+	return hasASCIIPrefixFold(trimmed, "content-length:") || hasASCIIPrefixFold(trimmed, "content-type:")
+}
+
+func hasASCIIPrefixFold(b []byte, prefix string) bool {
+	if len(b) < len(prefix) {
+		return false
 	}
+	for i := 0; i < len(prefix); i++ {
+		c := b[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != prefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (f *framer) readNDJSONLine() ([]byte, error) {
 	var buf bytes.Buffer
+	oversized := false
+	isHeader := false
+	seenNonSpace := false
+	leadingWS := 0
 	for {
 		frag, err := f.r.ReadSlice('\n')
-		if buf.Len()+len(frag) > maxFrameBytes {
-			if err == bufio.ErrBufferFull {
-				if drainErr := f.drainLine(); drainErr != nil && drainErr != io.EOF {
-					return nil, drainErr
+		if !oversized {
+			if !seenNonSpace {
+				nonWS := bytes.TrimLeft(frag, " \t")
+				if len(nonWS) > 0 {
+					leadingWS += len(frag) - len(nonWS)
+					seenNonSpace = true
+				} else {
+					leadingWS += len(frag)
+				}
+				if leadingWS > maxHeaderBytes {
+					return nil, &framingErr{code: -32600, message: "Invalid Request: oversized header", useContentLength: true, fatal: true}
 				}
 			}
-			return nil, &framingErr{code: -32600, message: "Invalid Request: frame exceeds size limit", useContentLength: false}
+			if buf.Len()+len(frag) > maxFrameBytes {
+				oversized = true
+				buf.Reset()
+			} else {
+				buf.Write(frag)
+				if !isHeader {
+					isHeader = hasHeaderPrefix(buf.Bytes())
+				}
+				if isHeader && buf.Len() > maxHeaderBytes {
+					return nil, &framingErr{code: -32600, message: "Invalid Request: oversized header", useContentLength: true, fatal: true}
+				}
+			}
 		}
-		buf.Write(frag)
 		if err == nil {
+			if oversized {
+				return nil, &framingErr{code: -32600, message: "Invalid Request: frame exceeds size limit", useContentLength: false}
+			}
 			return buf.Bytes(), nil
 		}
 		if err == bufio.ErrBufferFull {
 			continue
 		}
 		if err == io.EOF {
+			if oversized {
+				return nil, &framingErr{code: -32600, message: "Invalid Request: frame exceeds size limit", useContentLength: false}
+			}
 			if buf.Len() > 0 {
 				return buf.Bytes(), nil
 			}
@@ -155,21 +194,35 @@ func (f *framer) readNDJSONLine() ([]byte, error) {
 	}
 }
 
-func parseContentLength(header []byte) (int, bool) {
+func parseContentLength(header []byte) (int, error) {
+	found := false
+	contentLen := 0
 	for _, line := range strings.Split(strings.ReplaceAll(string(header), "\r\n", "\n"), "\n") {
 		colon := strings.IndexByte(line, ':')
 		if colon < 0 {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(line[:colon]), "content-length") {
-			n, err := strconv.Atoi(strings.TrimSpace(line[colon+1:]))
-			if err != nil {
-				return -1, true
-			}
-			return n, true
+		if !strings.EqualFold(strings.TrimSpace(line[:colon]), "content-length") {
+			continue
 		}
+		if found {
+			return 0, &framingErr{code: -32600, message: "Invalid Request: duplicate Content-Length header", useContentLength: true, fatal: true}
+		}
+		val := strings.TrimSpace(line[colon+1:])
+		if !isASCIIDigits(val) {
+			return 0, &framingErr{code: -32600, message: "Invalid Request: frame exceeds size limit", useContentLength: true, fatal: true}
+		}
+		n, err := strconv.Atoi(val)
+		if err != nil {
+			return 0, &framingErr{code: -32600, message: "Invalid Request: frame exceeds size limit", useContentLength: true, fatal: true}
+		}
+		found = true
+		contentLen = n
 	}
-	return 0, false
+	if !found {
+		return 0, &framingErr{code: -32600, message: "Invalid Request: missing Content-Length header", useContentLength: true, fatal: true}
+	}
+	return contentLen, nil
 }
 
 func writeFramed(w io.Writer, payload []byte, useContentLength bool) error {
