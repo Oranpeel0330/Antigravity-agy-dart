@@ -258,6 +258,70 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 			TTLKeepaliveMaxCount:    &kaMax,
 			TTLKeepaliveIntervalSec: &kaIv,
 		}, nil
+	case watchdog.ActionSetDesktopNotify:
+		if rawEnabled, exists := data["enabled"]; exists {
+			if rawEnabled == nil {
+				return nil, badRequest("Field 'enabled' must be a boolean")
+			}
+			en, _, err := boolField(data, "enabled")
+			if err != nil {
+				return nil, err
+			}
+			ua.Enabled = &en
+		}
+
+	case watchdog.ActionSnooze:
+		if rawSec, exists := data["snoozeSec"]; exists && rawSec != nil {
+			sec, err := parseStrictKeepaliveInt(rawSec, 1, 86400, "Invalid 'snoozeSec' value: expected integer between 1 and 86400")
+			if err != nil {
+				return nil, err
+			}
+			ua.SnoozeSec = sec
+		}
+
+	case watchdog.ActionSetConvKeepalive:
+		rawConv := strField(data, "conversationId")
+		if rawConv != "" && !isReservedIslandConvID(rawConv) && !isSafeConvIDValue(rawConv) {
+			return nil, badRequest("Invalid 'conversationId' value")
+		}
+		if rawEnabled, exists := data["enabled"]; exists {
+			if rawEnabled == nil {
+				return nil, badRequest("Field 'enabled' must be a boolean")
+			}
+			en, _, err := boolField(data, "enabled")
+			if err != nil {
+				return nil, err
+			}
+			ua.Enabled = &en
+		}
+		if rawMax, exists := data["maxCount"]; exists {
+			n, err := parseStrictKeepaliveInt(rawMax, 1, 20, "Invalid 'maxCount' value: expected integer between 1 and 20")
+			if err != nil {
+				return nil, err
+			}
+			ua.MaxCount = &n
+		}
+		if rawInterval, exists := data["intervalSec"]; exists {
+			if rawInterval == nil {
+				zero := 0
+				ua.IntervalSec = &zero
+			} else {
+				n, err := parseStrictKeepaliveInterval(rawInterval)
+				if err != nil {
+					return nil, err
+				}
+				ua.IntervalSec = &n
+			}
+		}
+
+	case watchdog.ActionFocus:
+		if rawSkip, exists := data["skipOSFocus"]; exists && rawSkip != nil {
+			skip, _, err := boolField(data, "skipOSFocus")
+			if err != nil {
+				return nil, err
+			}
+			ua.SkipOSFocus = skip
+		}
 	}
 
 	if s.deps.Watchdog == nil {
@@ -313,11 +377,15 @@ func (s *Service) handleRemoteNotify(ctx context.Context, _ *http.Request, data 
 	if err := validateStringFields(data, "action", "channel", "webhook", "url"); err != nil {
 		return nil, err
 	}
+	webhook := strField(data, "webhook")
+	if webhook == "" {
+		webhook = strField(data, "url")
+	}
 	if strField(data, "action") == "test" {
 		rn := notify.NewRemote(notify.RemoteConfig{
 			Enabled: true,
 			Channel: notify.Channel(strField(data, "channel")),
-			URL:     strField(data, "url"),
+			URL:     webhook,
 		}, false)
 		if err := rn.TestSend(ctx); err != nil {
 			return nil, badRequest(err.Error())
@@ -325,12 +393,32 @@ func (s *Service) handleRemoteNotify(ctx context.Context, _ *http.Request, data 
 		tested := true
 		return RemoteNotifyResponse{OK: true, Tested: &tested}, nil
 	}
+	enabled := true
+	if rawEnabled, exists := data["enabled"]; exists {
+		if rawEnabled == nil {
+			return nil, badRequest("Field 'enabled' must be a boolean")
+		}
+		en, _, err := boolField(data, "enabled")
+		if err != nil {
+			return nil, err
+		}
+		enabled = en
+	}
+	var cooldownSec int
+	if rawCd, exists := data["cooldownSec"]; exists && rawCd != nil {
+		n, err := parseStrictKeepaliveInt(rawCd, 0, 86400, "Invalid 'cooldownSec' value: expected integer between 0 and 86400")
+		if err != nil {
+			return nil, err
+		}
+		cooldownSec = n
+	}
 	if s.deps.DB != nil {
 		cfg := store.RemoteNotifyConfig{
-			Enabled:   true,
-			Channel:   strField(data, "channel"),
-			Webhook:   strField(data, "webhook"),
-			UpdatedTs: time.Now().UnixMilli(),
+			Enabled:     enabled,
+			Channel:     strField(data, "channel"),
+			Webhook:     webhook,
+			CooldownSec: cooldownSec,
+			UpdatedTs:   time.Now().UnixMilli(),
 		}
 		_ = store.SetMeta(s.deps.DB.Q, store.KeyRemoteNotifyConfig(), cfg)
 	}

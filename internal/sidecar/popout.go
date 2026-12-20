@@ -331,6 +331,10 @@ func (m *PopoutManager) Close() {
 	srv := m.companionSv
 	m.companionSv = nil
 	m.companionLn = nil
+	if m.mode == ModeSidecarApp {
+		m.baseURL = ""
+		m.token = ""
+	}
 	m.mu.Unlock()
 	if srv != nil {
 		_ = srv.Close()
@@ -342,13 +346,16 @@ func (m *PopoutManager) Handle(_ context.Context, req PopoutRequest) PopoutStatu
 	if action == "" {
 		action = "status"
 	}
-	if req.AlwaysOnTop != nil {
-		m.mu.Lock()
-		m.alwaysOnTop = *req.AlwaysOnTop
-		m.mu.Unlock()
+	applyAlwaysOnTop := func() {
+		if req.AlwaysOnTop != nil {
+			m.mu.Lock()
+			m.alwaysOnTop = *req.AlwaysOnTop
+			m.mu.Unlock()
+		}
 	}
 	switch action {
 	case "status", "pin":
+		applyAlwaysOnTop()
 		return m.Status()
 	case "setalwaysontop":
 		if req.Enabled == nil {
@@ -441,6 +448,7 @@ func (m *PopoutManager) Handle(_ context.Context, req PopoutRequest) PopoutStatu
 		m.Close()
 		return m.Status()
 	case "open":
+		applyAlwaysOnTop()
 		baseURL, token, err := m.EnsureCompanion()
 		if err != nil {
 			return PopoutStatus{OK: false, Error: err.Error()}

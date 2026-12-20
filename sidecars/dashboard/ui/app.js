@@ -111,29 +111,29 @@ function Rt(t) {
   };
 }
 function Ct(t, n, e, o, r, s, p, d, h, l) {
-  var g, y, c, m, k, C, f, E, b, M, F, L, A, B, I, O, S = n.type;
+  var g, y, c, m, k, C, f, E, b, F, M, L, A, B, I, O, S = n.type;
   if (n.constructor !== void 0) return null;
   128 & e.__u && (h = !!(32 & e.__u), s = [d = n.__e = e.__e]), (g = D.__b) && g(n);
   e: if (typeof S == "function") {
     y = p.length;
     try {
-      if (b = n.props, M = S.prototype && S.prototype.render, F = (g = S.contextType) && o[g.__c], L = g ? F ? F.props.value : g.__ : o, e.__c ? E = (c = n.__c = e.__c).__ = c.__E : (M ? n.__c = c = new S(b, L) : (n.__c = c = new Re(b, L), c.constructor = S, c.render = Zn), F && F.sub(c), c.state || (c.state = {}), c.__n = o, m = c.__d = !0, c.__h = [], c._sb = []), M && c.__s == null && (c.__s = c.state), M && S.getDerivedStateFromProps != null && (c.__s == c.state && (c.__s = ne({}, c.__s)), ne(c.__s, S.getDerivedStateFromProps(b, c.__s))), k = c.props, C = c.state, c.__v = n, m) M && S.getDerivedStateFromProps == null && c.componentWillMount != null && c.componentWillMount(), M && c.componentDidMount != null && c.__h.push(c.componentDidMount);
+      if (b = n.props, F = S.prototype && S.prototype.render, M = (g = S.contextType) && o[g.__c], L = g ? M ? M.props.value : g.__ : o, e.__c ? E = (c = n.__c = e.__c).__ = c.__E : (F ? n.__c = c = new S(b, L) : (n.__c = c = new Re(b, L), c.constructor = S, c.render = Zn), M && M.sub(c), c.state || (c.state = {}), c.__n = o, m = c.__d = !0, c.__h = [], c._sb = []), F && c.__s == null && (c.__s = c.state), F && S.getDerivedStateFromProps != null && (c.__s == c.state && (c.__s = ne({}, c.__s)), ne(c.__s, S.getDerivedStateFromProps(b, c.__s))), k = c.props, C = c.state, c.__v = n, m) F && S.getDerivedStateFromProps == null && c.componentWillMount != null && c.componentWillMount(), F && c.componentDidMount != null && c.__h.push(c.componentDidMount);
       else {
-        if (M && S.getDerivedStateFromProps == null && b !== k && c.componentWillReceiveProps != null && c.componentWillReceiveProps(b, L), n.__v == e.__v || !c.__e && c.shouldComponentUpdate != null && c.shouldComponentUpdate(b, c.__s, L) === !1) {
+        if (F && S.getDerivedStateFromProps == null && b !== k && c.componentWillReceiveProps != null && c.componentWillReceiveProps(b, L), n.__v == e.__v || !c.__e && c.shouldComponentUpdate != null && c.shouldComponentUpdate(b, c.__s, L) === !1) {
           n.__v != e.__v && (c.props = b, c.state = c.__s, c.__d = !1), n.__e = e.__e, n.__k = e.__k, n.__k.some(function(_) {
             _ && (_.__ = n);
           }), qe.push.apply(c.__h, c._sb), c._sb = [], c.__h.length && p.push(c), d = he(e);
           break e;
         }
-        c.componentWillUpdate != null && c.componentWillUpdate(b, c.__s, L), M && c.componentDidUpdate != null && c.__h.push(function() {
+        c.componentWillUpdate != null && c.componentWillUpdate(b, c.__s, L), F && c.componentDidUpdate != null && c.__h.push(function() {
           c.componentDidUpdate(k, C, f);
         });
       }
-      if (c.context = L, c.props = b, c.__P = t, c.__e = !1, A = D.__r, B = 0, M) c.state = c.__s, c.__d = !1, A && A(n), g = c.render(c.props, c.state, c.context), qe.push.apply(c.__h, c._sb), c._sb = [];
+      if (c.context = L, c.props = b, c.__P = t, c.__e = !1, A = D.__r, B = 0, F) c.state = c.__s, c.__d = !1, A && A(n), g = c.render(c.props, c.state, c.context), qe.push.apply(c.__h, c._sb), c._sb = [];
       else do
         c.__d = !1, A && A(n), g = c.render(c.props, c.state, c.context), c.state = c.__s;
       while (c.__d && ++B < 25);
-      c.state = c.__s, c.getChildContext != null && (o = ne(ne({}, o), c.getChildContext())), M && !m && c.getSnapshotBeforeUpdate != null && (f = c.getSnapshotBeforeUpdate(k, C)), I = g != null && g.type === le && g.key == null ? Sn(g.props.children) : g, d = bn(t, Qe(I) ? I : [I], n, e, o, r, s, p, d, h, l), c.base = n.__e, n.__u &= -161, c.__h.length && p.push(c), E && (c.__E = c.__ = null);
+      c.state = c.__s, c.getChildContext != null && (o = ne(ne({}, o), c.getChildContext())), F && !m && c.getSnapshotBeforeUpdate != null && (f = c.getSnapshotBeforeUpdate(k, C)), I = g != null && g.type === le && g.key == null ? Sn(g.props.children) : g, d = bn(t, Qe(I) ? I : [I], n, e, o, r, s, p, d, h, l), c.base = n.__e, n.__u &= -161, c.__h.length && p.push(c), E && (c.__E = c.__ = null);
     } catch (_) {
       if (p.length = y, n.__v = null, h || s != null) {
         if (_.then) {
@@ -370,15 +370,15 @@ class xn {
           return;
         }
         n.onTransportChange?.("sse"), d = 1e3;
-        const b = E.body.getReader(), M = new TextDecoder();
-        let F = "";
+        const b = E.body.getReader(), F = new TextDecoder();
+        let M = "";
         for (; !o; ) {
           const { done: L, value: A } = await b.read();
           if (L) break;
           if (!A) continue;
-          F += M.decode(A, { stream: !0 });
-          const B = F.split(/\r?\n/);
-          F = B.pop() ?? "";
+          M += F.decode(A, { stream: !0 });
+          const B = M.split(/\r?\n/);
+          M = B.pop() ?? "";
           for (const I of B) {
             if (!I.startsWith("data:")) continue;
             const O = I.slice(5).trim();
@@ -1558,7 +1558,7 @@ const oa = {
   diagHealthTitle: "agy-dart 运行时健康",
   diagHealthy: "健康",
   diagCheckFailed: "检查异常"
-}, Fn = "agy-dart-ui-lang", ct = {
+}, Mn = "agy-dart-ui-lang", ct = {
   en: oa,
   zh: ra
 };
@@ -1575,7 +1575,7 @@ function sa(t = {}) {
   try {
     const n = t.storage !== void 0 ? t.storage : typeof localStorage < "u" ? localStorage : null;
     if (n) {
-      const e = zt(n.getItem(Fn));
+      const e = zt(n.getItem(Mn));
       if (e) return e;
     }
   } catch {
@@ -1589,7 +1589,7 @@ function sa(t = {}) {
 }
 function la(t, n = typeof localStorage < "u" ? localStorage : null) {
   try {
-    n?.setItem(Fn, t);
+    n?.setItem(Mn, t);
   } catch {
   }
 }
@@ -1875,8 +1875,8 @@ function we(t) {
   return Number.isFinite(n) ? n : NaN;
 }
 function ma(t, n, e) {
-  const o = !!t?.hasUsage, r = we(t?.contextPct), s = we(t?.contextTokens), p = we(t?.windowTokens), d = we(n?.modelProfile?.windowTokens), h = Number.isFinite(p) && p > 0 ? p : Number.isFinite(d) && d > 0 ? d : 2e5, l = Number.isFinite(s) && s >= 0 && h > 0 ? s / h * 100 : NaN, g = Number.isFinite(r) ? r : l, y = !!(o && Number.isFinite(g)), c = y ? Math.max(0, Math.min(100, g)) : 0, m = Math.round(c), k = (t?.watermark ?? "ok").toLowerCase(), C = k === "critical" || c >= 85 ? "critical" : k === "warn" || k === "high" || c >= 65 ? "warn" : "ok", f = !!t?.isBusy, b = o && (!Number.isFinite(s) || s >= 4e3) ? we(t?.ttlRemainingSec) : NaN, M = f ? i(e, "islandCapsuleBusy") : Number.isFinite(b) && b === 0 ? i(e, "islandCapsuleExpired") : Number.isFinite(b) && b > 0 ? Z(b) : i(e, "islandCapsuleReady");
-  return { hasPct: y, clampedPct: c, displayPct: m, level: C, busy: f, ttlLabel: M };
+  const o = !!t?.hasUsage, r = we(t?.contextPct), s = we(t?.contextTokens), p = we(t?.windowTokens), d = we(n?.modelProfile?.windowTokens), h = Number.isFinite(p) && p > 0 ? p : Number.isFinite(d) && d > 0 ? d : 2e5, l = Number.isFinite(s) && s >= 0 && h > 0 ? s / h * 100 : NaN, g = Number.isFinite(r) ? r : l, y = !!(o && Number.isFinite(g)), c = y ? Math.max(0, Math.min(100, g)) : 0, m = Math.round(c), k = (t?.watermark ?? "ok").toLowerCase(), C = k === "critical" || c >= 85 ? "critical" : k === "warn" || k === "high" || c >= 65 ? "warn" : "ok", f = !!t?.isBusy, b = o && (!Number.isFinite(s) || s >= 4e3) ? we(t?.ttlRemainingSec) : NaN, F = f ? i(e, "islandCapsuleBusy") : Number.isFinite(b) && b === 0 ? i(e, "islandCapsuleExpired") : Number.isFinite(b) && b > 0 ? Z(b) : i(e, "islandCapsuleReady");
+  return { hasPct: y, clampedPct: c, displayPct: m, level: C, busy: f, ttlLabel: F };
 }
 function ga({ state: t, store: n }) {
   if (!t.isFramelessIsland)
@@ -2229,7 +2229,7 @@ function Te(t) {
 function Et(t) {
   return typeof t == "number" && Number.isFinite(t) ? t : null;
 }
-function Mn(t) {
+function Fn(t) {
   if (!t) return 0;
   const n = Date.parse(t);
   return Number.isFinite(n) ? n : 0;
@@ -2288,7 +2288,7 @@ function Qt(t, n) {
     summaryHeader: o,
     files: [],
     at: n.at || null,
-    _ts: Mn(n.at)
+    _ts: Fn(n.at)
   };
 }
 function xa(t) {
@@ -2302,15 +2302,15 @@ function xa(t) {
       const L = g.match(Ca), A = L?.[1] ? Number(L[1]) : 0;
       A > 0 && (f = !0, E = A);
     }
-    const b = l.command || "", M = Array.isArray(l.batchNames) && l.batchNames.length > 0 ? l.batchNames.slice(0, 4) : void 0, F = C === "timeout" ? l.exitCode === 124 ? 124 : null : Et(l.exitCode) ?? (l.ok ? 0 : null);
+    const b = l.command || "", F = Array.isArray(l.batchNames) && l.batchNames.length > 0 ? l.batchNames.slice(0, 4) : void 0, M = C === "timeout" ? l.exitCode === 124 ? 124 : null : Et(l.exitCode) ?? (l.ok ? 0 : null);
     if (e.push({
       outcome: C,
       kind: h,
       checkKey: l.checkKey || "",
       name: f && !b ? g || "run_checks" : b || h,
       command: b,
-      ...M ? { batchNames: M } : {},
-      exitCode: F,
+      ...F ? { batchNames: F } : {},
+      exitCode: M,
       firstErrorLine: C === "fail" && l.firstErrorLine || "",
       errorExcerpt: C === "fail" ? y || (f ? "" : g) : "",
       missingDetails: C === "fail" ? f : !1,
@@ -2318,7 +2318,7 @@ function xa(t) {
       summaryHeader: g,
       files: [],
       at: l.at || null,
-      _ts: Mn(l.at)
+      _ts: Fn(l.at)
     }), Array.isArray(l.unresolvedFailures) && l.unresolvedFailures.length > 0)
       for (const L of l.unresolvedFailures)
         L && o.push(Qt(h, L));
@@ -2373,11 +2373,11 @@ function Ba(t) {
   l && h !== l && c && (c = Ea(c, l));
   const m = n?.loopWatch ?? null, k = Number(m?.editFailOscillations ?? 0), C = Array.isArray(m?.oscillatingFiles) && m.oscillatingFiles[0] || Array.isArray(c?.files) && c.files[0] || "";
   if (!!(s && n?.watermark === "critical")) {
-    const b = c ?? (g?.outcome === "fail" ? g : null), M = n?.compactAdvice === "handoff_fresh_window";
+    const b = c ?? (g?.outcome === "fail" ? g : null), F = n?.compactAdvice === "handoff_fresh_window";
     return {
-      kind: M ? "fresh_window" : "critical",
+      kind: F ? "fresh_window" : "critical",
       tone: "is-danger",
-      text: i(o, M ? "guidanceFreshWindow" : "guidanceCritical"),
+      text: i(o, F ? "guidanceFreshWindow" : "guidanceCritical"),
       showHandoffBtn: !0,
       errorDetail: b,
       errorIsPrevious: !!(b && g?.outcome === "timeout")
@@ -2407,21 +2407,21 @@ function Ba(t) {
       summaryHeader: "",
       files: C ? [C] : [],
       at: null
-    }, M = !!(b.missingDetails && !b.errorExcerpt && !b.firstErrorLine);
-    let F;
-    if (M) {
+    }, F = !!(b.missingDetails && !b.errorExcerpt && !b.firstErrorLine);
+    let M;
+    if (F) {
       const L = Math.max(1, b.missingFailureCount || y.length || 1);
-      g?.outcome === "pass" ? F = i(o, "guidanceFailPrevBatchMissingDetails") : F = L === 1 ? i(o, "guidanceFailMissingDetailsOne") : i(o, "guidanceFailMissingDetailsMany", { n: L });
+      g?.outcome === "pass" ? M = i(o, "guidanceFailPrevBatchMissingDetails") : M = L === 1 ? i(o, "guidanceFailMissingDetailsOne") : i(o, "guidanceFailMissingDetailsMany", { n: L });
     } else if (k >= 2)
-      k === 2 ? F = C ? i(o, "guidanceFailTwoRoundsFile", { file: C }) : i(o, "guidanceFailTwoRounds") : F = C ? i(o, "guidanceFailManyRoundsFile", { file: C, n: k }) : i(o, "guidanceFailManyRounds", { n: k });
+      k === 2 ? M = C ? i(o, "guidanceFailTwoRoundsFile", { file: C }) : i(o, "guidanceFailTwoRounds") : M = C ? i(o, "guidanceFailManyRoundsFile", { file: C, n: k }) : i(o, "guidanceFailManyRounds", { n: k });
     else {
       const L = ze(c?.name || g?.name || "");
-      g?.outcome === "pass" && L ? F = i(o, "guidanceFailUnresolvedCheck", { name: L }) : F = L ? i(o, "guidanceFailSingleCheck", { name: L }) : i(o, "guidanceFailSingle");
+      g?.outcome === "pass" && L ? M = i(o, "guidanceFailUnresolvedCheck", { name: L }) : M = L ? i(o, "guidanceFailSingleCheck", { name: L }) : i(o, "guidanceFailSingle");
     }
     return {
       kind: "fail",
       tone: "is-danger",
-      text: F,
+      text: M,
       showHandoffBtn: !1,
       errorDetail: b,
       errorIsPrevious: !1
@@ -2490,7 +2490,7 @@ function Bt() {
     }
   ) });
 }
-function Fa() {
+function Ma() {
   return /* @__PURE__ */ a("svg", { width: "12", height: "12", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ a(
     "path",
     {
@@ -2501,7 +2501,7 @@ function Fa() {
     }
   ) });
 }
-function Ma() {
+function Fa() {
   return /* @__PURE__ */ a("svg", { width: "12", height: "12", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: [
     /* @__PURE__ */ a("rect", { x: "2", y: "3", width: "12", height: "10", rx: "2", stroke: "currentColor", "stroke-width": "1.3" }),
     /* @__PURE__ */ a("path", { d: "M2 6h12", stroke: "currentColor", "stroke-width": "1.3" })
@@ -2588,7 +2588,7 @@ const Xt = [
   { key: "media", label: "Media" }
 ];
 function Ia({ state: t, store: n }) {
-  const { locale: e } = t, o = t.cacheDiag, r = o, s = t.island, p = t.stats?.stats, d = s?.contextTokens ?? 0, h = s?.windowTokens ?? o?.modelProfile?.windowTokens ?? 2e5, l = typeof s?.contextPct == "number" ? s.contextPct : h > 0 ? d / h * 100 : 0, g = Math.max(0, Math.min(100, Math.round(l))), y = Math.max(g, Math.min(100, Math.round(r?.estimatedGhostPct ?? g))), c = s?.watermark ?? o?.watermark ?? "ok", m = c === "critical", k = c === "high", C = m ? "is-critical" : k ? "is-warn" : "", f = Math.round(h * 0.7 / 1e3), E = Math.round(h * 0.9 / 1e3), b = m ? i(e, "wmCritical", { k: E }) : k ? i(e, "wmHigh", { k: f }) : i(e, "wmOk"), M = s?.ttlMaxSec ?? o?.cacheTtlSec ?? 300, F = s?.ttlRemainingSec ?? o?.estimatedTtlSec ?? 0, L = !!s?.isBusy, A = F > M * 0.4 ? "hot" : F > 0 ? "warm" : "cold", B = M > 0 ? Math.max(0, Math.min(100, Math.round(F / M * 100))) : 0, I = r?.idleSec ?? 0, O = L ? i(e, "ttlActiveBadge") : F > 0 ? i(e, "ttlLeftBadge", { rem: Z(F) }) : I > 0 ? i(e, "ttlExpiredBadge", { idle: Z(I) }) : i(e, "ttlColdBadge"), S = L ? i(e, "ttlActiveBar") : F > 0 ? F < 60 ? i(e, "ttlExpiringBar", { rem: Z(F), total: Z(M) }) : i(e, "ttlWarmBar", { rem: Z(F), total: Z(M) }) : I > 0 ? i(e, "ttlExpiredBar", { total: Z(M), idle: Z(I) }) : `0s / ${Z(M)}`, _ = p?.tokensKeptOut ?? 0, H = Math.round(p?.savingsPercent ?? 0), J = p?.keptOutBytes ?? 0, $ = typeof r?.cacheHitRatePct == "number" ? `${Math.round(r.cacheHitRatePct)}%` : "--", ee = r?.bustCount ?? 0, w = r?.rePrefillWasteTokens ? X(r.rePrefillWasteTokens) : "0", x = t.quota && "quota" in t.quota ? t.quota.quota : t.island?.quota, R = x?.gemini ?? x?.thirdParty ?? null, V = typeof R?.fiveHour?.remainingPct == "number" ? Math.max(0, Math.min(100, Math.round(R.fiveHour.remainingPct))) : null, G = typeof R?.weekly?.remainingPct == "number" ? Math.max(0, Math.min(100, Math.round(R.weekly.remainingPct))) : null, fe = R?.fiveHour?.resetAtMs ?? 0, ce = R?.weekly?.resetAtMs ?? 0, Ze = V !== null || G !== null, Be = (v) => v === null ? "ok" : v <= 15 ? "critical" : v <= 35 ? "warn" : "ok", Le = t.popoutQuickBusyKind ? i(e, "popoutHandoffBusy") : t.popoutQuickCopyStatus === "error" ? i(e, "copyFailedBtn") : t.popoutQuickCopyStatus === "prompt" ? i(e, "handoffPromptCopiedBtn") : t.popoutQuickCopyStatus === "compact" ? i(e, "handoffCompactCopiedBtn") : t.popoutQuickCopyStatus === "brief" ? i(e, "copiedBtn") : !t.island?.activeConversationId && !t.lockedConversationId ? i(e, "popoutHandoffNoTarget") : "", Je = g > 0 ? i(e, "ctxSynthActive", {
+  const { locale: e } = t, o = t.cacheDiag, r = o, s = t.island, p = t.stats?.stats, d = s?.contextTokens ?? 0, h = s?.windowTokens ?? o?.modelProfile?.windowTokens ?? 2e5, l = typeof s?.contextPct == "number" ? s.contextPct : h > 0 ? d / h * 100 : 0, g = Math.max(0, Math.min(100, Math.round(l))), y = Math.max(g, Math.min(100, Math.round(r?.estimatedGhostPct ?? g))), c = s?.watermark ?? o?.watermark ?? "ok", m = c === "critical", k = c === "warn" || c === "high", C = m ? "is-critical" : k ? "is-warn" : "", f = Math.round(h * 0.7 / 1e3), E = Math.round(h * 0.9 / 1e3), b = m ? i(e, "wmCritical", { k: E }) : k ? i(e, "wmHigh", { k: f }) : i(e, "wmOk"), F = s?.ttlMaxSec ?? o?.cacheTtlSec ?? 300, M = s?.ttlRemainingSec ?? o?.estimatedTtlSec ?? 0, L = !!s?.isBusy, A = M > F * 0.4 ? "hot" : M > 0 ? "warm" : "cold", B = F > 0 ? Math.max(0, Math.min(100, Math.round(M / F * 100))) : 0, I = r?.idleSec ?? 0, O = L ? i(e, "ttlActiveBadge") : M > 0 ? i(e, "ttlLeftBadge", { rem: Z(M) }) : I > 0 ? i(e, "ttlExpiredBadge", { idle: Z(I) }) : i(e, "ttlColdBadge"), S = L ? i(e, "ttlActiveBar") : M > 0 ? M < 60 ? i(e, "ttlExpiringBar", { rem: Z(M), total: Z(F) }) : i(e, "ttlWarmBar", { rem: Z(M), total: Z(F) }) : I > 0 ? i(e, "ttlExpiredBar", { total: Z(F), idle: Z(I) }) : `0s / ${Z(F)}`, _ = p?.tokensKeptOut ?? 0, H = Math.round(p?.savingsPercent ?? 0), J = p?.keptOutBytes ?? 0, $ = typeof r?.cacheHitRatePct == "number" ? `${Math.round(r.cacheHitRatePct)}%` : "--", ee = r?.bustCount ?? 0, w = r?.rePrefillWasteTokens ? X(r.rePrefillWasteTokens) : "0", x = t.quota && "quota" in t.quota ? t.quota.quota : t.island?.quota, R = x?.gemini ?? x?.thirdParty ?? null, V = typeof R?.fiveHour?.remainingPct == "number" ? Math.max(0, Math.min(100, Math.round(R.fiveHour.remainingPct))) : null, G = typeof R?.weekly?.remainingPct == "number" ? Math.max(0, Math.min(100, Math.round(R.weekly.remainingPct))) : null, fe = R?.fiveHour?.resetAtMs ?? 0, ce = R?.weekly?.resetAtMs ?? 0, Ze = V !== null || G !== null, Be = (v) => v === null ? "ok" : v <= 15 ? "critical" : v <= 35 ? "warn" : "ok", Le = t.popoutQuickBusyKind ? i(e, "popoutHandoffBusy") : t.popoutQuickCopyStatus === "error" ? i(e, "copyFailedBtn") : t.popoutQuickCopyStatus === "prompt" ? i(e, "handoffPromptCopiedBtn") : t.popoutQuickCopyStatus === "compact" ? i(e, "handoffCompactCopiedBtn") : t.popoutQuickCopyStatus === "brief" ? i(e, "copiedBtn") : !t.island?.activeConversationId && !t.lockedConversationId ? i(e, "popoutHandoffNoTarget") : "", Je = g > 0 ? i(e, "ctxSynthActive", {
     pct: g,
     tok: X(_),
     rate: `${H}%`
@@ -2606,7 +2606,7 @@ function Ia({ state: t, store: n }) {
   }) : ie !== null ? i(e, "errorViewerNoExcerpt", { code: ie }) : i(e, "errorViewerNoExcerptNoCode")) : "", z = r?.recentTurns ?? [], ve = r?.compositionBreakdown ?? {}, me = Object.values(ve).reduce(
     (v, T) => v + Number(T || 0),
     0
-  ), ye = A === "cold" ? i(e, "handoffWarmthCold") : A === "hot" || A === "warm" ? i(e, "handoffWarmthWarm") : i(e, "handoffWarmthDefault"), ge = t.handoffCopyStatus === "brief" ? i(e, "copiedBtn") : t.handoffCopyStatus === "error" ? i(e, "copyFailedBtn") : i(e, "copyBriefBtn"), Fe = t.handoffCopyStatus === "prompt" ? i(e, "handoffPromptCopiedBtn") : i(e, "copyPromptBtn"), u = t.handoffCopyStatus === "compact" ? i(e, "handoffCompactCopiedBtn") : i(e, "copyCompactBtn");
+  ), ye = A === "cold" ? i(e, "handoffWarmthCold") : A === "hot" || A === "warm" ? i(e, "handoffWarmthWarm") : i(e, "handoffWarmthDefault"), ge = t.handoffCopyStatus === "brief" ? i(e, "copiedBtn") : t.handoffCopyStatus === "error" ? i(e, "copyFailedBtn") : i(e, "copyBriefBtn"), Me = t.handoffCopyStatus === "prompt" ? i(e, "handoffPromptCopiedBtn") : i(e, "copyPromptBtn"), u = t.handoffCopyStatus === "compact" ? i(e, "handoffCompactCopiedBtn") : i(e, "copyCompactBtn");
   return /* @__PURE__ */ a(
     "section",
     {
@@ -2870,7 +2870,7 @@ function Ia({ state: t, store: n }) {
                     disabled: !t.handoffBrief,
                     title: i(e, "handoffPromptTip"),
                     onClick: () => void n.copyHandoffPrompt(),
-                    children: Fe
+                    children: Me
                   }
                 ),
                 /* @__PURE__ */ a(
@@ -2912,7 +2912,7 @@ function Ia({ state: t, store: n }) {
           /* @__PURE__ */ a("div", { class: "kv-ttl-track", children: /* @__PURE__ */ a(
             "div",
             {
-              class: `kv-ttl-fill ${F <= 0 ? "is-cold" : F < 60 ? "is-warn" : ""}`,
+              class: `kv-ttl-fill ${M <= 0 ? "is-cold" : M < 60 ? "is-warn" : ""}`,
               style: { width: `${B}%` }
             }
           ) })
@@ -3083,7 +3083,7 @@ const ut = 4400;
 function Pa({ state: t, store: n }) {
   const { locale: e } = t, o = t.safety?.audit, r = o?.status ?? t.safety?.status ?? "not_detected", s = o?.precheckCalls ?? 0, p = o?.heavyCalls ?? 0, d = p > 0 ? Math.round((o?.heavyCharsTotal ?? 0) / p / 1e3) : 0, h = o?.rateLimit429Count ?? 0, l = o?.fallbackEscalationCount ?? 0, g = o?.stage1Total ?? 0, y = o?.recognizedLines ?? 0, c = o?.bytesScanned ?? 0, m = Math.min(100, Math.round(s / ut * 100));
   let k = "badge", C = i(e, "safetyBadgeNotDetected"), f = i(e, "safetyInlineNotDetected");
-  return r === "disabled" ? (C = i(e, "safetyBadgeDisabled"), f = i(e, "safetyInlineDisabled")) : r === "no_events" ? (k = "badge is-ok", C = i(e, "safetyBadgeNoEvents"), f = i(e, "safetyInlineNoEvents", { bytes: j(c) })) : r === "ok" ? (k = "badge is-ok", C = i(e, "safetyBadgeOk"), f = i(e, "safetyInlineOk", {
+  return r === "disabled" ? (C = i(e, "safetyBadgeDisabled"), f = i(e, "safetyInlineDisabled")) : r === "no_safety_events" || r === "no_events" ? (k = "badge is-ok", C = i(e, "safetyBadgeNoEvents"), f = i(e, "safetyInlineNoEvents", { bytes: j(c) })) : r === "ok" ? (k = "badge is-ok", C = i(e, "safetyBadgeOk"), f = i(e, "safetyInlineOk", {
     pre: s,
     lim: ut,
     heavy: p
@@ -3091,7 +3091,7 @@ function Pa({ state: t, store: n }) {
     pre: s,
     lim: ut,
     pct: m
-  })) : r === "burst" ? (k = "badge is-warn", C = i(e, "safetyBadgeBurst"), f = i(e, "safetyInlineBurst", { heavy: p })) : r === "avalanche" && (k = "badge is-danger", C = i(e, "safetyBadgeAvalanche"), f = i(e, "safetyInlineAvalanche", {
+  })) : r === "heavy_burst" || r === "burst" ? (k = "badge is-warn", C = i(e, "safetyBadgeBurst"), f = i(e, "safetyInlineBurst", { heavy: p })) : (r === "429_avalanche" || r === "avalanche") && (k = "badge is-danger", C = i(e, "safetyBadgeAvalanche"), f = i(e, "safetyInlineAvalanche", {
     c429: h + l,
     heavy: p
   })), /* @__PURE__ */ a(
@@ -3502,7 +3502,7 @@ function Ra({ state: t, store: n }) {
     }
   );
 }
-const Lt = "agy-dart-ui-theme", Ft = "agy-dart-ui-palette", Ye = [
+const Lt = "agy-dart-ui-theme", Mt = "agy-dart-ui-palette", Ye = [
   "macaron",
   "sakura",
   "unit00",
@@ -3512,7 +3512,7 @@ const Lt = "agy-dart-ui-theme", Ft = "agy-dart-ui-palette", Ye = [
   "candy",
   "classic"
 ], Na = ["auto", "light", "mocha"];
-function Mt(t) {
+function Ft(t) {
   const n = String(t ?? "").trim().toLowerCase();
   return Ye.includes(n) ? n : "macaron";
 }
@@ -3532,7 +3532,7 @@ function Ve(t, n) {
   return "light";
 }
 function Da(t, n, e = !1) {
-  const o = Mt(t), r = n === "mocha";
+  const o = Ft(t), r = n === "mocha";
   switch (o) {
     case "classic":
       return r ? "#09090f" : e ? "#eef2f6" : "#ffffff";
@@ -3570,7 +3570,7 @@ function Ka(t = typeof document < "u" ? document : null, n = typeof localStorage
     return e;
   try {
     if (n)
-      return Mt(n.getItem(Ft));
+      return Ft(n.getItem(Mt));
   } catch {
   }
   return "macaron";
@@ -3585,10 +3585,10 @@ function He(t, n = {}) {
   return { themeMode: e, effectiveTheme: o };
 }
 function yt(t, n = {}) {
-  const e = Mt(t), o = n.doc !== void 0 ? n.doc : typeof document < "u" ? document : null, r = n.storage !== void 0 ? n.storage : typeof localStorage < "u" ? localStorage : null, s = o?.documentElement;
+  const e = Ft(t), o = n.doc !== void 0 ? n.doc : typeof document < "u" ? document : null, r = n.storage !== void 0 ? n.storage : typeof localStorage < "u" ? localStorage : null, s = o?.documentElement;
   if (s && (s.setAttribute("data-palette", e), (n.persist || s.getAttribute("data-saved-palette")) && s.setAttribute("data-saved-palette", e)), n.persist)
     try {
-      r?.setItem(Ft, e);
+      r?.setItem(Mt, e);
     } catch {
     }
   return e;
@@ -3619,7 +3619,7 @@ function $a(t = {}) {
   const h = [];
   if (o && typeof o.addEventListener == "function") {
     const l = (g) => {
-      if (g.key === Ft && g.newValue) {
+      if (g.key === Mt && g.newValue) {
         s = yt(g.newValue, { doc: n, storage: e });
         const y = Ve(r, p);
         pe(s, y, n), t.onChange?.({ themeMode: r, effectiveTheme: y, palette: s });
@@ -3695,7 +3695,7 @@ function Ua({ state: t, store: n }) {
     });
     return _.observe(S), () => _.disconnect();
   }, []);
-  const p = t.quota && "quota" in t.quota ? t.quota.quota : t.island?.quota, d = p?.gemini ?? p?.thirdParty ?? null, h = d?.fiveHour?.remainingPct, l = d?.weekly?.remainingPct, g = d?.fiveHour?.resetAtMs ?? 0, y = d?.weekly?.resetAtMs ?? 0, c = typeof h == "number" || typeof l == "number", m = !!t.island?.keepalive?.enabled, k = t.island?.keepalive?.usedCount ?? 0, C = t.island?.keepalive?.maxCount ?? t.globalKeepaliveMax ?? 0, f = t.island?.activeConversationTitle?.trim() ?? "", E = t.autoFollow ? f ? i(e, "autoFollowOnWithTargetLabel", { target: f }) : i(e, "autoFollowOnLabel") : f ? i(e, "autoFollowLockedWithTargetLabel", { target: f }) : i(e, "autoFollowLockedLabel"), b = t.versionStatus, F = !!(b && b.ok && !("error" in b)) && b && "latestVersion" in b && !!b.latestVersion && b.latestVersion !== b.currentVersion, L = b && "error" in b ? b.error : "", A = !t.versionBannerDismissed && (!!F || !!L || !!t.versionInstalledMessage || !!t.versionUpdateError), B = t.disconnected ? i(e, "disconnected") : t.refreshing || t.loading ? i(e, "updating") : i(e, "updatedAt", {
+  const p = t.quota && "quota" in t.quota ? t.quota.quota : t.island?.quota, d = p?.gemini ?? p?.thirdParty ?? null, h = d?.fiveHour?.remainingPct, l = d?.weekly?.remainingPct, g = d?.fiveHour?.resetAtMs ?? 0, y = d?.weekly?.resetAtMs ?? 0, c = typeof h == "number" || typeof l == "number", m = !!t.island?.keepalive?.enabled, k = t.island?.keepalive?.usedCount ?? 0, C = t.island?.keepalive?.maxCount ?? t.globalKeepaliveMax ?? 0, f = t.island?.activeConversationTitle?.trim() ?? "", E = t.autoFollow ? f ? i(e, "autoFollowOnWithTargetLabel", { target: f }) : i(e, "autoFollowOnLabel") : f ? i(e, "autoFollowLockedWithTargetLabel", { target: f }) : i(e, "autoFollowLockedLabel"), b = t.versionStatus, M = !!(b && b.ok && !("error" in b)) && b && "status" in b && (b.status === "update" || b.status === "update_available") && "latestVersion" in b && !!b.latestVersion, L = b && "error" in b ? b.error : "", A = !t.versionBannerDismissed && (!!M || !!L || !!t.versionInstalledMessage || !!t.versionUpdateError), B = t.disconnected ? i(e, "disconnected") : t.refreshing || t.loading ? i(e, "updating") : i(e, "updatedAt", {
     t: t.lastUpdatedMs ? new Date(t.lastUpdatedMs).toLocaleTimeString([], {
       hour: "2-digit",
       minute: "2-digit",
@@ -3728,7 +3728,7 @@ function Ua({ state: t, store: n }) {
             title: i(e, "versionCheckTip"),
             onClick: () => void n.checkForUpdates(),
             "data-popout-hide": "true",
-            children: t.versionChecking ? i(e, "versionCheckingBtn") : F && b && "latestVersion" in b && b.latestVersion ? i(e, "versionUpdateAvailableBtn", { version: b.latestVersion }) : i(e, "versionCheckBtn")
+            children: t.versionChecking ? i(e, "versionCheckingBtn") : M && b && "latestVersion" in b && b.latestVersion ? i(e, "versionUpdateAvailableBtn", { version: b.latestVersion }) : i(e, "versionCheckBtn")
           }
         ),
         /* @__PURE__ */ a(
@@ -3961,7 +3961,7 @@ function Ua({ state: t, store: n }) {
             onClick: () => void n.openPopoutWindow(),
             "data-popout-hide": "true",
             children: [
-              /* @__PURE__ */ a(Ma, {}),
+              /* @__PURE__ */ a(Fa, {}),
               /* @__PURE__ */ a("span", { children: O })
             ]
           }
@@ -3977,7 +3977,7 @@ function Ua({ state: t, store: n }) {
             title: i(e, "starHeaderTip"),
             "data-popout-hide": "true",
             children: [
-              /* @__PURE__ */ a(Fa, {}),
+              /* @__PURE__ */ a(Ma, {}),
               /* @__PURE__ */ a("span", { children: i(e, "starHeaderLabel") })
             ]
           }
@@ -4072,12 +4072,12 @@ function Ua({ state: t, store: n }) {
         class: `version-update-banner ${L || t.versionUpdateError ? "is-error" : ""}`,
         role: "status",
         children: [
-          /* @__PURE__ */ a("span", { children: t.versionUpdateError ? i(e, "errorPrefix", { msg: t.versionUpdateError }) : t.versionInstalledMessage ? t.versionInstalledMessage : L ? i(e, "errorPrefix", { msg: L }) : b && b.ok && "currentVersion" in b && "latestVersion" in b && F ? i(e, "versionAvailable", {
+          /* @__PURE__ */ a("span", { children: t.versionUpdateError ? i(e, "errorPrefix", { msg: t.versionUpdateError }) : t.versionInstalledMessage ? t.versionInstalledMessage : L ? i(e, "errorPrefix", { msg: L }) : b && b.ok && "currentVersion" in b && "latestVersion" in b && M ? i(e, "versionAvailable", {
             current: b.currentVersion ?? t.version,
             latest: b.latestVersion ?? ""
           }) : i(e, "versionUpToDate", { version: t.version }) }),
           /* @__PURE__ */ a("div", { class: "card-actions", children: [
-            F && !t.versionInstalledMessage && /* @__PURE__ */ a(
+            M && !t.versionInstalledMessage && /* @__PURE__ */ a(
               "button",
               {
                 id: "version-update",
@@ -4433,7 +4433,7 @@ function ln(t, n, e) {
       recentSources: t.recentSources?.slice(0, 6).map((s) => ({ id: s.id, label: s.label })),
       nextTasks: t.openTasks?.slice(0, 5),
       resumeSameWindow: t.sessionId ? `ctx_resume(sessionId='${t.sessionId}')` : void 0,
-      resumeCrossWindow: t.sessionId ? `agy-dart resume ${t.sessionId}` : void 0
+      resumeCrossWindow: t.sessionId ? `ctx_resume({"sessionId":${JSON.stringify(t.sessionId)}})` : void 0
     }
   });
 }
@@ -4606,11 +4606,11 @@ function ti(t) {
       }
     }
   }
-  function M() {
+  function F() {
     for (const B of c) B();
     c = [];
   }
-  function F() {
+  function M() {
     if (!(!n().isPopoutWindow || p || typeof Worker != "function"))
       try {
         const B = new Worker("/ui/popout-worker.js");
@@ -4646,8 +4646,8 @@ function ti(t) {
     expand: k,
     collapse: C,
     bindListeners: b,
-    unbindListeners: M,
-    startPopoutWorker: F,
+    unbindListeners: F,
+    startPopoutWorker: M,
     stopPopoutWorker: L,
     clearTimers: A,
     clearHoverSuppress: () => {
@@ -5140,7 +5140,7 @@ function li(t = {}) {
   };
   e && (e.documentElement.lang = f.locale, e.title = i(f.locale, "pageTitle"), pe(f.palette, f.effectiveTheme, e)), k = !0;
   const E = /* @__PURE__ */ new Set();
-  let b = null, M = null, F = !1, L = null, A = 0, B = 0, I = 0, O = 0, S = -1, _ = -1, H = [], J = "", $ = !1;
+  let b = null, F = null, M = !1, L = null, A = 0, B = 0, I = 0, O = 0, S = -1, _ = -1, H = [], J = "", $ = !1;
   function ee() {
     for (const u of E) u();
   }
@@ -5210,7 +5210,7 @@ function li(t = {}) {
       te,
       et,
       tt,
-      Me,
+      Fe,
       nt,
       at,
       it
@@ -5230,12 +5230,12 @@ function li(t = {}) {
     const ot = [], de = (be, rt) => {
       ot.push(be), ke || (ke = rt instanceof Error ? rt.message : String(rt));
     };
-    if (te.status === "fulfilled" ? (W.stats = te.value, W.cliFilterEnabled = te.value.cliFilter, W.readDedupEnabled = te.value.readDedup, re = !0, te.value.version && f.version === "--" && (W.version = te.value.version.startsWith("v") ? te.value.version : `v${te.value.version}`)) : de("stats", te.reason), et.status === "fulfilled" ? (W.doctor = et.value, re = !0) : de("doctor", et.reason), tt.status === "fulfilled" ? (W.cacheDiag = tt.value, re = !0) : de("cache-diag", tt.reason), Me.status === "fulfilled") {
-      W.watchdog = Me.value, W.globalKeepaliveHydrated = !0;
-      const be = Me.value.globalTtlKeepaliveMaxCount;
-      typeof be == "number" && Number.isFinite(be) && I === 0 && B === v && (W.globalKeepaliveMax = Math.max(0, Math.min(20, Math.floor(be)))), re = !0;
+    if (te.status === "fulfilled" ? (W.stats = te.value, W.cliFilterEnabled = te.value.cliFilter, W.readDedupEnabled = te.value.readDedup, re = !0, te.value.version && f.version === "--" && (W.version = te.value.version.startsWith("v") ? te.value.version : `v${te.value.version}`)) : de("stats", te.reason), et.status === "fulfilled" ? (W.doctor = et.value, re = !0) : de("doctor", et.reason), tt.status === "fulfilled" ? (W.cacheDiag = tt.value, re = !0) : de("cache-diag", tt.reason), Fe.status === "fulfilled") {
+      W.watchdog = Fe.value;
+      const be = Fe.value.globalTtlKeepaliveMaxCount;
+      typeof be == "number" && Number.isFinite(be) && (W.globalKeepaliveHydrated = !0, I === 0 && B === v && (W.globalKeepaliveMax = Math.max(0, Math.min(20, Math.floor(be))))), re = !0;
     } else
-      de("watchdog", Me.reason);
+      de("watchdog", Fe.reason);
     nt.status === "fulfilled" ? (W.resume = nt.value, re = !0) : de("resume", nt.reason), at.status === "fulfilled" ? (W.safety = at.value, re = !0) : de("safety", at.reason), it.status === "fulfilled" ? (W.versionStatus = it.value, re = !0) : de("version", it.reason), re ? ($ = !1, W.disconnected = !1, ot.length > 0 ? (H = ot, J = ke || "unknown error", W.lastError = i(f.locale, "partialRefreshError", {
       endpoints: H.join(", "),
       err: J
@@ -5259,7 +5259,7 @@ function li(t = {}) {
     return u.quota && (!f.quota || "ok" in f.quota && f.quota.ok) && (v.quota = { ok: !0, quota: u.quota }), v;
   }
   function me() {
-    M?.stop(), M = n.connectIslandStream(
+    F?.stop(), F = n.connectIslandStream(
       {
         onSnapshot: (u) => {
           w(ve(u));
@@ -5298,7 +5298,7 @@ function li(t = {}) {
       });
     }
   }
-  async function Fe(u) {
+  async function Me(u) {
     const v = (u !== void 0 ? u : f.searchQuery).trim();
     if (!v) return;
     u !== void 0 && u !== f.searchQuery && w({ searchQuery: u });
@@ -5338,12 +5338,12 @@ function li(t = {}) {
       E.delete(u);
     }),
     start: () => {
-      F || (F = !0, Be(), z(!1), me(), Je(), b = setInterval(() => {
+      M || (M = !0, Be(), z(!1), me(), Je(), b = setInterval(() => {
         z(!1);
       }, s));
     },
     stop: () => {
-      F = !1, C(), Le(), ae(), M?.stop(), M = null, G.clearTimers(), b && (clearInterval(b), b = null), L && (clearTimeout(L), L = null);
+      M = !1, C(), Le(), ae(), F?.stop(), F = null, G.clearTimers(), b && (clearInterval(b), b = null), L && (clearTimeout(L), L = null);
     },
     refreshAll: z,
     setLocale: async (u) => {
@@ -5532,19 +5532,19 @@ function li(t = {}) {
     setGlobalKeepalive: async (u) => {
       if (!f.globalKeepaliveHydrated) return;
       const v = Math.max(0, Math.min(20, Math.round(u)));
-      if (v !== f.globalKeepaliveMax) {
-        B += 1, I += 1, w({ globalKeepaliveMax: v });
-        try {
-          await Promise.allSettled([
-            n.request("/api/watchdog/action", {
-              action: "setGlobalKeepalive",
-              maxCount: v,
-              enabled: v > 0
-            })
-          ]);
-        } finally {
-          I = Math.max(0, I - 1);
-        }
+      if (v === f.globalKeepaliveMax) return;
+      const T = f.globalKeepaliveMax, P = ++B;
+      I += 1, w({ globalKeepaliveMax: v });
+      try {
+        await n.request("/api/watchdog/action", {
+          action: "setGlobalKeepalive",
+          maxCount: v,
+          enabled: v > 0
+        });
+      } catch {
+        B === P && w({ globalKeepaliveMax: T });
+      } finally {
+        I = Math.max(0, I - 1);
       }
     },
     setTtlKeepalive: async (u) => {
@@ -5731,7 +5731,7 @@ function li(t = {}) {
     setSearchQuery: (u) => {
       w({ searchQuery: u });
     },
-    executeSearch: Fe,
+    executeSearch: Me,
     inspectSource: async (u, v) => {
       const T = ++A;
       w({
@@ -5764,7 +5764,7 @@ function li(t = {}) {
       } catch {
         if (T !== A) return;
       }
-      T === A && await Fe(v);
+      T === A && await Me(v);
     },
     purgeScope: async () => {
       w({ purgeLoading: !0, purgeError: "" });
@@ -5925,7 +5925,7 @@ function hi({ state: t, store: n }) {
   const f = Math.max(0, Math.round(l?.silentSec ?? 0)), E = Math.max(0, Math.round(l?.stalledSec ?? 0)), b = Math.max(
     5,
     Math.round(l?.suspectSec ?? (E > 0 ? E * 0.6 : 60))
-  ), M = E > 0 ? Math.max(0, Math.min(100, f / E * 100)) : 0, F = s && !!(l && l.phase !== "IDLE" && (c === "suspect" || c === "stalled")), L = g?.diagnosis && (e === "zh" ? g.diagnosis.labelZh : g.diagnosis.label) ? (e === "zh" ? g.diagnosis.labelZh : g.diagnosis.label) ?? "" : l ? fn(e, l.phase) : i(e, "wdDefaultCauseLabel"), B = (g?.diagnosis && (e === "zh" ? g.diagnosis.tipsZh : g.diagnosis.tips) ? (e === "zh" ? g.diagnosis.tipsZh : g.diagnosis.tips) ?? [] : [i(e, "wdDefaultTipCheck"), i(e, "wdDefaultTipCompact")]).slice(0, 2), I = s ? d.filter(
+  ), F = E > 0 ? Math.max(0, Math.min(100, f / E * 100)) : 0, M = s && !!(l && l.phase !== "IDLE" && (c === "suspect" || c === "stalled")), L = g?.diagnosis && (e === "zh" ? g.diagnosis.labelZh : g.diagnosis.label) ? (e === "zh" ? g.diagnosis.labelZh : g.diagnosis.label) ?? "" : l ? fn(e, l.phase) : i(e, "wdDefaultCauseLabel"), B = (g?.diagnosis && (e === "zh" ? g.diagnosis.tipsZh : g.diagnosis.tips) ? (e === "zh" ? g.diagnosis.tipsZh : g.diagnosis.tips) ?? [] : [i(e, "wdDefaultTipCheck"), i(e, "wdDefaultTipCompact")]).slice(0, 2), I = s ? d.filter(
     (x) => x.conversationId !== l?.conversationId && (x.severity === "stalled" || x.severity === "suspect")
   ) : [], O = d.filter((x) => !x.isSubagent).slice(0, 8), S = O.length >= 2 || O.length >= 1 && O.some((x) => x.conversationId !== h), _ = t.remoteNotify, H = _.enabled ? _.circuitRetryInSec > 0 ? i(e, "rnStatusCircuitOpen", { s: _.circuitRetryInSec }) : _.configured ? i(e, "rnStatusOn", { ch: i(e, di[_.channel]) }) : i(e, "rnStatusUnconfigured") : i(e, "rnStatusOff"), J = _.enabled ? _.circuitRetryInSec > 0 || !_.configured ? "badge is-warn" : "badge is-ok" : "badge", $ = _.channel, ee = $ !== "telegram", w = $ === "telegram" || $ === "ntfy";
   return /* @__PURE__ */ a(
@@ -6040,11 +6040,11 @@ function hi({ state: t, store: n }) {
             {
               id: "wd-bar-fill",
               class: `kv-ttl-fill ${c === "stalled" ? "is-cold" : c === "suspect" ? "is-warn" : ""}`,
-              style: { width: `${M.toFixed(1)}%` }
+              style: { width: `${F.toFixed(1)}%` }
             }
           ) })
         ] }),
-        F && l && /* @__PURE__ */ a(
+        M && l && /* @__PURE__ */ a(
           "div",
           {
             id: "wd-rescue-box",

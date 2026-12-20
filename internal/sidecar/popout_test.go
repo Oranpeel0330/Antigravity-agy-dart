@@ -438,3 +438,29 @@ func TestMergeWindowsIslandEnvStripsDemoAndDeduplicates(t *testing.T) {
 		t.Fatalf("expected 1 AGY_DART_ISLAND_TOKEN entry, got %d in %v", tokenCount, got)
 	}
 }
+
+func TestPopoutCloseClearsSidecarAppStateAndUnknownActionNoMutation(t *testing.T) {
+	pm := NewPopoutManager(config.MapEnv{Vars: map[string]string{"AGY_DART_DISABLE_POPOUT_SPAWN": "1"}}, ModeSidecarApp, "", "", func(tok string) http.Handler {
+		return http.NewServeMux()
+	})
+	st1 := pm.Handle(t.Context(), PopoutRequest{Action: "open"})
+	if !st1.OK || st1.PopoutURL == "" {
+		t.Fatalf("first open failed: %+v", st1)
+	}
+	pm.Close()
+	stClosed := pm.Status()
+	if stClosed.PopoutURL != "" {
+		t.Fatalf("Close() in sidecar-app mode left stale PopoutURL=%q", stClosed.PopoutURL)
+	}
+	st2 := pm.Handle(t.Context(), PopoutRequest{Action: "open"})
+	if !st2.OK || st2.PopoutURL == "" {
+		t.Fatalf("reopen after Close() failed: %+v", st2)
+	}
+	pm.Close()
+
+	tru := true
+	bad := pm.Handle(t.Context(), PopoutRequest{Action: "bogus", AlwaysOnTop: &tru})
+	if bad.OK || pm.Status().AlwaysOnTop {
+		t.Fatalf("unknown action must fail without mutating AlwaysOnTop: bad=%+v status=%+v", bad, pm.Status())
+	}
+}

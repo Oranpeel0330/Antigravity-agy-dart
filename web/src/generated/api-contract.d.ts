@@ -146,6 +146,7 @@ export interface ExemptionsRequest {
 export interface ExemptionsResponse {
   ok: boolean;
   exemptions: string[];
+  activeCategories?: string[];
 }
 
 export interface FeatureROIMetric {

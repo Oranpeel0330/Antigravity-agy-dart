@@ -5,6 +5,7 @@ import (
 	"agy-dart/internal/config"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/lease"
+	"agy-dart/internal/pathutil"
 	"agy-dart/internal/store"
 	"agy-dart/internal/update"
 	"agy-dart/internal/watchdog"
@@ -12,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -913,5 +915,112 @@ func TestHandleHandoffUsesDepsEnv(t *testing.T) {
 	hr := res.(HandoffResponse)
 	if !strings.Contains(hr.Markdown, "secrets.yaml") {
 		t.Fatalf("handleHandoff ignored ServiceDeps.Env ANTIGRAVITY_GEMINI_DIR; markdown=%q", hr.Markdown)
+	}
+}
+
+func TestSidecarHardeningD1aToD1e(t *testing.T) {
+	db, err := store.Open(pathutil.Abs(filepath.Join(t.TempDir(), "s.db")), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	svc := NewService(ServiceDeps{DB: db, Env: config.MapEnv{}})
+
+	// D1a: handleSearch must truncate on UTF-8 rune boundaries so CJK queries match.
+	q := strings.Repeat("中", 90)
+	if _, err := db.Q.IndexContent(store.IndexInput{
+		SessionID: "default", Worktree: "/tmp", Kind: "note", Label: "cjk", Content: q,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sRes, err := svc.handleSearch(context.Background(), nil, map[string]any{"query": q})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sr := sRes.(SearchResponse); sr.Returned == 0 {
+		t.Fatalf("handleSearch returned 0 hits for 90-rune CJK query")
+	}
+
+	// D1b: handleCutoff rejects NaN/Inf/negative/overflow floats.
+	for _, bad := range []any{float64(1e30), float64(-1), math.NaN(), math.Inf(1)} {
+		if _, err := svc.handleCutoff(context.Background(), nil, map[string]any{"cutoffBytes": bad}); err == nil {
+			t.Fatalf("handleCutoff(%v) unexpectedly succeeded", bad)
+		}
+	}
+
+	// D1c: handleMaintenance uiAppearance merges omitted fields with existing values.
+	if err := store.SetMeta(db.Q, store.KeyUIAppearance(), store.UIAppearance{
+		Theme: "mocha", Palette: "sakura", Lang: "zh", HandoffGreeting: "partner",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.handleMaintenance(context.Background(), nil, map[string]any{"action": "uiAppearance", "theme": "light"}); err != nil {
+		t.Fatal(err)
+	}
+	gotApp, _, err := store.GetMeta(db.Q, store.KeyUIAppearance())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotApp.Theme != "light" || gotApp.Palette != "sakura" || gotApp.Lang != "zh" || gotApp.HandoffGreeting != "partner" {
+		t.Fatalf("handleMaintenance clobbered omitted UIAppearance fields: %+v", gotApp)
+	}
+
+	// D1e: handleExemptions toggleCategory & reset.
+	if _, err := svc.handleExemptions(context.Background(), nil, map[string]any{"action": "add", "ext": ".foo"}); err != nil {
+		t.Fatal(err)
+	}
+	togRes, err := svc.handleExemptions(context.Background(), nil, map[string]any{"action": "toggleCategory", "ext": "images"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cats := togRes.(ExemptionsResponse).ActiveCategories; len(cats) != 1 || cats[0] != "images" {
+		t.Fatalf("toggleCategory on failed: %+v", togRes)
+	}
+	togOff, err := svc.handleExemptions(context.Background(), nil, map[string]any{"action": "toggleCategory", "ext": "images"})
+	if err != nil || len(togOff.(ExemptionsResponse).ActiveCategories) != 0 {
+		t.Fatalf("toggleCategory off failed: %+v err=%v", togOff, err)
+	}
+	_, _ = svc.handleExemptions(context.Background(), nil, map[string]any{"action": "toggleCategory", "ext": "media"})
+	resetRes, err := svc.handleExemptions(context.Background(), nil, map[string]any{"action": "reset"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := resetRes.(ExemptionsResponse)
+	if len(rr.Exemptions) != 0 || len(rr.ActiveCategories) != 0 {
+		t.Fatalf("reset failed: %+v", rr)
+	}
+
+	// D1e: handleRemoteNotify honors enabled=false, url, and cooldownSec.
+	if _, err := svc.handleRemoteNotify(context.Background(), nil, map[string]any{
+		"enabled":     false,
+		"channel":     "webhook",
+		"url":         "https://example.invalid/hook",
+		"cooldownSec": float64(120),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rnCfg, ok, err := store.GetMeta(db.Q, store.KeyRemoteNotifyConfig())
+	if err != nil || !ok || rnCfg.Enabled || rnCfg.Webhook != "https://example.invalid/hook" || rnCfg.CooldownSec != 120 {
+		t.Fatalf("handleRemoteNotify persisted wrong config: ok=%v err=%v cfg=%+v", ok, err, rnCfg)
+	}
+
+	// D1e: handleWatchdogAction forwards params for setDesktopNotify, snooze, setConvKeepalive, focus.
+	wd := watchdog.New(watchdog.Deps{DB: db})
+	wdSvc := NewService(ServiceDeps{DB: db, Watchdog: wd, Env: config.MapEnv{}})
+	if _, err := wdSvc.handleWatchdogAction(context.Background(), nil, map[string]any{"action": "setDesktopNotify", "enabled": false}); err != nil {
+		t.Fatalf("setDesktopNotify failed: %v", err)
+	}
+	if _, err := wdSvc.handleWatchdogAction(context.Background(), nil, map[string]any{"action": "setConvKeepalive", "conversationId": "conv-1", "enabled": true, "maxCount": float64(4), "intervalSec": float64(90)}); err != nil {
+		t.Fatalf("setConvKeepalive failed: %v", err)
+	}
+	kaCfg, ok, err := store.GetMeta(db.Q, store.KeyKeepaliveConv(identity.ConvID("conv-1")))
+	if err != nil || !ok || kaCfg.Enabled == nil || !*kaCfg.Enabled || kaCfg.MaxCount == nil || *kaCfg.MaxCount != 4 || kaCfg.IntervalSec == nil || *kaCfg.IntervalSec != 90 {
+		t.Fatalf("setConvKeepalive dropped params: ok=%v err=%v cfg=%+v", ok, err, kaCfg)
+	}
+	if _, err := wdSvc.handleWatchdogAction(context.Background(), nil, map[string]any{"action": "snooze", "conversationId": "conv-1", "snoozeSec": float64(0)}); err == nil {
+		t.Fatal("expected snoozeSec=0 to return 400")
+	}
+	if _, err := wdSvc.handleWatchdogAction(context.Background(), nil, map[string]any{"action": "focus", "conversationId": "conv-1", "skipOSFocus": "bad"}); err == nil {
+		t.Fatal("expected non-bool skipOSFocus to return 400")
 	}
 }

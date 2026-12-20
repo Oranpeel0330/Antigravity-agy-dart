@@ -418,3 +418,9 @@ func TestBuildBriefDetectsDisputedMirrorUnderCustomBrainRoot(t *testing.T) {
 		t.Fatalf("disputed mirror must not surface unverified grant:\n%s", brief.Markdown)
 	}
 }
+
+func TestSanitizeGreetingCustomUnicodeWhitespace(t *testing.T) {
+	if got := SanitizeGreetingCustom("\u3000My\u3000\u3000Friend\u3000"); got != "My Friend" {
+		t.Fatalf("SanitizeGreetingCustom ideographic space = %q, want %q", got, "My Friend")
+	}
+}
