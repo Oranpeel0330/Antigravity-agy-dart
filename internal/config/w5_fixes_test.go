@@ -80,3 +80,59 @@ func TestUnknownSensitiveFileGuardFailsClosedToDeny(t *testing.T) {
 		t.Fatalf("unexpected empty file guard reason: %q", got)
 	}
 }
+
+func TestSensitiveFileGuardNullAndBlankEnvUnsetSemantics(t *testing.T) {
+	nullHome := t.TempDir()
+	nullCfgDir := filepath.Join(nullHome, ".agy-dart")
+	if err := os.MkdirAll(nullCfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nullCfgDir, "config.json"), []byte(`{"sensitiveFileGuard":null}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapNull := Load(MapEnv{HomeDir: nullHome, CwdDir: nullHome})
+	if snapNull.SensitiveFileGuard != "off" || snapNull.SourceOf("sensitiveFileGuard") != SourceDefault {
+		t.Fatalf("expected JSON null sensitiveFileGuard to stay off (SourceDefault), got %q (%v)", snapNull.SensitiveFileGuard, snapNull.SourceOf("sensitiveFileGuard"))
+	}
+	if snapNull.SensitiveFileGuardInvalidSource != SourceDefault || snapNull.SensitiveFileGuardInvalidValue != "" {
+		t.Fatalf("expected no invalid diagnostic for JSON null sensitiveFileGuard, got %q (%v)", snapNull.SensitiveFileGuardInvalidValue, snapNull.SensitiveFileGuardInvalidSource)
+	}
+
+	warnHome := t.TempDir()
+	warnCfgDir := filepath.Join(warnHome, ".agy-dart")
+	if err := os.MkdirAll(warnCfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(warnCfgDir, "config.json"), []byte(`{"sensitiveFileGuard":"warn"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, blank := range []string{"", "   "} {
+		snapBlank := Load(MapEnv{
+			HomeDir: warnHome,
+			CwdDir:  warnHome,
+			Vars:    map[string]string{"AGY_DART_SENSITIVE_FILE_GUARD": blank},
+		})
+		if snapBlank.SensitiveFileGuard != "warn" || snapBlank.SourceOf("sensitiveFileGuard") != SourceFile {
+			t.Fatalf("expected blank env %q to leave config warn untouched (SourceFile), got %q (%v)", blank, snapBlank.SensitiveFileGuard, snapBlank.SourceOf("sensitiveFileGuard"))
+		}
+		if snapBlank.SensitiveFileGuardInvalidSource != SourceDefault || snapBlank.SensitiveFileGuardInvalidValue != "" {
+			t.Fatalf("expected no invalid diagnostic for blank env %q, got %q (%v)", blank, snapBlank.SensitiveFileGuardInvalidValue, snapBlank.SensitiveFileGuardInvalidSource)
+		}
+	}
+
+	wsHome := t.TempDir()
+	wsCfgDir := filepath.Join(wsHome, ".agy-dart")
+	if err := os.MkdirAll(wsCfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsCfgDir, "config.json"), []byte(`{"sensitiveFileGuard":"   "}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapWS := Load(MapEnv{HomeDir: wsHome, CwdDir: wsHome})
+	if snapWS.SensitiveFileGuard != "deny" || snapWS.SourceOf("sensitiveFileGuard") != SourceFile {
+		t.Fatalf("expected whitespace config sensitiveFileGuard to fail closed to deny (SourceFile), got %q (%v)", snapWS.SensitiveFileGuard, snapWS.SourceOf("sensitiveFileGuard"))
+	}
+	if snapWS.SensitiveFileGuardInvalidSource != SourceFile || snapWS.SensitiveFileGuardInvalidValue != "   " {
+		t.Fatalf("expected invalid diagnostic recorded for whitespace config sensitiveFileGuard, got %q (%v)", snapWS.SensitiveFileGuardInvalidValue, snapWS.SensitiveFileGuardInvalidSource)
+	}
+}

@@ -975,6 +975,8 @@ func resolveSnapshot(env Env, cfgPath string, rawCfg map[string]any, exists bool
 		invalidGuardSrc := SourceDefault
 
 		if rawCfg != nil {
+			// JSON null is treated as unset across all keys; non-null invalid
+			// values (including "" and whitespace) fail closed below.
 			if fileRaw, ok := rawCfg[spec.name]; ok && fileRaw != nil {
 				if parsed, valid := spec.parse(fileRaw, false); valid {
 					val = parsed
@@ -1021,6 +1023,7 @@ func resolveSnapshot(env Env, cfgPath string, rawCfg map[string]any, exists bool
 					invalidGuardRaw = ""
 					invalidGuardSrc = SourceDefault
 				} else if spec.name == "sensitiveFileGuard" && strings.TrimSpace(raw) != "" {
+					// Blank/whitespace env vars are treated as unset (shell wrapper convention).
 					val = "deny"
 					src = SourceEnv
 					invalidGuardRaw = raw
