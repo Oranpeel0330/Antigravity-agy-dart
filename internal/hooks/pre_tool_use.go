@@ -319,33 +319,39 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmSco
 		segCtx := parentCtx
 		segCtx.hasOuterSummaryLimiter = parentCtx.hasOuterSummaryLimiter || hasOuterSummaryLimiter
 
-		if res := inspectSingleShellDumpSegment(rt, activeCwd, sessionID, confirmScope, seg, segCtx, db); res.blocked || res.needDBForWarn {
-			return res
+		stages := splitTopLevelPipeStages(seg)
+		stageTailLimited := make([]bool, len(stages))
+		stageTailFiltered := make([]bool, len(stages))
+		seenLimiter := false
+		seenFiltered := false
+		for i := len(stages) - 1; i >= 0; i-- {
+			stageTailLimited[i] = seenLimiter
+			stageTailFiltered[i] = seenFiltered
+			unquotedStage := "| " + stripQuotedLiterals(stages[i])
+			if loc := pipeLimiterRE.FindStringIndex(unquotedStage); loc != nil && loc[0] == 0 {
+				seenLimiter = true
+			}
+			if loc := filteredLoopPipeRE.FindStringIndex(unquotedStage); loc != nil && loc[0] == 0 {
+				seenFiltered = true
+			}
 		}
 
-		for _, nestedItem := range extractNestedShellCommands(seg) {
-			mergedCtx := shellDumpContext{
-				isScalarOutput:         nestedItem.ctx.isScalarOutput || segCtx.isScalarOutput,
-				isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || segCtx.isOuterLimitedPipe,
-				isCapturedExpr:         nestedItem.ctx.isCapturedExpr || segCtx.isCapturedExpr,
-				hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
-			}
-			nestedCwd := resolveChdirs(rt, activeCwd, nestedItem.chdirs)
-			if res := inspectShellDumpRecursive(rt, nestedCwd, sessionID, confirmScope, nestedItem.command, depth+1, mergedCtx, db); res.blocked || res.needDBForWarn {
-				return res
-			}
-		}
+		for i, stage := range stages {
+			tailLimited := stageTailLimited[i]
+			stageCtx := segCtx
+			stageCtx.isOuterLimitedPipe = segCtx.isOuterLimitedPipe || tailLimited
+			stageCtx.hasOuterSummaryLimiter = segCtx.hasOuterSummaryLimiter || stageTailFiltered[i]
 
-		for _, pipeSuffix := range splitTopLevelPipeSuffixes(seg) {
-			if res := inspectSingleShellDumpSegment(rt, activeCwd, sessionID, confirmScope, pipeSuffix, segCtx, db); res.blocked || res.needDBForWarn {
+			if res := inspectSingleShellDumpSegment(rt, activeCwd, sessionID, confirmScope, stage, stageCtx, db); res.blocked || res.needDBForWarn {
 				return res
 			}
-			for _, nestedItem := range extractLeadingShellCommands(pipeSuffix) {
+
+			for _, nestedItem := range extractNestedShellCommands(stage) {
 				mergedCtx := shellDumpContext{
-					isScalarOutput:         nestedItem.ctx.isScalarOutput || segCtx.isScalarOutput,
-					isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || segCtx.isOuterLimitedPipe,
-					isCapturedExpr:         nestedItem.ctx.isCapturedExpr || segCtx.isCapturedExpr,
-					hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
+					isScalarOutput:         nestedItem.ctx.isScalarOutput || stageCtx.isScalarOutput,
+					isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || stageCtx.isOuterLimitedPipe,
+					isCapturedExpr:         nestedItem.ctx.isCapturedExpr || stageCtx.isCapturedExpr || tailLimited,
+					hasOuterSummaryLimiter: stageCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe || tailLimited,
 				}
 				nestedCwd := resolveChdirs(rt, activeCwd, nestedItem.chdirs)
 				if res := inspectShellDumpRecursive(rt, nestedCwd, sessionID, confirmScope, nestedItem.command, depth+1, mergedCtx, db); res.blocked || res.needDBForWarn {
@@ -454,11 +460,6 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 		texts = append(texts, unwrapRes.splitArgs...)
 		if res := checkFailClosedSensitiveFallback(rt, activeCwd, sessionID, confirmScope, "env -S", db, texts...); res.blocked || res.needDBForWarn {
 			return res
-		}
-		if cwdRaw != activeCwd {
-			if res := checkFailClosedSensitiveFallback(rt, cwdRaw, sessionID, confirmScope, "env -S", db, texts...); res.blocked || res.needDBForWarn {
-				return res
-			}
 		}
 		return shellDumpResult{}
 	}
@@ -865,8 +866,9 @@ func splitTopLevelCommandSegments(cmd string) []string {
 	return segments
 }
 
-func splitTopLevelPipeSuffixes(seg string) []string {
-	var suffixes []string
+func splitTopLevelPipeStages(seg string) []string {
+	var stages []string
+	start := 0
 	n := len(seg)
 	for i := 0; i < n; {
 		ch := seg[i]
@@ -921,19 +923,23 @@ func splitTopLevelPipeSuffixes(seg string) []string {
 				i += 2
 				continue
 			}
+			if stage := strings.TrimSpace(seg[start:i]); stage != "" {
+				stages = append(stages, stage)
+			}
 			if i+1 < n && seg[i+1] == '&' {
 				i += 2
 			} else {
 				i++
 			}
-			if rest := strings.TrimSpace(seg[i:]); rest != "" {
-				suffixes = append(suffixes, rest)
-			}
+			start = i
 			continue
 		}
 		i++
 	}
-	return suffixes
+	if tail := strings.TrimSpace(seg[start:]); tail != "" {
+		stages = append(stages, tail)
+	}
+	return stages
 }
 
 func unquoteShellScriptArg(raw string) string {
