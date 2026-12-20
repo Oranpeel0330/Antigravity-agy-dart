@@ -164,6 +164,21 @@ func ValidateDownloadURL(rawURL string) (*url.URL, error) {
 	return u, nil
 }
 
+func hasForbiddenCanonicalURLSequence(raw string, u *url.URL) bool {
+	if strings.ContainsRune(raw, '\\') || strings.ContainsRune(u.Path, '\\') ||
+		strings.Contains(u.Path, "..") || strings.ContainsAny(raw, "?#") ||
+		u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+		return true
+	}
+	lowerRaw := strings.ToLower(raw)
+	for _, seq := range []string{"%5c", "%255c", "%252e", "%252f", "%2e", "%2f"} {
+		if strings.Contains(lowerRaw, seq) {
+			return true
+		}
+	}
+	return false
+}
+
 func ValidateCanonicalAssetURL(rawURL string) (*url.URL, error) {
 	u, err := ValidateDownloadURL(rawURL)
 	if err != nil {
@@ -172,9 +187,9 @@ func ValidateCanonicalAssetURL(rawURL string) (*url.URL, error) {
 	if strings.ToLower(u.Hostname()) != "github.com" {
 		return nil, fmt.Errorf("%w: assetUrl must use github.com canonical repo", ErrDisallowedURL)
 	}
+	clean := strings.TrimSpace(rawURL)
 	prefix := "/" + Repo + "/releases/download/"
-	if strings.ContainsRune(rawURL, '\\') || strings.ContainsRune(u.Path, '\\') ||
-		!strings.HasPrefix(u.Path, prefix) || strings.Contains(u.Path, "..") || u.RawQuery != "" || u.Fragment != "" {
+	if hasForbiddenCanonicalURLSequence(clean, u) || !strings.HasPrefix(u.Path, prefix) {
 		return nil, fmt.Errorf("%w: assetUrl outside canonical repo %s", ErrDisallowedURL, Repo)
 	}
 	return u, nil
@@ -193,8 +208,7 @@ func ValidateCanonicalReleaseURL(rawURL string) error {
 		return ErrDisallowedURL
 	}
 	prefix := "/" + Repo + "/releases/"
-	if strings.ContainsRune(clean, '\\') || strings.ContainsRune(u.Path, '\\') ||
-		!strings.HasPrefix(u.Path, prefix) || strings.Contains(u.Path, "..") {
+	if hasForbiddenCanonicalURLSequence(clean, u) || !strings.HasPrefix(u.Path, prefix) {
 		return ErrDisallowedURL
 	}
 	return nil

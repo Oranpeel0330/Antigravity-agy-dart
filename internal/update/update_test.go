@@ -396,6 +396,18 @@ func TestDefaultCoordinatorRequiresSignatureAndCanonicalURLs(t *testing.T) {
 	for _, badRel := range []string{
 		"https://github.com/" + Repo + `/releases/tag/v1\evil`,
 		"https://github.com/" + Repo + "/releases/tag/v1%5cevil",
+		"https://github.com/" + Repo + "/releases/tag/v1%5Cevil",
+		"https://github.com/" + Repo + "/releases/tag/v1?x=%5c",
+		"https://github.com/" + Repo + "/releases/tag/v1?x=%5C",
+		"https://github.com/" + Repo + "/releases/tag/v1#%5c",
+		"https://github.com/" + Repo + "/releases/tag/v1#%5C",
+		"https://github.com/" + Repo + "/releases/tag/v1?x=1",
+		"https://github.com/" + Repo + "/releases/tag/v1#top",
+		"https://github.com/" + Repo + "/releases/tag/v1?",
+		"https://github.com/" + Repo + "/releases/tag/v1#",
+		"https://github.com/" + Repo + "/releases/tag/v1%255cevil",
+		"https://github.com/" + Repo + "/releases/tag/v1%252e%252e%252fevil",
+		"https://github.com/" + Repo + "/releases/tag/v1%2e%2e%2fevil",
 	} {
 		if err := ValidateCanonicalReleaseURL(badRel); !errors.Is(err, ErrDisallowedURL) {
 			t.Fatalf("ValidateCanonicalReleaseURL(%q) = %v, want ErrDisallowedURL", badRel, err)
@@ -404,6 +416,12 @@ func TestDefaultCoordinatorRequiresSignatureAndCanonicalURLs(t *testing.T) {
 	for _, badAsset := range []string{
 		"https://github.com/" + Repo + `/releases/download/v1/a\b.exe`,
 		"https://github.com/" + Repo + "/releases/download/v1/a%5cb.exe",
+		"https://github.com/" + Repo + "/releases/download/v1/a%5Cb.exe",
+		"https://github.com/" + Repo + "/releases/download/v1/a%255cb.exe",
+		"https://github.com/" + Repo + "/releases/download/v1/a%252eb.exe",
+		"https://github.com/" + Repo + "/releases/download/v1/a%252fb.exe",
+		"https://github.com/" + Repo + "/releases/download/v1/a.exe?",
+		"https://github.com/" + Repo + "/releases/download/v1/a.exe#",
 	} {
 		if _, err := ValidateCanonicalAssetURL(badAsset); !errors.Is(err, ErrDisallowedURL) {
 			t.Fatalf("ValidateCanonicalAssetURL(%q) = %v, want ErrDisallowedURL", badAsset, err)
