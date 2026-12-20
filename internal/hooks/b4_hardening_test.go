@@ -628,27 +628,38 @@ func TestEnvChdirPropagationAndControls(t *testing.T) {
 	benignCwd := filepath.Join(parent, "benign-cwd")
 	targetWS := filepath.Join(parent, "target-ws")
 	subDir := filepath.Join(targetWS, "sub")
-	if err := os.MkdirAll(benignCwd, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(subDir, 0o755); err != nil {
-		t.Fatal(err)
+	dirA := filepath.Join(benignCwd, "dir-a")
+	dirB := filepath.Join(benignCwd, "dir-b")
+	dirASubB := filepath.Join(dirA, "dir-b")
+	for _, dir := range []string{benignCwd, subDir, dirB, dirASubB} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	envFile := filepath.Join(targetWS, ".env")
 	symFile := filepath.Join(targetWS, "sym.txt")
 	subSymFile := filepath.Join(subDir, "subsym.txt")
 	benignFile := filepath.Join(targetWS, "benign.txt")
+	dirBTarget := filepath.Join(dirB, "target.txt")
+	dirBSame := filepath.Join(dirB, "same.txt")
+	dirASubBTarget := filepath.Join(dirASubB, "target.txt")
+	dirASubBSame := filepath.Join(dirASubB, "same.txt")
 	if err := os.WriteFile(envFile, []byte("SECRET=1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(envFile, symFile); err != nil {
-		t.Fatal(err)
+	for _, link := range []string{symFile, subSymFile, dirBTarget, dirASubBSame} {
+		if err := os.Symlink(envFile, link); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.Symlink(envFile, subSymFile); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(benignFile, []byte("hello world\n"), 0o644); err != nil {
-		t.Fatal(err)
+	for path, content := range map[string]string{
+		benignFile:     "hello world\n",
+		dirBSame:       "benign from dir-b\n",
+		dirASubBTarget: "benign from dir-a/dir-b\n",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	denyDB := filepath.Join(t.TempDir(), "deny.db")
@@ -672,7 +683,23 @@ func TestEnvChdirPropagationAndControls(t *testing.T) {
 		`env -C ` + targetWS + ` cat sym.txt | head -n 5`,
 		`env -C` + targetWS + ` cat sym.txt | head -n 5`,
 		`env -iC ` + targetWS + ` cat sym.txt | head -n 5`,
-		`env -C ` + targetWS + ` -C sub cat subsym.txt | head -n 5`,
+		`env -C ` + targetWS + ` env -C sub cat subsym.txt | head -n 5`,
+		`env -C dir-a -C dir-b cat target.txt | head -n 5`,
+		`env --chdir=dir-a --chdir=dir-b -S 'cat\_target.txt' | head -n 5`,
+		`env -C dir-a -S '-C dir-b cat\_target.txt' | head -n 5`,
+		`env -C dir-a -S '-C dir-b' cat target.txt | head -n 5`,
+		`env -C dir-a -S '--ch=dir-b cat\_target.txt' | head -n 5`,
+		`env -C does-not-exist -C dir-b cat target.txt | head -n 5`,
+		`env -C dir-a env -C dir-b cat same.txt | head -n 5`,
+		`env -C dir-a -S 'env\_-C\_dir-b\_cat\_same.txt' | head -n 5`,
+		`env --c=` + targetWS + ` cat sym.txt | head -n 5`,
+		`env --ch=` + targetWS + ` -S 'cat\_sym.txt' | head -n 5`,
+		`env --chd ` + targetWS + ` cat sym.txt | head -n 5`,
+		`env --chdi=` + targetWS + ` cat sym.txt | head -n 5`,
+		`env --u FOO cat ` + envFile + ` | head -n 5`,
+		`env --un FOO -C ` + targetWS + ` cat sym.txt | head -n 5`,
+		`env --uns=FOO -C ` + targetWS + ` cat sym.txt | head -n 5`,
+		`env --unse=FOO --c=` + targetWS + ` cat sym.txt | head -n 5`,
 		`env -C ` + targetWS + ` bash -lc 'cat sym.txt | head -n 5'`,
 		`env -C ` + targetWS + ` -S 'obscured\_sym.txt'`,
 		`env -C ` + targetWS + ` -S 'cat\_sym.txt`,
@@ -704,6 +731,11 @@ func TestEnvChdirPropagationAndControls(t *testing.T) {
 		`env -C ` + targetWS + ` -S 'cat\_sym.txt' | head -n 5`,
 		`env --chdir=` + targetWS + ` -S 'cat\_sym.txt' | head -n 5`,
 		`env -iC ` + targetWS + ` -S 'obscured\_sym.txt'`,
+		`env -C dir-a -C dir-b -S 'cat\_target.txt' | head -n 5`,
+		`env --chdir=dir-a --chdir=dir-b -S 'cat\_target.txt' | head -n 5`,
+		`env -C dir-a -S '-C dir-b cat\_target.txt' | head -n 5`,
+		`env --ch=` + targetWS + ` -S 'cat\_sym.txt' | head -n 5`,
+		`env --un FOO -C ` + targetWS + ` -S 'cat\_sym.txt' | head -n 5`,
 	} {
 		payload := map[string]any{
 			"conversationId": "conv-env-chdir-warn-" + string(rune('a'+i)),
@@ -728,6 +760,12 @@ func TestEnvChdirPropagationAndControls(t *testing.T) {
 		for _, cmd := range []string{
 			`env -C ` + targetWS + ` -S 'cat\_benign.txt' | head -n 5`,
 			`env --chdir=` + targetWS + ` cat benign.txt | head -n 5`,
+			`env -C dir-a -C dir-b cat same.txt | head -n 5`,
+			`env --chdir=dir-a --chdir=dir-b -S 'cat\_same.txt' | head -n 5`,
+			`env -C dir-a -S '-C dir-b cat\_same.txt' | head -n 5`,
+			`env -C dir-a -S '-C dir-b' cat same.txt | head -n 5`,
+			`env -C dir-a env -C dir-b cat target.txt | head -n 5`,
+			`env --un=FOO --c=` + targetWS + ` cat benign.txt | head -n 5`,
 		} {
 			freshDB := filepath.Join(t.TempDir(), "benign-"+mode+".db")
 			envMode := config.MapEnv{

@@ -1275,12 +1275,38 @@ func stripShellWrapperPrefixWithMeta(s string) (string, wrapperMeta, bool) {
 	after := strings.TrimLeft(rest, " \t\r\n")
 	switch base {
 	case "env", "env.exe":
+		lastChdir := ""
+		flushChdir := func() {
+			if lastChdir != "" {
+				meta.chdirDirs = append(meta.chdirDirs, lastChdir)
+			}
+		}
+		splitSteps := 0
+		spliceSplit := func(payload, trailing string) bool {
+			unwrapped := decodeEnvSplitString(payload)
+			meta.decodedPayloads = append(meta.decodedPayloads, unwrapped)
+			after = strings.TrimLeft(unwrapped, " \t\r\n")
+			if trailing != "" {
+				if after != "" {
+					after += " " + trailing
+				} else {
+					after = trailing
+				}
+			}
+			splitSteps++
+			if splitSteps >= maxLinearWrapperStripSteps {
+				meta.hitCap = true
+				return false
+			}
+			return true
+		}
 		for after != "" {
 			_, opt, optRest, ok := leadingShellToken(after)
 			if !ok {
 				break
 			}
 			if opt == "--" {
+				flushChdir()
 				return strings.TrimLeft(optRest, " \t\r\n"), meta, true
 			}
 			if strings.HasPrefix(opt, "--") {
@@ -1292,10 +1318,12 @@ func stripShellWrapperPrefixWithMeta(s string) (string, wrapperMeta, bool) {
 					val = opt[eq+1:]
 					hasEq = true
 				}
-				if flagName == "--unset" || flagName == "--chdir" {
+				isUnset := len(flagName) >= 3 && strings.HasPrefix("--unset", flagName)
+				isChdir := len(flagName) >= 3 && strings.HasPrefix("--chdir", flagName)
+				if isUnset || isChdir {
 					if hasEq {
-						if flagName == "--chdir" && val != "" {
-							meta.chdirDirs = append(meta.chdirDirs, val)
+						if isChdir && val != "" {
+							lastChdir = val
 						}
 						after = strings.TrimLeft(optRest, " \t\r\n")
 						continue
@@ -1303,10 +1331,11 @@ func stripShellWrapperPrefixWithMeta(s string) (string, wrapperMeta, bool) {
 					next := strings.TrimLeft(optRest, " \t\r\n")
 					_, nextVal, nextRest, ok2 := leadingShellToken(next)
 					if !ok2 {
+						flushChdir()
 						return s, meta, false
 					}
-					if flagName == "--chdir" && nextVal != "" {
-						meta.chdirDirs = append(meta.chdirDirs, nextVal)
+					if isChdir && nextVal != "" {
+						lastChdir = nextVal
 					}
 					after = strings.TrimLeft(nextRest, " \t\r\n")
 					continue
@@ -1318,17 +1347,17 @@ func stripShellWrapperPrefixWithMeta(s string) (string, wrapperMeta, bool) {
 					if !hasEq {
 						_, deobfPayload, payloadRest, ok2 := leadingShellToken(trailing)
 						if !ok2 {
+							flushChdir()
 							return s, meta, false
 						}
 						payload = deobfPayload
 						trailing = strings.TrimLeft(payloadRest, " \t\r\n")
 					}
-					unwrapped := decodeEnvSplitString(payload)
-					meta.decodedPayloads = append(meta.decodedPayloads, unwrapped)
-					if trailing != "" {
-						return unwrapped + " " + trailing, meta, true
+					if !spliceSplit(payload, trailing) {
+						flushChdir()
+						return after, meta, true
 					}
-					return unwrapped, meta, true
+					continue
 				}
 				after = strings.TrimLeft(optRest, " \t\r\n")
 				continue
@@ -1345,32 +1374,34 @@ func stripShellWrapperPrefixWithMeta(s string) (string, wrapperMeta, bool) {
 						if payload == "" {
 							_, deobfPayload, payloadRest, ok2 := leadingShellToken(trailing)
 							if !ok2 {
+								flushChdir()
 								return s, meta, false
 							}
 							payload = deobfPayload
 							trailing = strings.TrimLeft(payloadRest, " \t\r\n")
 						}
-						unwrapped := decodeEnvSplitString(payload)
-						meta.decodedPayloads = append(meta.decodedPayloads, unwrapped)
-						if trailing != "" {
-							return unwrapped + " " + trailing, meta, true
+						if !spliceSplit(payload, trailing) {
+							flushChdir()
+							return after, meta, true
 						}
-						return unwrapped, meta, true
+						consumedNext = true
+						break
 					}
 					if ch == 'u' || ch == 'C' {
 						if j == len(chars)-1 {
 							next := strings.TrimLeft(optRest, " \t\r\n")
 							_, nextVal, nextRest, ok2 := leadingShellToken(next)
 							if !ok2 {
+								flushChdir()
 								return s, meta, false
 							}
 							if ch == 'C' && nextVal != "" {
-								meta.chdirDirs = append(meta.chdirDirs, nextVal)
+								lastChdir = nextVal
 							}
 							after = strings.TrimLeft(nextRest, " \t\r\n")
 							consumedNext = true
 						} else if ch == 'C' {
-							meta.chdirDirs = append(meta.chdirDirs, chars[j+1:])
+							lastChdir = chars[j+1:]
 						}
 						break
 					}
@@ -1386,7 +1417,8 @@ func stripShellWrapperPrefixWithMeta(s string) (string, wrapperMeta, bool) {
 			}
 			break
 		}
-		if after != "" && after != s {
+		flushChdir()
+		if (after != "" || meta.usedEnvSplitString) && after != s {
 			return after, meta, true
 		}
 	case "command":
@@ -1466,6 +1498,9 @@ func normalizeShellDumpCommandPrefixWithMeta(cmd string) (string, wrapperMeta) {
 			s = strings.TrimLeft(s[loc[1]:], " \t\r\n")
 		}
 		unwrapped, wmeta, changed := stripShellWrapperPrefixWithMeta(s)
+		if wmeta.hitCap {
+			meta.hitCap = true
+		}
 		if len(wmeta.chdirDirs) > 0 {
 			meta.chdirDirs = append(meta.chdirDirs, wmeta.chdirDirs...)
 		}
@@ -2039,6 +2074,9 @@ func extractNestedShellCommandsWithMeta(seg string) ([]nestedShellCmd, wrapperMe
 			continue
 		}
 		next, wmeta, changed := stripShellWrapperPrefixWithMeta(trimmedSeg)
+		if wmeta.hitCap {
+			meta.hitCap = true
+		}
 		if len(wmeta.chdirDirs) > 0 {
 			meta.chdirDirs = append(meta.chdirDirs, wmeta.chdirDirs...)
 		}
