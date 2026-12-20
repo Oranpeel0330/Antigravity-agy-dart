@@ -97,7 +97,7 @@ func IsValidTargetConvID(raw string) bool {
 		}
 	}
 	switch toLowerASCII(s) {
-	case "default", "app", "all", "lifetime", "session", "__unbound__", "null", "undefined":
+	case "default", "app", "all", "global", "lifetime", "session", "__unbound__", "null", "undefined":
 		return false
 	}
 	for i := 0; i < len(s); i++ {

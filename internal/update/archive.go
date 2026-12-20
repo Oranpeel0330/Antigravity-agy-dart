@@ -177,7 +177,7 @@ func validateCanonicalHostPath(host, escapedPath string) bool {
 
 func ValidateDownloadURL(rawURL string) (*url.URL, error) {
 	clean := strings.TrimSpace(rawURL)
-	if clean == "" || strings.ContainsAny(clean, "\r\n\x00") {
+	if clean == "" || strings.ContainsAny(clean, "\\\r\n\x00") {
 		return nil, ErrDisallowedURL
 	}
 	u, err := url.Parse(clean)
@@ -217,7 +217,7 @@ func ValidateReleaseURL(rawURL string) error {
 	if clean == "" {
 		return nil
 	}
-	if strings.ContainsAny(clean, "\r\n\x00") {
+	if strings.ContainsAny(clean, "\\\r\n\x00") {
 		return ErrDisallowedURL
 	}
 	u, err := url.Parse(clean)

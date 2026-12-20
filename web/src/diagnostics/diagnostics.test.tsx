@@ -273,7 +273,19 @@ describe('MCP App Diagnostics UI', () => {
         data: { jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: { theme: 'dark' } },
       })
     );
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
+        origin: 'http://evil.com ',
+        data: {
+          jsonrpc: '2.0',
+          method: 'ui/notifications/tool-result',
+          params: { structuredContent: { kind: 'ctx_doctor', doctor: { status: 'TAINTED_LOCK' } } },
+        },
+      })
+    );
     await flushMicrotasks();
+    expect(container.textContent).not.toContain('TAINTED_LOCK');
 
     window.dispatchEvent(
       new MessageEvent('message', {
@@ -308,6 +320,17 @@ describe('MCP App Diagnostics UI', () => {
     window.dispatchEvent(
       new MessageEvent('message', {
         source: fakeParent,
+        origin: 'https://host.example ',
+        data: {
+          jsonrpc: '2.0',
+          method: 'ui/notifications/tool-result',
+          params: { structuredContent: { kind: 'ctx_doctor', doctor: { status: 'TRAILING_SPACE' } } },
+        },
+      })
+    );
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
         origin: 'https://other.example',
         data: {
           jsonrpc: '2.0',
@@ -317,6 +340,7 @@ describe('MCP App Diagnostics UI', () => {
       })
     );
     await flushMicrotasks();
+    expect(container.textContent).not.toContain('TRAILING_SPACE');
     expect(container.textContent).not.toContain('CROSS_ORIGIN');
   });
 });

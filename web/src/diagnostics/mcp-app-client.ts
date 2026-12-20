@@ -360,7 +360,8 @@ export function createMcpAppClient(options: McpAppClientOptions): McpAppClientCo
   const onHostMessage = (event: MessageEvent) => {
     if (tornDown) return;
     if (win.parent && win.parent !== win && event.source !== win.parent) return;
-    const rawOrigin = typeof event.origin === 'string' ? event.origin.trim() : '';
+    const rawOrigin = typeof event.origin === 'string' ? event.origin : '';
+    if (rawOrigin !== rawOrigin.trim()) return;
     if (lockedHostOrigin !== null) {
       if (rawOrigin !== lockedHostOrigin) return;
     } else if (rawOrigin) {

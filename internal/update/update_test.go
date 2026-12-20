@@ -411,6 +411,8 @@ func TestCoordinatorRequiresSignatureAndCanonicalURLsByDefault(t *testing.T) {
 		"https://ghfast.top/https://github.com/attacker/evil/releases/download/v1.0.0/agy-dart",
 		"https://ghfast.top/https://gh-proxy.com/https://github.com/" + Repo + "/releases/download/v1.0.0/agy-dart",
 		"https://github.com/" + Repo + "/%2e%2e/attacker/evil/releases/download/v1.0.0/agy-dart",
+		"https://github.com/" + Repo + `/releases/download/v1.0.0/a\b.exe`,
+		"https://github.com/" + Repo + `/releases/download/v1.0.0/a.exe?redirect=\evil`,
 	} {
 		if _, err := ValidateDownloadURL(bad); !errors.Is(err, ErrDisallowedURL) {
 			t.Errorf("ValidateDownloadURL(%q) = %v, want ErrDisallowedURL", bad, err)
@@ -434,6 +436,8 @@ func TestCoordinatorRequiresSignatureAndCanonicalURLsByDefault(t *testing.T) {
 		"http://github.com/" + Repo + "/releases/tag/v1.0.0",
 		"https://evil.example/releases/tag/v1.0.0",
 		"https://github.com/attacker/evil/releases/tag/v1.0.0",
+		"https://github.com/" + Repo + `/releases/tag/v1.0.0\evil`,
+		"https://github.com/" + Repo + `/releases/tag/v1.0.0?x=\evil`,
 	} {
 		if err := ValidateReleaseURL(badRel); !errors.Is(err, ErrDisallowedURL) {
 			t.Errorf("ValidateReleaseURL(%q) = %v, want ErrDisallowedURL", badRel, err)
