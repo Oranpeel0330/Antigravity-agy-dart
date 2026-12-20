@@ -888,3 +888,37 @@ func TestIsReservedIslandConvIDReservesGlobal(t *testing.T) {
 		}
 	}
 }
+
+func TestSetTTLKeepaliveRejectsReservedPseudoIDs(t *testing.T) {
+	const tok = "ka-reserved-token"
+	h, _, _, _ := newTestSetup(t, ModeStandalone, tok)
+	doPost := func(payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/watchdog/action", strings.NewReader(payload))
+		req.Host = "127.0.0.1:8765"
+		req.Header.Set("X-Agy-Dart-Token", tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	for _, bad := range []string{"global", "GLOBAL", " global ", "all", "ALL", "app", "lifetime", " ALL ", "../bad"} {
+		body, err := json.Marshal(map[string]any{"action": "setTtlKeepalive", "conversationId": bad, "enabled": true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := doPost(string(body))
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Invalid 'conversationId' value") {
+			t.Errorf("setTtlKeepalive conversationId=%q: got %d (%s), want 400 Invalid 'conversationId' value", bad, rec.Code, rec.Body.String())
+		}
+	}
+	for _, good := range []string{"", "   ", "default", "DEFAULT", " default ", "__unbound__", "__UNBOUND__", "conv-123"} {
+		body, err := json.Marshal(map[string]any{"action": "setTtlKeepalive", "conversationId": good, "enabled": true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := doPost(string(body))
+		if rec.Code != http.StatusOK {
+			t.Errorf("setTtlKeepalive conversationId=%q: got %d (%s), want 200", good, rec.Code, rec.Body.String())
+		}
+	}
+}
