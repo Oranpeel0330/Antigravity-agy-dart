@@ -195,6 +195,36 @@ func TestFramerFatalHeaderErrorsAbortDesyncStream(t *testing.T) {
 			wantMsg: "malformed Content-Length header",
 		},
 		{
+			name:    "line1_space_before_colon_then_cl",
+			payload: fmt.Sprintf("Content-Length : 42\r\nContent-Length: 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "malformed Content-Length header",
+		},
+		{
+			name:    "line1_tab_before_colon_then_cl",
+			payload: fmt.Sprintf("Content-Length\t: 42\r\nContent-Length: 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "malformed Content-Length header",
+		},
+		{
+			name:    "line1_space_before_colon_only",
+			payload: fmt.Sprintf("Content-Length : 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "malformed Content-Length header",
+		},
+		{
+			name:    "line1_space_before_colon_lf_smuggled",
+			payload: fmt.Sprintf("Content-Length : 42\n%s", followUp),
+			wantMsg: "malformed Content-Length header",
+		},
+		{
+			name:    "line1_lower_space_before_colon",
+			payload: fmt.Sprintf("content-length : 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "malformed Content-Length header",
+		},
+		{
+			name:    "line1_space_before_colon_oversized",
+			payload: fmt.Sprintf("Content-Length : 42%s\r\n\r\n%s%s", strings.Repeat(" ", maxHeaderBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
 			name:    "oversized_cl_42_line_16mb",
 			payload: fmt.Sprintf("Content-Length: 42%s\r\n\r\n%s%s", strings.Repeat(" ", maxFrameBytes+1024), smuggledBody, followUp),
 			wantMsg: "oversized header",

@@ -48,6 +48,9 @@ func (f *framer) Next() (msg []byte, useContentLength bool, err error) {
 		if lErr != nil {
 			return nil, lErrIsHeader(lErr), lErr
 		}
+		if hasMalformedContentLengthPrefix(firstLine) {
+			return nil, true, &framingErr{code: -32600, message: "Invalid Request: malformed Content-Length header", useContentLength: true, fatal: true}
+		}
 		if hasHeaderPrefix(firstLine) {
 			headerBytes, hErr := f.readHeadersFromFirstLine(firstLine)
 			if hErr != nil {
@@ -105,9 +108,26 @@ func lErrIsHeader(err error) bool {
 	return ok && fe.useContentLength
 }
 
+func hasMalformedContentLengthPrefix(line []byte) bool {
+	trimmed := bytes.TrimLeft(line, " \t")
+	const name = "content-length"
+	if !hasASCIIPrefixFold(trimmed, name) {
+		return false
+	}
+	rest := trimmed[len(name):]
+	if len(rest) == 0 || (rest[0] != ' ' && rest[0] != '\t') {
+		return false
+	}
+	i := 0
+	for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t') {
+		i++
+	}
+	return i < len(rest) && rest[i] == ':'
+}
+
 func hasHeaderPrefix(line []byte) bool {
 	trimmed := bytes.TrimLeft(line, " \t")
-	return hasASCIIPrefixFold(trimmed, "content-length:") || hasASCIIPrefixFold(trimmed, "content-type:")
+	return hasASCIIPrefixFold(trimmed, "content-length:") || hasASCIIPrefixFold(trimmed, "content-type:") || hasMalformedContentLengthPrefix(line)
 }
 
 func hasASCIIPrefixFold(b []byte, prefix string) bool {
