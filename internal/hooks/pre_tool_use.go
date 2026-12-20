@@ -447,12 +447,19 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmSco
 						return res
 					}
 				} else {
+					stageTailLimited := false
+					stageTailSummaryLimited := false
+					if idx+1 < len(pipeStages) {
+						tailUnquoted := stripQuotedLiterals("| " + strings.Join(pipeStages[idx+1:], " | "))
+						stageTailLimited = hasBoundedPipeLimiter(tailUnquoted)
+						stageTailSummaryLimited = hasBoundedOuterSummaryLimiter(tailUnquoted)
+					}
 					for _, nestedItem := range nestedItems {
 						mergedCtx := shellDumpContext{
 							isScalarOutput:         nestedItem.ctx.isScalarOutput || segCtx.isScalarOutput,
-							isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || segCtx.isOuterLimitedPipe,
+							isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || segCtx.isOuterLimitedPipe || stageTailLimited,
 							isCapturedExpr:         nestedItem.ctx.isCapturedExpr || segCtx.isCapturedExpr,
-							hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
+							hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe || stageTailSummaryLimited,
 						}
 						if res := inspectShellDumpRecursive(rt, nestedCwd, sessionID, confirmScope, nestedItem.command, depth+1, mergedCtx, db); res.blocked || res.needDBForWarn {
 							return res
@@ -584,7 +591,7 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 		return runFallback()
 	}
 
-	if strings.EqualFold(rt.Config.SensitiveFileGuard, "deny") {
+	if guard := strings.ToLower(strings.TrimSpace(rt.Config.SensitiveFileGuard)); guard == "deny" || guard == "warn" {
 		for _, rawTarget := range rawTargets {
 			cleanTarget := expandShellDumpPath(rt, rawTarget)
 			if cleanTarget == "" {
@@ -594,12 +601,26 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 			if strings.ContainsAny(rawTarget, "*?") {
 				for _, absPat := range cands {
 					if sens, reason := security.DetectSensitiveFile(string(absPat)); sens {
-						return shellDumpResult{blocked: true, verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", rawTarget, reason))}
+						if guard == "deny" {
+							return shellDumpResult{blocked: true, verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", rawTarget, reason))}
+						}
+						if res, decided := sensitiveGuardVerdict(rt, sessionID, confirmScope, db, absPat, rawTarget, reason, "file dump"); decided && (res.blocked || res.needDBForWarn) {
+							return res
+						}
 					}
 					if matches, gErr := filepath.Glob(string(absPat)); gErr == nil {
 						for _, match := range matches {
 							if sens, reason := detectSensitiveResolved(match); sens {
-								return shellDumpResult{blocked: true, verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", rawTarget, reason))}
+								if guard == "deny" {
+									return shellDumpResult{blocked: true, verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", rawTarget, reason))}
+								}
+								matchAbs := pathutil.Abs(match)
+								if mp, mErr := pathutil.Resolve(effectiveCwd, match); mErr == nil {
+									matchAbs = mp
+								}
+								if res, decided := sensitiveGuardVerdict(rt, sessionID, confirmScope, db, matchAbs, rawTarget, reason, "file dump"); decided && (res.blocked || res.needDBForWarn) {
+									return res
+								}
 							}
 						}
 					}
@@ -608,7 +629,12 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 			}
 			for _, absPath := range cands {
 				if sens, reason := detectSensitiveResolved(string(absPath)); sens {
-					return shellDumpResult{blocked: true, verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", cleanTarget, reason))}
+					if guard == "deny" {
+						return shellDumpResult{blocked: true, verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", cleanTarget, reason))}
+					}
+					if res, decided := sensitiveGuardVerdict(rt, sessionID, confirmScope, db, absPath, cleanTarget, reason, "file dump"); decided && (res.blocked || res.needDBForWarn) {
+						return res
+					}
 				}
 			}
 		}
