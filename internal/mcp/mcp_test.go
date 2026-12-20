@@ -583,3 +583,46 @@ func TestDispatchInvalidMethodWithoutIDReturns32600AndPreservesNotificationSilen
 		t.Fatalf("expected no response for notifications/roots/list_changed, got %d", len(notifOut))
 	}
 }
+
+func TestFramingShortFrameAndOversizedNDJSONDrain(t *testing.T) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	srv := NewServer(Options{Name: "framing-test", Version: "1.0.0"})
+	done := make(chan int, 1)
+	go func() {
+		done <- srv.ServeStream(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	if _, err := io.WriteString(inW, "[]\n"); err != nil {
+		t.Fatal(err)
+	}
+	lineCh := make(chan string, 1)
+	go func() {
+		br := bufio.NewReader(outR)
+		line, _ := br.ReadString('\n')
+		lineCh <- line
+	}()
+	select {
+	case line := <-lineCh:
+		if !strings.Contains(line, "-32600") {
+			t.Fatalf("expected immediate -32600 for short frame, got %q", line)
+		}
+	case <-time.After(1500 * time.Millisecond):
+		_ = inW.Close()
+		t.Fatal("framer stalled on <16 byte NDJSON frame")
+	}
+	_ = inW.Close()
+	<-done
+
+	smuggled := strings.Repeat(" ", maxFrameBytes+65536) + `{"jsonrpc":"2.0","id":99,"method":"ping"}` + "\n"
+	var outBuf bytes.Buffer
+	srv.ServeStream(context.Background(), strings.NewReader(smuggled), &outBuf)
+	outStr := outBuf.String()
+	if strings.Contains(outStr, `"id":99`) {
+		t.Fatalf("oversized NDJSON line executed smuggled trailing payload: %q", outStr)
+	}
+	if !strings.Contains(outStr, "-32600") || strings.Count(outStr, "\n") != 1 {
+		t.Fatalf("expected single -32600 error line, got %q", outStr)
+	}
+}
