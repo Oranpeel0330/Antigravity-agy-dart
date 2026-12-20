@@ -174,6 +174,8 @@ func ValidateReadOnlyGitArgs(rawArgs []string) ([]string, error) {
 			}
 			if flagName == "--exclude-from" ||
 				(len(flagName) >= 11 && strings.HasPrefix("--exclude-from", flagName)) ||
+				flagName == "--exclude-per-directory" ||
+				(len(flagName) >= 11 && strings.HasPrefix("--exclude-per-directory", flagName)) ||
 				(strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.ContainsRune(arg[1:], 'X')) {
 				return nil, fmt.Errorf("flag %q is not allowed in read-only git ls-files query", arg)
 			}

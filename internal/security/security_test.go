@@ -231,6 +231,9 @@ func TestValidateReadOnlyGitArgs(t *testing.T) {
 		{"ls-files", "--exclude-from=/etc/passwd"},
 		{"ls-files", "--exclude-from", "/etc/passwd"},
 		{"ls-files", "--exclude-f=/etc/passwd"},
+		{"ls-files", "--exclude-per-directory", ".env"},
+		{"ls-files", "--exclude-per-directory=.env"},
+		{"ls-files", "--exclude-p=.env"},
 	} {
 		if _, err := ValidateReadOnlyGitArgs(bad); err == nil {
 			t.Errorf("ValidateReadOnlyGitArgs(%v) unexpectedly succeeded", bad)
