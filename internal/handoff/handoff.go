@@ -1669,7 +1669,7 @@ func extractStepAnyText(v any) string {
 				itemsText = s
 			}
 		}
-		if merged := transcript.MergeUserInputText(topText, itemsText); merged != "" {
+		if merged := mergeUserInputText(topText, itemsText); merged != "" {
 			return merged
 		}
 		if c, ok := x["content"]; ok {

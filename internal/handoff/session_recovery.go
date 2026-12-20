@@ -800,7 +800,8 @@ func extractUserInputText(v any, convID string) string {
 			parts = append(parts, s)
 		}
 	}
-	return transcript.MergeUserInputText(topText, joinUserInputFragments(parts))
+	itemsJoined := joinUserInputFragments(parts)
+	return mergeUserInputText(topText, itemsJoined)
 }
 
 func extractUserMessageRawText(m map[string]any, convID string) string {

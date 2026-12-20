@@ -4,6 +4,7 @@ import (
 	"agy-dart/internal/security"
 	"agy-dart/internal/transcript"
 	"agy-dart/internal/utf8cap"
+	"path"
 	"regexp"
 	"runtime"
 	"strings"
@@ -242,21 +243,56 @@ func normalizeActionName(raw string) string {
 	}
 }
 
+func cleanSlashPathPreservingPrefix(p string) string {
+	if p == "" {
+		return ""
+	}
+	if len(p) >= 3 && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) && p[1] == ':' && p[2] == '/' {
+		cleaned := path.Clean(p[2:])
+		if cleaned == "/" {
+			return p[:3]
+		}
+		return p[:2] + cleaned
+	}
+	if len(p) >= 2 && p[0] == '~' && p[1] == '/' {
+		rest := strings.TrimLeft(p[2:], "/")
+		if rest == "" {
+			return "~/"
+		}
+		cleaned := path.Clean(rest)
+		if cleaned == "." {
+			return "~/"
+		}
+		return "~/" + cleaned
+	}
+	if strings.HasPrefix(p, "//") && (len(p) == 2 || p[2] != '/') {
+		cleaned := strings.TrimPrefix(path.Clean("/"+p[2:]), "/")
+		return "//" + cleaned
+	}
+	return path.Clean(p)
+}
+
 func normalizeDecisionFilePath(rawFile string) string {
 	p := rawFile
 	if runtime.GOOS == "windows" {
 		p = strings.ReplaceAll(p, "\\", "/")
 	}
+	uncPrefix := ""
+	if strings.HasPrefix(p, "//") && (len(p) == 2 || p[2] != '/') {
+		uncPrefix = "//"
+		p = p[2:]
+	}
 	for strings.Contains(p, "//") {
 		p = strings.ReplaceAll(p, "//", "/")
 	}
+	p = uncPrefix + p
 	for strings.Contains(p, "/./") {
 		p = strings.ReplaceAll(p, "/./", "/")
 	}
 	for strings.HasPrefix(p, "./") {
 		p = strings.TrimPrefix(p, "./")
 	}
-	return p
+	return cleanSlashPathPreservingPrefix(p)
 }
 
 func unwrapQuotePair(target string) (inner string, quoted bool) {
