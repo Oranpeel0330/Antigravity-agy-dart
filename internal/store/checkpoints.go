@@ -740,9 +740,9 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 			if len(remainingOther) < len(otherFailures) {
 				otherSlot.UnresolvedFailures = remainingOther
 				otherSlot.UnresolvedCount = countUnresolvedFailures(remainingOther)
+				wasTimeout := otherSlot.Outcome == "timeout" || otherSlot.TimedOut
 				if len(remainingOther) > 0 {
 					top := remainingOther[0]
-					wasTimeout := otherSlot.Outcome == "timeout" || otherSlot.TimedOut
 					if !otherSlot.OK && !wasTimeout && !otherSlot.MissingDetails && otherSlot.CheckKey != top.CheckKey {
 						cmdText := top.Command
 						if cmdText == "" {
@@ -763,7 +763,7 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 						prevCopy := top
 						otherSlot.PreviousFailure = &prevCopy
 					}
-				} else if !otherSlot.OK && !otherSlot.TimedOut {
+				} else if !otherSlot.OK && !wasTimeout {
 					zero := 0
 					otherSlot.OK = true
 					otherSlot.Outcome = "pass"

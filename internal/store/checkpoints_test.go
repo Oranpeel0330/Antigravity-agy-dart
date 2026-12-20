@@ -1540,5 +1540,48 @@ func TestCrossSlotClearingHeadGuard(t *testing.T) {
 		}
 	})
 
+	t.Run("outcome_timeout_blocks_full_clear", func(t *testing.T) {
+		db, err := Open(pathutil.Abs(filepath.Join(t.TempDir(), "s.db")), CreateIfMissing, ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		sess := identity.SessionID("cross-full-clear-timeout")
+		headCmd := "go test ./pkg/timeout-only"
+		seedSlot(t, db, sess, VerificationSlot{
+			Command:            headCmd,
+			Name:               "head-timeout-outcome",
+			CheckKey:           "head:timeout-outcome",
+			OK:                 false,
+			Outcome:            "timeout",
+			TimedOut:           false,
+			ExitCode:           &failCode,
+			Summary:            "timeout outcome summary",
+			UnresolvedCount:    1,
+			UnresolvedFailures: makeFailures()[:1],
+			At:                 "2026-12-17T00:00:10Z",
+		})
+		cp, err := db.RecordVerification(sess, Verification{
+			Kind:           "build",
+			RuleID:         "run_checks",
+			Command:        buildCmd,
+			CheckKey:       buildID.CheckKey,
+			ExitCode:       &zero,
+			Passed:         &passedTrue,
+			Outcome:        "pass",
+			PassedCommands: []BatchCheckItem{{Name: "alpha", Command: testFailCmd}},
+			Worktree:       ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cp.LastTest == nil || len(cp.LastTest.UnresolvedFailures) != 0 || cp.LastTest.UnresolvedCount != 0 {
+			t.Fatalf("expected unresolved failures to clear to 0, got %+v", cp.LastTest)
+		}
+		if cp.LastTest.OK || cp.LastTest.Outcome != "timeout" || cp.LastTest.Command != headCmd || cp.LastTest.CheckKey != "head:timeout-outcome" {
+			t.Fatalf("expected outcome=timeout slot to block full clear to pass, got %+v", cp.LastTest)
+		}
+	})
+
 	_ = passedFalse
 }
