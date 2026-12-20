@@ -202,7 +202,11 @@ func parseContentLength(header []byte) (int, error) {
 		if colon < 0 {
 			continue
 		}
-		if !strings.EqualFold(strings.TrimSpace(line[:colon]), "content-length") {
+		name := strings.TrimLeft(line[:colon], " \t")
+		if !strings.EqualFold(name, "content-length") {
+			if strings.EqualFold(strings.TrimSpace(name), "content-length") {
+				return 0, &framingErr{code: -32600, message: "Invalid Request: malformed Content-Length header", useContentLength: true, fatal: true}
+			}
 			continue
 		}
 		if found {

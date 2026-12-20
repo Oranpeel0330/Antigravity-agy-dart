@@ -745,6 +745,26 @@ func TestFramingShortFrameAndOversizedNDJSONDrain(t *testing.T) {
 			payload: fmt.Sprintf("Content-Length: 60\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\r\n%sContent-Length: 42\r\n\r\n%s%s", strings.Repeat(" ", maxFrameBytes+1024), smuggledBody, followUp),
 			wantMsg: "oversized header",
 		},
+		{
+			name:    "cl_space_before_colon_after_ct",
+			payload: fmt.Sprintf("Content-Type: application/json\r\nContent-Length : 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
+		{
+			name:    "cl_tab_before_colon_after_ct",
+			payload: fmt.Sprintf("Content-Type: application/json\r\nContent-Length\t: 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
+		{
+			name:    "duplicate_cl_with_space_before_colon",
+			payload: fmt.Sprintf("Content-Length: 42\r\nContent-Length : 99\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
+		{
+			name:    "cl_matching_body_then_space_before_colon",
+			payload: fmt.Sprintf("Content-Length: %d\r\nContent-Length : 99\r\n\r\n%s%s", len(smuggledBody), smuggledBody, followUp),
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -762,4 +782,18 @@ func TestFramingShortFrameAndOversizedNDJSONDrain(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("leading_spaces_valid_cl_succeeds", func(t *testing.T) {
+		body := `{"jsonrpc":"2.0","id":201,"method":"ping"}`
+		payload := fmt.Sprintf("  Content-Length: %d\r\n\r\n%s", len(body), body)
+		outBuf.Reset()
+		rc := srv.ServeStream(context.Background(), strings.NewReader(payload), &outBuf)
+		if rc != 0 {
+			t.Fatalf("ServeStream rc = %d, want 0", rc)
+		}
+		got := outBuf.String()
+		if strings.Contains(got, "-32600") || !strings.Contains(got, `"id":201`) {
+			t.Fatalf("expected valid leading-space Content-Length ping response for id 201, got %q", got)
+		}
+	})
 }
