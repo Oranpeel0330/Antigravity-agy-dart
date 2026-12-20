@@ -2031,24 +2031,62 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		spaceSymDir := filepath.Join(t.TempDir(), "sym dir")
+		if err := os.MkdirAll(spaceSymDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(ws, ".env"), filepath.Join(spaceSymDir, "sym.txt")); err != nil {
+			t.Fatal(err)
+		}
+		wrapSingleSh := func(inner string, levels int) string {
+			cmd := inner
+			for i := 0; i < levels; i++ {
+				cmd = "sh -c " + strconvQuotePOSIX(cmd)
+			}
+			return cmd
+		}
+		wrapDoubleSh := func(inner string, levels int) string {
+			cmd := inner
+			for i := 0; i < levels; i++ {
+				cmd = "sh -c " + strconvQuoteDoublePOSIX(cmd)
+			}
+			return cmd
+		}
+
 		for _, tc := range []struct {
-			name string
-			cmd  string
+			name        string
+			cmd         string
+			wantTrigger string
 		}{
-			{"flags_then_short_C_symdir", fmt.Sprintf("env %s-C %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
-			{"flags_then_attached_C_symdir", fmt.Sprintf("env %s-C%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
-			{"flags_then_cluster_iC_symdir", fmt.Sprintf("env %s-iC %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
-			{"flags_then_cluster_iC_attached_symdir", fmt.Sprintf("env %s-iC%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
-			{"chdir_benign_flags_then_short_C_symdir", fmt.Sprintf("env -C %s %s-C %s cat sym.txt", strconvQuotePOSIX(benignWS), strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
-			{"flags_then_ch_eq_symdir", fmt.Sprintf("env %s--ch=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
-			{"flags_then_c_eq_symdir", fmt.Sprintf("env %s--c=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
-			{"flags_then_chd_symdir", fmt.Sprintf("env %s--chd %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
-			{"flags_then_chdi_eq_symdir", fmt.Sprintf("env %s--chdi=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
-			{"flags_then_chdir_symdir", fmt.Sprintf("env %s--chdir %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
-			{"flags_then_chdir_eq_symdir", fmt.Sprintf("env %s--chdir=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
-			{"flags_then_split_string_chdir_symdir", fmt.Sprintf("env %s-S %s", strings.Repeat("-i ", 520), strconvQuotePOSIX("-C "+strconvQuotePOSIX(symDir)+" cat sym.txt"))},
-			{"stderr_split_flags_then_chdir_symdir", fmt.Sprintf("env %s2>/dev/null %s-C %s cat sym.txt", strings.Repeat("-i ", 200), strings.Repeat("-i ", 350), strconvQuotePOSIX(symDir))},
-			{"flags_then_rel_chained_C_symdir", fmt.Sprintf("env %s-C %s -C sub cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(parentDir))},
+			{"flags_then_short_C_symdir", fmt.Sprintf("env %s-C %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
+			{"flags_then_attached_C_symdir", fmt.Sprintf("env %s-C%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
+			{"flags_then_cluster_iC_symdir", fmt.Sprintf("env %s-iC %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
+			{"flags_then_cluster_iC_attached_symdir", fmt.Sprintf("env %s-iC%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
+			{"chdir_benign_flags_then_short_C_symdir", fmt.Sprintf("env -C %s %s-C %s cat sym.txt", strconvQuotePOSIX(benignWS), strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
+			{"flags_then_ch_eq_symdir", fmt.Sprintf("env %s--ch=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
+			{"flags_then_c_eq_symdir", fmt.Sprintf("env %s--c=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
+			{"flags_then_chd_symdir", fmt.Sprintf("env %s--chd %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
+			{"flags_then_chdi_eq_symdir", fmt.Sprintf("env %s--chdi=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
+			{"flags_then_chdir_symdir", fmt.Sprintf("env %s--chdir %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
+			{"flags_then_chdir_eq_symdir", fmt.Sprintf("env %s--chdir=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
+			{"flags_then_split_string_chdir_symdir", fmt.Sprintf("env %s-S %s", strings.Repeat("-i ", 520), strconvQuotePOSIX("-C "+strconvQuotePOSIX(symDir)+" cat sym.txt")), "env prefix limit"},
+			{"stderr_split_flags_then_chdir_symdir", fmt.Sprintf("env %s2>/dev/null %s-C %s cat sym.txt", strings.Repeat("-i ", 200), strings.Repeat("-i ", 350), strconvQuotePOSIX(symDir)), "env prefix limit"},
+			{"flags_then_rel_chained_C_symdir", fmt.Sprintf("env %s-C %s -C sub cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(parentDir)), "env prefix limit"},
+			{"flags_then_nested_env_S_symdir", fmt.Sprintf("env %s-S 'env -S \"-C %s cat sym.txt\"'", strings.Repeat("-i ", 520), symDir), "env prefix limit"},
+			{"flags_then_nested_S_symdir", fmt.Sprintf("env %s-S '-S \"-C %s cat sym.txt\"'", strings.Repeat("-i ", 520), symDir), "env prefix limit"},
+			{"flags_then_nested_3x_env_S_symdir", fmt.Sprintf("env %s-S 'env -S \"env -S \\\"-C %s cat sym.txt\\\"\"'", strings.Repeat("-i ", 520), symDir), "env prefix limit"},
+			{"flags_then_nested_long_split_string_symdir", fmt.Sprintf("env %s--split-string='env --split-string=\"-C %s cat sym.txt\"'", strings.Repeat("-i ", 520), symDir), "env prefix limit"},
+			{"flags_then_nested_env_S_attached_iC_symdir", fmt.Sprintf("env %s-S 'env -S \"-iC%s cat sym.txt\"'", strings.Repeat("-i ", 520), symDir), "env prefix limit"},
+			{"flags_then_nested_env_S_attached_0C_symdir", fmt.Sprintf("env %s-S 'env -S \"-0C%s cat sym.txt\"'", strings.Repeat("-i ", 520), symDir), "env prefix limit"},
+			{"flags_then_nested_env_S_attached_vC_symdir", fmt.Sprintf("env %s-S 'env -S \"-vC%s cat sym.txt\"'", strings.Repeat("-i ", 520), symDir), "env prefix limit"},
+			{"flags_then_nested_env_S_rel_parent_sub", fmt.Sprintf("env %s-S 'env -S \"-C %s -C sub cat sym.txt\"'", strings.Repeat("-i ", 520), parentDir), "env prefix limit"},
+			{"flags_then_nested_env_S_dir_with_spaces", fmt.Sprintf("env %s-S %s", strings.Repeat("-i ", 520), strconvQuotePOSIX(fmt.Sprintf(`env -S "-C %s cat sym.txt"`, strconvQuotePOSIX(spaceSymDir)))), "env prefix limit"},
+			{"cap_inside_split_string_nested_S", fmt.Sprintf("env -S %s", strconvQuotePOSIX(fmt.Sprintf(`%s-S 'env -S "-C %s cat sym.txt"'`, strings.Repeat("-i ", 520), symDir))), "env split-string"},
+			{"nested_sh_c_7x_single_quoted", wrapSingleSh(fmt.Sprintf("env -C %s cat sym.txt", strconvQuotePOSIX(symDir)), 7), "nested wrapper depth limit"},
+			{"nested_sh_c_10x_single_quoted", wrapSingleSh(fmt.Sprintf("env -C %s cat sym.txt", strconvQuotePOSIX(symDir)), 10), "nested wrapper depth limit"},
+			{"nested_sh_c_7x_double_quoted", wrapDoubleSh(fmt.Sprintf("env -C %s cat sym.txt", strconvQuotePOSIX(symDir)), 7), "nested wrapper depth limit"},
+			{"nested_sh_c_10x_double_quoted", wrapDoubleSh(fmt.Sprintf("env -C %s cat sym.txt", strconvQuotePOSIX(symDir)), 10), "nested wrapper depth limit"},
+			{"nested_sh_c_10x_double_quoted_sym_quoted", wrapDoubleSh(fmt.Sprintf("env -C %s cat %s", strconvQuoteDoublePOSIX(symDir), strconvQuoteDoublePOSIX("sym.txt")), 10), "nested wrapper depth limit"},
 		} {
 			t.Run("deny_"+tc.name, func(t *testing.T) {
 				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
@@ -2059,8 +2097,8 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 				}, makeEnv("deny", dbPath))
 				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
 				reason, _ := m["reason"].(string)
-				if m["decision"] != "deny" || !strings.Contains(reason, "env prefix limit") {
-					t.Fatalf("cmd %s expected deny via env prefix limit, got %v", tc.name, m)
+				if m["decision"] != "deny" || !strings.Contains(reason, tc.wantTrigger) {
+					t.Fatalf("cmd %s expected deny via %s, got %v", tc.name, tc.wantTrigger, m)
 				}
 			})
 
@@ -2073,8 +2111,8 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 				}, makeEnv("warn", dbPath))
 				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
 				reason, _ := m["reason"].(string)
-				if m["decision"] != "deny" || !strings.Contains(strings.ToLower(reason), "warning") || !strings.Contains(reason, "env prefix limit") || !strings.Contains(reason, "Re-run the exact same command to confirm.") {
-					t.Fatalf("warn call 1 %s expected env prefix limit warning deny, got %v", tc.name, m)
+				if m["decision"] != "deny" || !strings.Contains(strings.ToLower(reason), "warning") || !strings.Contains(reason, tc.wantTrigger) || !strings.Contains(reason, "Re-run the exact same command to confirm.") {
+					t.Fatalf("warn call 1 %s expected %s warning deny, got %v", tc.name, tc.wantTrigger, m)
 				}
 				code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
 					"conversationId": "c1",
@@ -2088,6 +2126,15 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 			})
 		}
 
+		dirA := t.TempDir()
+		dirB := t.TempDir()
+		if err := os.Symlink(filepath.Join(ws, ".env"), filepath.Join(dirA, "benign.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dirB, "benign.txt"), []byte("hello"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
 		for _, mode := range []string{"deny", "warn"} {
 			for _, tc := range []struct {
 				name string
@@ -2096,6 +2143,12 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 				{"chained_echo", envChain + "echo ok"},
 				{"flags_echo", flagChain + "echo ok"},
 				{"flags_chdir_symdir_echo", fmt.Sprintf("env %s-C %s echo ok", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+				{"flags_nested_env_S_symdir_echo", fmt.Sprintf("env %s-S 'env -S \"-C %s echo ok\"'", strings.Repeat("-i ", 520), symDir)},
+				{"nested_sh_c_7x_symdir_echo", wrapSingleSh(fmt.Sprintf("env -C %s echo ok", strconvQuotePOSIX(symDir)), 7)},
+				{"nested_sh_c_10x_symdir_echo", wrapSingleSh(fmt.Sprintf("env -C %s echo ok", strconvQuotePOSIX(symDir)), 10)},
+				{"uncapped_last_wins_env_S", fmt.Sprintf("env -C %s -C %s -S 'cat\\_benign.txt'", strconvQuotePOSIX(dirA), strconvQuotePOSIX(dirB))},
+				{"uncapped_last_wins_sh_c", fmt.Sprintf("env -C %s -C %s sh -c 'cat benign.txt'", strconvQuotePOSIX(dirA), strconvQuotePOSIX(dirB))},
+				{"large_100kb_dummy_tokens_echo", "env " + strings.Repeat("-i ", 520) + strings.Repeat("tok ", 25000) + "echo ok"},
 			} {
 				t.Run("benign_"+mode+"_"+tc.name, func(t *testing.T) {
 					benignDB := filepath.Join(t.TempDir(), "db.sqlite")
