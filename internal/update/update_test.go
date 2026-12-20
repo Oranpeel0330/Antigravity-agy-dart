@@ -408,6 +408,8 @@ func TestCoordinatorRequiresSignatureByDefaultAndRestrictsRepoURLs(t *testing.T)
 
 	for _, badAsset := range []string{
 		"https://github.com/attacker/evil/releases/download/v99/agy-dart",
+		"http://github.com/" + Repo + "/releases/download/v99/agy-dart",
+		"javascript:alert(1)",
 		"https://github.com/" + Repo + "/releases/download/../../../attacker/evil/agy-dart",
 		"https://github.com/" + Repo + "/releases/download/%2e%2e/evil",
 		"https://github.com/" + Repo + "/releases/download/%252e%252e/evil",
@@ -429,8 +431,11 @@ func TestCoordinatorRequiresSignatureByDefaultAndRestrictsRepoURLs(t *testing.T)
 		if _, err := ValidateAssetURL(badAsset); !errors.Is(err, ErrDisallowedURL) {
 			t.Errorf("ValidateAssetURL(%q) = %v, want ErrDisallowedURL", badAsset, err)
 		}
-		if cands := BuildDownloadCandidates(badAsset, SourceCN, "zh"); len(cands) > 1 {
-			t.Errorf("BuildDownloadCandidates(%q) unexpectedly added mirrors: %v", badAsset, cands)
+		if cands := BuildDownloadCandidates(badAsset, SourceCN, "zh"); cands != nil {
+			t.Errorf("BuildDownloadCandidates(%q, SourceCN) = %v, want nil", badAsset, cands)
+		}
+		if cands := BuildDownloadCandidates(badAsset, SourceOfficial, "en"); cands != nil {
+			t.Errorf("BuildDownloadCandidates(%q, SourceOfficial) = %v, want nil", badAsset, cands)
 		}
 	}
 
@@ -494,6 +499,9 @@ func TestBuildDownloadCandidatesNormalizesUppercaseGitHubPrefix(t *testing.T) {
 	for _, input := range []string{
 		"HTTPS://github.com/" + Repo + "/releases/download/v1.22.0/agy-dart",
 		"https://GitHub.com/" + Repo + "/releases/download/v1.22.0/agy-dart",
+		CNMirrorPrefixes[0] + canonical,
+		CNMirrorPrefixes[1] + canonical,
+		"HTTPS://GHFAST.TOP/https://GitHub.com/" + Repo + "/releases/download/v1.22.0/agy-dart",
 	} {
 		cn := BuildDownloadCandidates(input, SourceCN, "zh")
 		if len(cn) != len(CNMirrorPrefixes)+1 {
