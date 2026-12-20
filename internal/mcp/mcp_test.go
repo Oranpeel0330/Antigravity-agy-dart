@@ -765,6 +765,46 @@ func TestFramingShortFrameAndOversizedNDJSONDrain(t *testing.T) {
 			payload: fmt.Sprintf("Content-Length: %d\r\nContent-Length : 99\r\n\r\n%s%s", len(smuggledBody), smuggledBody, followUp),
 			wantMsg: "Invalid Request: malformed Content-Length header",
 		},
+		{
+			name:    "line1_cl_space_before_colon_then_valid_cl",
+			payload: fmt.Sprintf("Content-Length : 42\r\nContent-Length: 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
+		{
+			name:    "line1_cl_tab_before_colon_then_valid_cl",
+			payload: fmt.Sprintf("Content-Length\t: 42\r\nContent-Length: 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
+		{
+			name:    "line1_cl_space_before_colon_only",
+			payload: fmt.Sprintf("Content-Length : 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
+		{
+			name:    "line1_cl_space_before_colon_single_line_smuggled",
+			payload: "Content-Length : 42\n" + followUp,
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
+		{
+			name:    "line1_cl_vtab_before_colon_only",
+			payload: fmt.Sprintf("Content-Length\v: 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
+		{
+			name:    "line1_cl_nbsp_before_colon_only",
+			payload: fmt.Sprintf("Content-Length\u00a0: 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
+		{
+			name:    "oversized_cl_space_before_colon_16k",
+			payload: fmt.Sprintf("Content-Length : 42%s\r\n\r\n%s%s", strings.Repeat(" ", maxHeaderBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "oversized_cl_spaces_before_colon_16k",
+			payload: fmt.Sprintf("Content-Length%s: 42\r\n\r\n%s%s", strings.Repeat(" ", maxHeaderBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
