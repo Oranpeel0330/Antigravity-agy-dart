@@ -2747,13 +2747,27 @@ export class WatchdogMonitor {
         ? this.readTailFn(transcriptPath, 131072)
         : readTranscriptTail(transcriptPath);
       if (!Array.isArray(steps) || steps.length === 0) {
-        const emptyRes = { blocked: false, summary: null, need: 2 };
+        const emptyRes = { blocked: false, postCompact: false, summary: null, need: 2 };
         if (this._shortCliffCache.size >= 256) {
           const oldestKey = this._shortCliffCache.keys().next().value;
           if (oldestKey !== undefined) this._shortCliffCache.delete(oldestKey);
         }
         this._shortCliffCache.set(cacheKey, emptyRes);
         return emptyRes;
+      }
+      // Manual/auto /compact does not fire PreInvocation/Stop hooks, leaving the IDLE lease
+      // with stale pre-compact contextTokens. If the latest transcript tail shows a CHECKPOINT
+      // or /compact with no subsequent PLANNER_RESPONSE, the prefix cache is already cold and
+      // there is no warm post-compact context worth keeping alive.
+      const latestTurnInfo = inspectLatestTurnInSteps(steps);
+      if (latestTurnInfo?.hasCompactionAfterLastPlanner) {
+        const compactRes = { blocked: false, postCompact: true, summary: null, need: 2 };
+        if (this._shortCliffCache.size >= 256) {
+          const oldestKey = this._shortCliffCache.keys().next().value;
+          if (oldestKey !== undefined) this._shortCliffCache.delete(oldestKey);
+        }
+        this._shortCliffCache.set(cacheKey, compactRes);
+        return compactRes;
       }
       const cfg = this.getConfig?.() || {};
       let historicalTtlByProfile = null;
@@ -3158,9 +3172,25 @@ export class WatchdogMonitor {
         continue;
       }
 
-      // Pre-emptive short-cliff churn breaker (#1665/#1720): pause auto-keepalive without
-      // consuming usedCount or writing kaState when recent short-gap zero-read churn is active.
+      // Pre-emptive short-cliff churn breaker (#1665/#1720) & post-compact staleness guard:
+      // pause auto-keepalive without consuming usedCount or writing kaState when recent
+      // short-gap zero-read churn is active or when a /compact / CHECKPOINT occurred after
+      // the last PLANNER_RESPONSE (hooks do not fire on /compact, leaving stale contextTokens).
       const cliffGuard = this._evaluateShortCliffGuard(store, lease, workingLease, idleAnchorTs, nowWallMs);
+      if (cliffGuard.postCompact) {
+        this._shortCliffSkips.delete(lease.conversationId);
+        this._turn0BackfillChecked.set(lease.conversationId, idleAnchorTs);
+        if (Number(workingLease.contextTokens || 0) > 0) {
+          const compactedLease = {
+            ...workingLease,
+            contextTokens: 0
+          };
+          writeWatchdogLeaseIfUnchanged(store, workingLease.updatedTs, workingLease.phase, compactedLease);
+          workingLease = compactedLease;
+          updatedLeasesById.set(lease.conversationId, compactedLease);
+        }
+        continue;
+      }
       if (cliffGuard.blocked) {
         this._shortCliffSkips.set(lease.conversationId, {
           skippedReason: "short_cliff_churn",

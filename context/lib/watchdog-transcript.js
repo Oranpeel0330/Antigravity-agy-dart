@@ -498,7 +498,29 @@ export function inspectLatestTurnInSteps(steps = []) {
     }
   }
 
-  if (lastPlannerIdx < 0 || !lastPlannerUsage) return empty;
+  if (lastPlannerIdx < 0 || !lastPlannerUsage) {
+    let sawCompaction = false;
+    for (let i = 0; i < steps.length; i++) {
+      const s = steps[i];
+      if (!s || typeof s !== "object" || isEmbeddedSubagentStepLite(s)) continue;
+      const tUpper = String(s.type || "").toUpperCase();
+      const rLower = String(s.role || "").toLowerCase();
+      if (tUpper === "CHECKPOINT" || /(?:COMPACT|TRUNCAT|CONTEXT_SUMMARY|CONVERSATION_SUMMARY|CONTEXT_RESET)/i.test(tUpper)) {
+        sawCompaction = true;
+        break;
+      }
+      if (tUpper === "USER_INPUT" || rLower === "user" || tUpper === "SYSTEM_MESSAGE") {
+        const txt = extractGenesisStepText(s).trim();
+        if (txt && /(?:^|<user_request>\s*)\/compact(?:\s|<\/user_request>|$)/i.test(txt)) {
+          sawCompaction = true;
+          break;
+        }
+      }
+    }
+    return sawCompaction
+      ? { ...empty, hasCompactionAfterLastPlanner: true, hasPromptAfterLastPlanner: true }
+      : empty;
+  }
 
   const lastPlannerHasActiveToolCalls = stepHasActiveNonFinishCallsLite(steps[lastPlannerIdx]);
   let hasPromptAfterLastPlanner = false;
@@ -528,17 +550,19 @@ export function inspectLatestTurnInSteps(steps = []) {
       s.toolCallId !== undefined ||
       s.call_id !== undefined
     ) {
-      sawToolResultAfterLastPlanner = true;
+      if (!hasPromptAfterLastPlanner) {
+        sawToolResultAfterLastPlanner = true;
+      }
       continue;
     }
     if (tUpper === "USER_INPUT" || rLower === "user" || tUpper === "SYSTEM_MESSAGE") {
       const txt = extractGenesisStepText(s).trim();
       if (txt) {
+        hasPromptAfterLastPlanner = true;
         if (/(?:^|<user_request>\s*)\/compact(?:\s|<\/user_request>|$)/i.test(txt)) {
           hasCompactionAfterLastPlanner = true;
+          break;
         }
-        hasPromptAfterLastPlanner = true;
-        break;
       }
     }
   }
@@ -625,6 +649,7 @@ export function inspectLatestTurnInSteps(steps = []) {
     maxTokens: lastPlannerUsage.maxTokens || latestMaxTokens,
     model: lastPlannerUsage.model || latestModel,
     hasPromptAfterLastPlanner,
+    hasCompactionAfterLastPlanner,
     hasToolContinuationAfterLastPlanner: Boolean(lastPlannerHasActiveToolCalls || sawToolResultAfterLastPlanner),
     precededByKeepalivePrompt,
     precededByGenuineUser: sawGenuineUserAfterKeepalive,
