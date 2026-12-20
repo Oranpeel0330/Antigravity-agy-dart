@@ -466,7 +466,7 @@ func (d Deps) callPurge(ctx context.Context, c mcp.Call) mcp.Reply {
 		}
 	}
 
-	okVal := res.OK && !(vacuum && maintainErr != "")
+	okVal := res.OK && maintainErr == ""
 	fields := stablejson.Ordered{
 		{Key: "ok", Value: okVal},
 		{Key: "purged", Value: string(res.Purged)},
