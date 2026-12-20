@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"hash/fnv"
 	"io"
 	"io/fs"
 	"os"
@@ -1381,7 +1382,20 @@ func (ws *Workspace) saveSnapshotV3WithLimit(filePath string, maxBytes int) erro
 	return writeSnapshotAtomic(filePath, buf)
 }
 
-var snapshotRenameMu sync.Mutex
+var snapshotRenameStripes [64]sync.Mutex
+
+func snapshotRenameLock(goos, filePath string) *sync.Mutex {
+	key := filepath.Clean(filePath)
+	if abs, err := filepath.Abs(filePath); err == nil {
+		key = abs
+	}
+	if goos == "windows" || goos == "darwin" {
+		key = strings.ToLower(key)
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(key))
+	return &snapshotRenameStripes[h.Sum64()%uint64(len(snapshotRenameStripes))]
+}
 
 func writeSnapshotAtomic(filePath string, data []byte) error {
 	dir := filepath.Dir(filePath)
@@ -1415,8 +1429,9 @@ func writeSnapshotAtomic(filePath string, data []byte) error {
 }
 
 func renameSnapshotWithRetry(tmp, filePath string) error {
-	snapshotRenameMu.Lock()
-	defer snapshotRenameMu.Unlock()
+	mu := snapshotRenameLock(runtime.GOOS, filePath)
+	mu.Lock()
+	defer mu.Unlock()
 
 	var lastErr error
 	for attempt := 0; attempt <= 6; attempt++ {
@@ -1425,7 +1440,7 @@ func renameSnapshotWithRetry(tmp, filePath string) error {
 			return nil
 		}
 		lastErr = err
-		if !isTransientSnapshotRenameErr(runtime.GOOS, err) || attempt == 6 {
+		if !isTransientSnapshotRenameErr(err) || attempt == 6 {
 			return err
 		}
 		time.Sleep(time.Duration(12*(attempt+1)) * time.Millisecond)
@@ -1433,29 +1448,8 @@ func renameSnapshotWithRetry(tmp, filePath string) error {
 	return lastErr
 }
 
-func isTransientSnapshotRenameErr(goos string, err error) bool {
-	if goos != "windows" || err == nil {
-		return false
-	}
-	if errors.Is(err, fs.ErrPermission) {
-		return true
-	}
-	var linkErr *os.LinkError
-	if errors.As(err, &linkErr) && linkErr.Err != nil {
-		return isTransientWinLockMessage(linkErr.Err.Error())
-	}
-	var pathErr *os.PathError
-	if errors.As(err, &pathErr) && pathErr.Err != nil {
-		return isTransientWinLockMessage(pathErr.Err.Error())
-	}
-	return isTransientWinLockMessage(err.Error())
-}
-
-func isTransientWinLockMessage(msg string) bool {
-	lower := strings.ToLower(msg)
-	return strings.Contains(lower, "access is denied") ||
-		strings.Contains(lower, "being used by another process") ||
-		strings.Contains(lower, "sharing violation")
+func isTransientWinErrno(code uintptr) bool {
+	return code == 5 || code == 32
 }
 
 func sameSnapshotPath(a, b string) bool {

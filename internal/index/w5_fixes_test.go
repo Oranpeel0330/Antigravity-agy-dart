@@ -279,29 +279,75 @@ func TestPruneSnapshotsCaseSensitiveOnPOSIX(t *testing.T) {
 }
 
 func TestIsTransientSnapshotRenameErr(t *testing.T) {
-	accessDenied := &os.LinkError{Op: "rename", Old: "a.tmp", New: "a", Err: errors.New("Access is denied.")}
-	sharingViolation := &os.LinkError{Op: "rename", Old: "a.tmp", New: "a", Err: errors.New("The process cannot access the file because it is being used by another process.")}
-	nonTransient := &os.LinkError{Op: "rename", Old: "a.tmp", New: "a", Err: errors.New("no such file or directory")}
-
-	cases := []struct {
+	errnoCases := []struct {
 		name string
-		goos string
-		err  error
+		code uintptr
 		want bool
 	}{
-		{name: "nil error on windows", goos: "windows", err: nil, want: false},
-		{name: "permission on linux", goos: "linux", err: fs.ErrPermission, want: false},
-		{name: "access denied on darwin", goos: "darwin", err: accessDenied, want: false},
-		{name: "permission on windows", goos: "windows", err: fs.ErrPermission, want: true},
-		{name: "link error access denied on windows", goos: "windows", err: accessDenied, want: true},
-		{name: "link error sharing violation on windows", goos: "windows", err: sharingViolation, want: true},
-		{name: "non-transient link error on windows", goos: "windows", err: nonTransient, want: false},
+		{name: "zero", code: 0, want: false},
+		{name: "ENOENT", code: 2, want: false},
+		{name: "ERROR_ACCESS_DENIED", code: 5, want: true},
+		{name: "EEXIST", code: 17, want: false},
+		{name: "ERROR_SHARING_VIOLATION", code: 32, want: true},
+		{name: "ERROR_INVALID_PARAMETER", code: 87, want: false},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := isTransientSnapshotRenameErr(tc.goos, tc.err); got != tc.want {
-				t.Fatalf("isTransientSnapshotRenameErr(%q, %v) = %v, want %v", tc.goos, tc.err, got, tc.want)
+	for _, tc := range errnoCases {
+		t.Run("errno/"+tc.name, func(t *testing.T) {
+			if got := isTransientWinErrno(tc.code); got != tc.want {
+				t.Fatalf("isTransientWinErrno(%d) = %v, want %v", tc.code, got, tc.want)
 			}
 		})
+	}
+
+	if runtime.GOOS != "windows" {
+		accessDenied := &os.LinkError{Op: "rename", Old: "a.tmp", New: "a", Err: errors.New("Access is denied.")}
+		sharingViolation := &os.LinkError{Op: "rename", Old: "a.tmp", New: "a", Err: errors.New("The process cannot access the file because it is being used by another process.")}
+		nonWindowsCases := []struct {
+			name string
+			err  error
+		}{
+			{name: "nil", err: nil},
+			{name: "permission", err: fs.ErrPermission},
+			{name: "link error access denied", err: accessDenied},
+			{name: "link error sharing violation", err: sharingViolation},
+		}
+		for _, tc := range nonWindowsCases {
+			t.Run("non-windows/"+tc.name, func(t *testing.T) {
+				if isTransientSnapshotRenameErr(tc.err) {
+					t.Fatalf("isTransientSnapshotRenameErr(%v) = true on %s, want false", tc.err, runtime.GOOS)
+				}
+			})
+		}
+	}
+}
+
+func TestSnapshotRenameLock(t *testing.T) {
+	dir := t.TempDir()
+	absA := filepath.Join(dir, "Snapshot.agyfst")
+	absLower := filepath.Join(dir, "snapshot.agyfst")
+	cleaned := filepath.Join(dir, ".", "sub", "..", "Snapshot.agyfst")
+
+	if snapshotRenameLock("windows", absA) != snapshotRenameLock("windows", absLower) {
+		t.Fatalf("expected case-folded windows paths to share the same stripe")
+	}
+	if snapshotRenameLock("darwin", absA) != snapshotRenameLock("darwin", absLower) {
+		t.Fatalf("expected case-folded darwin paths to share the same stripe")
+	}
+	if snapshotRenameLock("linux", absA) != snapshotRenameLock("linux", cleaned) {
+		t.Fatalf("expected cleaned path to share the same stripe as abs path")
+	}
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel, err := filepath.Rel(cwd, absA); err == nil {
+		if snapshotRenameLock("linux", absA) != snapshotRenameLock("linux", rel) {
+			t.Fatalf("expected relative path %q and abs path %q to share the same stripe", rel, absA)
+		}
+	}
+
+	if snapshotRenameLock("linux", absA) == snapshotRenameLock("linux", absLower) {
+		t.Fatalf("expected case-distinct linux paths %q and %q to map to different stripes", absA, absLower)
 	}
 }
