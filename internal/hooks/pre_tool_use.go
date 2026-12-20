@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 
 	"agy-dart/internal/clifilter"
 	"agy-dart/internal/filters"
@@ -260,7 +261,7 @@ func maybeShellDumpDeny(rt *Runtime, c Call, cmd string) (PreToolVerdict, bool) 
 
 func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, parentCtx shellDumpContext) (PreToolVerdict, bool) {
 	if depth >= maxShellDumpInspectDepth {
-		return PreToolVerdict{}, false
+		return checkFailClosedSensitiveFallback(rt, cwdRaw, "wrapper recursion depth limit", cmd)
 	}
 	cleanCmd := strings.TrimSpace(cmd)
 	if cleanCmd == "" {
@@ -297,8 +298,23 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, paren
 			return v, true
 		}
 
-		if depth+1 < maxShellDumpInspectDepth {
-			for _, nestedItem := range extractNestedShellCommands(seg) {
+		for _, nestedItem := range extractNestedShellCommands(seg) {
+			mergedCtx := shellDumpContext{
+				isScalarOutput:         nestedItem.ctx.isScalarOutput || segCtx.isScalarOutput,
+				isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || segCtx.isOuterLimitedPipe,
+				isCapturedExpr:         nestedItem.ctx.isCapturedExpr || segCtx.isCapturedExpr,
+				hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
+			}
+			if v, deny := inspectShellDumpRecursive(rt, activeCwd, nestedItem.command, depth+1, mergedCtx); deny {
+				return v, true
+			}
+		}
+
+		for _, pipeSuffix := range splitTopLevelPipeSuffixes(seg) {
+			if v, deny := inspectSingleShellDumpSegment(rt, activeCwd, pipeSuffix, segCtx); deny {
+				return v, true
+			}
+			for _, nestedItem := range extractLeadingShellCommands(pipeSuffix) {
 				mergedCtx := shellDumpContext{
 					isScalarOutput:         nestedItem.ctx.isScalarOutput || segCtx.isScalarOutput,
 					isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || segCtx.isOuterLimitedPipe,
@@ -307,25 +323,6 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, paren
 				}
 				if v, deny := inspectShellDumpRecursive(rt, activeCwd, nestedItem.command, depth+1, mergedCtx); deny {
 					return v, true
-				}
-			}
-		}
-
-		for _, pipeSuffix := range splitTopLevelPipeSuffixes(seg) {
-			if v, deny := inspectSingleShellDumpSegment(rt, activeCwd, pipeSuffix, segCtx); deny {
-				return v, true
-			}
-			if depth+1 < maxShellDumpInspectDepth {
-				for _, nestedItem := range extractLeadingShellCommands(pipeSuffix) {
-					mergedCtx := shellDumpContext{
-						isScalarOutput:         nestedItem.ctx.isScalarOutput || segCtx.isScalarOutput,
-						isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || segCtx.isOuterLimitedPipe,
-						isCapturedExpr:         nestedItem.ctx.isCapturedExpr || segCtx.isCapturedExpr,
-						hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
-					}
-					if v, deny := inspectShellDumpRecursive(rt, activeCwd, nestedItem.command, depth+1, mergedCtx); deny {
-						return v, true
-					}
 				}
 			}
 		}
@@ -416,16 +413,31 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, parentCtx sh
 	}
 
 	cmdNoStderr := stderrRedirRE.ReplaceAllString(cleanCmd, " ")
-	verb, restAfterVerb, matched := matchFileDumpVerb(cmdNoStderr)
+	unwrapRes := unwrapCommandWrappers(cmdNoStderr)
+	runFallback := func() (PreToolVerdict, bool) {
+		if !unwrapRes.usedEnvSplit && !unwrapRes.hitLimit {
+			return PreToolVerdict{}, false
+		}
+		trigger := "env -S"
+		if unwrapRes.hitLimit {
+			trigger = "wrapper unwrap limit"
+		}
+		texts := make([]string, 0, 2+len(unwrapRes.splitArgs))
+		texts = append(texts, cleanCmd, unwrapRes.effective)
+		texts = append(texts, unwrapRes.splitArgs...)
+		return checkFailClosedSensitiveFallback(rt, cwdRaw, trigger, texts...)
+	}
+
+	verb, restAfterVerb, matched := matchFileDumpVerbEffective(unwrapRes.effective)
 	if !matched {
-		return PreToolVerdict{}, false
+		return runFallback()
 	}
 	if verb == "type" && runtime.GOOS != "windows" {
-		return PreToolVerdict{}, false
+		return runFallback()
 	}
 	rawTargets := extractFileDumpTargets(restAfterVerb, verb)
 	if len(rawTargets) == 0 {
-		return PreToolVerdict{}, false
+		return runFallback()
 	}
 
 	if strings.EqualFold(rt.Config.SensitiveFileGuard, "deny") {
@@ -458,6 +470,9 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, parentCtx sh
 				return Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", cleanTarget, reason)), true
 			}
 		}
+	}
+	if v, deny := runFallback(); deny {
+		return v, true
 	}
 
 	unquotedNoStderr := stripQuotedLiterals(cmdNoStderr)
@@ -544,11 +559,156 @@ func scanSingleQuotedEnd(s string, start int) int {
 	return len(s)
 }
 
+func scanANSICQuotedEnd(s string, start int) int {
+	i := start + 2
+	for i < len(s) {
+		if s[i] == '\\' && i+1 < len(s) {
+			i += 2
+			continue
+		}
+		if s[i] == '\'' {
+			return i + 1
+		}
+		i++
+	}
+	return len(s)
+}
+
+func isHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+func hexVal(b byte) rune {
+	switch {
+	case b >= '0' && b <= '9':
+		return rune(b - '0')
+	case b >= 'a' && b <= 'f':
+		return rune(b-'a') + 10
+	default:
+		return rune(b-'A') + 10
+	}
+}
+
+func readANSICQuoted(s string, pos int) (string, int) {
+	n := len(s)
+	var b strings.Builder
+	i := pos + 2
+	for i < n && s[i] != '\'' {
+		if s[i] == '\\' && i+1 < n {
+			next := s[i+1]
+			switch next {
+			case 'n':
+				b.WriteByte('\n')
+				i += 2
+			case 't':
+				b.WriteByte('\t')
+				i += 2
+			case 'r':
+				b.WriteByte('\r')
+				i += 2
+			case 'v':
+				b.WriteByte('\v')
+				i += 2
+			case 'f':
+				b.WriteByte('\f')
+				i += 2
+			case 'a':
+				b.WriteByte('\a')
+				i += 2
+			case 'b':
+				b.WriteByte('\b')
+				i += 2
+			case 'e', 'E':
+				b.WriteByte(0x1b)
+				i += 2
+			case '\\', '\'', '"', '?':
+				b.WriteByte(next)
+				i += 2
+			case 'x':
+				j := i + 2
+				var val byte
+				digits := 0
+				for j < n && digits < 2 && isHexDigit(s[j]) {
+					val = val*16 + byte(hexVal(s[j]))
+					j++
+					digits++
+				}
+				if digits > 0 {
+					b.WriteByte(val)
+					i = j
+				} else {
+					b.WriteString(`\x`)
+					i += 2
+				}
+			case 'u', 'U':
+				maxDigits := 4
+				if next == 'U' {
+					maxDigits = 8
+				}
+				j := i + 2
+				var r rune
+				digits := 0
+				for j < n && digits < maxDigits && isHexDigit(s[j]) {
+					r = r*16 + hexVal(s[j])
+					j++
+					digits++
+				}
+				if digits > 0 {
+					if utf8.ValidRune(r) {
+						b.WriteRune(r)
+					} else {
+						b.WriteRune(utf8.RuneError)
+					}
+					i = j
+				} else {
+					b.WriteByte('\\')
+					b.WriteByte(next)
+					i += 2
+				}
+			case '0', '1', '2', '3', '4', '5', '6', '7':
+				j := i + 1
+				var val int
+				digits := 0
+				for j < n && digits < 3 && s[j] >= '0' && s[j] <= '7' {
+					val = val*8 + int(s[j]-'0')
+					j++
+					digits++
+				}
+				b.WriteByte(byte(val))
+				i = j
+			case 'c':
+				if i+2 < n {
+					b.WriteByte(s[i+2] & 0x1f)
+					i += 3
+				} else {
+					b.WriteString(`\c`)
+					i += 2
+				}
+			default:
+				b.WriteByte('\\')
+				b.WriteByte(next)
+				i += 2
+			}
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	if i < n && s[i] == '\'' {
+		i++
+	}
+	return b.String(), i
+}
+
 func findBalancedDelimiterEnd(s string, start int, open, close byte) int {
 	depth := 0
 	i := start
 	for i < len(s) {
 		ch := s[i]
+		if ch == '$' && i+1 < len(s) && s[i+1] == '\'' {
+			i = scanANSICQuotedEnd(s, i)
+			continue
+		}
 		if ch == '"' {
 			i = scanDoubleQuotedEnd(s, i)
 			continue
@@ -580,6 +740,10 @@ func splitTopLevelCommandSegments(cmd string) []string {
 	n := len(cmd)
 	for i := 0; i < n; {
 		ch := cmd[i]
+		if ch == '$' && i+1 < n && cmd[i+1] == '\'' {
+			i = scanANSICQuotedEnd(cmd, i)
+			continue
+		}
 		if ch == '"' {
 			i = scanDoubleQuotedEnd(cmd, i)
 			continue
@@ -655,6 +819,10 @@ func splitTopLevelPipeSuffixes(seg string) []string {
 	n := len(seg)
 	for i := 0; i < n; {
 		ch := seg[i]
+		if ch == '$' && i+1 < n && seg[i+1] == '\'' {
+			i = scanANSICQuotedEnd(seg, i)
+			continue
+		}
 		if ch == '"' {
 			i = scanDoubleQuotedEnd(seg, i)
 			continue
@@ -722,6 +890,10 @@ func unquoteShellScriptArg(raw string) string {
 	if len(s) < 2 {
 		return s
 	}
+	if len(s) >= 3 && s[0] == '$' && s[1] == '\'' && s[len(s)-1] == '\'' && scanANSICQuotedEnd(s, 0) == len(s) {
+		decoded, _ := readANSICQuoted(s, 0)
+		return decoded
+	}
 	if s[0] == '\'' && s[len(s)-1] == '\'' && scanSingleQuotedEnd(s, 0) == len(s) {
 		return strings.ReplaceAll(s[1:len(s)-1], "''", "'")
 	}
@@ -731,10 +903,16 @@ func unquoteShellScriptArg(raw string) string {
 		b.Grow(len(inner))
 		for i := 0; i < len(inner); i++ {
 			ch := inner[i]
-			if ch == '\\' && i+1 < len(inner) && (inner[i+1] == '"' || inner[i+1] == '\\' || inner[i+1] == '$' || inner[i+1] == '`') {
-				b.WriteByte(inner[i+1])
-				i++
-				continue
+			if ch == '\\' && i+1 < len(inner) {
+				if inner[i+1] == '\n' {
+					i++
+					continue
+				}
+				if inner[i+1] == '"' || inner[i+1] == '\\' || inner[i+1] == '$' || inner[i+1] == '`' {
+					b.WriteByte(inner[i+1])
+					i++
+					continue
+				}
 			}
 			if ch == '`' && i+1 < len(inner) && (inner[i+1] == '"' || inner[i+1] == '`' || inner[i+1] == '$') {
 				b.WriteByte(inner[i+1])
@@ -864,7 +1042,7 @@ func extractLeadingShellCommands(seg string) []nestedShellCmd {
 		}
 	}
 
-	effective := unwrapCommandWrappers(seg)
+	effective := unwrapCommandWrappers(seg).effective
 	if effective == "" {
 		return nil
 	}
@@ -890,7 +1068,9 @@ func extractLeadingShellCommands(seg string) []nestedShellCmd {
 			}
 			tokStart := pos
 			for pos < len(effective) && effective[pos] != ' ' && effective[pos] != '\t' && effective[pos] != '\r' && effective[pos] != '\n' {
-				if effective[pos] == '"' {
+				if effective[pos] == '$' && pos+1 < len(effective) && effective[pos+1] == '\'' {
+					pos = scanANSICQuotedEnd(effective, pos)
+				} else if effective[pos] == '"' {
 					pos = scanDoubleQuotedEnd(effective, pos)
 				} else if effective[pos] == '\'' {
 					pos = scanSingleQuotedEnd(effective, pos)
@@ -904,18 +1084,17 @@ func extractLeadingShellCommands(seg string) []nestedShellCmd {
 				pushNested(unquoteShellScriptArg(effective[pos:]), shellDumpContext{})
 				break
 			}
-			if !isPs && (tok == "-c" || posixShortCFlagRE.MatchString(tok)) {
-				scriptArg, _ := readShellToken(effective, pos)
+			if !isPs && (tok == "-c" || (!strings.HasPrefix(tok, "-O") && !strings.HasPrefix(tok, "-o") && posixShortCFlagRE.MatchString(tok))) {
+				scriptArg, scriptEnd := readShellToken(effective, pos)
+				rawTrimmed := strings.TrimLeft(effective[pos:scriptEnd], " \t\r\n")
+				if rawTrimmed == "--" {
+					scriptArg, _ = readShellToken(effective, scriptEnd)
+				}
 				pushNested(scriptArg, shellDumpContext{})
 				break
 			}
-			if !isPs && (tok == "-o" || tok == "+o") {
-				for pos < len(effective) && (effective[pos] == ' ' || effective[pos] == '\t') {
-					pos++
-				}
-				for pos < len(effective) && effective[pos] != ' ' && effective[pos] != '\t' && effective[pos] != '\r' && effective[pos] != '\n' {
-					pos++
-				}
+			if !isPs && (tok == "-o" || tok == "+o" || tok == "-O" || tok == "+O" || tok == "--rcfile" || tok == "--init-file") {
+				_, pos = readShellToken(effective, pos)
 				continue
 			}
 			if isPs && psValFlags[lowerTok] {
@@ -933,7 +1112,7 @@ func extractLeadingShellCommands(seg string) []nestedShellCmd {
 				}
 				continue
 			}
-			if !strings.HasPrefix(tok, "-") {
+			if !strings.HasPrefix(tok, "-") && (isPs || !strings.HasPrefix(tok, "+")) {
 				break
 			}
 		}
@@ -954,6 +1133,10 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 	n := len(seg)
 	for i := 0; i < n; {
 		ch := seg[i]
+		if ch == '$' && i+1 < n && seg[i+1] == '\'' {
+			i = scanANSICQuotedEnd(seg, i)
+			continue
+		}
 		if ch == '\'' {
 			i = scanSingleQuotedEnd(seg, i)
 			continue
@@ -1123,6 +1306,11 @@ func stripQuotedLiterals(cmd string) string {
 	b.Grow(len(cmd))
 	for i := 0; i < len(cmd); {
 		ch := cmd[i]
+		if ch == '$' && i+1 < len(cmd) && cmd[i+1] == '\'' {
+			b.WriteString(`""`)
+			i = scanANSICQuotedEnd(cmd, i)
+			continue
+		}
 		if ch == '"' || ch == '\'' {
 			b.WriteString(`""`)
 			i++
@@ -1145,7 +1333,14 @@ func stripQuotedLiterals(cmd string) string {
 	return b.String()
 }
 
-const maxWrapperUnwrapDepth = 8
+const maxEnvSplices = 64
+
+type unwrapResult struct {
+	effective    string
+	usedEnvSplit bool
+	hitLimit     bool
+	splitArgs    []string
+}
 
 func readShellToken(s string, pos int) (tok string, nextPos int) {
 	n := len(s)
@@ -1155,8 +1350,14 @@ func readShellToken(s string, pos int) (tok string, nextPos int) {
 	var b strings.Builder
 	for pos < n {
 		ch := s[pos]
-		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '<' || ch == '>' || ch == '|' || ch == ';' || ch == '&' {
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\v' || ch == '\f' || ch == '<' || ch == '>' || ch == '|' || ch == ';' || ch == '&' {
 			break
+		}
+		if ch == '$' && pos+1 < n && s[pos+1] == '\'' {
+			decoded, end := readANSICQuoted(s, pos)
+			b.WriteString(decoded)
+			pos = end
+			continue
 		}
 		if ch == '\'' {
 			pos++
@@ -1172,11 +1373,16 @@ func readShellToken(s string, pos int) (tok string, nextPos int) {
 		if ch == '"' {
 			pos++
 			for pos < n && s[pos] != '"' {
-				if runtime.GOOS != "windows" && s[pos] == '\\' && pos+1 < n &&
-					(s[pos+1] == '"' || s[pos+1] == '\\' || s[pos+1] == '$' || s[pos+1] == '`') {
-					b.WriteByte(s[pos+1])
-					pos += 2
-					continue
+				if runtime.GOOS != "windows" && s[pos] == '\\' && pos+1 < n {
+					if s[pos+1] == '\n' {
+						pos += 2
+						continue
+					}
+					if s[pos+1] == '"' || s[pos+1] == '\\' || s[pos+1] == '$' || s[pos+1] == '`' {
+						b.WriteByte(s[pos+1])
+						pos += 2
+						continue
+					}
 				}
 				b.WriteByte(s[pos])
 				pos++
@@ -1197,10 +1403,93 @@ func readShellToken(s string, pos int) (tok string, nextPos int) {
 	return b.String(), pos
 }
 
-func unwrapCommandWrappers(cmd string) string {
+func decodeEnvSplitArg(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inSingle {
+			if ch == '\\' && i+1 < len(s) && (s[i+1] == '\'' || s[i+1] == '\\') {
+				b.WriteByte(ch)
+				b.WriteByte(s[i+1])
+				i++
+				continue
+			}
+			if ch == '\'' {
+				inSingle = false
+			}
+			b.WriteByte(ch)
+			continue
+		}
+		if inDouble {
+			if ch == '\\' && i+1 < len(s) {
+				next := s[i+1]
+				switch next {
+				case '_', 't', 'n', 'v', 'f', 'r':
+					b.WriteByte(' ')
+					i++
+					continue
+				case 'c':
+					return b.String()
+				case '"', '\\', '$':
+					b.WriteByte(ch)
+					b.WriteByte(next)
+					i++
+					continue
+				default:
+					b.WriteByte(next)
+					i++
+					continue
+				}
+			}
+			if ch == '"' {
+				inDouble = false
+			}
+			b.WriteByte(ch)
+			continue
+		}
+		if ch == '\'' {
+			inSingle = true
+			b.WriteByte(ch)
+			continue
+		}
+		if ch == '"' {
+			inDouble = true
+			b.WriteByte(ch)
+			continue
+		}
+		if ch == '\\' && i+1 < len(s) {
+			next := s[i+1]
+			switch next {
+			case '_', 't', 'n', 'v', 'f', 'r':
+				b.WriteByte(' ')
+				i++
+				continue
+			case 'c':
+				return b.String()
+			case '#', '$', '"', '\'', '\\', ' ':
+				b.WriteByte(ch)
+				b.WriteByte(next)
+				i++
+				continue
+			default:
+				b.WriteByte(next)
+				i++
+				continue
+			}
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
+}
+
+func unwrapCommandWrappers(cmd string) unwrapResult {
 	cur := cmd
 	pos := 0
 	splices := 0
+	res := unwrapResult{}
 	baseName := func(raw string) string {
 		s := strings.ReplaceAll(raw, "\\", "/")
 		if idx := strings.LastIndexByte(s, '/'); idx >= 0 {
@@ -1209,15 +1498,19 @@ func unwrapCommandWrappers(cmd string) string {
 		return strings.ToLower(s)
 	}
 	spliceEnvSplit := func(splitArg string, tailIdx int) bool {
-		if splices >= maxWrapperUnwrapDepth {
+		res.usedEnvSplit = true
+		res.splitArgs = append(res.splitArgs, splitArg)
+		if splices >= maxEnvSplices {
+			res.hitLimit = true
 			return false
 		}
 		splices++
+		decoded := decodeEnvSplitArg(splitArg)
 		tail := cur[tailIdx:]
 		if tail != "" && tail[0] != ' ' && tail[0] != '\t' && tail[0] != '\r' && tail[0] != '\n' {
-			cur = "env " + splitArg + " " + tail
+			cur = "env " + decoded + " " + tail
 		} else {
-			cur = "env " + splitArg + tail
+			cur = "env " + decoded + tail
 		}
 		pos = 0
 		return true
@@ -1227,7 +1520,7 @@ func unwrapCommandWrappers(cmd string) string {
 		saved := pos
 		tok, end := readShellToken(cur, pos)
 		if tok == "" {
-			return ""
+			return res
 		}
 		pos = end
 		if envAssignRE.MatchString(tok) {
@@ -1240,7 +1533,7 @@ func unwrapCommandWrappers(cmd string) string {
 				flagSaved := pos
 				flagTok, flagEnd := readShellToken(cur, pos)
 				if flagTok == "" {
-					return ""
+					return res
 				}
 				pos = flagEnd
 				if flagTok == "--" {
@@ -1249,18 +1542,18 @@ func unwrapCommandWrappers(cmd string) string {
 				if envAssignRE.MatchString(flagTok) {
 					continue
 				}
-				if flagTok == "-S" || flagTok == "--split-string" {
+				if flagTok == "-S" || (len(flagTok) >= 3 && strings.HasPrefix("--split-string", flagTok)) {
 					splitArg, splitEnd := readShellToken(cur, pos)
 					if !spliceEnvSplit(splitArg, splitEnd) {
-						return ""
+						return res
 					}
 					restarted = true
 					break
 				}
-				if strings.HasPrefix(flagTok, "--split-string=") {
-					splitArg := strings.TrimPrefix(flagTok, "--split-string=")
+				if eqIdx := strings.IndexByte(flagTok, '='); eqIdx >= 3 && strings.HasPrefix("--split-string", flagTok[:eqIdx]) {
+					splitArg := flagTok[eqIdx+1:]
 					if !spliceEnvSplit(splitArg, pos) {
-						return ""
+						return res
 					}
 					restarted = true
 					break
@@ -1281,7 +1574,7 @@ func unwrapCommandWrappers(cmd string) string {
 								splitArg, tailIdx = readShellToken(cur, pos)
 							}
 							if !spliceEnvSplit(splitArg, tailIdx) {
-								return ""
+								return res
 							}
 							restarted = true
 							break
@@ -1313,14 +1606,14 @@ func unwrapCommandWrappers(cmd string) string {
 				flagSaved := pos
 				flagTok, flagEnd := readShellToken(cur, pos)
 				if flagTok == "" {
-					return ""
+					return res
 				}
 				pos = flagEnd
 				if flagTok == "--" {
 					break
 				}
 				if flagTok == "-v" || flagTok == "-V" || (strings.HasPrefix(flagTok, "-") && !strings.HasPrefix(flagTok, "--") && strings.ContainsAny(flagTok[1:], "vV")) {
-					return ""
+					return res
 				}
 				if strings.HasPrefix(flagTok, "-") {
 					continue
@@ -1334,7 +1627,7 @@ func unwrapCommandWrappers(cmd string) string {
 				flagSaved := pos
 				flagTok, flagEnd := readShellToken(cur, pos)
 				if flagTok == "" {
-					return ""
+					return res
 				}
 				pos = flagEnd
 				if flagTok == "--" {
@@ -1357,12 +1650,154 @@ func unwrapCommandWrappers(cmd string) string {
 			}
 			continue
 		}
-		return strings.TrimLeft(cur[saved:], " \t\r\n")
+		res.effective = strings.TrimLeft(cur[saved:], " \t\r\n")
+		return res
 	}
 }
 
-func matchFileDumpVerb(cmd string) (verb, rest string, ok bool) {
-	effective := unwrapCommandWrappers(cmd)
+func extractSensitiveFallbackCandidates(texts ...string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(cand string) {
+		cand = strings.TrimSpace(cand)
+		if cand == "" || cand == "." || cand == "/" || cand == `\` || seen[cand] {
+			return
+		}
+		seen[cand] = true
+		out = append(out, cand)
+	}
+	splitInto := func(s string) {
+		tokens := strings.FieldsFunc(s, func(r rune) bool {
+			switch r {
+			case ' ', '\t', '\n', '\r', '\v', '\f',
+				'\'', '"', '`',
+				'(', ')', '{', '}', '[', ']',
+				';', '|', '&', '<', '>', '=', ',':
+				return true
+			}
+			return false
+		})
+		for _, tok := range tokens {
+			add(tok)
+		}
+	}
+	replaceEscSeparators := func(s string) string {
+		var b strings.Builder
+		b.Grow(len(s))
+		for i := 0; i < len(s); i++ {
+			if s[i] == '\\' && i+1 < len(s) {
+				switch s[i+1] {
+				case '_', 't', 'n', 'r', 'v', 'f':
+					b.WriteByte(' ')
+					i++
+					continue
+				}
+			}
+			b.WriteByte(s[i])
+		}
+		return b.String()
+	}
+	stripBackslashes := func(s string) string {
+		var b strings.Builder
+		b.Grow(len(s))
+		for i := 0; i < len(s); i++ {
+			if s[i] == '\\' && i+1 < len(s) {
+				b.WriteByte(s[i+1])
+				i++
+				continue
+			}
+			b.WriteByte(s[i])
+		}
+		return b.String()
+	}
+	decodeANSICSpans := func(s string) string {
+		var b strings.Builder
+		b.Grow(len(s))
+		changed := false
+		for i := 0; i < len(s); {
+			if s[i] == '$' && i+1 < len(s) && s[i+1] == '\'' {
+				dec, end := readANSICQuoted(s, i)
+				b.WriteByte(' ')
+				b.WriteString(dec)
+				b.WriteByte(' ')
+				i = end
+				changed = true
+				continue
+			}
+			b.WriteByte(s[i])
+			i++
+		}
+		if !changed {
+			return ""
+		}
+		return b.String()
+	}
+	for _, raw := range texts {
+		if raw == "" {
+			continue
+		}
+		splitInto(raw)
+		if sep := replaceEscSeparators(raw); sep != raw {
+			splitInto(sep)
+			if stripped := stripBackslashes(sep); stripped != sep {
+				splitInto(stripped)
+			}
+		} else if stripped := stripBackslashes(raw); stripped != raw {
+			splitInto(stripped)
+		}
+		if ansi := decodeANSICSpans(raw); ansi != "" {
+			splitInto(ansi)
+			if sep := replaceEscSeparators(ansi); sep != ansi {
+				splitInto(sep)
+			}
+		}
+	}
+	return out
+}
+
+func checkFailClosedSensitiveFallback(rt *Runtime, cwdRaw, trigger string, texts ...string) (PreToolVerdict, bool) {
+	guard := strings.ToLower(strings.TrimSpace(rt.Config.SensitiveFileGuard))
+	if guard != "deny" && guard != "warn" {
+		return PreToolVerdict{}, false
+	}
+	emit := func(cand, reason string) (PreToolVerdict, bool) {
+		if guard == "deny" {
+			return Deny(fmt.Sprintf("[agy-dart sensitive-file] Command uses %s referencing sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", trigger, cand, reason)), true
+		}
+		return Deny(fmt.Sprintf("[agy-dart sensitive-file] Warning: command uses %s referencing sensitive file '%s' (%s) (AGY_DART_SENSITIVE_FILE_GUARD=warn).", trigger, cand, reason)), true
+	}
+	for _, cand := range extractSensitiveFallbackCandidates(texts...) {
+		cleanTarget := expandShellDumpPath(rt, cand)
+		if cleanTarget == "" {
+			continue
+		}
+		if strings.ContainsAny(cand, "*?") {
+			if absPat, err := pathutil.Resolve(cwdRaw, cleanTarget); err == nil {
+				if sens, reason := security.DetectSensitiveFile(string(absPat)); sens {
+					return emit(cand, reason)
+				}
+				if matches, gErr := filepath.Glob(string(absPat)); gErr == nil {
+					for _, match := range matches {
+						if sens, reason := detectSensitiveResolved(match); sens {
+							return emit(cand, reason)
+						}
+					}
+				}
+			}
+			continue
+		}
+		absPath, err := pathutil.Resolve(cwdRaw, cleanTarget)
+		if err != nil {
+			continue
+		}
+		if sens, reason := detectSensitiveResolved(string(absPath)); sens {
+			return emit(cand, reason)
+		}
+	}
+	return PreToolVerdict{}, false
+}
+
+func matchFileDumpVerbEffective(effective string) (verb, rest string, ok bool) {
 	if effective == "" {
 		return "", "", false
 	}

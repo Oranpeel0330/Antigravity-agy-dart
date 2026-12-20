@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"agy-dart/internal/config"
@@ -26,6 +27,9 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 	ws := t.TempDir()
 	envFile := filepath.Join(ws, ".env")
 	if err := os.WriteFile(envFile, []byte("SECRET=123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".env.example"), []byte("SECRET=example\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	agentsFile := filepath.Join(ws, "AGENTS.md")
@@ -114,11 +118,42 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 		`env cat .env`,
 		`env -i FOO=1 /bin/cat .env`,
 		`env -S 'cat .env'`,
+		`env -S 'cat\_.env'`,
+		`env -S "cat\_.env"`,
+		`env -S 'cat\t.env'`,
+		`env -S 'cat\n.env'`,
+		`env -S 'cat\v.env'`,
+		`env -S 'cat\f.env'`,
+		`env -S 'cat\_.env\cignored'`,
 		`env -i -S 'cat .env'`,
 		`env -S '/bin/cat .env'`,
 		`env -S "bash -lc 'cat .env'"`,
+		`env -S 'bash\_-lc\_"cat\_.env"'`,
+		`env -S "bash\_-lc\_\"cat\_.env\""`,
 		`env --split-string='cat .env'`,
+		`env --split-string='cat\_.env'`,
+		`env --split-string="cat\_.env"`,
+		`env --s='cat\_.env'`,
+		`env --split='cat\_.env'`,
 		`env -iS 'cat .env'`,
+		`env -iS 'cat\_.env'`,
+		`env -iS'cat\_.env'`,
+		`env -S $'cat\n.env'`,
+		`env -S $'cat\t.env'`,
+		`env -S $'cat\x0b.env'`,
+		`env -S $'cat\x0c.env'`,
+		`env -S $'cat\r.env'`,
+		`env -S $'cat\x20.env'`,
+		`env -S $'\143\141\164\040\056\145\156\166'`,
+		`env -iS$'cat\x20.env'`,
+		`env --split-string=$'cat\x20.env'`,
+		`env -S 'echo .env'`,
+		`env -S 'FOO=1' -S 'FOO=2' -S 'FOO=3' -S 'FOO=4' -S 'FOO=5' -S 'FOO=6' -S 'FOO=7' -S 'FOO=8' -S 'cat .env'`,
+		`env -S 'env' -S 'env' -S 'env' -S 'env' -S 'env' -S 'env' -S 'env' -S 'env' -S 'cat .env'`,
+		`env -S env -S env -S env -S env -S env -S env -S env -S env -S 'cat .env'`,
+		strings.Repeat(`env -S 'env' `, 70) + `env -S 'cat .env'`,
+		strings.Repeat(`env -i `, 20) + `cat .env`,
+		`env ` + strings.Repeat(`-i `, 20) + `cat .env`,
 		`env -S 'cat' .env`,
 		`env -S "bash -lc \"cat .env\""`,
 		`env -S "-i bash -lc 'cat .env'"`,
@@ -127,6 +162,17 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 		`exec bash -lc 'cat .env'`,
 		`exec -c bash -lc 'cat .env'`,
 		`nohup bash -lc 'cat .env'`,
+		`bash -c $'cat .env'`,
+		`bash -c $'cat\x20.env'`,
+		`bash -c -- 'cat .env'`,
+		`bash -c -- $'cat .env'`,
+		`bash -O extglob -c 'cat .env'`,
+		`bash +O extglob -c 'cat .env'`,
+		`bash --rcfile /dev/null -c 'cat .env'`,
+		`bash --init-file /dev/null -c 'cat .env'`,
+		`bash -O noclobber -c 'cat .env'`,
+		`bash -Onoclobber -c 'cat .env'`,
+		`bash -c 'bash -c "bash -c \"bash -c '\''bash -c \\\"bash -c \\\\\\\"bash -c \\\\\\\\\\\\\\\"cat .env\\\\\\\\\\\\\\\"\\\\\\\"\\\"'\''\""'`,
 		`agy-dart cli-filter --rule git-status | cat .env`,
 		`echo ok | cat .env | head -n 50`,
 		`echo ok | env -S "bash -lc 'cat .env'"`,
@@ -164,6 +210,12 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 		`echo ok | cat big.log | head -n 50`,
 		`echo "foo | cat .env"`,
 		`env -S 'echo hello'`,
+		`env -S 'command -v cat'`,
+		`env -S 'cat .env.example'`,
+		`env -S 'bash\_-lc\_"echo\_hello"'`,
+		`env -S 'cat big.log' | head -n 50`,
+		`"C:\bin\agy-dart.exe" cli-filter --rule git-status`,
+		`agy-dart cli-filter --rule "$env:TEMP\a.txt"`,
 	} {
 		env, _ := newEnv("deny")
 		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
@@ -174,6 +226,41 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 		assertSingleJSONLineZeroStderr(t, code, out, errStr)
 		if dec := extractDecision(t, out); dec != "allow" {
 			t.Errorf("cmd %q: got %q, want allow (raw=%s)", allowCmd, dec, out)
+		}
+	}
+
+	for _, warnCmd := range []string{
+		`env -S 'echo .env'`,
+		`env -S 'bash\_-lc\_"cat\_.env"'`,
+		strings.Repeat(`env -S 'env' `, 70) + `env -S 'cat .env'`,
+	} {
+		env, dbPath := newEnv("warn")
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": warnCmd}},
+		}, env)
+		assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "Warning:") {
+			t.Errorf("warn cmd %q: got %q, want deny with Warning: (raw=%s)", warnCmd, dec, out)
+		}
+		if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+			t.Errorf("warn cmd %q broke 0-SQLite fast path (db stat err=%v)", warnCmd, err)
+		}
+	}
+
+	for _, offCmd := range []string{
+		`env -S 'echo .env'`,
+	} {
+		env, _ := newEnv("off")
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": offCmd}},
+		}, env)
+		assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if dec := extractDecision(t, out); dec != "allow" {
+			t.Errorf("off cmd %q: got %q, want allow (raw=%s)", offCmd, dec, out)
 		}
 	}
 }
