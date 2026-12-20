@@ -199,6 +199,21 @@ func TestSidecarAPIRegressions(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("setConvKeepalive failed: %d", code)
 	}
+	for _, badConv := range []string{"global", "GLOBAL", " global ", "all", "ALL", "app", "lifetime"} {
+		c, resp := post("/api/watchdog/action", `{"action":"setTtlKeepalive","conversationId":`+`"`+badConv+`"`+`,"enabled":false}`)
+		if c != http.StatusBadRequest {
+			t.Errorf("setTtlKeepalive(%q): got %d (%v), want 400", badConv, c, resp)
+		}
+		if errMsg, _ := resp["error"].(string); !strings.Contains(errMsg, "Invalid 'conversationId' value") {
+			t.Errorf("setTtlKeepalive(%q) error = %q, want Invalid 'conversationId' value", badConv, errMsg)
+		}
+	}
+	for _, okConv := range []string{"", "default", "DEFAULT", " default ", "__unbound__", " __unbound__ ", "conv-global-1"} {
+		c, resp := post("/api/watchdog/action", `{"action":"setTtlKeepalive","conversationId":`+`"`+okConv+`"`+`,"enabled":true}`)
+		if c != http.StatusOK {
+			t.Errorf("setTtlKeepalive(%q): got %d (%v), want 200", okConv, c, resp)
+		}
+	}
 	ks, ok, err := store.GetMeta(db.Q, store.KeyKeepaliveConv(cid))
 	if err != nil || !ok || ks.Enabled == nil || *ks.Enabled || ks.MaxCount == nil || *ks.MaxCount != 7 || ks.IntervalSec == nil || *ks.IntervalSec != 120 {
 		t.Fatalf("setConvKeepalive dropped fields: ok=%v err=%v ks=%+v", ok, err, ks)
