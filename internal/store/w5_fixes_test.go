@@ -111,6 +111,38 @@ func TestPurgeStaleParsesEventTimestamps(t *testing.T) {
 	if gotB["before_whole"] || gotB["before_pos_offset"] || !gotB["equal_short_frac"] || !gotB["after_neg_offset"] {
 		t.Fatalf("Case B mismatch: got=%v, want before_whole=false before_pos_offset=false equal_short_frac=true after_neg_offset=true", gotB)
 	}
+
+	// Case C: fast-path UTC Z and RFC3339Nano Z bulk delete vs malformed strings and extreme offsets near cutoff.
+	dbC := openTestDB(t)
+	cutoffC := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	nowC := cutoffC.Add(24 * time.Hour)
+	insertEv(dbC, "old_utc_z", "2026-11-08T12:00:00Z")
+	insertEv(dbC, "old_utc_nano_z", "2026-11-08T12:00:00.123456Z")
+	insertEv(dbC, "old_utc_nano9_z", "2026-11-08T12:00:00.123456789Z")
+	insertEv(dbC, "malformed_bogus", "bogus")
+	insertEv(dbC, "malformed_empty_frac", "2026-11-08T12:00:00.Z")
+	insertEv(dbC, "malformed_alpha_frac", "2026-11-08T12:00:00.12a3Z")
+	insertEv(dbC, "malformed_bad_date", "2026-02-30T12:00:00Z")
+	insertEv(dbC, "after_neg_2359", "2026-12-09T12:02:00-23:59")  // 2026-12-10T12:01:00Z
+	insertEv(dbC, "before_pos_2359", "2026-12-11T11:58:00+23:59") // 2026-12-10T11:59:00Z
+	resC, err := dbC.Purge(PurgeSpec{Scope: PurgeStale, OlderThanDays: 1, NowMs: nowC.UnixMilli()})
+	if err != nil {
+		t.Fatalf("PurgeStale C: %v", err)
+	}
+	if resC.DeletedRows != 4 {
+		t.Fatalf("Case C DeletedRows=%d, want 4", resC.DeletedRows)
+	}
+	gotC := remainingKeys(dbC)
+	for _, wantDeleted := range []string{"old_utc_z", "old_utc_nano_z", "old_utc_nano9_z", "before_pos_2359"} {
+		if gotC[wantDeleted] {
+			t.Fatalf("Case C expected %s deleted, remaining=%v", wantDeleted, gotC)
+		}
+	}
+	for _, wantKept := range []string{"malformed_bogus", "malformed_empty_frac", "malformed_alpha_frac", "malformed_bad_date", "after_neg_2359"} {
+		if !gotC[wantKept] {
+			t.Fatalf("Case C expected %s preserved, remaining=%v", wantKept, gotC)
+		}
+	}
 }
 
 func TestPruneStaleMetaAbortsOnQueryError(t *testing.T) {

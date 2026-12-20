@@ -632,9 +632,29 @@ func (q Q) Purge(p PurgeSpec) (PurgeResult, error) {
 }
 
 func (q Q) purgeStaleEvents(cutoffMs int64) (int64, error) {
-	rows, err := q.qe.Query("SELECT seq, created_at FROM events WHERE created_at < ?", cutoffCeilISO(cutoffMs))
+	cutoffFloor := time.UnixMilli(cutoffMs).UTC().Add(-24 * time.Hour).Format("2006-01-02T15:04:05")
+	fastRes, err := q.qe.Exec(`
+		DELETE FROM events
+		WHERE created_at < ?
+		  AND (
+			created_at GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]Z'
+			OR (
+				length(created_at) >= 22
+				AND length(created_at) <= 30
+				AND created_at GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9].[0-9]*Z'
+				AND substr(created_at, 21, length(created_at) - 21) NOT GLOB '*[^0-9]*'
+			)
+		  )
+		  AND strftime('%Y-%m-%dT%H:%M:%S', substr(created_at, 1, 19)) = substr(created_at, 1, 19)
+	`, cutoffFloor)
 	if err != nil {
 		return 0, err
+	}
+	deleted, _ := fastRes.RowsAffected()
+
+	rows, err := q.qe.Query("SELECT seq, created_at FROM events WHERE created_at < ?", cutoffCeilISO(cutoffMs))
+	if err != nil {
+		return deleted, err
 	}
 	var staleSeqs []int64
 	for rows.Next() {
@@ -642,7 +662,7 @@ func (q Q) purgeStaleEvents(cutoffMs int64) (int64, error) {
 		var createdAt string
 		if sErr := rows.Scan(&seq, &createdAt); sErr != nil {
 			_ = rows.Close()
-			return 0, sErr
+			return deleted, sErr
 		}
 		if createdAtBefore(createdAt, cutoffMs) {
 			staleSeqs = append(staleSeqs, seq)
@@ -650,11 +670,10 @@ func (q Q) purgeStaleEvents(cutoffMs int64) (int64, error) {
 	}
 	if rErr := rows.Err(); rErr != nil {
 		_ = rows.Close()
-		return 0, rErr
+		return deleted, rErr
 	}
 	_ = rows.Close()
 
-	var deleted int64
 	const batchSize = 500
 	for start := 0; start < len(staleSeqs); start += batchSize {
 		end := start + batchSize
