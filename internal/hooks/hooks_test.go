@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1573,6 +1574,167 @@ func TestPreToolUseSecurityAndFastPathRegressions(t *testing.T) {
 			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
 		}, envDeny); code != 0 || !strings.Contains(out, `"decision":"allow"`) {
 			t.Errorf("benign command %q: got code=%d out=%s, want allow", cmd, code, out)
+		}
+	}
+}
+
+func TestPreToolUseEnvChdirSymlinkGuard(t *testing.T) {
+	tmp := t.TempDir()
+	fixtureDir := filepath.Join(tmp, "fixture")
+	subDir := filepath.Join(fixtureDir, "sub")
+	spaceDir := filepath.Join(tmp, "fixture space")
+	otherDir := filepath.Join(tmp, "other")
+	for _, dir := range []string{subDir, spaceDir, otherDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fixtureEnv := filepath.Join(fixtureDir, ".env")
+	if err := os.WriteFile(fixtureEnv, []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixtureSym := filepath.Join(fixtureDir, "sym.txt")
+	if err := os.Symlink(fixtureEnv, fixtureSym); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(fixtureDir, "benign.txt"), []byte("SAFE=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fixtureDir, "only_in_other.txt"), []byte("SAFE=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agentsPath := filepath.Join(fixtureDir, "AGENTS.md")
+	if err := os.WriteFile(agentsPath, []byte("# Agents\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	spaceEnv := filepath.Join(spaceDir, ".env")
+	if err := os.WriteFile(spaceEnv, []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(spaceEnv, filepath.Join(spaceDir, "sym.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	otherEnv := filepath.Join(otherDir, ".env")
+	if err := os.WriteFile(otherEnv, []byte("OTHER_SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(otherEnv, filepath.Join(otherDir, "only_in_other.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := filepath.Join(tmp, "env-chdir-deny.db")
+	envDeny := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                dbPath,
+			"AGY_DART_SENSITIVE_FILE_GUARD":   "deny",
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: tmp,
+		CwdDir:  otherDir,
+	}
+
+	for _, cmd := range []string{
+		`env -C ` + fixtureDir + ` -S 'cat\_sym.txt' | head -n 5`,
+		`env -C ` + fixtureDir + ` -S 'head\_sym.txt'`,
+		`env -C ` + fixtureDir + ` cat sym.txt | head -n 5`,
+		`env -C ` + fixtureDir + ` cat sym.txt`,
+		`env --chdir=` + fixtureDir + ` -S 'cat\_sym.txt' | head -n 5`,
+		`env --chdir=` + fixtureDir + ` -S 'head\_sym.txt'`,
+		`env --chdir ` + fixtureDir + ` -S 'cat\_sym.txt' | head -n 5`,
+		`env -C` + fixtureDir + ` -S 'cat\_sym.txt' | head -n 5`,
+		`env -iC ` + fixtureDir + ` -S 'cat\_sym.txt' | head -n 5`,
+		`env -iC` + fixtureDir + ` -S 'cat\_sym.txt' | head -n 5`,
+		`env --ch=` + fixtureDir + ` -S 'cat\_sym.txt' | head -n 5`,
+		`env -C ../fixture -S 'cat\_sym.txt' | head -n 5`,
+		`env -C ` + subDir + ` -C .. -S 'cat\_sym.txt' | head -n 5`,
+		`env -C ` + fixtureDir + ` env -S 'cat\_sym.txt' | head -n 5`,
+		`env -C ` + fixtureDir + ` bash -c 'cat sym.txt | head -n 5'`,
+		`env -C ` + fixtureDir + ` -u FOO -S 'cat\_sym.txt' | head -n 5`,
+		`cd ` + tmp + ` && env -C fixture -S 'cat\_sym.txt' | head -n 5`,
+		`env -C "` + spaceDir + `" -S 'cat\_sym.txt' | head -n 5`,
+		`env --chdir="` + spaceDir + `" -S 'head\_sym.txt'`,
+	} {
+		code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-env-chdir-deny",
+			"cwd":            otherDir,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, envDeny)
+		if code != 0 || !strings.Contains(out, `"decision":"deny"`) || !strings.Contains(out, "[agy-dart sensitive-file]") {
+			t.Errorf("deny %q: got code=%d out=%s, want sensitive-file deny", cmd, code, out)
+		}
+	}
+
+	warnDB := filepath.Join(tmp, "env-chdir-warn.db")
+	envWarn := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                warnDB,
+			"AGY_DART_SENSITIVE_FILE_GUARD":   "warn",
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: tmp,
+		CwdDir:  otherDir,
+	}
+
+	for i, cmd := range []string{
+		`env -C ` + fixtureDir + ` -S 'cat\_sym.txt' | head -n 5`,
+		`env -C ` + fixtureDir + ` -S 'head\_sym.txt'`,
+		`env --chdir=` + fixtureDir + ` -S 'head\_sym.txt'`,
+	} {
+		convID := "conv-env-chdir-warn-" + strconv.Itoa(i)
+		payload := map[string]any{
+			"conversationId": convID,
+			"cwd":            otherDir,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}
+		code, out, _ := runHookJSON(t, PreToolUse, payload, envWarn)
+		if code != 0 || !strings.Contains(out, `"decision":"deny"`) || !strings.Contains(out, "[agy-dart sensitive-file]") || !strings.Contains(out, "Re-run") {
+			t.Errorf("warn first %q: got code=%d out=%s, want sensitive-file warn deny", cmd, code, out)
+		}
+		code, out, _ = runHookJSON(t, PreToolUse, payload, envWarn)
+		if code != 0 || !strings.Contains(out, `"decision":"allow"`) {
+			t.Errorf("warn second %q: got code=%d out=%s, want allow", cmd, code, out)
+		}
+	}
+
+	for _, mode := range []string{"deny", "warn"} {
+		benignDB := filepath.Join(tmp, "env-chdir-benign-"+mode+".db")
+		benignEnv := config.MapEnv{
+			Vars: map[string]string{
+				"AGY_DART_DB_PATH":                benignDB,
+				"AGY_DART_SENSITIVE_FILE_GUARD":   mode,
+				"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+			},
+			HomeDir: tmp,
+			CwdDir:  otherDir,
+		}
+		for _, cmd := range []string{
+			`env -C ` + fixtureDir + ` -S 'cat\_benign.txt' | head -n 5`,
+			`env --chdir=` + fixtureDir + ` -S 'cat\_benign.txt' | head -n 5`,
+			`env -C ` + fixtureDir + ` -S 'cat\_only_in_other.txt' | head -n 5`,
+			`env -u ` + fixtureDir + ` -S 'echo hello'`,
+		} {
+			code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "conv-env-chdir-benign-" + mode,
+				"cwd":            otherDir,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+			}, benignEnv)
+			if code != 0 || !strings.Contains(out, `"decision":"allow"`) {
+				t.Errorf("benign mode=%s %q: got code=%d out=%s, want allow", mode, cmd, code, out)
+			}
+		}
+		code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-env-chdir-agents-" + mode,
+			"cwd":            otherDir,
+			"toolCall":       map[string]any{"name": "read_file", "args": map[string]any{"Path": agentsPath}},
+		}, benignEnv)
+		if code != 0 || !strings.Contains(out, `"decision":"allow"`) {
+			t.Errorf("AGENTS.md mode=%s: got code=%d out=%s, want allow", mode, code, out)
+		}
+		if _, err := os.Stat(benignDB); !os.IsNotExist(err) {
+			t.Errorf("benign mode=%s created SQLite DB at %s", mode, benignDB)
 		}
 	}
 }
