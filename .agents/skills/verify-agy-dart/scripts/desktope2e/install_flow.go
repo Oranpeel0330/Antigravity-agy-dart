@@ -147,7 +147,7 @@ func runInstallFlow(ctx context.Context, binPath, hookFastBin, workspace, tmpDir
 		res.HookFastNote = "no prebuilt agy-dart-hook.exe found in native/hook-fast-win and --hook-fast-bin not provided"
 		steps = append(steps, StepResult{Name: "hook_fast_win_binary", Status: "verified-unreachable", Detail: res.HookFastNote})
 	} else {
-		_, hfErr, hfCode, err := runCmdWithStdin(ctx, hookBin, nil, fakeHome, env, `{"tool_name":"read_file","tool_input":{"Path":"AGENTS.md"}}`)
+		_, hfErr, hfCode, err := runCmdWithStdin(ctx, hookBin, []string{"hook", "pre-tool-use"}, fakeHome, env, `{"tool_name":"read_file","tool_input":{"Path":"AGENTS.md"}}`)
 		if err != nil || hfCode != 0 || len(hfErr) != 0 {
 			res.HookFastStatus = "fail"
 			res.HookFastNote = fmt.Sprintf("exit=%d stderr=%dB err=%v", hfCode, len(hfErr), err)
