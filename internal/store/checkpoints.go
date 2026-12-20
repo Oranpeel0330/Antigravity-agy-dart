@@ -402,15 +402,15 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 		}
 	}
 
-	passKeys := make(map[string]bool)
+	var passIDs []checkIdentity
 	if !isTimeout {
 		addPassItem := func(item BatchCheckItem) {
 			cwd := item.Cwd
 			if cwd == "" {
 				cwd = effBase
 			}
-			if k := buildCheckKey(kindName, item.Name, item.Command, cwd, v.Worktree); k != "" {
-				passKeys[k] = true
+			if id := buildCheckIdentity(kindName, item.Name, item.Command, cwd, v.Worktree); id.checkKey != "" {
+				passIDs = append(passIDs, id)
 			}
 		}
 		if isBatch {
@@ -418,16 +418,26 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 				addPassItem(pc)
 			}
 		} else if ok && (v.Command != "" || v.Name != "") {
-			if k := buildCheckKey(kindName, slot.Name, v.Command, effBase, v.Worktree); k != "" {
-				passKeys[k] = true
+			if id := buildCheckIdentity(kindName, slot.Name, v.Command, effBase, v.Worktree); id.checkKey != "" {
+				passIDs = append(passIDs, id)
 			}
 		}
 	}
 
 	remainingPrior := make([]UnresolvedFailure, 0, len(existingFailures))
 	for _, f := range existingFailures {
-		if f.CheckKey != "" && passKeys[f.CheckKey] {
-			continue
+		if f.CheckKey != "" && len(passIDs) > 0 {
+			failID := resolveStoredFailureIdentity(f)
+			resolved := false
+			for _, passID := range passIDs {
+				if passID.checkKey == f.CheckKey || doesPassResolveFailure(passID, failID) {
+					resolved = true
+					break
+				}
+			}
+			if resolved {
+				continue
+			}
 		}
 		remainingPrior = append(remainingPrior, f)
 	}
