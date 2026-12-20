@@ -1155,6 +1155,14 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 		ws.skippedBinary = make(map[string]fileStatKey)
 	}
 	confirmedRoot, rootErr := pathutil.ConfirmRoot(string(ws.root))
+	var verifiedDirs map[string]pathutil.Abs
+	var badDirs map[string]bool
+	if rootErr == nil {
+		verifiedDirs = map[string]pathutil.Abs{
+			filepath.Clean(string(ws.root)): confirmedRoot.Real(),
+		}
+		badDirs = make(map[string]bool)
+	}
 	changedAny := false
 	for _, raw := range paths {
 		abs, relPosix, ok := ws.toRelPosix(raw)
@@ -1187,8 +1195,36 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 		if rootErr != nil {
 			continue
 		}
-		safe, safeErr := confirmedRoot.ResolveSafe(string(abs))
-		if safeErr != nil {
+		parentDir := filepath.Clean(filepath.Dir(string(abs)))
+		if badDirs[parentDir] {
+			if exists && ws.markFileDeletedLocked(fid) {
+				changedAny = true
+			}
+			if _, wasBin := ws.skippedBinary[relPosix]; wasBin {
+				delete(ws.skippedBinary, relPosix)
+				changedAny = true
+			}
+			continue
+		}
+		realParent, ok := verifiedDirs[parentDir]
+		if !ok {
+			safeParent, safeErr := confirmedRoot.ResolveSafe(parentDir)
+			if safeErr != nil {
+				badDirs[parentDir] = true
+				if exists && ws.markFileDeletedLocked(fid) {
+					changedAny = true
+				}
+				if _, wasBin := ws.skippedBinary[relPosix]; wasBin {
+					delete(ws.skippedBinary, relPosix)
+					changedAny = true
+				}
+				continue
+			}
+			realParent = safeParent.Real()
+			verifiedDirs[parentDir] = realParent
+		}
+		realPath := pathutil.Abs(filepath.Join(string(realParent), filepath.Base(string(abs))))
+		if !pathutil.Contains(confirmedRoot.Real(), realPath) {
 			if exists && ws.markFileDeletedLocked(fid) {
 				changedAny = true
 			}
@@ -1199,7 +1235,7 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 			continue
 		}
 		ws.syncFileReads.Add(1)
-		data, readErr := os.ReadFile(string(safe.Real()))
+		data, readErr := os.ReadFile(string(realPath))
 		if readErr != nil || len(data) == 0 {
 			if exists && ws.markFileDeletedLocked(fid) {
 				changedAny = true
