@@ -1122,6 +1122,14 @@ func splitTopLevelCommandSegments(cmd string) []string {
 			start = i
 			continue
 		}
+		if ch == '&' && (i == 0 || (cmd[i-1] != '>' && cmd[i-1] != '<' && cmd[i-1] != '|')) && (i+1 >= n || (cmd[i+1] != '&' && cmd[i+1] != '>')) {
+			if seg := strings.TrimSpace(cmd[start:i]); seg != "" {
+				segments = append(segments, seg)
+			}
+			i++
+			start = i
+			continue
+		}
 		i++
 	}
 	if tail := strings.TrimSpace(cmd[start:]); tail != "" {
@@ -1196,7 +1204,11 @@ func splitTopLevelPipeStages(cmd string) []string {
 			if stage := strings.TrimSpace(cmd[start:i]); stage != "" {
 				stages = append(stages, stage)
 			}
-			i++
+			if i+1 < n && cmd[i+1] == '&' {
+				i += 2
+			} else {
+				i++
+			}
 			start = i
 			continue
 		}
