@@ -474,16 +474,39 @@ func TestCoordinatorRequiresSignatureAndCanonicalURLsByDefault(t *testing.T) {
 	if len(candsUpperOfficial) != len(CNMirrorPrefixes)+1 || candsUpperOfficial[0] != wantCanonical || candsUpperOfficial[1] != CNMirrorPrefixes[0]+wantCanonical {
 		t.Fatalf("BuildDownloadCandidates official uppercase unexpected candidates: %v", candsUpperOfficial)
 	}
+	for _, mirrored := range []string{
+		CNMirrorPrefixes[0] + wantCanonical,
+		CNMirrorPrefixes[1] + wantCanonical,
+		"HTTPS://GHFAST.TOP/HTTPS://GITHUB.COM/" + Repo + "/releases/download/v1.22.2/agy-dart-1.22.2.tgz",
+	} {
+		gotCN := BuildDownloadCandidates(mirrored, SourceCN, "zh")
+		if len(gotCN) != len(CNMirrorPrefixes)+1 || gotCN[len(gotCN)-1] != wantCanonical {
+			t.Fatalf("BuildDownloadCandidates(%q, SourceCN) = %v, want mirrors + canonical", mirrored, gotCN)
+		}
+		for i, pfx := range CNMirrorPrefixes {
+			if gotCN[i] != pfx+wantCanonical {
+				t.Errorf("BuildDownloadCandidates(%q, SourceCN)[%d] = %q, want %q", mirrored, i, gotCN[i], pfx+wantCanonical)
+			}
+		}
+		gotOff := BuildDownloadCandidates(mirrored, SourceOfficial, "en")
+		if len(gotOff) != len(CNMirrorPrefixes)+1 || gotOff[0] != wantCanonical || gotOff[1] != CNMirrorPrefixes[0]+wantCanonical || gotOff[2] != CNMirrorPrefixes[1]+wantCanonical {
+			t.Fatalf("BuildDownloadCandidates(%q, SourceOfficial) = %v, want canonical + mirrors", mirrored, gotOff)
+		}
+	}
 	for _, nonCanonical := range []string{
 		"https://github.com/evil/repo/releases/download/v1.22.2/agy-dart.tgz",
 		"https://github.com/" + Repo + "/releases/download/v1.22.2/agy-dart.tgz?x=1",
 		"https://github.com/" + Repo + "/releases/download/v1.22.2/agy-dart.tgz#frag",
 		"https://github.com/" + Repo + "/releases/download/v1.22.2/a%5cb.tgz",
+		"https://github.com/" + Repo + "/releases/download/../../../evil/agy-dart.tgz",
+		"http://github.com/" + Repo + "/releases/download/v1.22.2/agy-dart.tgz",
+		"javascript:alert(1)",
+		"https://ghfast.top/https://gh-proxy.com/https://github.com/" + Repo + "/releases/download/v1.22.2/agy-dart.tgz",
 	} {
 		for _, src := range []Source{SourceCN, SourceOfficial} {
 			got := BuildDownloadCandidates(nonCanonical, src, "zh")
-			if len(got) != 1 || got[0] != nonCanonical {
-				t.Errorf("BuildDownloadCandidates(%q, %q) = %v, want only original URL with zero mirrors", nonCanonical, src, got)
+			if len(got) != 0 {
+				t.Errorf("BuildDownloadCandidates(%q, %q) = %v, want nil", nonCanonical, src, got)
 			}
 		}
 	}

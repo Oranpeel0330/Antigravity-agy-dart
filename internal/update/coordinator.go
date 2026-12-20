@@ -483,6 +483,17 @@ func BuildDownloadCandidates(assetURL string, source Source, lang string) []stri
 	if clean == "" {
 		return nil
 	}
+	if _, err := ValidateAssetURL(clean); err != nil {
+		return nil
+	}
+	canonical := clean
+	lowerClean := strings.ToLower(clean)
+	for _, pfx := range CNMirrorPrefixes {
+		if strings.HasPrefix(lowerClean, strings.ToLower(pfx)) {
+			canonical = clean[len(pfx):]
+			break
+		}
+	}
 	effective := source
 	if effective == SourceAuto || effective == "" {
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "en") {
@@ -491,10 +502,9 @@ func BuildDownloadCandidates(assetURL string, source Source, lang string) []stri
 			effective = SourceCN
 		}
 	}
-	canonical := clean
 	var mirrors []string
-	if _, err := ValidateAssetURL(clean); err == nil && strings.HasPrefix(strings.ToLower(clean), strings.ToLower("https://github.com/"+Repo+"/releases/download/")) {
-		canonical = "https://github.com/" + clean[len("https://github.com/"):]
+	if strings.HasPrefix(strings.ToLower(canonical), strings.ToLower("https://github.com/"+Repo+"/releases/download/")) {
+		canonical = "https://github.com/" + canonical[len("https://github.com/"):]
 		for _, pfx := range CNMirrorPrefixes {
 			mirrors = append(mirrors, pfx+canonical)
 		}
