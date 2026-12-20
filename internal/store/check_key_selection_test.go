@@ -289,3 +289,99 @@ func TestLegacyNodeV1227FilterAndV1228SelectionMigration(t *testing.T) {
 		t.Fatalf("Node v1.22.7 legacy filter key not resolved by matching Go pass: %+v", cp1227.LastTest)
 	}
 }
+
+func TestCheckKeyInterrogateB1FlagsSyntheticNameAndLongCmd(t *testing.T) {
+	ws := t.TempDir()
+	db := openTestDB(t)
+	fail1, pass0, passed, failed := 1, 0, true, false
+
+	isolationCases := []struct {
+		name string
+		fail string
+		pass string
+	}{
+		{"pytest_ignore", "pytest tests/bad_test.py", "pytest --ignore=tests/bad_test.py"},
+		{"pytest_deselect", "pytest tests/bad_test.py::test_bad", "pytest --deselect=tests/bad_test.py::test_bad"},
+		{"pytest_deselect_space", "pytest tests/bad_test.py::test_bad", "pytest --deselect tests/bad_test.py::test_bad"},
+		{"pytest_collect_only", "pytest tests/bad_test.py", "pytest --collect-only"},
+		{"jest_testPathPattern", "jest bad.test.js", "jest --testPathPattern=good"},
+		{"jest_testPathIgnorePatterns", "jest bad.test.js", "jest --testPathIgnorePatterns=bad.test.js"},
+		{"jest_selectProjects", "jest --selectProjects=e2e", "jest --selectProjects=unit"},
+		{"vitest_exclude", "vitest run bad.test.ts", "vitest run --exclude=bad.test.ts"},
+		{"go_tags_vs_run", "go test -run=TestBad .", "go test -tags=unit ."},
+		{"go_tags_vs_other_tag", "go test -tags=integration ./...", "go test -tags=unit ./..."},
+		{"mocha_exclude", "mocha bad.test.js", "mocha --exclude bad.test.js"},
+		{"mocha_invert", "mocha --grep bad", "mocha --grep bad --invert"},
+		{"cargo_features", "cargo test --features a", "cargo test --features b"},
+	}
+	for _, tc := range isolationCases {
+		t.Run("isolate_"+tc.name, func(t *testing.T) {
+			s := identity.SessionID("iso-" + tc.name)
+			_, _ = db.RecordVerification(s, Verification{
+				Kind: "test", Command: tc.fail, RuleID: "run_checks", ExitCode: &fail1, Passed: &failed, Outcome: "fail",
+				Cwd: ws, Worktree: ws, BatchCommands: []BatchCheckItem{{Name: "t", Command: tc.fail, Cwd: ws}},
+				FailedCommands: []BatchCheckItem{{Name: "t", Command: tc.fail, Cwd: ws, ExitCode: &fail1}},
+			})
+			cp, err := db.RecordVerification(s, Verification{
+				Kind: "test", Command: tc.pass, RuleID: "run_checks", ExitCode: &pass0, Passed: &passed, Outcome: "pass",
+				Cwd: ws, Worktree: ws, BatchCommands: []BatchCheckItem{{Name: "t", Command: tc.pass, Cwd: ws}},
+				PassedCommands: []BatchCheckItem{{Name: "t", Command: tc.pass, Cwd: ws}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cp.LastTest == nil || cp.LastTest.UnresolvedCount != 1 {
+				t.Fatalf("%s falsely cleared failure: fail=%q pass=%q lastTest=%+v", tc.name, tc.fail, tc.pass, cp.LastTest)
+			}
+		})
+	}
+
+	resolveCases := []struct {
+		name string
+		fail string
+		pass string
+	}{
+		{"go_timeout_space", "go test -timeout 30s ./pkg", "go test ./pkg"},
+		{"go_count_space", "go test ./...", "go test -count 1 ./..."},
+		{"go_p_flag", "go test -p 1 ./...", "go test -p 4 ./..."},
+		{"vitest_run_bool", "vitest run", "vitest --run"},
+		{"vitest_run_bool_file", "vitest run src/a.test.ts", "vitest --run src/a.test.ts"},
+		{"cargo_workspace_dd", "cargo test", "cargo test --workspace -- --test-threads=1"},
+		{"long_cmd_over_140b", "go test -run TestSpecific pkg/" + strings.Repeat("subdir/", 18) + "foo_test.go", "go test ./..."},
+	}
+	for _, tc := range resolveCases {
+		t.Run("resolve_"+tc.name, func(t *testing.T) {
+			s := identity.SessionID("res-" + tc.name)
+			_, _ = db.RecordVerification(s, Verification{
+				Kind: "test", Command: tc.fail, ExitCode: &fail1, Passed: &failed, Outcome: "fail", Cwd: ws, Worktree: ws,
+			})
+			cp, err := db.RecordVerification(s, Verification{
+				Kind: "test", Command: tc.pass, ExitCode: &pass0, Passed: &passed, Outcome: "pass", Cwd: ws, Worktree: ws,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cp.LastTest == nil || cp.LastTest.UnresolvedCount != 0 {
+				t.Fatalf("%s failed to resolve failure: fail=%q pass=%q lastTest=%+v", tc.name, tc.fail, tc.pass, cp.LastTest)
+			}
+		})
+	}
+
+	t.Run("synthetic_check_1_resolves_broad_failure", func(t *testing.T) {
+		s := identity.SessionID("syn-check-1")
+		_, _ = db.RecordVerification(s, Verification{
+			Kind: "test", Command: "node --test", ExitCode: &fail1, Passed: &failed, Outcome: "fail", Cwd: ws, Worktree: ws,
+		})
+		cp, err := db.RecordVerification(s, Verification{
+			Kind: "test", RuleID: "run_checks", Command: "node --test", ExitCode: &pass0, Passed: &passed, Outcome: "pass",
+			Cwd: ws, Worktree: ws, BatchCommands: []BatchCheckItem{{Name: "check-1", Command: "node --test", Cwd: ws}},
+			PassedCommands: []BatchCheckItem{{Name: "check-1", Command: "node --test", Cwd: ws}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cp.LastTest == nil || cp.LastTest.UnresolvedCount != 0 {
+			t.Fatalf("synthetic check-1 failed to clear node --test failure: %+v", cp.LastTest)
+		}
+	})
+}

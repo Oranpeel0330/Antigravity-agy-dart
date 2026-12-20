@@ -348,7 +348,7 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 	}
 
 	slot := VerificationSlot{
-		Command:         utf8cap.Truncate(strings.TrimSpace(v.Command), 140),
+		Command:         utf8cap.Truncate(strings.TrimSpace(v.Command), 508),
 		Name:            utf8cap.Truncate(strings.TrimSpace(v.Name), 60),
 		RuleID:          v.RuleID,
 		CheckKey:        v.CheckKey,
@@ -458,7 +458,7 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 			for _, fc := range v.FailedCommands {
 				fName := utf8cap.Truncate(strings.TrimSpace(fc.Name), 60)
 				fCmdRaw := strings.TrimSpace(fc.Command)
-				fCmd := utf8cap.Truncate(fCmdRaw, 140)
+				fCmd := utf8cap.Truncate(fCmdRaw, 508)
 				fCwd := fc.Cwd
 				if fCwd == "" {
 					fCwd = effBase
