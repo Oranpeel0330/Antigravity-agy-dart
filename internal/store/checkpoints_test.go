@@ -1266,3 +1266,279 @@ func TestSingleLineCompoundRunChecksAndPartialMissingDetails(t *testing.T) {
 		}
 	})
 }
+
+func TestCrossSlotClearingHeadGuard(t *testing.T) {
+	ws := t.TempDir()
+	failCode := 1
+	zero := 0
+	passedFalse := false
+	passedTrue := true
+	buildCmd := "go build ./cmd/app"
+	testFailCmd := "go test ./pkg/alpha"
+	testKeepCmd := "go test ./pkg/beta"
+
+	buildID := ExtractCheckIdentityWithCwd("build", "", buildCmd, checkid.CheckDirectoryKey(ws, ws))
+	testFailID := ExtractCheckIdentityWithCwd("test", "", testFailCmd, checkid.CheckDirectoryKey(ws, ws))
+	testKeepID := ExtractCheckIdentityWithCwd("test", "", testKeepCmd, checkid.CheckDirectoryKey(ws, ws))
+
+	seedSlot := func(t *testing.T, db *DB, sess identity.SessionID, slot VerificationSlot) {
+		t.Helper()
+		raw, err := json.Marshal(slot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.qe.Exec(`
+			INSERT INTO session_checkpoints (session_id, worktree, modified_files_json, last_test_json, last_build_json, updated_ts, updated_at)
+			VALUES (?, ?, '[]', ?, NULL, 1000, '2026-12-17T00:00:00Z')
+		`, normSessionID(sess), ws, string(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	makeFailures := func() []UnresolvedFailure {
+		return []UnresolvedFailure{
+			{
+				Kind:           "test",
+				Name:           "alpha",
+				Command:        testFailCmd,
+				CheckKey:       testFailID.CheckKey,
+				ExitCode:       &failCode,
+				FailureExcerpt: "FAIL alpha",
+				Summary:        "alpha summary",
+				SourceID:       "src-alpha",
+				At:             "2026-12-17T00:00:01Z",
+			},
+			{
+				Kind:           "test",
+				Name:           "beta",
+				Command:        testKeepCmd,
+				CheckKey:       testKeepID.CheckKey,
+				ExitCode:       &failCode,
+				FailureExcerpt: "FAIL beta",
+				Summary:        "beta summary",
+				SourceID:       "src-beta",
+				At:             "2026-12-17T00:00:02Z",
+			},
+		}
+	}
+
+	t.Run("ok_true_preserves_head", func(t *testing.T) {
+		db, err := Open(pathutil.Abs(filepath.Join(t.TempDir(), "s.db")), CreateIfMissing, ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		sess := identity.SessionID("cross-ok")
+		headCmd := "go test ./pkg/head"
+		seedSlot(t, db, sess, VerificationSlot{
+			Command:            headCmd,
+			Name:               "head-ok",
+			CheckKey:           "head:ok",
+			OK:                 true,
+			Outcome:            "pass",
+			ExitCode:           &zero,
+			Summary:            "head summary",
+			UnresolvedCount:    2,
+			UnresolvedFailures: makeFailures(),
+			At:                 "2026-12-17T00:00:10Z",
+		})
+		cp, err := db.RecordVerification(sess, Verification{
+			Kind:           "build",
+			RuleID:         "run_checks",
+			Command:        buildCmd,
+			CheckKey:       buildID.CheckKey,
+			ExitCode:       &zero,
+			Passed:         &passedTrue,
+			Outcome:        "pass",
+			PassedCommands: []BatchCheckItem{{Name: "alpha", Command: testFailCmd}},
+			Worktree:       ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cp.LastTest == nil || len(cp.LastTest.UnresolvedFailures) != 1 || cp.LastTest.UnresolvedFailures[0].CheckKey != testKeepID.CheckKey {
+			t.Fatalf("expected unresolved failures to shrink to beta, got %+v", cp.LastTest)
+		}
+		if cp.LastTest.Command != headCmd || cp.LastTest.CheckKey != "head:ok" || !cp.LastTest.OK {
+			t.Fatalf("expected OK slot head to stay intact, got %+v", cp.LastTest)
+		}
+	})
+
+	t.Run("timed_out_preserves_head", func(t *testing.T) {
+		db, err := Open(pathutil.Abs(filepath.Join(t.TempDir(), "s.db")), CreateIfMissing, ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		sess := identity.SessionID("cross-timeout")
+		headCmd := "go test ./pkg/timeout"
+		prev := makeFailures()[0]
+		seedSlot(t, db, sess, VerificationSlot{
+			Command:            headCmd,
+			Name:               "head-timeout",
+			CheckKey:           "head:timeout",
+			OK:                 false,
+			Outcome:            "timeout",
+			TimedOut:           true,
+			ExitCode:           &failCode,
+			Summary:            "timeout summary",
+			PreviousFailure:    &prev,
+			UnresolvedCount:    2,
+			UnresolvedFailures: makeFailures(),
+			At:                 "2026-12-17T00:00:10Z",
+		})
+		cp, err := db.RecordVerification(sess, Verification{
+			Kind:           "build",
+			RuleID:         "run_checks",
+			Command:        buildCmd,
+			CheckKey:       buildID.CheckKey,
+			ExitCode:       &zero,
+			Passed:         &passedTrue,
+			Outcome:        "pass",
+			PassedCommands: []BatchCheckItem{{Name: "alpha", Command: testFailCmd}},
+			Worktree:       ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cp.LastTest == nil || len(cp.LastTest.UnresolvedFailures) != 1 {
+			t.Fatalf("expected unresolved failures to shrink to 1, got %+v", cp.LastTest)
+		}
+		if cp.LastTest.Command != headCmd || cp.LastTest.CheckKey != "head:timeout" || !cp.LastTest.TimedOut {
+			t.Fatalf("expected TimedOut slot head to stay intact, got %+v", cp.LastTest)
+		}
+		if cp.LastTest.PreviousFailure == nil || cp.LastTest.PreviousFailure.CheckKey != testKeepID.CheckKey {
+			t.Fatalf("expected PreviousFailure to update to remaining top failure beta, got %+v", cp.LastTest.PreviousFailure)
+		}
+	})
+
+	t.Run("missing_details_preserves_head", func(t *testing.T) {
+		db, err := Open(pathutil.Abs(filepath.Join(t.TempDir(), "s.db")), CreateIfMissing, ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		sess := identity.SessionID("cross-missing")
+		headCmd := "run_checks"
+		seedSlot(t, db, sess, VerificationSlot{
+			Command:            headCmd,
+			Name:               "head-missing",
+			CheckKey:           "head:missing",
+			OK:                 false,
+			Outcome:            "fail",
+			MissingDetails:     true,
+			ExitCode:           &failCode,
+			Summary:            "missing summary",
+			UnresolvedCount:    2,
+			UnresolvedFailures: makeFailures(),
+			At:                 "2026-12-17T00:00:10Z",
+		})
+		cp, err := db.RecordVerification(sess, Verification{
+			Kind:           "build",
+			RuleID:         "run_checks",
+			Command:        buildCmd,
+			CheckKey:       buildID.CheckKey,
+			ExitCode:       &zero,
+			Passed:         &passedTrue,
+			Outcome:        "pass",
+			PassedCommands: []BatchCheckItem{{Name: "alpha", Command: testFailCmd}},
+			Worktree:       ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cp.LastTest == nil || len(cp.LastTest.UnresolvedFailures) != 1 {
+			t.Fatalf("expected unresolved failures to shrink to 1, got %+v", cp.LastTest)
+		}
+		if cp.LastTest.Command != headCmd || cp.LastTest.CheckKey != "head:missing" || !cp.LastTest.MissingDetails {
+			t.Fatalf("expected MissingDetails slot head to stay intact, got %+v", cp.LastTest)
+		}
+	})
+
+	t.Run("same_check_key_preserves_head", func(t *testing.T) {
+		db, err := Open(pathutil.Abs(filepath.Join(t.TempDir(), "s.db")), CreateIfMissing, ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		sess := identity.SessionID("cross-same-key")
+		seedSlot(t, db, sess, VerificationSlot{
+			Command:            "original beta head",
+			Name:               "original-beta",
+			CheckKey:           testKeepID.CheckKey,
+			OK:                 false,
+			Outcome:            "fail",
+			ExitCode:           &failCode,
+			Summary:            "original beta summary",
+			FailureExcerpt:     "original excerpt",
+			UnresolvedCount:    2,
+			UnresolvedFailures: makeFailures(),
+			At:                 "2026-12-17T00:00:10Z",
+		})
+		cp, err := db.RecordVerification(sess, Verification{
+			Kind:           "build",
+			RuleID:         "run_checks",
+			Command:        buildCmd,
+			CheckKey:       buildID.CheckKey,
+			ExitCode:       &zero,
+			Passed:         &passedTrue,
+			Outcome:        "pass",
+			PassedCommands: []BatchCheckItem{{Name: "alpha", Command: testFailCmd}},
+			Worktree:       ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cp.LastTest == nil || len(cp.LastTest.UnresolvedFailures) != 1 {
+			t.Fatalf("expected unresolved failures to shrink to 1, got %+v", cp.LastTest)
+		}
+		if cp.LastTest.Command != "original beta head" || cp.LastTest.Summary != "original beta summary" {
+			t.Fatalf("expected head with matching CheckKey to stay intact, got %+v", cp.LastTest)
+		}
+	})
+
+	t.Run("advances_head_when_eligible", func(t *testing.T) {
+		db, err := Open(pathutil.Abs(filepath.Join(t.TempDir(), "s.db")), CreateIfMissing, ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		sess := identity.SessionID("cross-advance")
+		seedSlot(t, db, sess, VerificationSlot{
+			Command:            testFailCmd,
+			Name:               "alpha",
+			CheckKey:           testFailID.CheckKey,
+			OK:                 false,
+			Outcome:            "fail",
+			ExitCode:           &failCode,
+			Summary:            "alpha summary",
+			FailureExcerpt:     "FAIL alpha",
+			SourceID:           "src-alpha",
+			UnresolvedCount:    2,
+			UnresolvedFailures: makeFailures(),
+			At:                 "2026-12-17T00:00:01Z",
+		})
+		cp, err := db.RecordVerification(sess, Verification{
+			Kind:           "build",
+			RuleID:         "run_checks",
+			Command:        buildCmd,
+			CheckKey:       buildID.CheckKey,
+			ExitCode:       &zero,
+			Passed:         &passedTrue,
+			Outcome:        "pass",
+			PassedCommands: []BatchCheckItem{{Name: "alpha", Command: testFailCmd}},
+			Worktree:       ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cp.LastTest == nil || len(cp.LastTest.UnresolvedFailures) != 1 {
+			t.Fatalf("expected unresolved failures to shrink to 1, got %+v", cp.LastTest)
+		}
+		if cp.LastTest.Command != testKeepCmd || cp.LastTest.CheckKey != testKeepID.CheckKey || cp.LastTest.Name != "beta" || cp.LastTest.FailureExcerpt != "FAIL beta" || cp.LastTest.Summary != "beta summary" || cp.LastTest.SourceID != "src-beta" || cp.LastTest.At != "2026-12-17T00:00:02Z" {
+			t.Fatalf("expected head to advance to remaining beta failure, got %+v", cp.LastTest)
+		}
+	})
+
+	_ = passedFalse
+}
