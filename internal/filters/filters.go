@@ -78,13 +78,97 @@ type MatchOptions struct {
 }
 
 func IsSelfInvocation(cmd string) bool {
-	if strings.Contains(cmd, "cli-filter.mjs") {
+	s := strings.TrimSpace(cmd)
+	if s == "" {
+		return false
+	}
+	if strings.HasPrefix(s, "&") && len(s) > 1 && s[1] != '&' {
+		s = strings.TrimLeft(s[1:], " \t")
+	}
+	tokens, ok := tokenizeSelfInvocation(s)
+	if !ok || len(tokens) < 2 {
+		return false
+	}
+	exeBase := strings.ToLower(selfInvocationBase(tokens[0]))
+	arg1 := tokens[1]
+	arg1Lower := strings.ToLower(arg1)
+	if (exeBase == "agy-dart" || exeBase == "agy-dart.exe") && arg1Lower == "cli-filter" {
 		return true
 	}
-	return selfAgyDartRE.MatchString(cmd)
+	if (exeBase == "node" || exeBase == "node.exe") && strings.ToLower(selfInvocationBase(arg1)) == "cli-filter.mjs" {
+		return true
+	}
+	return false
 }
 
-var selfAgyDartRE = regexp.MustCompile(`(?:^|[\s"'/\\])agy-dart(?:\.exe)?["']?\s+cli-filter(?:\s|$)`)
+func selfInvocationBase(tok string) string {
+	idx := strings.LastIndexAny(tok, `/\`)
+	if idx >= 0 {
+		return tok[idx+1:]
+	}
+	return tok
+}
+
+// tokenizeSelfInvocation parses a single standalone command and returns false if
+// any shell chaining, redirection, newline, or command substitution appears.
+func tokenizeSelfInvocation(s string) ([]string, bool) {
+	var tokens []string
+	var cur strings.Builder
+	hasCur := false
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if quote != 0 {
+			if quote == '"' {
+				if ch == '\\' && i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '\\' || s[i+1] == '$' || s[i+1] == '`') {
+					cur.WriteByte(s[i+1])
+					i++
+					hasCur = true
+					continue
+				}
+				if ch == '`' || (ch == '$' && i+1 < len(s) && s[i+1] == '(') {
+					return nil, false
+				}
+			}
+			if ch == quote {
+				quote = 0
+			} else {
+				cur.WriteByte(ch)
+			}
+			hasCur = true
+			continue
+		}
+		switch ch {
+		case ';', '|', '&', '<', '>', '`', '\n', '\r':
+			return nil, false
+		case '$':
+			if i+1 < len(s) && s[i+1] == '(' {
+				return nil, false
+			}
+			cur.WriteByte(ch)
+			hasCur = true
+		case '\'', '"':
+			quote = ch
+			hasCur = true
+		case ' ', '\t':
+			if hasCur {
+				tokens = append(tokens, cur.String())
+				cur.Reset()
+				hasCur = false
+			}
+		default:
+			cur.WriteByte(ch)
+			hasCur = true
+		}
+	}
+	if quote != 0 {
+		return nil, false
+	}
+	if hasCur {
+		tokens = append(tokens, cur.String())
+	}
+	return tokens, true
+}
 
 var coreSkipFlagTokens = map[string]bool{
 	"--help": true, "-h": true, "--version": true, "-V": true,

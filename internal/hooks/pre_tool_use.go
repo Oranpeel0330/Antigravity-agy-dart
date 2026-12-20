@@ -45,9 +45,6 @@ func (preToolUseHandler) Fast(rt *Runtime, c Call) Step[PreToolVerdict] {
 		if !rt.Config.ReadHook || strings.EqualFold(rt.Config.ReadGuardMode, "no-read-hook") {
 			return Done(Allow())
 		}
-		if c.Tool.Name == "view_file" && hasPageRange(c.Tool.Args) {
-			return Done(Allow())
-		}
 		rawPath := firstNonEmptyStr(c.Tool.Args, "Path", "path", "file_path", "filePath", "AbsolutePath", "absolutePath")
 		cleaned := cleanHookPath(rawPath)
 		if cleaned == "" {
@@ -57,8 +54,16 @@ func (preToolUseHandler) Fast(rt *Runtime, c Call) Step[PreToolVerdict] {
 		if err != nil {
 			return Done(Allow())
 		}
-		guardOff := strings.EqualFold(rt.Config.SensitiveFileGuard, "off") || rt.Config.SensitiveFileGuard == ""
-		if guardOff && isBenignZeroSQLiteRead(abs) {
+		guard := strings.ToLower(strings.TrimSpace(rt.Config.SensitiveFileGuard))
+		if guard == "warn" || guard == "deny" {
+			if sens, _ := detectSensitiveResolved(string(abs)); sens {
+				return Continue[PreToolVerdict]()
+			}
+		}
+		if c.Tool.Name == "view_file" && hasPageRange(c.Tool.Args) {
+			return Done(Allow())
+		}
+		if isBenignZeroSQLiteRead(abs) {
 			return Done(Allow())
 		}
 		return Continue[PreToolVerdict]()
@@ -592,20 +597,43 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, parentCtx sh
 	return PreToolVerdict{}, false
 }
 
+func unescapePOSIXBackslash(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			b.WriteByte(s[i+1])
+			i++
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
 func resolveDumpTargetCandidates(cwdRaw, cleanTarget, verb string) []pathutil.Abs {
 	var out []pathutil.Abs
-	if primary, err := pathutil.Resolve(cwdRaw, cleanTarget); err == nil {
-		out = append(out, primary)
-	}
-	if runtime.GOOS != "windows" && (verb == "get-content" || verb == "gc") && strings.Contains(cleanTarget, `\`) {
-		alt := strings.ReplaceAll(cleanTarget, `\`, "/")
-		for strings.Contains(alt, "//") {
-			alt = strings.ReplaceAll(alt, "//", "/")
-		}
-		if altAbs, err := pathutil.Resolve(cwdRaw, alt); err == nil {
-			if len(out) == 0 || out[0] != altAbs {
-				out = append(out, altAbs)
+	addUnique := func(candidate string) {
+		if resolved, err := pathutil.Resolve(cwdRaw, candidate); err == nil {
+			for _, existing := range out {
+				if existing == resolved {
+					return
+				}
 			}
+			out = append(out, resolved)
+		}
+	}
+	addUnique(cleanTarget)
+	if strings.Contains(cleanTarget, `\`) {
+		if runtime.GOOS != "windows" && (verb == "get-content" || verb == "gc") {
+			alt := strings.ReplaceAll(cleanTarget, `\`, "/")
+			for strings.Contains(alt, "//") {
+				alt = strings.ReplaceAll(alt, "//", "/")
+			}
+			addUnique(alt)
+		}
+		if runtime.GOOS != "windows" || verb == "cat" {
+			addUnique(unescapePOSIXBackslash(cleanTarget))
 		}
 	}
 	return out
@@ -815,9 +843,9 @@ func splitTopLevelPipeStages(cmd string) []string {
 	return stages
 }
 
-func deobfuscateLeadingDumpVerb(s string) string {
+func leadingShellToken(s string) (rawTok string, deobf string, rest string, ok bool) {
 	if s == "" {
-		return s
+		return "", "", "", false
 	}
 	n := len(s)
 	i := 0
@@ -850,23 +878,131 @@ func deobfuscateLeadingDumpVerb(s string) string {
 		i++
 	}
 	if i == 0 || quote != 0 {
-		return s
+		return "", "", "", false
 	}
-	tok := s[:i]
-	if !strings.ContainsAny(tok, `"'`+"\\") {
-		return s
-	}
+	rawTok = s[:i]
 	var b strings.Builder
-	b.Grow(len(tok))
-	for j := 0; j < len(tok); j++ {
-		if tok[j] == '"' || tok[j] == '\'' || tok[j] == '\\' {
+	b.Grow(len(rawTok))
+	for j := 0; j < len(rawTok); j++ {
+		if rawTok[j] == '"' || rawTok[j] == '\'' {
 			continue
 		}
-		b.WriteByte(tok[j])
+		if rawTok[j] == '\\' && j+1 < len(rawTok) {
+			j++
+			b.WriteByte(rawTok[j])
+			continue
+		}
+		b.WriteByte(rawTok[j])
 	}
-	deobf := b.String()
-	if bareDumpVerbTokenRE.MatchString(deobf) {
-		return deobf + s[i:]
+	return rawTok, b.String(), s[i:], true
+}
+
+func shellTokenBase(tok string) string {
+	idx := strings.LastIndexAny(tok, `/\`)
+	if idx >= 0 {
+		return tok[idx+1:]
+	}
+	return tok
+}
+
+func stripShellWrapperPrefix(s string) (string, bool) {
+	_, deobf, rest, ok := leadingShellToken(s)
+	if !ok {
+		return s, false
+	}
+	base := strings.ToLower(shellTokenBase(deobf))
+	after := strings.TrimLeft(rest, " \t\r\n")
+	switch base {
+	case "env", "env.exe":
+		for after != "" {
+			_, opt, optRest, ok := leadingShellToken(after)
+			if !ok {
+				break
+			}
+			if opt == "--" {
+				return strings.TrimLeft(optRest, " \t\r\n"), true
+			}
+			if opt == "-u" || opt == "-C" || opt == "--unset" || opt == "--chdir" {
+				next := strings.TrimLeft(optRest, " \t\r\n")
+				_, _, nextRest, ok2 := leadingShellToken(next)
+				if !ok2 {
+					return s, false
+				}
+				after = strings.TrimLeft(nextRest, " \t\r\n")
+				continue
+			}
+			if opt == "-S" || opt == "--split-string" {
+				return unquoteShellScriptArg(strings.TrimLeft(optRest, " \t\r\n")), true
+			}
+			if strings.HasPrefix(opt, "-") || posixEnvAssignPrefixRE.MatchString(after) {
+				after = strings.TrimLeft(optRest, " \t\r\n")
+				continue
+			}
+			break
+		}
+		if after != "" && after != s {
+			return after, true
+		}
+	case "command":
+		for after != "" {
+			_, opt, optRest, ok := leadingShellToken(after)
+			if !ok {
+				break
+			}
+			if opt == "-v" || opt == "-V" {
+				return s, false
+			}
+			if opt == "--" {
+				return strings.TrimLeft(optRest, " \t\r\n"), true
+			}
+			if opt == "-p" {
+				after = strings.TrimLeft(optRest, " \t\r\n")
+				continue
+			}
+			break
+		}
+		if after != "" && after != s {
+			return after, true
+		}
+	case "exec":
+		for after != "" {
+			_, opt, optRest, ok := leadingShellToken(after)
+			if !ok {
+				break
+			}
+			if opt == "--" {
+				return strings.TrimLeft(optRest, " \t\r\n"), true
+			}
+			if opt == "-a" {
+				next := strings.TrimLeft(optRest, " \t\r\n")
+				_, _, nextRest, ok2 := leadingShellToken(next)
+				if !ok2 {
+					return s, false
+				}
+				after = strings.TrimLeft(nextRest, " \t\r\n")
+				continue
+			}
+			if opt == "-c" || opt == "-l" || opt == "-cl" || opt == "-lc" {
+				after = strings.TrimLeft(optRest, " \t\r\n")
+				continue
+			}
+			break
+		}
+		if after != "" && after != s {
+			return after, true
+		}
+	}
+	return s, false
+}
+
+func deobfuscateLeadingDumpVerb(s string) string {
+	rawTok, deobf, rest, ok := leadingShellToken(s)
+	if !ok {
+		return s
+	}
+	base := shellTokenBase(deobf)
+	if base != rawTok && bareDumpVerbTokenRE.MatchString(base) {
+		return base + rest
 	}
 	return s
 }
@@ -880,6 +1016,10 @@ func normalizeShellDumpCommandPrefix(cmd string) string {
 		}
 		if loc := posixEnvAssignPrefixRE.FindStringIndex(s); loc != nil {
 			s = strings.TrimLeft(s[loc[1]:], " \t\r\n")
+		}
+		if unwrapped, changed := stripShellWrapperPrefix(s); changed {
+			s = unwrapped
+			continue
 		}
 		if m := quotedDumpVerbRE.FindStringSubmatchIndex(s); m != nil {
 			verbStart, verbEnd := m[2], m[3]
@@ -1185,53 +1325,69 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 		pushNested(unquoteShellScriptArg(m[1]), shellDumpContext{})
 	}
 
-	if m := shellLeadRE.FindStringSubmatchIndex(seg); m != nil {
-		shellName := strings.ToLower(seg[m[2]:m[3]])
+	shellSeg := seg
+	for {
+		trimmedSeg := strings.TrimLeft(shellSeg, " \t\r\n")
+		if loc := posixEnvAssignPrefixRE.FindStringIndex(trimmedSeg); loc != nil {
+			shellSeg = trimmedSeg[loc[1]:]
+			continue
+		}
+		if next, changed := stripShellWrapperPrefix(trimmedSeg); changed {
+			shellSeg = next
+			continue
+		}
+		break
+	}
+	if m := shellLeadRE.FindStringSubmatchIndex(shellSeg); m != nil {
+		shellName := strings.ToLower(shellSeg[m[2]:m[3]])
 		isPs := shellName == "powershell" || shellName == "pwsh"
 		psValFlags := map[string]bool{
 			"-executionpolicy": true, "-ep": true, "-windowstyle": true, "-w": true,
 			"-outputformat": true, "-of": true, "-inputformat": true, "-if": true,
 		}
+		posixValFlags := map[string]bool{
+			"-o": true, "+o": true, "--rcfile": true, "--init-file": true,
+		}
 		pos := m[1]
-		for pos < len(seg) {
-			for pos < len(seg) && (seg[pos] == ' ' || seg[pos] == '\t' || seg[pos] == '\r' || seg[pos] == '\n') {
+		for pos < len(shellSeg) {
+			for pos < len(shellSeg) && (shellSeg[pos] == ' ' || shellSeg[pos] == '\t' || shellSeg[pos] == '\r' || shellSeg[pos] == '\n') {
 				pos++
 			}
-			if pos >= len(seg) {
+			if pos >= len(shellSeg) {
 				break
 			}
 			tokStart := pos
-			for pos < len(seg) && seg[pos] != ' ' && seg[pos] != '\t' && seg[pos] != '\r' && seg[pos] != '\n' {
-				if seg[pos] == '"' {
-					pos = scanDoubleQuotedEnd(seg, pos)
-				} else if seg[pos] == '\'' {
-					pos = scanSingleQuotedEnd(seg, pos)
+			for pos < len(shellSeg) && shellSeg[pos] != ' ' && shellSeg[pos] != '\t' && shellSeg[pos] != '\r' && shellSeg[pos] != '\n' {
+				if shellSeg[pos] == '"' {
+					pos = scanDoubleQuotedEnd(shellSeg, pos)
+				} else if shellSeg[pos] == '\'' {
+					pos = scanSingleQuotedEnd(shellSeg, pos)
 				} else {
 					pos++
 				}
 			}
-			tok := seg[tokStart:pos]
+			tok := shellSeg[tokStart:pos]
 			lowerTok := strings.ToLower(tok)
-			if (isPs && (lowerTok == "-command" || lowerTok == "-c")) || (!isPs && tok == "-c") {
-				pushNested(unquoteShellScriptArg(seg[pos:]), shellDumpContext{})
+			if (isPs && (lowerTok == "-command" || lowerTok == "-c")) || (!isPs && isPosixShellCFlag(tok)) {
+				pushNested(unquoteShellScriptArg(shellSeg[pos:]), shellDumpContext{})
 				break
 			}
-			if isPs && psValFlags[lowerTok] {
-				for pos < len(seg) && (seg[pos] == ' ' || seg[pos] == '\t') {
+			if (isPs && psValFlags[lowerTok]) || (!isPs && posixValFlags[tok]) {
+				for pos < len(shellSeg) && (shellSeg[pos] == ' ' || shellSeg[pos] == '\t') {
 					pos++
 				}
-				for pos < len(seg) && seg[pos] != ' ' && seg[pos] != '\t' && seg[pos] != '\r' && seg[pos] != '\n' {
-					if seg[pos] == '"' {
-						pos = scanDoubleQuotedEnd(seg, pos)
-					} else if seg[pos] == '\'' {
-						pos = scanSingleQuotedEnd(seg, pos)
+				for pos < len(shellSeg) && shellSeg[pos] != ' ' && shellSeg[pos] != '\t' && shellSeg[pos] != '\r' && shellSeg[pos] != '\n' {
+					if shellSeg[pos] == '"' {
+						pos = scanDoubleQuotedEnd(shellSeg, pos)
+					} else if shellSeg[pos] == '\'' {
+						pos = scanSingleQuotedEnd(shellSeg, pos)
 					} else {
 						pos++
 					}
 				}
 				continue
 			}
-			if !strings.HasPrefix(tok, "-") {
+			if !strings.HasPrefix(tok, "-") && (isPs || !strings.HasPrefix(tok, "+")) {
 				break
 			}
 		}
@@ -1366,6 +1522,10 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 	}
 
 	return nested
+}
+
+func isPosixShellCFlag(tok string) bool {
+	return tok == "-c" || (strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--") && strings.ContainsRune(tok[1:], 'c'))
 }
 
 func detectSensitiveResolved(absPath string) (bool, string) {

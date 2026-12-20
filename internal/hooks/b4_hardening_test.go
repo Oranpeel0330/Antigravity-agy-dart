@@ -340,3 +340,110 @@ func TestHooksRespectInjectedEnvOverProcessEnv(t *testing.T) {
 		t.Fatalf("expandHookPath=%q, want %q", got, want)
 	}
 }
+
+func TestSensitiveFileGuardBypassesAndZeroSQLiteFastPath(t *testing.T) {
+	ws := t.TempDir()
+	dbPath := filepath.Join(t.TempDir(), "ctx.db")
+	envFile := filepath.Join(ws, ".env")
+	pdfFile := filepath.Join(ws, "secret.pdf")
+	agentsFile := filepath.Join(ws, "AGENTS.md")
+	if err := os.WriteFile(envFile, []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(envFile, pdfFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agentsFile, []byte("# Agents\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	envDeny := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":              dbPath,
+			"AGY_DART_SENSITIVE_FILE_GUARD": "deny",
+		},
+		HomeDir: ws,
+		CwdDir:  ws,
+	}
+
+	// view_file with page range must NOT bypass SensitiveFileGuard (including symlinks to .env).
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"env_with_start_page", map[string]any{"Path": envFile, "StartPage": 1}},
+		{"env_symlink_with_end_page", map[string]any{"Path": pdfFile, "EndPage": 2}},
+	} {
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-vf-guard",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "view_file", "args": tc.args},
+		}, envDeny)
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "deny" {
+			t.Fatalf("%s: expected deny, got %v", tc.name, m)
+		}
+	}
+
+	// Compound self-invocation spoofs and shell-dump wrappers/escapes must be denied.
+	for _, cmd := range []string{
+		`echo cli-filter.mjs && cat .env`,
+		`agy-dart cli-filter --help; cat .env`,
+		`/bin/cat .env`,
+		`env cat .env`,
+		`env FOO=1 command -p /bin/cat .env`,
+		`command cat .env`,
+		`bash -lc 'cat .env'`,
+		`bash -ec 'cat .env'`,
+		`cat .e\nv`,
+	} {
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-cmd-guard",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, envDeny)
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "deny" {
+			t.Fatalf("cmd=%q: expected deny, got %v", cmd, m)
+		}
+	}
+
+	// Benign AGENTS.md read must preserve 0-SQLite fast path under both warn and deny.
+	for _, mode := range []string{"warn", "deny"} {
+		freshDB := filepath.Join(t.TempDir(), "should-not-exist-"+mode+".db")
+		envMode := config.MapEnv{
+			Vars: map[string]string{
+				"AGY_DART_DB_PATH":              freshDB,
+				"AGY_DART_SENSITIVE_FILE_GUARD": mode,
+			},
+			HomeDir: ws,
+			CwdDir:  ws,
+		}
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-agents-" + mode,
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "read_file", "args": map[string]any{"Path": agentsFile}},
+		}, envMode)
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "allow" {
+			t.Fatalf("mode=%s AGENTS.md expected allow, got %v", mode, m)
+		}
+		if _, err := os.Stat(freshDB); err == nil {
+			t.Fatalf("mode=%s AGENTS.md unexpectedly created SQLite DB %s", mode, freshDB)
+		}
+	}
+
+	// Symlink named AGENTS.md pointing to .env must still be denied.
+	linkDir := t.TempDir()
+	symAgents := filepath.Join(linkDir, "AGENTS.md")
+	if err := os.Symlink(envFile, symAgents); err == nil {
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-sym-agents",
+			"cwd":            linkDir,
+			"toolCall":       map[string]any{"name": "read_file", "args": map[string]any{"Path": symAgents}},
+		}, envDeny)
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "deny" {
+			t.Fatalf("symlink AGENTS.md -> .env expected deny, got %v", m)
+		}
+	}
+}
