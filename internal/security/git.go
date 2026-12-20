@@ -148,6 +148,36 @@ func ValidateReadOnlyGitArgs(rawArgs []string) ([]string, error) {
 				return nil, fmt.Errorf("flag %q is not allowed in read-only git blame query", arg)
 			}
 		}
+	case "grep":
+		for _, arg := range rest {
+			if arg == "--" {
+				break
+			}
+			flagName := arg
+			if eq := strings.IndexByte(arg, '='); eq != -1 {
+				flagName = arg[:eq]
+			}
+			if (len(flagName) >= 4 && strings.HasPrefix("--open-files-in-pager", flagName)) ||
+				flagName == "--file" ||
+				(strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.ContainsAny(arg[1:], "Of")) {
+				return nil, fmt.Errorf("flag %q is not allowed in read-only git grep query", arg)
+			}
+		}
+	case "ls-files":
+		for _, arg := range rest {
+			if arg == "--" {
+				break
+			}
+			flagName := arg
+			if eq := strings.IndexByte(arg, '='); eq != -1 {
+				flagName = arg[:eq]
+			}
+			if flagName == "--exclude-from" ||
+				(len(flagName) >= 11 && strings.HasPrefix("--exclude-from", flagName)) ||
+				(strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.ContainsRune(arg[1:], 'X')) {
+				return nil, fmt.Errorf("flag %q is not allowed in read-only git ls-files query", arg)
+			}
+		}
 	case "branch":
 		if err := validateBranchArgs(rest); err != nil {
 			return nil, err

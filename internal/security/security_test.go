@@ -215,9 +215,35 @@ func TestValidateReadOnlyGitArgs(t *testing.T) {
 		{"remote", "add", "x", "https://example.com"},
 		{"status", "-v"},
 		{"blame", "-S", "rev", "file"},
+		{"grep", "-O", "sh", "needle"},
+		{"grep", "-Osh", "needle"},
+		{"grep", "-nOsh", "needle"},
+		{"grep", "--open-files-in-pager=sh", "needle"},
+		{"grep", "--open-files-in-pager", "sh", "needle"},
+		{"grep", "--op=sh", "needle"},
+		{"grep", "-f", "/etc/passwd"},
+		{"grep", "-f/etc/passwd"},
+		{"grep", "--file=/etc/passwd"},
+		{"grep", "--file", "/etc/passwd"},
+		{"ls-files", "-X", "/etc/passwd"},
+		{"ls-files", "-X/etc/passwd"},
+		{"ls-files", "-cX/etc/passwd"},
+		{"ls-files", "--exclude-from=/etc/passwd"},
+		{"ls-files", "--exclude-from", "/etc/passwd"},
+		{"ls-files", "--exclude-f=/etc/passwd"},
 	} {
 		if _, err := ValidateReadOnlyGitArgs(bad); err == nil {
 			t.Errorf("ValidateReadOnlyGitArgs(%v) unexpectedly succeeded", bad)
+		}
+	}
+	for _, good := range [][]string{
+		{"grep", "needle"},
+		{"grep", "-n", "--", "-O"},
+		{"ls-files", "--exclude-standard"},
+		{"ls-files", "--", "-X"},
+	} {
+		if _, err := ValidateReadOnlyGitArgs(good); err != nil {
+			t.Errorf("ValidateReadOnlyGitArgs(%v) unexpectedly failed: %v", good, err)
 		}
 	}
 }
