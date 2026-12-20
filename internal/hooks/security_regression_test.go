@@ -40,6 +40,15 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 	notesLink := filepath.Join(ws, "notes.txt")
 	hasSymlinks := os.Symlink(envFile, notesLink) == nil
 
+	benignCwd := t.TempDir()
+	chdirDir := t.TempDir()
+	chdirEnvFile := filepath.Join(chdirDir, ".env")
+	if err := os.WriteFile(chdirEnvFile, []byte("SECRET=456\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	chdirSym := filepath.Join(chdirDir, "sym.txt")
+	hasChdirSymlink := os.Symlink(chdirEnvFile, chdirSym) == nil
+
 	newEnv := func(mode string) (config.MapEnv, string) {
 		dbPath := filepath.Join(t.TempDir(), "context.db")
 		return config.MapEnv{
@@ -187,6 +196,46 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		denyCmds = append(denyCmds, `cat .e\nv | head -n 50`)
 	}
+	wrapBashShlex := func(inner string, n int) string {
+		for range n {
+			inner = "bash -c '" + strings.ReplaceAll(inner, "'", `'\''`) + "'"
+		}
+		return inner
+	}
+	denyCmds = append(denyCmds,
+		`bash -c '--' 'cat .env'`,
+		`bash -c "--" 'cat .env'`,
+		`bash -c $'--' 'cat .env'`,
+		`bash -c -\- 'cat .env'`,
+		`bash -c $'\x2d-' 'cat .env'`,
+		`bash -lc '--' 'cat .env'`,
+		`bash -O extglob -c '--' 'cat .env'`,
+		`bash --norc -c '--' 'cat .env'`,
+		`bash $'-c' 'cat .env'`,
+		`bash $'-lc' $'--' 'cat .env'`,
+		strings.Repeat(`env -S 'env' `, 64)+`env -S 'cat .""env'`,
+		strings.Repeat(`env -S 'env' `, 64)+`env -S "cat .''env"`,
+		strings.Repeat(`env -S 'env' `, 64)+`env -S 'cat' $'\x2e'env`,
+		strings.Repeat(`env -S 'env' `, 65)+`env -S $'cat\x20\x2e'env`,
+		strings.Repeat(`env -S 'env' `, 70)+`env -S $'cat\x20\x2e'env`,
+		strings.Repeat(`env -S 'env' `, 70)+`env -S 'cat' $'\x2e'env`,
+		strings.Repeat(`env -S 'env' `, 70)+`env -S 'cat' .''env`,
+		strings.Repeat(`env -S 'env' `, 70)+`env -S cat .""env`,
+		wrapBashShlex(`cat .""env`, 8),
+		wrapBashShlex(`cat .''env`, 8),
+		wrapBashShlex(`cat $'\x2e'env`, 8),
+		wrapBashShlex(`cat .""env`, 6),
+		wrapBashShlex(`cat .""env`, 9),
+	)
+	if hasSymlinks {
+		denyCmds = append(denyCmds,
+			`bash -c '--' 'cat notes.txt'`,
+			strings.Repeat(`env -S 'env' `, 64)+`env -S 'cat "notes".txt'`,
+			strings.Repeat(`env -S 'env' `, 64)+`env -S 'cat no""tes.txt'`,
+			strings.Repeat(`env -S 'env' `, 70)+`env -S 'cat' 'notes'.txt`,
+			wrapBashShlex(`cat "notes".txt`, 8),
+		)
+	}
 	for _, cmd := range denyCmds {
 		env, _ := newEnv("deny")
 		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
@@ -214,6 +263,7 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 		`env -S 'cat .env.example'`,
 		`env -S 'bash\_-lc\_"echo\_hello"'`,
 		`env -S 'cat big.log' | head -n 50`,
+		`bash -c '--'`,
 		`"C:\bin\agy-dart.exe" cli-filter --rule git-status`,
 		`agy-dart cli-filter --rule "$env:TEMP\a.txt"`,
 	} {
@@ -233,6 +283,8 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 		`env -S 'echo .env'`,
 		`env -S 'bash\_-lc\_"cat\_.env"'`,
 		strings.Repeat(`env -S 'env' `, 70) + `env -S 'cat .env'`,
+		strings.Repeat(`env -S 'env' `, 64) + `env -S 'cat .""env'`,
+		wrapBashShlex(`cat .''env`, 8),
 	} {
 		env, dbPath := newEnv("warn")
 		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
@@ -261,6 +313,61 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 		assertSingleJSONLineZeroStderr(t, code, out, errStr)
 		if dec := extractDecision(t, out); dec != "allow" {
 			t.Errorf("off cmd %q: got %q, want allow (raw=%s)", offCmd, dec, out)
+		}
+	}
+
+	if hasChdirSymlink {
+		chdirDenyCmds := []string{
+			`env -C ` + chdirDir + ` -S 'cat\_sym.txt' | head -n 5`,
+			`env -C` + chdirDir + ` -S 'cat\_sym.txt' | head -n 5`,
+			`env --chdir=` + chdirDir + ` -S 'cat\_sym.txt' | head -n 5`,
+			`env --chdir ` + chdirDir + ` -S 'cat\_sym.txt' | head -n 5`,
+			`env -C ` + chdirDir + ` cat sym.txt | head -n 5`,
+			`env -C` + chdirDir + ` cat sym.txt | head -n 5`,
+			`env --chdir=` + chdirDir + ` cat sym.txt | head -n 5`,
+			`env --chdir ` + chdirDir + ` cat sym.txt | head -n 5`,
+			`env -C ` + chdirDir + ` bash -c 'cat sym.txt | head -n 5'`,
+			`env -C ` + chdirDir + ` ` + strings.Repeat(`env -S 'env' `, 64) + `env -S 'cat sy""m.txt'`,
+		}
+		for _, cmd := range chdirDenyCmds {
+			env, _ := newEnv("deny")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            benignCwd,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+			}, env)
+			assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "[agy-dart sensitive-file]") {
+				t.Errorf("chdir deny cmd %q: got %q, want sensitive-file deny (raw=%s)", cmd, dec, out)
+			}
+		}
+		for _, cmd := range []string{
+			`env -C ` + chdirDir + ` -S 'cat\_sym.txt' | head -n 5`,
+			`env --chdir=` + chdirDir + ` -S 'cat\_sym.txt' | head -n 5`,
+		} {
+			env, dbPath := newEnv("warn")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            benignCwd,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+			}, env)
+			assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "Warning:") {
+				t.Errorf("chdir warn cmd %q: got %q, want deny with Warning: (raw=%s)", cmd, dec, out)
+			}
+			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+				t.Errorf("chdir warn cmd %q broke 0-SQLite fast path (db stat err=%v)", cmd, err)
+			}
+		}
+		env, _ := newEnv("deny")
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            benignCwd,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": `env -C ` + chdirDir + ` echo hello`}},
+		}, env)
+		assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if dec := extractDecision(t, out); dec != "allow" {
+			t.Errorf("chdir benign echo: got %q, want allow (raw=%s)", dec, out)
 		}
 	}
 }
