@@ -1329,3 +1329,123 @@ func TestPostToolUseRunChecksErrorBlocks(t *testing.T) {
 		})
 	}
 }
+
+func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
+	ws := t.TempDir()
+	envPath := filepath.Join(ws, ".env")
+	if err := os.WriteFile(envPath, []byte("SECRET=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(envPath, filepath.Join(ws, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(envPath, filepath.Join(ws, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	benignWS := t.TempDir()
+	if err := os.WriteFile(filepath.Join(benignWS, "AGENTS.md"), []byte("# Agents\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	makeEnv := func(mode, dbPath string) config.MapEnv {
+		return config.MapEnv{
+			Vars: map[string]string{
+				"AGY_DART_DB_PATH":                    dbPath,
+				"AGY_DART_SENSITIVE_FILE_GUARD":       mode,
+				"AGY_DART_DISABLE_STALL_WATCHDOG":     "1",
+				"AGY_DART_DISABLE_CLI_FILTER":         "1",
+				"AGY_DART_DISABLE_TTL_DESKTOP_NOTIFY": "1",
+			},
+			HomeDir: ws,
+			CwdDir:  ws,
+		}
+	}
+
+	readCases := []struct {
+		name string
+		tool string
+		args map[string]any
+	}{
+		{"read_direct_env", "read_file", map[string]any{"Path": envPath}},
+		{"read_symlink_notes", "read_file", map[string]any{"Path": filepath.Join(ws, "notes.txt")}},
+		{"read_symlink_agents", "read_file", map[string]any{"Path": filepath.Join(ws, "AGENTS.md")}},
+		{"view_symlink_notes", "view_file", map[string]any{"AbsolutePath": filepath.Join(ws, "notes.txt")}},
+		{"view_env_startpage", "view_file", map[string]any{"AbsolutePath": envPath, "StartPage": 1}},
+		{"view_symlink_endpage", "view_file", map[string]any{"AbsolutePath": filepath.Join(ws, "notes.txt"), "EndPage": 2}},
+	}
+	for _, tc := range readCases {
+		t.Run(tc.name, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            ws,
+				"toolCall":       map[string]any{"name": tc.tool, "args": tc.args},
+			}, makeEnv("deny", dbPath))
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if m["decision"] != "deny" {
+				t.Fatalf("%s expected deny, got %v", tc.name, m)
+			}
+		})
+	}
+
+	for _, mode := range []string{"off", "warn", "deny"} {
+		t.Run("benign_agents_0_sqlite_"+mode, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "fresh.sqlite")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            benignWS,
+				"toolCall":       map[string]any{"name": "read_file", "args": map[string]any{"Path": filepath.Join(benignWS, "AGENTS.md")}},
+			}, makeEnv(mode, dbPath))
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if m["decision"] != "allow" {
+				t.Fatalf("mode=%s expected allow, got %v", mode, m)
+			}
+			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+				t.Fatalf("mode=%s broke 0-SQLite fast path: %s created", mode, dbPath)
+			}
+		})
+	}
+
+	cmdDeny := []string{
+		`cat .env`,
+		`/bin/cat .env`,
+		`env cat .env`,
+		`env FOO=1 /bin/cat .env`,
+		`command cat .env`,
+		`command -p /bin/cat .env`,
+		`bash -lc 'cat .env'`,
+		`bash -ec 'cat .env'`,
+		`env bash -lc 'cat .env'`,
+		`cat .e\nv | head -n 50`,
+		`echo cli-filter.mjs && cat .env`,
+		`agy-dart cli-filter --help; cat .env`,
+		`\cat .env`,
+	}
+	for _, cmd := range cmdDeny {
+		t.Run("cmd_deny_"+cmd, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            ws,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+			}, makeEnv("deny", dbPath))
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if m["decision"] != "deny" {
+				t.Fatalf("cmd %q expected deny, got %v", cmd, m)
+			}
+		})
+	}
+
+	t.Run("command_v_cat_allowed", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": "command -v cat"}},
+		}, makeEnv("deny", dbPath))
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "allow" {
+			t.Fatalf("command -v cat expected allow, got %v", m)
+		}
+	})
+}

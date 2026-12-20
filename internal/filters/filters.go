@@ -51,14 +51,69 @@ type Rejection struct {
 	Pattern string `json:"pattern,omitempty"`
 }
 
-func IsSelfInvocation(cmd string) bool {
-	if strings.Contains(cmd, "cli-filter.mjs") {
-		return true
+func hasCommandChainingOrSubshell(cmd string) bool {
+	s := strings.TrimSpace(cmd)
+	if strings.HasPrefix(s, "&") && len(s) > 1 && (s[1] == ' ' || s[1] == '\t') {
+		s = strings.TrimLeft(s[1:], " \t")
 	}
-	return selfAgyDartRE.MatchString(cmd)
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == '\'' {
+			i++
+			for i < len(s) {
+				if s[i] == '\'' {
+					if i+1 < len(s) && s[i+1] == '\'' {
+						i += 2
+						continue
+					}
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if ch == '"' {
+			i++
+			for i < len(s) && s[i] != '"' {
+				if (s[i] == '\\' || s[i] == '`') && i+1 < len(s) {
+					i++
+					continue
+				}
+				if s[i] == '`' || (s[i] == '$' && i+1 < len(s) && s[i+1] == '(') {
+					return true
+				}
+				i++
+			}
+			continue
+		}
+		if ch == '\\' && i+1 < len(s) {
+			i++
+			continue
+		}
+		switch ch {
+		case ';', '&', '|', '\n', '\r', '`', '<', '>':
+			return true
+		case '$':
+			if i+1 < len(s) && s[i+1] == '(' {
+				return true
+			}
+		}
+	}
+	return false
 }
 
-var selfAgyDartRE = regexp.MustCompile(`(?:^|[\s"'/\\])agy-dart(?:\.exe)?["']?\s+cli-filter(?:\s|$)`)
+func IsSelfInvocation(cmd string) bool {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" || hasCommandChainingOrSubshell(trimmed) {
+		return false
+	}
+	return selfAgyDartCmdRE.MatchString(trimmed) || selfNodeFilterRE.MatchString(trimmed)
+}
+
+var (
+	selfAgyDartCmdRE = regexp.MustCompile(`(?i)^(?:&\s*)?(?:"(?:[^"]*[/\\])?agy-dart(?:\.exe)?"|'(?:[^']*[/\\])?agy-dart(?:\.exe)?'|(?:[^\s"']*[/\\])?agy-dart(?:\.exe)?)\s+cli-filter(?:\s|$)`)
+	selfNodeFilterRE = regexp.MustCompile(`(?i)^(?:&\s*)?(?:"(?:[^"]*[/\\])?node(?:\.exe)?"|'(?:[^']*[/\\])?node(?:\.exe)?'|(?:[^\s"']*[/\\])?node(?:\.exe)?)\s+(?:"(?:[^"]*[/\\])?cli-filter\.mjs"|'(?:[^']*[/\\])?cli-filter\.mjs'|(?:[^\s"']*[/\\])?cli-filter\.mjs)(?:\s|$)`)
+)
 
 var skipFlagTokens = map[string]bool{
 	"--help": true, "-h": true, "--version": true, "-V": true,
