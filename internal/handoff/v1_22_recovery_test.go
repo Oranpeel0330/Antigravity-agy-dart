@@ -1,6 +1,7 @@
 package handoff
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -655,5 +656,108 @@ func TestMatchesWindowsAliasSuffix(t *testing.T) {
 	}
 	if matchesWindowsAliasSuffix(`C:\brain\xconv-a\.system_generated\logs\transcript.jsonl`, rel) {
 		t.Fatalf("expected non-boundary suffix match to fail")
+	}
+}
+
+func TestBuildBriefDisputedTranscriptWarning(t *testing.T) {
+	const warningLine = "- Transcript records disagree. Verify permissions with the user before acting."
+	geminiDir := t.TempDir()
+	t.Setenv("ANTIGRAVITY_GEMINI_DIR", geminiDir)
+	t.Setenv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS", "0")
+
+	writeConv := func(id string, liveLines, fullLines []string) pathutil.Abs {
+		t.Helper()
+		logsDir := filepath.Join(geminiDir, "antigravity", "brain", id, ".system_generated", "logs")
+		if err := os.MkdirAll(logsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		livePath := filepath.Join(logsDir, "transcript.jsonl")
+		if err := os.WriteFile(livePath, []byte(strings.Join(liveLines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if fullLines != nil {
+			fullPath := filepath.Join(logsDir, "transcript_full.jsonl")
+			if err := os.WriteFile(fullPath, []byte(strings.Join(fullLines, "\n")+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return pathutil.Abs(livePath)
+	}
+
+	confirmed := true
+	unconfirmed := false
+
+	disputedPath := writeConv("conv-brief-disputed",
+		[]string{
+			`{"type":"USER_INPUT","step_index":8,"content":"允许修改 b.ts"}`,
+			`{"type":"USER_INPUT","step_index":9,"content":"/compact"}`,
+			`{"type":"CHECKPOINT","source":"SYSTEM","status":"DONE"}`,
+		},
+		[]string{
+			`{"type":"USER_INPUT","step_index":1,"content":"允许修改 b.ts"}`,
+			`{"type":"USER_INPUT","step_index":2,"content":"禁止修改 b.ts"}`,
+			`{"type":"USER_INPUT","step_index":3,"content":"/compact"}`,
+			`{"type":"CHECKPOINT","source":"SYSTEM","status":"DONE"}`,
+		},
+	)
+	disputedBrief := BuildBrief(context.Background(), store.Q{}, BriefOptions{
+		SessionID:             "conv-brief-disputed",
+		TranscriptPath:        disputedPath,
+		ConversationConfirmed: &confirmed,
+	})
+	if !strings.Contains(disputedBrief.Markdown, warningLine) {
+		t.Fatalf("expected disputed brief to contain %q, got:\n%s", warningLine, disputedBrief.Markdown)
+	}
+
+	unconfBrief := BuildBrief(context.Background(), store.Q{}, BriefOptions{
+		SessionID:             "conv-brief-disputed",
+		TranscriptPath:        disputedPath,
+		ConversationConfirmed: &unconfirmed,
+	})
+	if strings.Contains(unconfBrief.Markdown, warningLine) {
+		t.Fatalf("expected unconfirmed conversation brief not to contain warning, got:\n%s", unconfBrief.Markdown)
+	}
+
+	agreedPath := writeConv("conv-brief-agreed",
+		[]string{
+			`{"type":"USER_INPUT","step_index":1,"created_at":"2026-12-12T00:01:00Z","content":"禁止修改 b.ts"}`,
+			`{"type":"CHECKPOINT","step_index":2,"compacted":true,"created_at":"2026-12-12T00:02:00Z"}`,
+		},
+		[]string{
+			`{"type":"USER_INPUT","step_index":1,"created_at":"2026-12-12T00:01:00Z","content":"禁止修改 b.ts"}`,
+			`{"type":"CHECKPOINT","step_index":2,"compacted":true,"created_at":"2026-12-12T00:02:00Z"}`,
+		},
+	)
+	agreedBrief := BuildBrief(context.Background(), store.Q{}, BriefOptions{
+		SessionID:             "conv-brief-agreed",
+		TranscriptPath:        agreedPath,
+		ConversationConfirmed: &confirmed,
+	})
+	if strings.Contains(agreedBrief.Markdown, warningLine) {
+		t.Fatalf("expected agreed brief not to contain warning, got:\n%s", agreedBrief.Markdown)
+	}
+
+	truncPath := writeConv("conv-brief-truncated",
+		[]string{
+			`{"type":"USER_INPUT","step_index":1,"content":"允许修改 b.ts"}`,
+			`{"type":"GENERIC","step_index":2,"content":"truncated`,
+		},
+		nil,
+	)
+	truncRec := RecoverSession(RecoverSessionOptions{
+		ConvID:              "conv-brief-truncated",
+		TranscriptPath:      truncPath,
+		IncludeDefaultRoots: true,
+	})
+	if !truncRec.AuthorityUnverified || truncRec.Disputed {
+		t.Fatalf("expected scanTruncated-only recovery to set AuthorityUnverified=true and Disputed=false, got unverified=%v disputed=%v", truncRec.AuthorityUnverified, truncRec.Disputed)
+	}
+	truncBrief := BuildBrief(context.Background(), store.Q{}, BriefOptions{
+		SessionID:             "conv-brief-truncated",
+		TranscriptPath:        truncPath,
+		ConversationConfirmed: &confirmed,
+	})
+	if strings.Contains(truncBrief.Markdown, warningLine) {
+		t.Fatalf("expected scanTruncated-only brief not to falsely emit transcript disagreement warning, got:\n%s", truncBrief.Markdown)
 	}
 }
