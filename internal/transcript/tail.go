@@ -329,17 +329,75 @@ type IdleWakeupResult struct {
 	PendingUndelivered bool
 }
 
+func splitNonEmptyTrimmedLines(s string) []string {
+	norm := strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+	raw := strings.Split(norm, "\n")
+	out := make([]string, 0, len(raw))
+	for _, line := range raw {
+		if t := strings.TrimSpace(line); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func isContiguousSubsequence(needle, haystack []string) bool {
+	if len(needle) == 0 || len(needle) > len(haystack) {
+		return false
+	}
+	for i := 0; i <= len(haystack)-len(needle); i++ {
+		matched := true
+		for j := range needle {
+			if haystack[i+j] != needle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
 func MergeUserInputText(topText, itemsText string) string {
-	if topText == "" {
+	topLines := splitNonEmptyTrimmedLines(topText)
+	itemLines := splitNonEmptyTrimmedLines(itemsText)
+	if len(topLines) == 0 {
 		return itemsText
 	}
-	if itemsText == "" {
+	if len(itemLines) == 0 {
 		return topText
 	}
-	if strings.Contains(itemsText, strings.TrimSpace(topText)) {
+	if len(topLines) == len(itemLines) && isContiguousSubsequence(topLines, itemLines) {
+		return topText
+	}
+	if isContiguousSubsequence(topLines, itemLines) {
 		return itemsText
 	}
-	return topText + "\n" + itemsText
+	if isContiguousSubsequence(itemLines, topLines) {
+		return topText
+	}
+
+	seen := make(map[string]bool, len(topLines)+len(itemLines))
+	for _, line := range topLines {
+		seen[line] = true
+	}
+	var extraLines []string
+	for _, line := range itemLines {
+		if seen[line] {
+			continue
+		}
+		seen[line] = true
+		extraLines = append(extraLines, line)
+	}
+	if len(extraLines) == 0 {
+		return topText
+	}
+	merged := make([]string, 0, len(topLines)+len(extraLines))
+	merged = append(merged, topLines...)
+	merged = append(merged, extraLines...)
+	return strings.Join(merged, "\n")
 }
 
 func extractTrailingStepText(st map[string]any) string {
