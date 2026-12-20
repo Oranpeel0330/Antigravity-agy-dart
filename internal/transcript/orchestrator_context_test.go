@@ -245,3 +245,70 @@ func TestOrchestratorWorkerCannotEndOrMaskPrimaryCompaction(t *testing.T) {
 		})
 	}
 }
+
+func TestOrchestratorPrimaryUsageMatchesBetweenAnalyzeAndTail(t *testing.T) {
+	worker := orchWorker(50000)
+	cases := []struct {
+		name string
+		rows []map[string]any
+	}{
+		{
+			name: "zero_context_planner_output_only",
+			rows: []map[string]any{
+				orchMain(0, map[string]any{"output_tokens": 10}),
+				worker,
+			},
+		},
+		{
+			name: "checkpoint_usage_excluded",
+			rows: []map[string]any{
+				{
+					"type":          "CHECKPOINT",
+					"model":         "gemini-pro-orchestrator",
+					"input_tokens":  9999,
+					"output_tokens": 50,
+				},
+				worker,
+			},
+		},
+	}
+
+	dir := t.TempDir()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			diag := orchAnalyze(t, tc.rows...)
+			if diag.CurrentModel != "claude-sonnet-4-5" || diag.CurrentContextTokens != 50000 {
+				t.Fatalf("AnalyzeSteps got model=%q ctx=%d, want claude-sonnet-4-5 / 50000",
+					diag.CurrentModel, diag.CurrentContextTokens)
+			}
+
+			path := filepath.Join(dir, tc.name+".jsonl")
+			var sb strings.Builder
+			for i, r := range tc.rows {
+				cp := make(map[string]any, len(r)+1)
+				cp["step_index"] = i
+				for k, v := range r {
+					cp[k] = v
+				}
+				b, err := json.Marshal(cp)
+				if err != nil {
+					t.Fatalf("marshal row %d: %v", i, err)
+				}
+				sb.Write(b)
+				sb.WriteByte('\n')
+			}
+			if err := os.WriteFile(path, []byte(sb.String()), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			tail, err := ReadTail(pathutil.Abs(path), 4096)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tail.Model != "claude-sonnet-4-5" || tail.Usage.ContextTokens != 50000 {
+				t.Fatalf("ReadTail got model=%q ctx=%d out=%d, want claude-sonnet-4-5 / 50000",
+					tail.Model, tail.Usage.ContextTokens, tail.Usage.OutputTokens)
+			}
+		})
+	}
+}

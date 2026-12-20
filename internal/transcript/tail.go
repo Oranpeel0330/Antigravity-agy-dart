@@ -168,14 +168,7 @@ func ReadTail(path pathutil.Abs, maxBytes int64) (Tail, error) {
 			if json.Unmarshal(s, &m) != nil || m == nil {
 				continue
 			}
-			if strings.EqualFold(strField(m, "type"), "CHECKPOINT") {
-				continue
-			}
-			if isSubagentStepMap(m) {
-				continue
-			}
-			u := extractStepUsageMap(m, "")
-			if u.ContextTokens > 0 || u.OutputTokens > 0 {
+			if hasPrimaryPlannerUsageMap(m) {
 				hasPrimaryUsage = true
 				break
 			}
@@ -213,6 +206,12 @@ func parseJSONLLines(data []byte) []json.RawMessage {
 	return out
 }
 
+func hasPrimaryPlannerUsageMap(m map[string]any) bool {
+	return strings.EqualFold(strField(m, "type"), "PLANNER_RESPONSE") &&
+		!isSubagentStepMap(m) &&
+		extractStepUsageMap(m, "").ContextTokens > 0
+}
+
 func populateTailSummary(t *Tail) {
 	hasPrimaryUsage := false
 	for _, raw := range t.Steps {
@@ -220,11 +219,7 @@ func populateTailSummary(t *Tail) {
 		if json.Unmarshal(raw, &m) != nil || m == nil {
 			continue
 		}
-		if isSubagentStepMap(m) {
-			continue
-		}
-		u := extractStepUsageMap(m, "")
-		if u.ContextTokens > 0 || u.OutputTokens > 0 {
+		if hasPrimaryPlannerUsageMap(m) {
 			hasPrimaryUsage = true
 			break
 		}
