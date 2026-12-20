@@ -312,3 +312,81 @@ func TestOrchestratorPrimaryUsageMatchesBetweenAnalyzeAndTail(t *testing.T) {
 		})
 	}
 }
+
+func TestNonPlannerStepsDoNotOverwriteModelOrUsage(t *testing.T) {
+	cases := []struct {
+		name      string
+		rows      []map[string]any
+		wantModel string
+		wantCtx   int
+	}{
+		{
+			name: "tool_result_after_primary",
+			rows: []map[string]any{
+				orchMain(6000, map[string]any{"maxTokenLimit": 512000}),
+				{
+					"type":          "TOOL_RESULT",
+					"model":         "fake-tool-model",
+					"input_tokens":  12000,
+					"output_tokens": 5,
+					"content":       strings.Repeat("x", 5000),
+				},
+			},
+			wantModel: "gemini-pro-orchestrator",
+			wantCtx:   6000,
+		},
+		{
+			name: "trailing_tool_result_after_worker",
+			rows: []map[string]any{
+				orchWorker(50000),
+				{
+					"type":          "TOOL_RESULT",
+					"model":         "bogus-tool-model",
+					"input_tokens":  77777,
+					"output_tokens": 11,
+					"content":       "done",
+				},
+			},
+			wantModel: "claude-sonnet-4-5",
+			wantCtx:   50000,
+		},
+	}
+
+	dir := t.TempDir()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			diag := orchAnalyze(t, tc.rows...)
+			if diag.CurrentModel != tc.wantModel || diag.CurrentContextTokens != tc.wantCtx {
+				t.Fatalf("AnalyzeSteps got model=%q ctx=%d, want %q / %d",
+					diag.CurrentModel, diag.CurrentContextTokens, tc.wantModel, tc.wantCtx)
+			}
+
+			path := filepath.Join(dir, tc.name+".jsonl")
+			var sb strings.Builder
+			for i, r := range tc.rows {
+				cp := make(map[string]any, len(r)+1)
+				cp["step_index"] = i
+				for k, v := range r {
+					cp[k] = v
+				}
+				b, err := json.Marshal(cp)
+				if err != nil {
+					t.Fatalf("marshal row %d: %v", i, err)
+				}
+				sb.Write(b)
+				sb.WriteByte('\n')
+			}
+			if err := os.WriteFile(path, []byte(sb.String()), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			tail, err := ReadTail(pathutil.Abs(path), 4096)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tail.Model != tc.wantModel || tail.Usage.ContextTokens != tc.wantCtx {
+				t.Fatalf("ReadTail got model=%q ctx=%d, want %q / %d",
+					tail.Model, tail.Usage.ContextTokens, tc.wantModel, tc.wantCtx)
+			}
+		})
+	}
+}

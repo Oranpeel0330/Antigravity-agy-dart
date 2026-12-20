@@ -233,11 +233,14 @@ func populateTailSummary(t *Tail) {
 			continue
 		}
 		ownsContext := !isSubagentStepMap(m) || !hasPrimaryUsage
+		typeUpper := strings.ToUpper(strField(m, "type"))
+		role := strings.ToLower(strField(m, "role"))
+		isPlanner := typeUpper == "PLANNER_RESPONSE" || role == "assistant" || typeUpper == "ASSISTANT"
 		stepModel := firstNonEmptyStr(strField(m, "model"), strField(m, "model_name"), strField(mapField(m, "message"), "model"))
-		if ownsContext && stepModel != "" {
+		if ownsContext && isPlanner && stepModel != "" {
 			t.Model = stepModel
 		}
-		if ownsContext {
+		if ownsContext && isPlanner {
 			u := extractStepUsageMap(m, firstNonEmptyStr(stepModel, t.Model))
 			if u.ContextTokens > 0 || u.OutputTokens > 0 {
 				t.Usage = u
@@ -258,7 +261,6 @@ func populateTailSummary(t *Tail) {
 				}
 			}
 		}
-		typeUpper := strings.ToUpper(strField(m, "type"))
 		if typeUpper == "TOOL_RESULT" || typeUpper == "GENERIC" {
 			id := firstNonEmptyStr(strField(m, "tool_call_id"), strField(m, "call_id"), strField(m, "toolCallId"))
 			if id != "" {

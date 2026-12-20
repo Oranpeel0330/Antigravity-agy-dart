@@ -138,8 +138,11 @@ func AnalyzeSteps(steps []json.RawMessage, opts AnalyzeOptions) Diagnosis {
 		}
 		stepIsSubagent := isSubagentStepMap(m)
 		ownsContext := !stepIsSubagent || !hasPrimaryUsage
+		typeUpper := strings.ToUpper(strField(m, "type"))
+		role := strings.ToLower(strField(m, "role"))
+		isPlanner := typeUpper == "PLANNER_RESPONSE" || role == "assistant" || typeUpper == "ASSISTANT"
 		stepModel := firstNonEmptyStr(strField(m, "model"), strField(m, "model_name"), strField(mapField(m, "message"), "model"))
-		if ownsContext {
+		if ownsContext && isPlanner {
 			stepModelKey := strings.ToLower(strings.TrimSpace(stepModel))
 			if stepModel != "" {
 				diag.CurrentModel = stepModel
@@ -162,8 +165,6 @@ func AnalyzeSteps(steps []json.RawMessage, opts AnalyzeOptions) Diagnosis {
 				}
 			}
 		}
-		typeUpper := strings.ToUpper(strField(m, "type"))
-		role := strings.ToLower(strField(m, "role"))
 
 		if typeUpper == "USER_INPUT" || role == "user" {
 			txt := UnwrapUserRequestText(firstNonEmptyStr(extractStepText(m["content"]), extractStepText(m["user_input"]), extractStepText(m["text"])))
