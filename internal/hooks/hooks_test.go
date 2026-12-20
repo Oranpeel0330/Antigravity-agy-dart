@@ -1649,7 +1649,7 @@ func TestPreToolUseEnvChdirSymlinkGuard(t *testing.T) {
 		`env -iC` + fixtureDir + ` -S 'cat\_sym.txt' | head -n 5`,
 		`env --ch=` + fixtureDir + ` -S 'cat\_sym.txt' | head -n 5`,
 		`env -C ../fixture -S 'cat\_sym.txt' | head -n 5`,
-		`env -C ` + subDir + ` -C .. -S 'cat\_sym.txt' | head -n 5`,
+		`env -C ` + subDir + ` env -C .. -S 'cat\_sym.txt' | head -n 5`,
 		`env -C ` + fixtureDir + ` env -S 'cat\_sym.txt' | head -n 5`,
 		`env -C ` + fixtureDir + ` bash -c 'cat sym.txt | head -n 5'`,
 		`env -C ` + fixtureDir + ` -u FOO -S 'cat\_sym.txt' | head -n 5`,
@@ -1736,6 +1736,156 @@ func TestPreToolUseEnvChdirSymlinkGuard(t *testing.T) {
 		if _, err := os.Stat(benignDB); !os.IsNotExist(err) {
 			t.Errorf("benign mode=%s created SQLite DB at %s", mode, benignDB)
 		}
+	}
+}
+
+func TestPreToolUseEnvChdirLastWinsAndChained(t *testing.T) {
+	cwd := t.TempDir()
+	dirA := filepath.Join(cwd, "dirA")
+	dirB := filepath.Join(cwd, "dirB")
+	dirADirB := filepath.Join(dirA, "dirB")
+	sub1Sub2 := filepath.Join(cwd, "sub1", "sub2")
+	for _, dir := range []string{dirB, dirADirB, sub1Sub2} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dirBEnv := filepath.Join(dirB, ".env")
+	if err := os.WriteFile(dirBEnv, []byte("SECRET=dirB\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dirBEnv, filepath.Join(dirB, "target.txt")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dirB, "target2.txt"), []byte("SAFE=dirB\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dirADirBEnv := filepath.Join(dirADirB, ".env")
+	if err := os.WriteFile(dirADirBEnv, []byte("SECRET=dirA_dirB\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirADirB, "target.txt"), []byte("SAFE=dirA_dirB\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dirADirBEnv, filepath.Join(dirADirB, "target2.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	subEnv := filepath.Join(sub1Sub2, ".env")
+	if err := os.WriteFile(subEnv, []byte("SECRET=sub\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(subEnv, filepath.Join(sub1Sub2, "sym.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	envDeny := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                filepath.Join(cwd, "last-wins-deny.db"),
+			"AGY_DART_SENSITIVE_FILE_GUARD":   "deny",
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: cwd,
+		CwdDir:  cwd,
+	}
+
+	for _, cmd := range []string{
+		`env -C dirA -C dirB cat target.txt | head -n 5`,
+		`env --chdir=dirA --chdir=dirB -S 'cat\_target.txt' | head -n 5`,
+		`env -C dirA -S '-C dirB cat\_target.txt' | head -n 5`,
+		`env -C dirA -C dirB -S 'cat\_target.txt' | head -n 5`,
+		`env -C dirA -C dirB bash -c 'cat target.txt | head -n 5'`,
+		`env -C no-such-dir -C dirB cat target.txt | head -n 5`,
+		`env -C sub1 env -C sub2 cat sym.txt | head -n 5`,
+		`env -C sub1 env -C sub2 -S 'cat\_sym.txt' | head -n 5`,
+		`env -C dirA env -C dirB cat target2.txt | head -n 5`,
+		`env -C dirB -C dirA env -C dirB cat target2.txt | head -n 5`,
+	} {
+		code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-env-chdir-lastwins-deny",
+			"cwd":            cwd,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, envDeny)
+		if code != 0 || !strings.Contains(out, `"decision":"deny"`) || !strings.Contains(out, "[agy-dart sensitive-file]") {
+			t.Errorf("deny %q: got code=%d out=%s, want sensitive-file deny", cmd, code, out)
+		}
+	}
+
+	for _, cmd := range []string{
+		`env -C dirA -C dirB cat target2.txt | head -n 5`,
+		`env --chdir=dirA --chdir=dirB -S 'cat\_target2.txt' | head -n 5`,
+		`env -C dirA -S '-C dirB cat\_target2.txt' | head -n 5`,
+		`env -C dirA env -C dirB cat target.txt | head -n 5`,
+		`env -C dirB -C dirA env -C dirB cat target.txt | head -n 5`,
+	} {
+		code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-env-chdir-lastwins-allow",
+			"cwd":            cwd,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, envDeny)
+		if code != 0 || !strings.Contains(out, `"decision":"allow"`) {
+			t.Errorf("allow %q: got code=%d out=%s, want allow", cmd, code, out)
+		}
+	}
+
+	envWarn := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                filepath.Join(cwd, "last-wins-warn.db"),
+			"AGY_DART_SENSITIVE_FILE_GUARD":   "warn",
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: cwd,
+		CwdDir:  cwd,
+	}
+
+	for i, cmd := range []string{
+		`env --chdir=dirA --chdir=dirB -S 'cat\_target.txt' | head -n 5`,
+		`env -C dirA -S '-C dirB cat\_target.txt' | head -n 5`,
+		`env -C sub1 env -C sub2 -S 'cat\_sym.txt' | head -n 5`,
+	} {
+		payload := map[string]any{
+			"conversationId": "conv-env-chdir-lastwins-warn-" + strconv.Itoa(i),
+			"cwd":            cwd,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}
+		code, out, _ := runHookJSON(t, PreToolUse, payload, envWarn)
+		if code != 0 || !strings.Contains(out, `"decision":"deny"`) || !strings.Contains(out, "[agy-dart sensitive-file]") || !strings.Contains(out, "Re-run") {
+			t.Errorf("warn first %q: got code=%d out=%s, want sensitive-file warn deny", cmd, code, out)
+		}
+		code, out, _ = runHookJSON(t, PreToolUse, payload, envWarn)
+		if code != 0 || !strings.Contains(out, `"decision":"allow"`) {
+			t.Errorf("warn second %q: got code=%d out=%s, want allow", cmd, code, out)
+		}
+	}
+
+	warnBenignDB := filepath.Join(cwd, "last-wins-warn-benign.db")
+	envWarnBenign := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                warnBenignDB,
+			"AGY_DART_SENSITIVE_FILE_GUARD":   "warn",
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: cwd,
+		CwdDir:  cwd,
+	}
+	for _, cmd := range []string{
+		`env -C dirA -C dirB cat target2.txt | head -n 5`,
+		`env --chdir=dirA --chdir=dirB -S 'cat\_target2.txt' | head -n 5`,
+		`env -C dirA -S '-C dirB cat\_target2.txt' | head -n 5`,
+	} {
+		code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-env-chdir-lastwins-warn-benign",
+			"cwd":            cwd,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, envWarnBenign)
+		if code != 0 || !strings.Contains(out, `"decision":"allow"`) {
+			t.Errorf("warn benign %q: got code=%d out=%s, want allow", cmd, code, out)
+		}
+	}
+	if _, err := os.Stat(warnBenignDB); !os.IsNotExist(err) {
+		t.Errorf("warn benign created SQLite DB at %s", warnBenignDB)
 	}
 }
 

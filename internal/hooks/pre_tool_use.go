@@ -867,10 +867,15 @@ func prependEnvSplitArgs(splitRaw, afterArg string) string {
 	}
 }
 
-func skipEnvWrapperArgs(rest string) (string, shellWrapperMeta) {
+func skipEnvWrapperArgs(rest string) (out string, meta shellWrapperMeta) {
 	s := rest
 	afterDash := false
-	var meta shellWrapperMeta
+	var lastChdir string
+	defer func() {
+		if lastChdir != "" {
+			meta.chdirs = []string{lastChdir}
+		}
+	}()
 	for s != "" {
 		tok, nextPos := readShellLeadToken(s)
 		if tok == "" {
@@ -918,13 +923,13 @@ func skipEnvWrapperArgs(rest string) (string, shellWrapperMeta) {
 				if len(flagName) >= 3 && strings.HasPrefix("--chdir", flagName) {
 					if eq >= 0 {
 						if dir := tok[eq+1:]; dir != "" {
-							meta.chdirs = append(meta.chdirs, dir)
+							lastChdir = dir
 						}
 						s = rem
 					} else {
 						dir, skipPos := readShellLeadToken(rem)
 						if dir != "" {
-							meta.chdirs = append(meta.chdirs, dir)
+							lastChdir = dir
 						}
 						s = strings.TrimSpace(rem[skipPos:])
 					}
@@ -964,13 +969,13 @@ func skipEnvWrapperArgs(rest string) (string, shellWrapperMeta) {
 					case 'C':
 						if j+1 < len(tok) {
 							if dir := tok[j+1:]; dir != "" {
-								meta.chdirs = append(meta.chdirs, dir)
+								lastChdir = dir
 							}
 							s = rem
 						} else {
 							dir, skipPos := readShellLeadToken(rem)
 							if dir != "" {
-								meta.chdirs = append(meta.chdirs, dir)
+								lastChdir = dir
 							}
 							s = strings.TrimSpace(rem[skipPos:])
 						}
