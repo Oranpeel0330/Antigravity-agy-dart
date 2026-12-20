@@ -49,9 +49,6 @@ func (preToolUseHandler) Fast(rt *Runtime, c Call) Step[PreToolVerdict] {
 		if !rt.Config.ReadHook || strings.EqualFold(rt.Config.ReadGuardMode, "no-read-hook") {
 			return Done(Allow())
 		}
-		if c.Tool.Name == "view_file" && hasPageRange(c.Tool.Args) {
-			return Done(Allow())
-		}
 		rawPath := firstNonEmptyStr(c.Tool.Args, "Path", "path", "file_path", "filePath", "AbsolutePath", "absolutePath")
 		cleaned := cleanHookPath(rawPath)
 		if cleaned == "" {
@@ -61,8 +58,19 @@ func (preToolUseHandler) Fast(rt *Runtime, c Call) Step[PreToolVerdict] {
 		if err != nil {
 			return Done(Allow())
 		}
-		guardOff := strings.EqualFold(rt.Config.SensitiveFileGuard, "off") || rt.Config.SensitiveFileGuard == ""
-		if guardOff && isBenignZeroSQLiteRead(abs) {
+		guard := strings.ToLower(strings.TrimSpace(rt.Config.SensitiveFileGuard))
+		if guard == "warn" || guard == "deny" {
+			if sens, reason := detectSensitiveResolved(string(abs)); sens {
+				if guard == "deny" {
+					return Done(Deny(fmt.Sprintf("Sensitive file guard blocked read of %s (%s).", filepath.Base(string(abs)), reason)))
+				}
+				return Continue[PreToolVerdict]()
+			}
+		}
+		if c.Tool.Name == "view_file" && hasPageRange(c.Tool.Args) {
+			return Done(Allow())
+		}
+		if isBenignZeroSQLiteRead(abs) {
 			return Done(Allow())
 		}
 		return Continue[PreToolVerdict]()
@@ -200,7 +208,9 @@ func maybeCLIRewrite(rt *Runtime, c Call, cmd string) (PreToolVerdict, bool) {
 
 var (
 	stderrRedirRE           = regexp.MustCompile(`(?:^|\s)2>>?\s*(?:&\d+|"[^"]*"|'[^']*'|[^\s;|&]+)`)
-	fileDumpVerbRE          = regexp.MustCompile(`(?i)^\s*(cat|type|Get-Content|gc)(?:\.exe)?(?:\s|$|[<>|;&"'])`)
+	fileDumpVerbNameRE      = regexp.MustCompile(`(?i)^(cat|type|get-content|gc)(?:\.exe)?$`)
+	envAssignRE             = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+	posixShortCFlagRE       = regexp.MustCompile(`^-[A-Za-z]*c[A-Za-z]*$`)
 	psFlagLimiterRE         = regexp.MustCompile(`(?i)(?:^|\s)(?:-Head|-TotalCount|-First|-Tail|-Last)(?:\s+|:)\d+\b`)
 	pipeLimiterRE           = regexp.MustCompile(`(?i)\|\s*(?:head|tail|Select-Object|select\b[^|;\r\n]*-(?:First|Last|Index)|Measure-Object|measure|Group-Object|group|more|Out-Null|Set-Content|Add-Content|Out-File)\b`)
 	outerSummaryLimiterRE   = regexp.MustCompile(`(?i)\|\s*(?:Measure-Object|measure|Group-Object|group|Select-Object\s+[^|;\r\n]*-(?:First|Last|Index)|select\s+[^|;\r\n]*-(?:First|Last|Index)|Out-Null|Set-Content|Out-File)\b`)
@@ -387,20 +397,13 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, parentCtx sh
 	}
 
 	cmdNoStderr := stderrRedirRE.ReplaceAllString(cleanCmd, " ")
-	m := fileDumpVerbRE.FindStringSubmatchIndex(cmdNoStderr)
-	if m == nil {
+	verb, restAfterVerb, matched := matchFileDumpVerb(cmdNoStderr)
+	if !matched {
 		return PreToolVerdict{}, false
 	}
-	verb := strings.ToLower(cmdNoStderr[m[2]:m[3]])
 	if verb == "type" && runtime.GOOS != "windows" {
 		return PreToolVerdict{}, false
 	}
-
-	verbEnd := m[3]
-	if verbEnd+4 <= len(cmdNoStderr) && strings.EqualFold(cmdNoStderr[verbEnd:verbEnd+4], ".exe") {
-		verbEnd += 4
-	}
-	restAfterVerb := cmdNoStderr[verbEnd:]
 	rawTargets := extractFileDumpTargets(restAfterVerb, verb)
 	if len(rawTargets) == 0 {
 		return PreToolVerdict{}, false
@@ -806,9 +809,18 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 			}
 			tok := seg[tokStart:pos]
 			lowerTok := strings.ToLower(tok)
-			if (isPs && (lowerTok == "-command" || lowerTok == "-c")) || (!isPs && tok == "-c") {
+			if (isPs && (lowerTok == "-command" || lowerTok == "-c")) || (!isPs && (tok == "-c" || posixShortCFlagRE.MatchString(tok))) {
 				pushNested(unquoteShellScriptArg(seg[pos:]), shellDumpContext{})
 				break
+			}
+			if !isPs && (tok == "-o" || tok == "+o") {
+				for pos < len(seg) && (seg[pos] == ' ' || seg[pos] == '\t') {
+					pos++
+				}
+				for pos < len(seg) && seg[pos] != ' ' && seg[pos] != '\t' && seg[pos] != '\r' && seg[pos] != '\n' {
+					pos++
+				}
+				continue
 			}
 			if isPs && psValFlags[lowerTok] {
 				for pos < len(seg) && (seg[pos] == ' ' || seg[pos] == '\t') {
@@ -1025,6 +1037,129 @@ func stripQuotedLiterals(cmd string) string {
 	return b.String()
 }
 
+func matchFileDumpVerb(cmd string) (verb, rest string, ok bool) {
+	pos := 0
+	n := len(cmd)
+	skipWS := func() {
+		for pos < n && (cmd[pos] == ' ' || cmd[pos] == '\t' || cmd[pos] == '\r' || cmd[pos] == '\n') {
+			pos++
+		}
+	}
+	nextTok := func() (tok string, start, end int) {
+		skipWS()
+		start = pos
+		var b strings.Builder
+		for pos < n {
+			ch := cmd[pos]
+			if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '<' || ch == '>' || ch == '|' || ch == ';' || ch == '&' {
+				break
+			}
+			if ch == '"' || ch == '\'' {
+				q := ch
+				pos++
+				for pos < n && cmd[pos] != q {
+					b.WriteByte(cmd[pos])
+					pos++
+				}
+				if pos < n && cmd[pos] == q {
+					pos++
+				}
+				continue
+			}
+			if runtime.GOOS != "windows" && ch == '\\' && pos+1 < n {
+				b.WriteByte(cmd[pos+1])
+				pos += 2
+				continue
+			}
+			b.WriteByte(ch)
+			pos++
+		}
+		return b.String(), start, pos
+	}
+
+	baseName := func(raw string) string {
+		s := strings.ReplaceAll(raw, "\\", "/")
+		if idx := strings.LastIndexByte(s, '/'); idx >= 0 {
+			s = s[idx+1:]
+		}
+		return strings.ToLower(s)
+	}
+
+	for {
+		tok, _, end := nextTok()
+		if tok == "" {
+			return "", "", false
+		}
+		if envAssignRE.MatchString(tok) {
+			continue
+		}
+		base := baseName(tok)
+		switch base {
+		case "env":
+			for {
+				saved := pos
+				flagTok, _, _ := nextTok()
+				if flagTok == "" {
+					return "", "", false
+				}
+				if flagTok == "--" {
+					break
+				}
+				if envAssignRE.MatchString(flagTok) {
+					continue
+				}
+				if flagTok == "-u" || flagTok == "-C" || flagTok == "-S" {
+					_, _, _ = nextTok()
+					continue
+				}
+				if strings.HasPrefix(flagTok, "-") {
+					continue
+				}
+				pos = saved
+				break
+			}
+			continue
+		case "command":
+			for {
+				saved := pos
+				flagTok, _, _ := nextTok()
+				if flagTok == "" {
+					return "", "", false
+				}
+				if flagTok == "--" {
+					break
+				}
+				if flagTok == "-v" || flagTok == "-V" {
+					return "", "", false
+				}
+				if strings.HasPrefix(flagTok, "-") {
+					continue
+				}
+				pos = saved
+				break
+			}
+			continue
+		case "exec", "nohup":
+			continue
+		}
+		if m := fileDumpVerbNameRE.FindStringSubmatch(base); m != nil {
+			return strings.ToLower(m[1]), cmd[end:], true
+		}
+		return "", "", false
+	}
+}
+
+func isWindowsOrPSEnvPrefix(cur string) bool {
+	low := strings.ToLower(cur)
+	if strings.HasPrefix(low, "$env:") || strings.HasPrefix(low, "%") {
+		return true
+	}
+	return len(cur) >= 2 &&
+		((cur[0] >= 'A' && cur[0] <= 'Z') || (cur[0] >= 'a' && cur[0] <= 'z')) &&
+		cur[1] == ':' &&
+		(len(cur) == 2 || cur[2] == '\\')
+}
+
 func extractFileDumpTargets(cmdAfterVerb, verb string) []string {
 	var targets []string
 	lowerVerb := strings.ToLower(verb)
@@ -1131,6 +1266,9 @@ func extractFileDumpTargets(cmdAfterVerb, verb string) []string {
 				if i < n && cmdAfterVerb[i] == q {
 					i++
 				}
+			} else if runtime.GOOS != "windows" && ch == '\\' && i+1 < n && !isWindowsOrPSEnvPrefix(tok.String()) {
+				tok.WriteByte(cmdAfterVerb[i+1])
+				i += 2
 			} else {
 				tok.WriteByte(ch)
 				i++
@@ -1227,7 +1365,7 @@ func handleReadSlow(rt *Runtime, c Call, db *store.DB) PreToolVerdict {
 
 	guard := strings.ToLower(strings.TrimSpace(rt.Config.SensitiveFileGuard))
 	if guard == "warn" || guard == "deny" {
-		if sens, reason := security.DetectSensitiveFile(string(abs)); sens {
+		if sens, reason := detectSensitiveResolved(string(abs)); sens {
 			if guard == "deny" {
 				return Deny(fmt.Sprintf("Sensitive file guard blocked read of %s (%s).", filepath.Base(string(abs)), reason))
 			}

@@ -148,6 +148,14 @@ func ValidateReadOnlyGitArgs(rawArgs []string) ([]string, error) {
 				return nil, fmt.Errorf("flag %q is not allowed in read-only git blame query", arg)
 			}
 		}
+	case "grep":
+		if err := validateGrepArgs(rest); err != nil {
+			return nil, err
+		}
+	case "ls-files":
+		if err := validateLsFilesArgs(rest); err != nil {
+			return nil, err
+		}
 	case "branch":
 		if err := validateBranchArgs(rest); err != nil {
 			return nil, err
@@ -344,4 +352,89 @@ func validateRemoteArgs(rest []string) ([]string, error) {
 		return out, nil
 	}
 	return rest, nil
+}
+
+func validateGrepArgs(rest []string) error {
+	expectPatternVal := false
+	for _, arg := range rest {
+		if expectPatternVal {
+			expectPatternVal = false
+			continue
+		}
+		if arg == "--" {
+			break
+		}
+		if strings.HasPrefix(arg, "--") {
+			flagName := arg
+			eq := strings.IndexByte(arg, '=')
+			if eq != -1 {
+				flagName = arg[:eq]
+			}
+			if (len(flagName) >= 3 && strings.HasPrefix("--open-files-in-pager", flagName)) ||
+				flagName == "--file" || flagName == "--fil" {
+				return fmt.Errorf("flag %q is not allowed in read-only git grep query", arg)
+			}
+			if eq == -1 && flagName == "--regexp" {
+				expectPatternVal = true
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+			for i := 1; i < len(arg); i++ {
+				ch := arg[i]
+				if ch == 'e' {
+					if i+1 == len(arg) {
+						expectPatternVal = true
+					}
+					break
+				}
+				if ch == 'O' || ch == 'f' {
+					return fmt.Errorf("flag %q is not allowed in read-only git grep query", arg)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validateLsFilesArgs(rest []string) error {
+	expectExcludeVal := false
+	for _, arg := range rest {
+		if expectExcludeVal {
+			expectExcludeVal = false
+			continue
+		}
+		if arg == "--" {
+			break
+		}
+		if strings.HasPrefix(arg, "--") {
+			flagName := arg
+			eq := strings.IndexByte(arg, '=')
+			if eq != -1 {
+				flagName = arg[:eq]
+			}
+			if len(flagName) >= 11 && strings.HasPrefix("--exclude-from", flagName) {
+				return fmt.Errorf("flag %q is not allowed in read-only git ls-files query", arg)
+			}
+			if eq == -1 && flagName == "--exclude" {
+				expectExcludeVal = true
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+			for i := 1; i < len(arg); i++ {
+				ch := arg[i]
+				if ch == 'x' {
+					if i+1 == len(arg) {
+						expectExcludeVal = true
+					}
+					break
+				}
+				if ch == 'X' {
+					return fmt.Errorf("flag %q is not allowed in read-only git ls-files query", arg)
+				}
+			}
+		}
+	}
+	return nil
 }

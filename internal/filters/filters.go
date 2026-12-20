@@ -52,13 +52,55 @@ type Rejection struct {
 }
 
 func IsSelfInvocation(cmd string) bool {
-	if strings.Contains(cmd, "cli-filter.mjs") {
-		return true
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" || hasTopLevelShellControl(trimmed) {
+		return false
 	}
-	return selfAgyDartRE.MatchString(cmd)
+	return selfCmdStartRE.MatchString(trimmed)
 }
 
-var selfAgyDartRE = regexp.MustCompile(`(?:^|[\s"'/\\])agy-dart(?:\.exe)?["']?\s+cli-filter(?:\s|$)`)
+var selfCmdStartRE = regexp.MustCompile(`^(?:["']?(?:[^"'\s]*[/\\])?agy-dart(?:\.exe)?["']?\s+cli-filter(?:\s|$)|(?:["']?(?:[^"'\s]*[/\\])?node(?:\.exe)?["']?\s+)?["']?(?:[^"'\s]*[/\\])?cli-filter\.mjs["']?(?:\s|$))`)
+
+func hasTopLevelShellControl(cmd string) bool {
+	var quote byte
+	for i := 0; i < len(cmd); i++ {
+		ch := cmd[i]
+		if quote == '\'' {
+			if ch == '\'' {
+				quote = 0
+			}
+			continue
+		}
+		if quote == '"' {
+			if ch == '\\' && i+1 < len(cmd) {
+				i++
+				continue
+			}
+			if ch == '`' || (ch == '$' && i+1 < len(cmd) && cmd[i+1] == '(') {
+				return true
+			}
+			if ch == '"' {
+				quote = 0
+			}
+			continue
+		}
+		if ch == '\\' && i+1 < len(cmd) {
+			i++
+			continue
+		}
+		if ch == '\'' || ch == '"' {
+			quote = ch
+			continue
+		}
+		if ch == ';' || ch == '&' || ch == '|' || ch == '\n' || ch == '\r' || ch == '`' {
+			return true
+		}
+		if ch == '$' && i+1 < len(cmd) && cmd[i+1] == '(' {
+			return true
+		}
+	}
+	return false
+}
 
 var skipFlagTokens = map[string]bool{
 	"--help": true, "-h": true, "--version": true, "-V": true,
