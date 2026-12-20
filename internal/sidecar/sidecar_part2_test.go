@@ -1037,3 +1037,14 @@ func TestSidecarHardeningD1aToD1e(t *testing.T) {
 		t.Fatal("expected non-bool skipOSFocus to return 400")
 	}
 }
+
+func TestIsReservedIslandConvIDGlobal(t *testing.T) {
+	for _, id := range []string{"global", "GLOBAL", " Global "} {
+		if !isReservedIslandConvID(id) {
+			t.Errorf("isReservedIslandConvID(%q) = false, want true", id)
+		}
+	}
+	if isReservedIslandConvID("conv-global-1") {
+		t.Errorf("isReservedIslandConvID(%q) = true, want false", "conv-global-1")
+	}
+}
