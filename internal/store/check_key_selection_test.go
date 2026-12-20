@@ -385,3 +385,57 @@ func TestCheckKeyInterrogateB1FlagsSyntheticNameAndLongCmd(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckKeyGoDoubleDashFlagsStayNarrowAndVitestRunStaysBroad(t *testing.T) {
+	ws := t.TempDir()
+	dirKey := checkDirectoryKey(ws, ws)
+
+	narrowCmds := []string{
+		"go test --run=TestOther ./...",
+		"go test --run TestOther .",
+		"go test --tags=unit ./...",
+		"go test --short ./...",
+	}
+	for _, cmd := range narrowCmds {
+		id := extractCheckIdentity("test", "", cmd, dirKey, false, false)
+		if id.isBroad {
+			t.Fatalf("expected %q to parse with isBroad=false, got id=%+v", cmd, id)
+		}
+	}
+
+	vitestID := extractCheckIdentity("test", "", "vitest --run", dirKey, false, false)
+	if !vitestID.isBroad {
+		t.Fatalf("expected vitest --run to stay isBroad=true, got id=%+v", vitestID)
+	}
+
+	db := openTestDB(t)
+	fail1, pass0, passed, failed := 1, 0, true, false
+	failCmds := []string{"go test ./...", "go test -run=TestBad ./..."}
+
+	for _, failCmd := range failCmds {
+		for _, passCmd := range narrowCmds {
+			t.Run(failCmd+"__vs__"+passCmd, func(t *testing.T) {
+				s := identity.SessionID("dd-" + failCmd + "-" + passCmd)
+				_, err := db.RecordVerification(s, Verification{
+					Kind: "test", Command: failCmd, RuleID: "run_checks", ExitCode: &fail1, Passed: &failed, Outcome: "fail",
+					Cwd: ws, Worktree: ws, BatchCommands: []BatchCheckItem{{Name: "t", Command: failCmd, Cwd: ws}},
+					FailedCommands: []BatchCheckItem{{Name: "t", Command: failCmd, Cwd: ws, ExitCode: &fail1}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				cp, err := db.RecordVerification(s, Verification{
+					Kind: "test", Command: passCmd, RuleID: "run_checks", ExitCode: &pass0, Passed: &passed, Outcome: "pass",
+					Cwd: ws, Worktree: ws, BatchCommands: []BatchCheckItem{{Name: "t", Command: passCmd, Cwd: ws}},
+					PassedCommands: []BatchCheckItem{{Name: "t", Command: passCmd, Cwd: ws}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if cp.LastTest == nil || cp.LastTest.UnresolvedCount != 1 {
+					t.Fatalf("pass %q falsely cleared failure %q: lastTest=%+v", passCmd, failCmd, cp.LastTest)
+				}
+			})
+		}
+	}
+}
