@@ -748,7 +748,7 @@ func TestSidecarInterrogateB1Fixes(t *testing.T) {
 		t.Fatalf("UTF-8 search failed: code=%d body=%s", recSearch.Code, recSearch.Body.String())
 	}
 
-	for _, badCutoff := range []string{`{"cutoffBytes":1e30}`, `{"cutoffBytes":-5}`, `{"cutoffBytes":2147483648}`} {
+	for _, badCutoff := range []string{`{"cutoffBytes":1e30}`, `{"cutoffBytes":-5}`, `{"cutoffBytes":2147483648}`, `{"cutoffBytes":100.5}`} {
 		if r := post("/api/cutoff", badCutoff); r.Code != http.StatusBadRequest {
 			t.Fatalf("cutoff %s: got %d (%s), want 400", badCutoff, r.Code, r.Body.String())
 		}
@@ -782,6 +782,20 @@ func TestSidecarInterrogateB1Fixes(t *testing.T) {
 	rnCfg, ok, _ := store.GetMeta(db.Q, store.KeyRemoteNotifyConfig())
 	if !ok || rnCfg.Enabled || rnCfg.Webhook != "https://example.com/hook" || rnCfg.CooldownSec != 120 {
 		t.Fatalf("unexpected persisted remote notify config: ok=%v cfg=%+v", ok, rnCfg)
+	}
+	rRNPartial := post("/api/remote-notify", `{"cooldownSec":300}`)
+	if rRNPartial.Code != 200 {
+		t.Fatalf("remote-notify partial update failed: %d %s", rRNPartial.Code, rRNPartial.Body.String())
+	}
+	rnCfg, ok, _ = store.GetMeta(db.Q, store.KeyRemoteNotifyConfig())
+	if !ok || rnCfg.Enabled || rnCfg.Channel != "webhook" || rnCfg.Webhook != "https://example.com/hook" || rnCfg.CooldownSec != 300 {
+		t.Fatalf("partial remote-notify update clobbered fields: ok=%v cfg=%+v", ok, rnCfg)
+	}
+	if r := post("/api/remote-notify", `{"enabled":true}`); r.Code != 200 {
+		t.Fatalf("remote-notify explicit enable failed: %d %s", r.Code, r.Body.String())
+	}
+	if rnCfg, ok, _ = store.GetMeta(db.Q, store.KeyRemoteNotifyConfig()); !ok || !rnCfg.Enabled || rnCfg.CooldownSec != 300 {
+		t.Fatalf("explicit enable failed: ok=%v cfg=%+v", ok, rnCfg)
 	}
 
 	rAU := post("/api/auto-update", `{"enabled":true}`)

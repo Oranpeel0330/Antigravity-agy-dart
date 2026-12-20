@@ -354,6 +354,7 @@ func (s *Service) handleRemoteNotify(ctx context.Context, _ *http.Request, data 
 			UpdatedTs: time.Now().UnixMilli(),
 		}
 		if prev, ok, err := store.GetMeta(s.deps.DB.Q, store.KeyRemoteNotifyConfig()); err == nil && ok {
+			cfg.Enabled = prev.Enabled
 			cfg.CooldownSec = prev.CooldownSec
 			if cfg.Webhook == "" {
 				cfg.Webhook = prev.Webhook
