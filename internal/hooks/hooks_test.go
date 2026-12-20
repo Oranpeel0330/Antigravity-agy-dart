@@ -1450,6 +1450,30 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 		`echo cli-filter.mjs && cat .env`,
 		`agy-dart cli-filter --help; cat .env`,
 		`\cat .env`,
+		`env -S 'cat\_.env'`,
+		`env -S "cat\_.env"`,
+		`env --split-string='cat\_.env'`,
+		`env --split-string="cat\_.env"`,
+		`env -S 'bash\_-lc\_"cat\_.env"'`,
+		`env -S 'cat\_' .env`,
+		`env -iS 'cat\_.env'`,
+		`env -S $'cat\n.env'`,
+		`env -S $'cat\t.env'`,
+		`env -S $'cat\x20.env'`,
+		`env -S $'cat\x20\x2eenv'`,
+		`env -S 'cat\t.env'`,
+		`env -S 'cat\n.env'`,
+		`env -S 'cat\v.env'`,
+		`env -S 'cat\f.env'`,
+		`env -S 'cat\_.env\cignored'`,
+		`env -S 'obscured\_verb\_.env'`,
+		`env -S 'FOO=.env echo ok'`,
+		`echo ok | env -S 'cat\_.env'`,
+		`bash -c -- 'cat .env'`,
+		`bash -lc -- 'cat .env'`,
+		`env -S 'bash\_-c\_--\_"cat\_.env"'`,
+		`env ` + strings.Repeat("-i ", 20) + `cat .env`,
+		`env ` + strings.Repeat("-i ", 100) + `cat .env`,
 	}
 	for _, cmd := range cmdDeny {
 		t.Run("cmd_deny_"+cmd, func(t *testing.T) {
@@ -1466,11 +1490,102 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 		})
 	}
 
+	t.Run("env_split_nested_10_and_bash_nested_8", func(t *testing.T) {
+		nestedEnv := "cat .env"
+		for i := 0; i < 10; i++ {
+			nestedEnv = "env -S " + strconvQuotePOSIX(nestedEnv)
+		}
+		nestedBashSingle := "cat .env"
+		for i := 0; i < 8; i++ {
+			nestedBashSingle = "bash -c " + strconvQuotePOSIX(nestedBashSingle)
+		}
+		nestedBashDouble := "cat .env"
+		for i := 0; i < 8; i++ {
+			nestedBashDouble = "bash -c " + strconvQuoteDoublePOSIX(nestedBashDouble)
+		}
+		nestedBashMixed := "cat .env"
+		for i := 0; i < 8; i++ {
+			if i%2 == 0 {
+				nestedBashMixed = "bash -c " + strconvQuotePOSIX(nestedBashMixed)
+			} else {
+				nestedBashMixed = "bash -c " + strconvQuoteDoublePOSIX(nestedBashMixed)
+			}
+		}
+		for _, tc := range []struct {
+			name string
+			cmd  string
+		}{
+			{"env_nested_10_single", nestedEnv},
+			{"bash_nested_8_single", nestedBashSingle},
+			{"bash_nested_8_double", nestedBashDouble},
+			{"bash_nested_8_mixed", nestedBashMixed},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            ws,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+				}, makeEnv("deny", dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if m["decision"] != "deny" {
+					t.Fatalf("%s expected deny, got %v", tc.name, m)
+				}
+			})
+		}
+
+		benignBash := "echo hello"
+		for i := 0; i < 8; i++ {
+			benignBash = "bash -c " + strconvQuotePOSIX(benignBash)
+		}
+		dbPath := filepath.Join(t.TempDir(), "db-benign.sqlite")
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": benignBash}},
+		}, makeEnv("deny", dbPath))
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "allow" {
+			t.Fatalf("benign nested bash expected allow, got %v", m)
+		}
+	})
+
+	t.Run("env_split_warn_and_off_modes", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": `env -S 'cat\_.env'`}},
+		}, makeEnv("warn", dbPath))
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		reason, _ := m["reason"].(string)
+		if m["decision"] != "deny" || !strings.Contains(reason, "Warning:") {
+			t.Fatalf("warn mode expected warning deny, got %v", m)
+		}
+
+		dbPathOff := filepath.Join(t.TempDir(), "db-off.sqlite")
+		code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": `env -S 'echo .env'`}},
+		}, makeEnv("off", dbPathOff))
+		m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "allow" {
+			t.Fatalf("off mode expected allow, got %v", m)
+		}
+	})
+
 	for _, cmd := range []string{
 		"command -v cat",
 		"echo ok | head -n 50",
 		"echo ok | cat " + filepath.Join(benignWS, "AGENTS.md") + " | head -n 50",
 		"env -S 'echo benign'",
+		"env -S 'echo hello'",
+		"env -S 'command -v cat'",
+		"env -S 'cat .env.example | head -n 50'",
+		`env -S 'echo\tfoo\nbar\vqux\fend'`,
+		`env -S 'echo\_hello\cignored'`,
+		"env -S 'cat " + filepath.Join(benignWS, "AGENTS.md") + "'",
 	} {
 		t.Run("cmd_allow_"+cmd, func(t *testing.T) {
 			dbPath := filepath.Join(t.TempDir(), "db.sqlite")
@@ -1485,6 +1600,32 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("env_split_and_ansi_c_decoders", func(t *testing.T) {
+		if got := decodeEnvSplitString(`cat\_.env`); got != "cat .env" {
+			t.Fatalf("decodeEnvSplitString(\\_) = %q, want %q", got, "cat .env")
+		}
+		if got := decodeEnvSplitString(`cat\\_.env`); got != `cat\_.env` {
+			t.Fatalf("decodeEnvSplitString(\\\\_) = %q, want %q", got, `cat\_.env`)
+		}
+		if got := decodeEnvSplitString(`echo\_hello\cignored`); got != "echo hello" {
+			t.Fatalf("decodeEnvSplitString(\\c) = %q, want %q", got, "echo hello")
+		}
+		if got := decodeEnvSplitString(`bash\_-lc\_"cat\_.env"`); got != `bash -lc "cat .env"` {
+			t.Fatalf("decodeEnvSplitString(double quote) = %q", got)
+		}
+		if got, _, ok := decodeANSICQuoted(`$'cat\n\t\x20\u002eenv'`, 0); !ok || got != "cat\n\t .env" {
+			t.Fatalf("decodeANSICQuoted = (%q, %v), want %q", got, ok, "cat\n\t .env")
+		}
+		_, unq, _, _ := nextShellWord("\"cat\\_.env\"", 0)
+		if unq != `cat\_.env` {
+			t.Fatalf("nextShellWord double quote altered \\_: got %q", unq)
+		}
+		_, unqCont, _, _ := nextShellWord("\"cat\\\n.env\"", 0)
+		if unqCont != "cat.env" {
+			t.Fatalf("nextShellWord line continuation got %q, want cat.env", unqCont)
+		}
+	})
 
 	t.Run("normalize_preserves_windows_style_paths", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -1504,4 +1645,13 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 			}
 		}
 	})
+}
+
+func strconvQuotePOSIX(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func strconvQuoteDoublePOSIX(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`")
+	return `"` + r.Replace(s) + `"`
 }
