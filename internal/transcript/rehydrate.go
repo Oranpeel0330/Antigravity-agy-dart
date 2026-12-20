@@ -853,7 +853,7 @@ func (r *rawStepLine) isSubagent() bool {
 	if src == "SUBAGENT" || src == "SUB_AGENT" || role == "subagent" || role == "sub_agent" {
 		return true
 	}
-	planner := strings.EqualFold(strings.TrimSpace(r.Type), "PLANNER_RESPONSE")
+	planner := normalizeStepType(r.Type) == "PLANNER_RESPONSE"
 	for _, nm := range []string{r.AgentName, r.Agent} {
 		n := strings.ToLower(strings.TrimSpace(nm))
 		if n != "" && n != "primary" && n != "main" && n != "antigravity" && n != "default" && !(planner && n == "orchestrator") {

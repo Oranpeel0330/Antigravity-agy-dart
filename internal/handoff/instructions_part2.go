@@ -57,7 +57,7 @@ func parseInstructions(rawText string) parsedInstructionMessage {
 	initial := checkpoint()
 	var previous *parseCheckpoint
 
-	lines := strings.Split(strings.ReplaceAll(rawText, "\r\n", "\n"), "\n")
+	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(rawText, "\r\n", "\n"), "\r", "\n"), "\n")
 	for _, rawLine := range lines {
 		nextFence, isBoundary := stepFenceState(fence, rawLine)
 		if isBoundary {
@@ -471,6 +471,8 @@ func extractUserConstraints(texts []string, detail bool, forceAuthorityUnverifie
 			case d.Kind == "test-status":
 				rule.skip = newerTestStatus
 				newerTestStatus = true
+			case d.Action == "all":
+				unresolvedWithdrawals["all"] = true
 			case d.Action == "previous-source-edit":
 				prevSrcRevoked = true
 				revokedSourceInThisTurn = true

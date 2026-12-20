@@ -108,6 +108,8 @@ func collectTopRestrictions(topText string) mergeTopRestrictions {
 			continue
 		}
 		switch d.Action {
+		case "all":
+			r.allBlocked = true
 		case "previous-source-edit":
 			r.prevSrcRevoked = true
 		case "append":
@@ -124,7 +126,7 @@ func collectTopRestrictions(topText string) mergeTopRestrictions {
 				}
 			}
 		case "edit", "read", "file":
-			if d.Action == "edit" && d.Exclusive && !d.Append {
+			if d.Action == "edit" && d.Exclusive {
 				if !d.Grant && len(decisionFiles(d)) == 0 {
 					r.banAllEdit = true
 				} else if d.Grant {
@@ -235,6 +237,73 @@ func clauseHeader(cl string) string {
 	return header
 }
 
+func detectReportHeaderForLine(trimmed string, indent int) *reportState {
+	q := maskQuotedSpansForLine(trimmed)
+	for _, cl := range splitLineIntoMergeClauses(trimmed) {
+		header := clauseHeader(cl)
+		if isReportedStatementHeader(header) {
+			intro := reReportedProse.FindStringIndex(q.masked)
+			bodyAfter := ""
+			if intro != nil {
+				bodyAfter = strings.TrimLeft(q.masked[intro[1]:], " \t")
+			}
+			_, bodyHasBullet := stripBulletPrefix(bodyAfter)
+			return &reportState{
+				indent:     indent,
+				heading:    strings.HasSuffix(header, ":") || strings.HasSuffix(header, "："),
+				blank:      false,
+				hasListInd: bodyHasBullet,
+				listIndent: indent,
+			}
+		}
+	}
+	return nil
+}
+
+func scanTrailingTopContext(topRawLines []string) (*fenceState, *reportState) {
+	var fence *fenceState
+	var report *reportState
+	for _, rawLine := range topRawLines {
+		nextFence, isBoundary := stepFenceState(fence, rawLine)
+		if isBoundary {
+			fence = nextFence
+			if report != nil && fence == nil {
+				report.heading = false
+			}
+			continue
+		}
+		if fence != nil {
+			continue
+		}
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" {
+			if report != nil {
+				report.blank = true
+			}
+			continue
+		}
+		_, isBullet := stripBulletPrefix(trimmed)
+		indent := len(rawLine) - len(strings.TrimLeft(rawLine, " \t"))
+		if report != nil {
+			sibling := isBullet && report.hasListInd && indent >= report.listIndent
+			if !report.blank || report.heading || sibling || indent > report.indent {
+				if isBullet && !report.hasListInd {
+					report.hasListInd = true
+					report.listIndent = indent
+				}
+				report.blank = false
+				report.heading = false
+				continue
+			}
+			report = nil
+		}
+		if lr := detectReportHeaderForLine(trimmed, indent); lr != nil {
+			report = lr
+		}
+	}
+	return fence, report
+}
+
 func mergeUserInputText(topText, itemsText string) string {
 	topLines := splitNonEmptyTrimmedLines(topText)
 	itemLines := splitNonEmptyTrimmedLines(itemsText)
@@ -246,9 +315,6 @@ func mergeUserInputText(topText, itemsText string) string {
 	}
 	if len(topLines) == len(itemLines) && isContiguousSubsequence(topLines, itemLines) {
 		return topText
-	}
-	if isContiguousSubsequence(topLines, itemLines) {
-		return itemsText
 	}
 	if isContiguousSubsequence(itemLines, topLines) {
 		return topText
@@ -269,6 +335,7 @@ func mergeUserInputText(topText, itemsText string) string {
 	var fence *fenceState
 	var report *reportState
 	reportBlankPending := false
+	lastTarget := ""
 
 	for _, rawLine := range strings.Split(normItems, "\n") {
 		nextFence, isBoundary := stepFenceState(fence, rawLine)
@@ -280,12 +347,14 @@ func mergeUserInputText(topText, itemsText string) string {
 			}
 			if trimmed != "" {
 				extraClauses = append(extraClauses, trimmed)
+				lastTarget = "extra"
 			}
 			continue
 		}
 		if fence != nil {
 			if trimmed != "" {
 				extraClauses = append(extraClauses, trimmed)
+				lastTarget = "extra"
 			}
 			continue
 		}
@@ -310,6 +379,7 @@ func mergeUserInputText(topText, itemsText string) string {
 				report.heading = false
 				reportBlankPending = false
 				extraClauses = append(extraClauses, trimmed)
+				lastTarget = "extra"
 				continue
 			}
 			if reportBlankPending {
@@ -319,12 +389,28 @@ func mergeUserInputText(topText, itemsText string) string {
 			report = nil
 		}
 
+		lineReport := detectReportHeaderForLine(trimmed, indent)
 		if seenTop[trimmed] || seenExtra[trimmed] {
+			if lineReport != nil {
+				report = lineReport
+				extraClauses = append(extraClauses, trimmed)
+				lastTarget = "extra"
+			}
 			continue
 		}
 		seenExtra[trimmed] = true
 
-		q := maskQuotedSpansForLine(trimmed)
+		// Keep disclaimers anchored to the clause they qualify so they cannot erase topText bans.
+		if discScope := exampleScope(clauseHeader(trimmed)); discScope != "" {
+			if discScope == "sentence" && lastTarget == "extra" {
+				extraClauses = append(extraClauses, trimmed)
+			} else {
+				preGrants = append(preGrants, trimmed)
+				lastTarget = "pre"
+			}
+			continue
+		}
+
 		clauses := splitLineIntoMergeClauses(trimmed)
 		lineMsg := parseInstructions(trimmed)
 		hasConflict := false
@@ -335,32 +421,18 @@ func mergeUserInputText(topText, itemsText string) string {
 			}
 		}
 
-		for _, cl := range clauses {
-			header := clauseHeader(cl)
-			if isReportedStatementHeader(header) {
-				intro := reReportedProse.FindStringIndex(q.masked)
-				bodyAfter := ""
-				if intro != nil {
-					bodyAfter = strings.TrimLeft(q.masked[intro[1]:], " \t")
-				}
-				_, bodyHasBullet := stripBulletPrefix(bodyAfter)
-				report = &reportState{
-					indent:     indent,
-					heading:    strings.HasSuffix(header, ":") || strings.HasSuffix(header, "："),
-					blank:      false,
-					hasListInd: bodyHasBullet,
-					listIndent: indent,
-				}
-				break
-			}
+		if lineReport != nil {
+			report = lineReport
 		}
 
 		if !hasConflict {
 			extraClauses = append(extraClauses, trimmed)
+			lastTarget = "extra"
 			continue
 		}
 		if len(clauses) == 1 {
 			preGrants = append(preGrants, trimmed)
+			lastTarget = "pre"
 			continue
 		}
 		reportedInLine := false
@@ -374,18 +446,38 @@ func mergeUserInputText(topText, itemsText string) string {
 			seenExtra[cl] = true
 			if !reportedInLine && clauseConflictsWithTop(cl, restrictions) {
 				preGrants = append(preGrants, cl)
+				lastTarget = "pre"
 			} else {
 				extraClauses = append(extraClauses, cl)
+				lastTarget = "extra"
 			}
 		}
+	}
+	if reportBlankPending {
+		extraClauses = append(extraClauses, "")
 	}
 
 	if len(preGrants) == 0 && len(extraClauses) == 0 {
 		return topText
 	}
-	merged := make([]string, 0, len(preGrants)+len(topRawLines)+len(extraClauses))
+	var closers []string
+	if len(extraClauses) > 0 {
+		topFence, topReport := scanTrailingTopContext(topRawLines)
+		if topFence != nil {
+			closers = append(closers, strings.Repeat(string(topFence.ch), topFence.len))
+		}
+		if topReport != nil {
+			if topReport.heading {
+				closers = append(closers, "<!-- -->", "")
+			} else if !topReport.blank {
+				closers = append(closers, "")
+			}
+		}
+	}
+	merged := make([]string, 0, len(preGrants)+len(topRawLines)+len(closers)+len(extraClauses))
 	merged = append(merged, preGrants...)
 	merged = append(merged, topRawLines...)
+	merged = append(merged, closers...)
 	merged = append(merged, extraClauses...)
 	return strings.Join(merged, "\n")
 }

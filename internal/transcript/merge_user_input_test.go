@@ -63,6 +63,18 @@ func TestMergeUserInputTextSubsequenceAndDedup(t *testing.T) {
 			items: "You may edit a.ts\r\n",
 			want:  "You may edit a.ts\r\nDo not edit a.ts\r\n",
 		},
+		{
+			name:  "top_ban_hoists_overlapping_item_grant",
+			top:   "Do not edit a.ts",
+			items: "You may edit a.ts\nAlso check c.ts",
+			want:  "You may edit a.ts\nDo not edit a.ts\nAlso check c.ts",
+		},
+		{
+			name:  "items_superset_hoists_trailing_grant",
+			top:   "Do not edit a.ts",
+			items: "Do not edit a.ts\nYou may edit a.ts",
+			want:  "You may edit a.ts\nDo not edit a.ts",
+		},
 	}
 
 	for _, tc := range cases {

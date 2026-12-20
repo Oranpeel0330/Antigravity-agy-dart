@@ -207,9 +207,7 @@ func parseJSONLLines(data []byte) []json.RawMessage {
 }
 
 func hasPrimaryPlannerUsageMap(m map[string]any) bool {
-	return strings.EqualFold(strField(m, "type"), "PLANNER_RESPONSE") &&
-		!isSubagentStepMap(m) &&
-		extractStepUsageMap(m, "").ContextTokens > 0
+	return isPrimaryTurnStep(m) && extractStepUsageMap(m, "").ContextTokens > 0
 }
 
 func populateTailSummary(t *Tail) {
@@ -233,7 +231,7 @@ func populateTailSummary(t *Tail) {
 			continue
 		}
 		ownsContext := !isSubagentStepMap(m) || !hasPrimaryUsage
-		typeUpper := strings.ToUpper(strField(m, "type"))
+		typeUpper := normalizeStepType(strField(m, "type"))
 		role := strings.ToLower(strField(m, "role"))
 		isPlanner := typeUpper == "PLANNER_RESPONSE" || role == "assistant" || typeUpper == "ASSISTANT"
 		stepModel := firstNonEmptyStr(strField(m, "model"), strField(m, "model_name"), strField(mapField(m, "message"), "model"))
@@ -290,7 +288,7 @@ func LastUserInput(path pathutil.Abs) (string, bool) {
 		if json.Unmarshal(tail.Steps[i], &m) != nil || m == nil {
 			continue
 		}
-		t := strings.ToUpper(strField(m, "type"))
+		t := normalizeStepType(strField(m, "type"))
 		role := strings.ToLower(strField(m, "role"))
 		if t == "USER_INPUT" || role == "user" {
 			txt := extractStepText(m["content"])
@@ -438,29 +436,37 @@ func MergeUserInputText(topText, itemsText string) string {
 	if len(topLines) == len(itemLines) && isContiguousSubsequence(topLines, itemLines) {
 		return topText
 	}
-	if isContiguousSubsequence(topLines, itemLines) {
-		return itemsText
-	}
 	if isContiguousSubsequence(itemLines, topLines) {
 		return topText
 	}
 
+	topHasRestrict := false
 	seen := make(map[string]bool, len(topLines)+len(itemLines))
 	for _, line := range topLines {
 		seen[line] = true
+		k := ClassifyInstructionKind(line)
+		if k == InstructionRestriction || k == InstructionRevocation {
+			topHasRestrict = true
+		}
 	}
+	var preGrants []string
 	var extraLines []string
 	for _, line := range itemLines {
 		if seen[line] {
 			continue
 		}
 		seen[line] = true
-		extraLines = append(extraLines, line)
+		if topHasRestrict && ClassifyInstructionKind(line) == InstructionGrant {
+			preGrants = append(preGrants, line)
+		} else {
+			extraLines = append(extraLines, line)
+		}
 	}
-	if len(extraLines) == 0 {
+	if len(preGrants) == 0 && len(extraLines) == 0 {
 		return topText
 	}
-	merged := make([]string, 0, len(topLines)+len(extraLines))
+	merged := make([]string, 0, len(preGrants)+len(topLines)+len(extraLines))
+	merged = append(merged, preGrants...)
 	merged = append(merged, topLines...)
 	merged = append(merged, extraLines...)
 	return strings.Join(merged, "\n")

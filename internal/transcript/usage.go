@@ -556,6 +556,10 @@ func buildCompactionSignal(kind CompactionKind, step map[string]any, idx int, pr
 	}
 }
 
+func normalizeStepType(raw string) string {
+	return strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(raw)), "CORTEX_STEP_TYPE_")
+}
+
 func ExtractCompactionSignal(steps []json.RawMessage) (CompactionSignal, bool) {
 	if len(steps) == 0 {
 		return CompactionSignal{}, false
@@ -569,7 +573,7 @@ func ExtractCompactionSignal(steps []json.RawMessage) (CompactionSignal, bool) {
 		if json.Unmarshal(raw, &step) != nil || step == nil {
 			continue
 		}
-		typeUpper := strings.ToUpper(strField(step, "type"))
+		typeUpper := normalizeStepType(strField(step, "type"))
 		if typeUpper == "USER_INPUT" || strField(step, "role") == "user" {
 			txt := extractStepText(step["content"])
 			if txt == "" {
@@ -671,7 +675,7 @@ func isCtxResumeSuccessStep(step map[string]any) bool {
 	if b, _ := step["isError"].(bool); b {
 		return false
 	}
-	t := strings.ToUpper(strField(step, "type"))
+	t := normalizeStepType(strField(step, "type"))
 	if t != "TOOL_RESULT" && t != "GENERIC" && !strings.Contains(t, "TOOL_RESULT") {
 		return false
 	}
@@ -695,11 +699,11 @@ func isPrimaryTurnStep(step map[string]any) bool {
 	if isSubagentStepMap(step) {
 		return false
 	}
-	t := strings.ToUpper(strField(step, "type"))
+	t := normalizeStepType(strField(step, "type"))
 	if t == "PLANNER_RESPONSE" {
 		return true
 	}
-	if strings.EqualFold(strField(step, "role"), "assistant") || strings.EqualFold(t, "ASSISTANT") {
+	if strings.EqualFold(strField(step, "role"), "assistant") || t == "ASSISTANT" {
 		return true
 	}
 	return false
@@ -734,7 +738,7 @@ func isSubagentStepMap(step map[string]any) bool {
 	if src == "SUBAGENT" || src == "SUB_AGENT" || role == "subagent" || role == "sub_agent" {
 		return true
 	}
-	planner := strings.EqualFold(strField(step, "type"), "PLANNER_RESPONSE")
+	planner := normalizeStepType(strField(step, "type")) == "PLANNER_RESPONSE"
 	for _, k := range []string{"agent_name", "agent"} {
 		name := strings.ToLower(strField(step, k))
 		if name != "" && name != "primary" && name != "main" && name != "antigravity" && name != "default" && !(planner && name == "orchestrator") {
