@@ -56,6 +56,7 @@ import {
   extractStepTokenUsage,
   firstNonNeg,
   firstPosOrNonNeg,
+  isSubagentStep,
   parseExplicitStepIndex,
   parsePositiveTokenLimit,
   parseTimeMs,
@@ -119,6 +120,7 @@ export {
   extractStepMaxOutputTokens,
   extractStepMaxTokenLimit,
   extractStepTokenUsage,
+  isSubagentStep,
   parseExplicitStepIndex,
   parseTranscriptLines,
   TTL_CALIBRATION_MAX_AGE_MS,
@@ -153,8 +155,6 @@ const COMPOSITION_LABELS = Object.freeze({
   toolCalls: "Tool Calls",
   media: "Media"
 });
-
-const PRIMARY_AGENT_NAMES = new Set(["", "primary", "main", "antigravity", "default"]);
 
 const WARN_WINDOW_RATIO = 0.65;
 const CRITICAL_WINDOW_RATIO = 0.80;
@@ -3069,33 +3069,6 @@ function isSubagentDelegationCall(call) {
   return false;
 }
 
-export function isSubagentStep(step) {
-  if (!step || typeof step !== "object") return false;
-  if (
-    step.subagent === true ||
-    step.is_subagent === true ||
-    step.isSubagent === true ||
-    step.isSidechain === true
-  ) {
-    return true;
-  }
-  const source = typeof step.source === "string" ? step.source.trim().toUpperCase() : "";
-  if (source === "SUBAGENT" || source === "SUB_AGENT") return true;
-  const role = typeof step.role === "string" ? step.role.trim().toLowerCase() : "";
-  if (role === "subagent" || role === "sub_agent") return true;
-  if (typeof step.agent === "string") {
-    const agentNorm = step.agent.trim().toLowerCase();
-    if (agentNorm && !PRIMARY_AGENT_NAMES.has(agentNorm)) return true;
-  }
-  if (typeof step.agent_name === "string") {
-    const agentNorm = step.agent_name.trim().toLowerCase();
-    if (agentNorm && !PRIMARY_AGENT_NAMES.has(agentNorm)) return true;
-  }
-  if (typeof step.subagent_id === "string" && step.subagent_id.trim()) return true;
-  if (typeof step.subagentId === "string" && step.subagentId.trim()) return true;
-  return false;
-}
-
 function createRawCompositionBuckets() {
   return {
     user: { bytes: 0, estTokens: 0 },
@@ -4237,6 +4210,11 @@ export function analyzeTranscriptCache(steps, options = {}) {
   const pendingCallsById = new Map();
 
   const { steps: normalizedSteps, duplicateStepCount } = deduplicateTranscriptSteps(steps);
+  // A worker-only transcript has its own context. In a mixed transcript,
+  // even an earlier worker can carry a different limit for the same model.
+  const hasPrimaryUsage = normalizedSteps.some(step =>
+    step?.type === "PLANNER_RESPONSE" && !isSubagentStep(step) && extractStepTokenUsage(step).contextTokens > 0
+  );
 
   // Per-call and per-step memoization caches scoped to this analyzeTranscriptCache pass
   const callDescCache = new WeakMap();
@@ -4326,8 +4304,9 @@ export function analyzeTranscriptCache(steps, options = {}) {
     if (!step || typeof step !== "object") continue;
 
     const stepIsSubagent = isSubagentStep(step);
+    const ownsContext = !stepIsSubagent || !hasPrimaryUsage;
     const stepModel = extractStepModel(step);
-    const stepModelKey = normalizeModelConfigKey(stepModel);
+    const stepModelKey = ownsContext ? normalizeModelConfigKey(stepModel) : "";
     if (stepModelKey) {
       if (!seenAnyModelKey) {
         seenAnyModelKey = true;
@@ -4345,8 +4324,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
       }
     }
 
-    const stepLimit = extractStepMaxTokenLimit(step);
-    const stepMaxOut = extractStepMaxOutputTokens(step);
+    const stepLimit = ownsContext ? extractStepMaxTokenLimit(step) : null;
+    const stepMaxOut = ownsContext ? extractStepMaxOutputTokens(step) : null;
     if (stepLimit !== null || stepMaxOut !== null) {
       const targetModelKey = stepModelKey || (!stepIsSubagent ? normalizeModelConfigKey(activeConfigModel) : "");
       if (targetModelKey) {
@@ -5468,18 +5447,18 @@ export function analyzeTranscriptCache(steps, options = {}) {
           initialPrimaryPrefixTokens = Math.max(0, ctxTok - preFirstPrimaryEstTokens);
         }
       }
-      if (!stepIsSubagent || !seenPrimaryCompactTurn) {
+      if (ownsContext) {
         awaitingPostCompactPlanner = false;
+        currentContextTokens = ctxTok;
+        if (model) currentModel = model;
+        if (tMs !== null) lastPlannerMs = tMs;
       }
       turnsWithUsage += 1;
       cachedTokensTotal += safeCache;
       uncachedInputTokensTotal += safeIn;
       cacheCreationTokensTotal += safeCacheCreate;
       cacheCreation1hTokensTotal += safeCacheCreate1h;
-      currentContextTokens = ctxTok;
       if (ctxTok > peakContextTokens) peakContextTokens = ctxTok;
-      if (model) currentModel = model;
-      if (tMs !== null) lastPlannerMs = tMs;
 
       const activeTurnProfile = resolveModelProfile(model || prevModel || currentModel, {
         atMs: tMs ?? lastPlannerMs ?? nowMs
@@ -5863,7 +5842,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
         if (stepIsSubagent) subagentSincePrevUsage = true;
       }
       if (tMs !== null) {
-        lastPlannerMs = tMs;
+        if (ownsContext) lastPlannerMs = tMs;
         if (!hasSeenPlanner) hasSeenPlanner = true;
       }
       if (compactionCount > 0 && turnCalledCtxResume) {

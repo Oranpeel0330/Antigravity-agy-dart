@@ -665,7 +665,7 @@ export function parseTimeMs(iso) {
   return Number.isFinite(ms) ? ms : null;
 }
 
-const PRIMARY_AGENT_NAMES_LOCAL = new Set(["", "primary", "main", "antigravity", "default"]);
+const PRIMARY_AGENT_NAMES = new Set(["", "primary", "main", "antigravity", "default"]);
 
 export function parseExplicitStepIndex(step) {
   if (!step || typeof step !== "object") return null;
@@ -691,12 +691,15 @@ function getStepDedupAgentScope(step) {
         ? step.subagentId.trim().toLowerCase()
         : "";
   if (subId) return `sub:id:${subId}`;
+  // Only a planner row can identify the primary by this role. Explicit child
+  // IDs and flags still win, and this does not promote user or tool messages.
+  const planner = step.type === "PLANNER_RESPONSE";
   const agentName = typeof step.agent_name === "string" ? step.agent_name.trim().toLowerCase() : "";
-  if (agentName && !PRIMARY_AGENT_NAMES_LOCAL.has(agentName)) {
+  if (!PRIMARY_AGENT_NAMES.has(agentName) && !(planner && agentName === "orchestrator")) {
     return `sub:name:${agentName}`;
   }
   const agent = typeof step.agent === "string" ? step.agent.trim().toLowerCase() : "";
-  if (agent && !PRIMARY_AGENT_NAMES_LOCAL.has(agent)) {
+  if (!PRIMARY_AGENT_NAMES.has(agent) && !(planner && agent === "orchestrator")) {
     return `sub:agent:${agent}`;
   }
   const source = typeof step.source === "string" ? step.source.trim().toUpperCase() : "";
@@ -715,6 +718,10 @@ function getStepDedupAgentScope(step) {
     return null;
   }
   return "main";
+}
+
+export function isSubagentStep(step) {
+  return getStepDedupAgentScope(step) !== "main";
 }
 
 const PLANNER_USAGE_KEYS = Object.freeze([
