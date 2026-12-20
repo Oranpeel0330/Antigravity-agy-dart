@@ -1708,7 +1708,7 @@ func stripAttachedEnvChdirPrefix(tok string) (string, bool) {
 	return "", false
 }
 
-func extractQuotedDirSpans(payload string, add func(string)) {
+func extractQuotedDirSpans(payload string, add func(string) bool) {
 	for _, q := range []byte{'\'', '"'} {
 		for i := 0; i < len(payload); i++ {
 			if payload[i] != q {
@@ -1720,9 +1720,13 @@ func extractQuotedDirSpans(payload string, add func(string)) {
 			}
 			span := payload[i+1 : i+1+end]
 			if len(span) > 0 && len(span) <= 512 && strings.ContainsAny(span, " \t") && !strings.ContainsAny(span, "\r\n;|&") {
-				add(span)
+				if !add(span) {
+					return
+				}
 				if runtime.GOOS != "windows" && !isWinStylePath(span) && strings.ContainsRune(span, '\\') {
-					add(strings.Trim(span, "\\"))
+					if !add(strings.Trim(span, "\\")) {
+						return
+					}
 				}
 			}
 			i += end
@@ -1730,51 +1734,67 @@ func extractQuotedDirSpans(payload string, add func(string)) {
 	}
 }
 
-func collectFallbackExistingDirs(rt *Runtime, expandedTexts []string, activeCwd, origCwd string) []string {
+func extractFallbackDirCandidates(expandedTexts []string, maxUnique int) ([]string, bool) {
 	dirCands := make([]string, 0)
 	seenCand := make(map[string]struct{})
-	full := func() bool {
-		return len(dirCands) >= maxFallbackDirCandidates
-	}
-	addDirCand := func(tok string) {
-		if full() {
-			return
+	truncated := false
+	addDirCand := func(tok string) bool {
+		if truncated {
+			return false
 		}
 		tok = strings.TrimSpace(tok)
 		if tok == "" {
-			return
+			return true
 		}
 		if _, ok := seenCand[tok]; ok {
-			return
+			return true
+		}
+		if maxUnique > 0 && len(dirCands) >= maxUnique {
+			truncated = true
+			return false
 		}
 		seenCand[tok] = struct{}{}
 		dirCands = append(dirCands, tok)
+		return true
 	}
 	addTokenVariants := func(tok string) {
-		if full() {
+		if truncated {
 			return
 		}
 		if stripped, ok := stripAttachedEnvChdirPrefix(tok); ok {
-			addDirCand(stripped)
+			if !addDirCand(stripped) {
+				return
+			}
 			if runtime.GOOS != "windows" && !isWinStylePath(stripped) && strings.ContainsRune(stripped, '\\') {
-				addDirCand(strings.Trim(stripped, "\\"))
+				if !addDirCand(strings.Trim(stripped, "\\")) {
+					return
+				}
 			}
 		}
-		addDirCand(tok)
+		if !addDirCand(tok) {
+			return
+		}
 		if strings.ContainsRune(tok, '\\') {
-			addDirCand(unescapePOSIXBackslash(tok))
+			if !addDirCand(unescapePOSIXBackslash(tok)) {
+				return
+			}
 			if runtime.GOOS != "windows" && !isWinStylePath(tok) {
 				if trimmed := strings.Trim(tok, "\\"); trimmed != tok {
-					addDirCand(trimmed)
+					if !addDirCand(trimmed) {
+						return
+					}
 				}
 			}
 		}
 	}
 	collect := func(tok string) {
-		if full() {
+		if truncated {
 			return
 		}
 		addTokenVariants(tok)
+		if truncated {
+			return
+		}
 		if colon := strings.LastIndexByte(tok, ':'); colon >= 0 && colon+1 < len(tok) {
 			isDrive := colon == 1 && ((tok[0] >= 'a' && tok[0] <= 'z') || (tok[0] >= 'A' && tok[0] <= 'Z'))
 			if !isDrive {
@@ -1784,11 +1804,14 @@ func collectFallbackExistingDirs(rt *Runtime, expandedTexts []string, activeCwd,
 	}
 
 	for _, t := range expandedTexts {
-		if full() {
+		if truncated {
 			break
 		}
 		start := -1
 		for i := 0; i < len(t); {
+			if truncated {
+				break
+			}
 			if t[i] == '\\' && i+1 < len(t) && isEnvSplitEscDelim(t[i+1]) {
 				if start >= 0 {
 					collect(t[start:i])
@@ -1810,14 +1833,17 @@ func collectFallbackExistingDirs(rt *Runtime, expandedTexts []string, activeCwd,
 			}
 			i++
 		}
-		if start >= 0 {
+		if !truncated && start >= 0 {
 			collect(t[start:])
 		}
-		if full() {
+		if truncated {
 			break
 		}
 		start = -1
 		for i := 0; i < len(t); i++ {
+			if truncated {
+				break
+			}
 			if isFallbackDelimiterByte(t[i]) {
 				if start >= 0 {
 					collect(t[start:i])
@@ -1829,13 +1855,18 @@ func collectFallbackExistingDirs(rt *Runtime, expandedTexts []string, activeCwd,
 				start = i
 			}
 		}
-		if start >= 0 {
+		if !truncated && start >= 0 {
 			collect(t[start:])
 		}
-		if !full() {
+		if !truncated {
 			extractQuotedDirSpans(t, addDirCand)
 		}
 	}
+	return dirCands, truncated
+}
+
+func collectFallbackExistingDirs(rt *Runtime, expandedTexts []string, activeCwd, origCwd string) ([]string, bool) {
+	dirCands, budgetExceeded := extractFallbackDirCandidates(expandedTexts, maxFallbackDirCandidates)
 
 	seenResolved := make(map[string]struct{})
 	bases := make([]string, 0, 2+maxFallbackExistingDirs)
@@ -1853,14 +1884,14 @@ func collectFallbackExistingDirs(rt *Runtime, expandedTexts []string, activeCwd,
 	var dirs []string
 	seenStat := make(map[string]struct{})
 	for _, cand := range dirCands {
-		if len(dirs) >= maxFallbackExistingDirs {
+		if budgetExceeded && len(dirs) >= maxFallbackExistingDirs {
 			break
 		}
 		cleanTarget := expandShellDumpPath(rt, cand)
 		if cleanTarget == "" {
 			continue
 		}
-		for i := 0; i < len(bases) && len(dirs) < maxFallbackExistingDirs; i++ {
+		for i := 0; i < len(bases); i++ {
 			absPath, err := pathutil.Resolve(bases[i], cleanTarget)
 			if err != nil {
 				continue
@@ -1874,13 +1905,16 @@ func collectFallbackExistingDirs(rt *Runtime, expandedTexts []string, activeCwd,
 			}
 			seenStat[absStr] = struct{}{}
 			if fi, sErr := os.Stat(absStr); sErr == nil && fi.IsDir() {
+				if len(dirs) >= maxFallbackExistingDirs {
+					return dirs, true
+				}
 				seenResolved[absStr] = struct{}{}
 				bases = append(bases, absStr)
 				dirs = append(dirs, absStr)
 			}
 		}
 	}
-	return dirs
+	return dirs, budgetExceeded
 }
 
 func collectSensitiveFallbackCandidatesFromExpanded(expandedTexts []string) []string {
@@ -1990,8 +2024,11 @@ func checkSensitiveFallback(rt *Runtime, cwdRaw, origCwd, sessionID string, conf
 	}
 	expandedTexts := expandFallbackTexts(texts)
 	cwds := []string{cwdRaw}
+	budgetExceeded := false
 	if expandDirs {
-		cwds = mergeUniqueDirs(cwds, collectFallbackExistingDirs(rt, expandedTexts, cwdRaw, origCwd))
+		extraDirs, exceeded := collectFallbackExistingDirs(rt, expandedTexts, cwdRaw, origCwd)
+		cwds = mergeUniqueDirs(cwds, extraDirs)
+		budgetExceeded = exceeded
 	}
 	for _, rawCand := range collectSensitiveFallbackCandidatesFromExpanded(expandedTexts) {
 		expanded := expandShellDumpPath(rt, rawCand)
@@ -2027,6 +2064,27 @@ func checkSensitiveFallback(rt *Runtime, cwdRaw, origCwd, sessionID string, conf
 					}
 				}
 			}
+		}
+	}
+	if budgetExceeded {
+		reason := "fallback directory/candidate inspection limit exceeded"
+		if guard == "warn" {
+			if db == nil {
+				return shellDumpResult{needDBForWarn: true, warnAbs: pathutil.Abs("<fallback-budget-exceeded>"), warnReason: reason}
+			}
+			confirmKey := store.KeySensitiveReadConfirm(sessionID, confirmScope)
+			if prev, ok, _ := store.GetMeta(db.Q, confirmKey); !ok || rt.Now()-prev.Ts > defaultConfirmTTLMs {
+				_ = store.SetMeta(db.Q, confirmKey, store.Timed[int]{V: 1, Ts: rt.Now()})
+				return shellDumpResult{
+					blocked: true,
+					verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Sensitive file guard warning (%s) via %s. Re-run the exact same command to confirm.", reason, trigger)),
+				}
+			}
+			return shellDumpResult{}
+		}
+		return shellDumpResult{
+			blocked: true,
+			verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command exceeded fallback directory/candidate inspection limit via %s, blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", trigger)),
 		}
 	}
 	return shellDumpResult{}
