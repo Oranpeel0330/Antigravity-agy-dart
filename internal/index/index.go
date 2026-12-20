@@ -1381,6 +1381,8 @@ func (ws *Workspace) saveSnapshotV3WithLimit(filePath string, maxBytes int) erro
 	return writeSnapshotAtomic(filePath, buf)
 }
 
+var snapshotRenameMu sync.Mutex
+
 func writeSnapshotAtomic(filePath string, data []byte) error {
 	dir := filepath.Dir(filePath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -1405,11 +1407,55 @@ func writeSnapshotAtomic(filePath string, data []byte) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, filePath); err != nil {
+	if err := renameSnapshotWithRetry(tmp, filePath); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
 	return nil
+}
+
+func renameSnapshotWithRetry(tmp, filePath string) error {
+	snapshotRenameMu.Lock()
+	defer snapshotRenameMu.Unlock()
+
+	var lastErr error
+	for attempt := 0; attempt <= 6; attempt++ {
+		err := os.Rename(tmp, filePath)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if !isTransientSnapshotRenameErr(runtime.GOOS, err) || attempt == 6 {
+			return err
+		}
+		time.Sleep(time.Duration(12*(attempt+1)) * time.Millisecond)
+	}
+	return lastErr
+}
+
+func isTransientSnapshotRenameErr(goos string, err error) bool {
+	if goos != "windows" || err == nil {
+		return false
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		return true
+	}
+	var linkErr *os.LinkError
+	if errors.As(err, &linkErr) && linkErr.Err != nil {
+		return isTransientWinLockMessage(linkErr.Err.Error())
+	}
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) && pathErr.Err != nil {
+		return isTransientWinLockMessage(pathErr.Err.Error())
+	}
+	return isTransientWinLockMessage(err.Error())
+}
+
+func isTransientWinLockMessage(msg string) bool {
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "access is denied") ||
+		strings.Contains(lower, "being used by another process") ||
+		strings.Contains(lower, "sharing violation")
 }
 
 func sameSnapshotPath(a, b string) bool {

@@ -1,7 +1,9 @@
 package index
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -273,5 +275,33 @@ func TestPruneSnapshotsCaseSensitiveOnPOSIX(t *testing.T) {
 	}
 	if _, err := os.Stat(other); err == nil {
 		t.Fatalf("expected case-distinct %q to be pruned on POSIX", other)
+	}
+}
+
+func TestIsTransientSnapshotRenameErr(t *testing.T) {
+	accessDenied := &os.LinkError{Op: "rename", Old: "a.tmp", New: "a", Err: errors.New("Access is denied.")}
+	sharingViolation := &os.LinkError{Op: "rename", Old: "a.tmp", New: "a", Err: errors.New("The process cannot access the file because it is being used by another process.")}
+	nonTransient := &os.LinkError{Op: "rename", Old: "a.tmp", New: "a", Err: errors.New("no such file or directory")}
+
+	cases := []struct {
+		name string
+		goos string
+		err  error
+		want bool
+	}{
+		{name: "nil error on windows", goos: "windows", err: nil, want: false},
+		{name: "permission on linux", goos: "linux", err: fs.ErrPermission, want: false},
+		{name: "access denied on darwin", goos: "darwin", err: accessDenied, want: false},
+		{name: "permission on windows", goos: "windows", err: fs.ErrPermission, want: true},
+		{name: "link error access denied on windows", goos: "windows", err: accessDenied, want: true},
+		{name: "link error sharing violation on windows", goos: "windows", err: sharingViolation, want: true},
+		{name: "non-transient link error on windows", goos: "windows", err: nonTransient, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isTransientSnapshotRenameErr(tc.goos, tc.err); got != tc.want {
+				t.Fatalf("isTransientSnapshotRenameErr(%q, %v) = %v, want %v", tc.goos, tc.err, got, tc.want)
+			}
+		})
 	}
 }
