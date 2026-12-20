@@ -2167,6 +2167,118 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 				})
 			}
 		}
+
+		decoyNames := make([]string, 20)
+		for i := range decoyNames {
+			name := fmt.Sprintf("d%02d", i)
+			decoyNames[i] = name
+			if err := os.MkdirAll(filepath.Join(benignWS, name), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		uDecoys := func(n int) string {
+			parts := make([]string, n)
+			for i := 0; i < n; i++ {
+				parts[i] = "-u " + decoyNames[i]
+			}
+			return strings.Join(parts, " ")
+		}
+		uniqueTokens := make([]string, 1025)
+		for i := range uniqueTokens {
+			uniqueTokens[i] = fmt.Sprintf("-u t%04d", i)
+		}
+		for _, tc := range []struct {
+			name        string
+			cmd         string
+			wantTrigger string
+		}{
+			{"nested_S_16_decoy_u_dirs", fmt.Sprintf("env %s-S 'env -S \"%s -C %s cat sym.txt\"'", strings.Repeat("-i ", 520), uDecoys(16), symDir), "env prefix limit"},
+			{"nested_S_20_decoy_u_dirs", fmt.Sprintf("env %s-S 'env -S \"%s -C %s cat sym.txt\"'", strings.Repeat("-i ", 520), uDecoys(20), symDir), "env prefix limit"},
+			{"nested_sh_c_7x_16_decoy_true", wrapSingleSh(fmt.Sprintf("true %s; env -C %s cat sym.txt", strings.Join(decoyNames[:16], " "), strconvQuotePOSIX(symDir)), 7), "nested wrapper depth limit"},
+			{"nested_S_1025_unique_tokens", fmt.Sprintf("env %s-S 'env -S \"%s -C %s cat sym.txt\"'", strings.Repeat("-i ", 520), strings.Join(uniqueTokens, " "), symDir), "env prefix limit"},
+		} {
+			t.Run("cap_sat_deny_"+tc.name, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            benignWS,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+				}, makeEnv("deny", dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				reason, _ := m["reason"].(string)
+				if m["decision"] != "deny" || !strings.Contains(reason, tc.wantTrigger) || !strings.Contains(reason, "<fallback-budget-exceeded>") {
+					t.Fatalf("cap saturation deny %s expected budget-exceeded deny via %s, got %v", tc.name, tc.wantTrigger, m)
+				}
+				if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+					t.Fatalf("cap saturation deny %s created SQLite DB: err=%v", tc.name, err)
+				}
+			})
+
+			t.Run("cap_sat_warn_"+tc.name, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            benignWS,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+				}, makeEnv("warn", dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				reason, _ := m["reason"].(string)
+				if m["decision"] != "deny" || !strings.Contains(strings.ToLower(reason), "warning") || !strings.Contains(reason, tc.wantTrigger) || !strings.Contains(reason, "<fallback-budget-exceeded>") || !strings.Contains(reason, "Re-run the exact same command to confirm.") {
+					t.Fatalf("cap saturation warn call 1 %s expected warning deny via %s, got %v", tc.name, tc.wantTrigger, m)
+				}
+				code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            benignWS,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+				}, makeEnv("warn", dbPath))
+				m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if m["decision"] != "allow" {
+					t.Fatalf("cap saturation warn call 2 %s expected allow, got %v", tc.name, m)
+				}
+			})
+
+			t.Run("cap_sat_off_"+tc.name, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            benignWS,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+				}, makeEnv("off", dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if m["decision"] != "allow" {
+					t.Fatalf("cap saturation off %s expected allow, got %v", tc.name, m)
+				}
+				if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+					t.Fatalf("cap saturation off %s created SQLite DB: err=%v", tc.name, err)
+				}
+			})
+		}
+
+		for _, mode := range []string{"deny", "warn"} {
+			for _, tc := range []struct {
+				name string
+				cmd  string
+			}{
+				{"uncapped_20_subdirs_echo", "echo " + strings.Join(decoyNames, " ")},
+				{"capped_520i_C_symdir_echo", fmt.Sprintf("env %s-C %s echo ok", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			} {
+				t.Run("cap_sat_benign_"+mode+"_"+tc.name, func(t *testing.T) {
+					benignDB := filepath.Join(t.TempDir(), "db.sqlite")
+					code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+						"conversationId": "c1",
+						"cwd":            benignWS,
+						"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+					}, makeEnv(mode, benignDB))
+					m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+					if m["decision"] != "allow" {
+						t.Fatalf("cap saturation benign %s (%s) expected allow, got %v", tc.name, mode, m)
+					}
+					if _, err := os.Stat(benignDB); !os.IsNotExist(err) {
+						t.Fatalf("cap saturation benign %s (%s) created SQLite DB: err=%v", tc.name, mode, err)
+					}
+				})
+			}
+		}
 	})
 }
 

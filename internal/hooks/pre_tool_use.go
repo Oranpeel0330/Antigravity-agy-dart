@@ -290,8 +290,9 @@ func inspectShellDump(rt *Runtime, c Call, cmd string, db *store.DB) shellDumpRe
 func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, cmd string, depth int, parentCtx shellDumpContext, db *store.DB) shellDumpResult {
 	if depth >= maxShellDumpInspectDepth {
 		fbCwds := resolveFallbackCwds(rt, cwdRaw, cwdRaw, collectFallbackEnvChdirs(cmd))
-		fbCwds = mergeUniqueDirs(fbCwds, collectFallbackExistingDirs(rt, cmd, cwdRaw, cwdRaw))
-		return checkSensitiveFallback(rt, cwdRaw, sessionID, confirmScope, cmd, fbCwds, "nested wrapper depth limit", db)
+		extraDirs, budgetExceeded := collectFallbackExistingDirs(rt, cmd, cwdRaw, cwdRaw)
+		fbCwds = mergeUniqueDirs(fbCwds, extraDirs)
+		return checkSensitiveFallback(rt, cwdRaw, sessionID, confirmScope, cmd, fbCwds, "nested wrapper depth limit", budgetExceeded, db)
 	}
 	cleanCmd := strings.TrimSpace(cmd)
 	if cleanCmd == "" {
@@ -1343,14 +1344,12 @@ func extractQuotedDirSpans(payload string, add func(string)) {
 	}
 }
 
-func extractFallbackCandidates(payload string, maxUnique int) []string {
+func extractFallbackCandidates(payload string, maxUnique int) ([]string, bool) {
 	seen := make(map[string]struct{})
 	var candidates []string
-	full := func() bool {
-		return maxUnique > 0 && len(candidates) >= maxUnique
-	}
+	truncated := false
 	addCand := func(tok string) {
-		if full() {
+		if truncated {
 			return
 		}
 		tok = strings.TrimSpace(tok)
@@ -1360,11 +1359,15 @@ func extractFallbackCandidates(payload string, maxUnique int) []string {
 		if _, ok := seen[tok]; ok {
 			return
 		}
+		if maxUnique > 0 && len(candidates) >= maxUnique {
+			truncated = true
+			return
+		}
 		seen[tok] = struct{}{}
 		candidates = append(candidates, tok)
 	}
 	collect := func(tok string) {
-		if full() {
+		if truncated {
 			return
 		}
 		addCand(tok)
@@ -1396,35 +1399,37 @@ func extractFallbackCandidates(payload string, maxUnique int) []string {
 		}
 	}
 	for _, tok := range splitFallbackTokens(payload, true) {
-		if full() {
+		if truncated {
 			break
 		}
 		collect(tok)
 	}
-	if !full() {
+	if !truncated {
 		for _, tok := range splitFallbackTokens(payload, false) {
-			if full() {
+			if truncated {
 				break
 			}
 			collect(tok)
 		}
 	}
-	return candidates
+	return candidates, truncated
 }
 
-func collectFallbackExistingDirs(rt *Runtime, cmd, origCwd, activeCwd string) []string {
-	rawCands := extractFallbackCandidates(cmd, maxFallbackDirCandidates)
+func collectFallbackExistingDirs(rt *Runtime, cmd, origCwd, activeCwd string) ([]string, bool) {
+	rawCands, truncated := extractFallbackCandidates(cmd, maxFallbackDirCandidates)
+	budgetExceeded := truncated
 	dirCands := make([]string, 0, len(rawCands))
 	seenCand := make(map[string]struct{}, len(rawCands))
 	addDirCand := func(tok string) {
-		if len(dirCands) >= maxFallbackDirCandidates {
-			return
-		}
 		tok = strings.TrimSpace(tok)
 		if tok == "" {
 			return
 		}
 		if _, ok := seenCand[tok]; ok {
+			return
+		}
+		if len(dirCands) >= maxFallbackDirCandidates {
+			budgetExceeded = true
 			return
 		}
 		seenCand[tok] = struct{}{}
@@ -1456,15 +1461,21 @@ func collectFallbackExistingDirs(rt *Runtime, cmd, origCwd, activeCwd string) []
 
 	var dirs []string
 	seenStat := make(map[string]struct{})
-	for _, cand := range dirCands {
+	addDir := func(absStr string) bool {
 		if len(dirs) >= maxFallbackExistingDirs {
-			break
+			return true
 		}
+		seenResolved[absStr] = struct{}{}
+		bases = append(bases, absStr)
+		dirs = append(dirs, absStr)
+		return false
+	}
+	for _, cand := range dirCands {
 		cleanTarget := expandShellDumpPath(rt, cand)
 		if cleanTarget == "" {
 			continue
 		}
-		for i := 0; i < len(bases) && len(dirs) < maxFallbackExistingDirs; i++ {
+		for i := 0; i < len(bases); i++ {
 			absPath, err := pathutil.Resolve(bases[i], cleanTarget)
 			if err != nil {
 				continue
@@ -1478,16 +1489,16 @@ func collectFallbackExistingDirs(rt *Runtime, cmd, origCwd, activeCwd string) []
 			}
 			seenStat[absStr] = struct{}{}
 			if fi, sErr := os.Stat(absStr); sErr == nil && fi.IsDir() {
-				seenResolved[absStr] = struct{}{}
-				bases = append(bases, absStr)
-				dirs = append(dirs, absStr)
+				if overflow := addDir(absStr); overflow {
+					return dirs, true
+				}
 			}
 		}
 	}
-	return dirs
+	return dirs, budgetExceeded
 }
 
-func checkSensitiveFallback(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, payload string, fallbackCwds []string, trigger string, db *store.DB) shellDumpResult {
+func checkSensitiveFallback(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, payload string, fallbackCwds []string, trigger string, budgetExceeded bool, db *store.DB) shellDumpResult {
 	guard := strings.ToLower(strings.TrimSpace(rt.Config.SensitiveFileGuard))
 	if guard != "deny" && guard != "warn" {
 		return shellDumpResult{}
@@ -1496,7 +1507,7 @@ func checkSensitiveFallback(rt *Runtime, cwdRaw, sessionID string, confirmScope 
 	if len(cwds) == 0 {
 		cwds = []string{cwdRaw}
 	}
-	candidates := extractFallbackCandidates(payload, 0)
+	candidates, _ := extractFallbackCandidates(payload, 0)
 
 	for _, cand := range candidates {
 		cleanTarget := expandShellDumpPath(rt, cand)
@@ -1534,6 +1545,11 @@ func checkSensitiveFallback(rt *Runtime, cwdRaw, sessionID string, confirmScope 
 			}
 		}
 	}
+	if budgetExceeded {
+		if res, decided := sensitiveGuardVerdict(rt, sessionID, confirmScope, db, "<fallback-budget-exceeded>", "wrapper and fallback directory inspection limit exceeded", trigger); decided {
+			return res
+		}
+	}
 	return shellDumpResult{}
 }
 
@@ -1548,10 +1564,13 @@ func inspectEnvSplitFallback(rt *Runtime, cwdRaw, sessionID string, confirmScope
 		trigger = "env prefix limit"
 	}
 	fbCwds := resolveFallbackCwds(rt, cwdRaw, effCwd, res.fallbackDirs)
+	budgetExceeded := false
 	if res.hitCap {
-		fbCwds = mergeUniqueDirs(fbCwds, collectFallbackExistingDirs(rt, seg, cwdRaw, effCwd))
+		extraDirs, exceeded := collectFallbackExistingDirs(rt, seg, cwdRaw, effCwd)
+		fbCwds = mergeUniqueDirs(fbCwds, extraDirs)
+		budgetExceeded = exceeded
 	}
-	if fb := checkSensitiveFallback(rt, effCwd, sessionID, confirmScope, seg, fbCwds, trigger, db); fb.blocked || fb.needDBForWarn {
+	if fb := checkSensitiveFallback(rt, effCwd, sessionID, confirmScope, seg, fbCwds, trigger, budgetExceeded, db); fb.blocked || fb.needDBForWarn {
 		return fb
 	}
 	for _, sc := range res.splitCmds {
@@ -1564,10 +1583,13 @@ func inspectEnvSplitFallback(rt *Runtime, cwdRaw, sessionID string, confirmScope
 			scHitCap = scRes.hitCap
 		}
 		scCwds := resolveFallbackCwds(rt, effCwd, scCwd, scFallback)
+		scBudgetExceeded := false
 		if res.hitCap || scHitCap {
-			scCwds = mergeUniqueDirs(scCwds, collectFallbackExistingDirs(rt, sc, effCwd, scCwd))
+			extraDirs, exceeded := collectFallbackExistingDirs(rt, sc, effCwd, scCwd)
+			scCwds = mergeUniqueDirs(scCwds, extraDirs)
+			scBudgetExceeded = exceeded
 		}
-		if fb := checkSensitiveFallback(rt, scCwd, sessionID, confirmScope, sc, scCwds, "env split-string", db); fb.blocked || fb.needDBForWarn {
+		if fb := checkSensitiveFallback(rt, scCwd, sessionID, confirmScope, sc, scCwds, "env split-string", scBudgetExceeded, db); fb.blocked || fb.needDBForWarn {
 			return fb
 		}
 	}
@@ -1617,8 +1639,9 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 	if prefixRes.hitCap {
 		effCwd := resolveChdirSequence(rt, cwdRaw, prefixRes.envDirs)
 		fbCwds := resolveFallbackCwds(rt, cwdRaw, effCwd, prefixRes.fallbackDirs)
-		fbCwds = mergeUniqueDirs(fbCwds, collectFallbackExistingDirs(rt, cmdNoStderr, cwdRaw, effCwd))
-		return checkSensitiveFallback(rt, effCwd, sessionID, confirmScope, cmdNoStderr, fbCwds, "env prefix limit", db)
+		extraDirs, budgetExceeded := collectFallbackExistingDirs(rt, cmdNoStderr, cwdRaw, effCwd)
+		fbCwds = mergeUniqueDirs(fbCwds, extraDirs)
+		return checkSensitiveFallback(rt, effCwd, sessionID, confirmScope, cmdNoStderr, fbCwds, "env prefix limit", budgetExceeded, db)
 	}
 	if !hasVerb {
 		return shellDumpResult{}
