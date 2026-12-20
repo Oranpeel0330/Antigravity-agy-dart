@@ -334,3 +334,110 @@ func TestFramingFatalHeaderHardeningAndNDJSONDrain(t *testing.T) {
 		})
 	}
 }
+
+func TestFramingOversizedHeaderNameAndLineOneMalformedPrefix(t *testing.T) {
+	srv := NewServer(Options{Name: "test", Version: "1.0.0"})
+	followUp := `{"jsonrpc":"2.0","id":100,"method":"ping"}` + "\n"
+
+	oversizedCases := []struct {
+		name    string
+		payload string
+	}{
+		{
+			name:    "cl_16mib_spaces_before_colon",
+			payload: "Content-Length" + strings.Repeat(" ", maxFrameBytes) + ": 42\n" + followUp,
+		},
+		{
+			name:    "cl_17kib_spaces_before_colon",
+			payload: "Content-Length" + strings.Repeat(" ", 17*1024) + ": 42\n" + followUp,
+		},
+		{
+			name:    "ct_16mib_spaces_before_colon",
+			payload: "Content-Type" + strings.Repeat(" ", maxFrameBytes) + ": application/json\n" + followUp,
+		},
+		{
+			name:    "cl_nbsp_16mib_spaces_before_colon",
+			payload: "Content-Length\u00a0" + strings.Repeat(" ", maxFrameBytes) + ": 42\n" + followUp,
+		},
+		{
+			name:    "leading_ws_cl_16mib_spaces_before_colon",
+			payload: strings.Repeat(" ", maxHeaderBytes-4) + "Content-Length" + strings.Repeat(" ", maxFrameBytes) + ": 42\n" + followUp,
+		},
+	}
+	for _, tc := range oversizedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			start := time.Now()
+			rc := srv.ServeStream(context.Background(), strings.NewReader(tc.payload), &out)
+			elapsed := time.Since(start)
+			if rc != 0 {
+				t.Fatalf("ServeStream rc = %d, want 0", rc)
+			}
+			got := out.String()
+			if strings.Contains(got, `"id":100`) {
+				t.Fatalf("oversized header executed trailing id:100: %q", got)
+			}
+			if !strings.Contains(got, "-32600") || !strings.Contains(got, "oversized header") {
+				t.Fatalf("expected fatal -32600 oversized header, got %q", got)
+			}
+			if elapsed >= time.Second {
+				t.Fatalf("expected fast fail < 1s, took %v", elapsed)
+			}
+		})
+	}
+
+	lineOneCases := []struct {
+		name    string
+		payload string
+	}{
+		{
+			name:    "space_before_colon",
+			payload: "Content-Length : 42\r\n\r\n" + followUp,
+		},
+		{
+			name:    "tab_before_colon",
+			payload: "Content-Length\t: 42\r\n\r\n" + followUp,
+		},
+		{
+			name:    "vtab_before_colon",
+			payload: "Content-Length\v: 42\r\n\r\n" + followUp,
+		},
+		{
+			name:    "nbsp_before_colon",
+			payload: "Content-Length\u00a0: 42\r\n\r\n" + followUp,
+		},
+	}
+	for _, tc := range lineOneCases {
+		t.Run("line1_"+tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			if rc := srv.ServeStream(context.Background(), strings.NewReader(tc.payload), &out); rc != 0 {
+				t.Fatalf("ServeStream rc = %d, want 0", rc)
+			}
+			got := out.String()
+			if strings.Contains(got, `"id":100`) {
+				t.Fatalf("line-1 malformed Content-Length executed trailing id:100: %q", got)
+			}
+			if strings.Count(got, "Content-Length:") != 1 || !strings.Contains(got, "-32600") || !strings.Contains(got, "malformed Content-Length header") {
+				t.Fatalf("expected fatal -32600 malformed Content-Length header, got %q", got)
+			}
+		})
+	}
+
+	t.Run("non_header_cl_suffix_drains_nonfatally", func(t *testing.T) {
+		var out bytes.Buffer
+		payload := "Content-Lengthfoo" + strings.Repeat(" ", maxFrameBytes+4096) + "\n" + followUp
+		start := time.Now()
+		rc := srv.ServeStream(context.Background(), strings.NewReader(payload), &out)
+		elapsed := time.Since(start)
+		if rc != 0 {
+			t.Fatalf("ServeStream rc = %d, want 0", rc)
+		}
+		got := out.String()
+		if !strings.Contains(got, "-32600") || !strings.Contains(got, "frame exceeds size limit") || !strings.Contains(got, `"id":100`) {
+			t.Fatalf("expected non-fatal drain serving id:100, got %q", got)
+		}
+		if elapsed >= time.Second {
+			t.Fatalf("expected fast drain < 1s, took %v", elapsed)
+		}
+	})
+}

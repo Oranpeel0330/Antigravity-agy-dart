@@ -7,6 +7,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -47,6 +49,9 @@ func (f *framer) Next() (msg []byte, useContentLength bool, err error) {
 		firstLine, lErr := f.readNDJSONLine()
 		if lErr != nil {
 			return nil, lErrIsHeader(lErr), lErr
+		}
+		if hasMalformedContentLengthPrefix(firstLine) {
+			return nil, true, &framingErr{code: -32600, message: "Invalid Request: malformed Content-Length header", useContentLength: true, fatal: true}
 		}
 		if hasHeaderPrefix(firstLine) {
 			headerBytes, hErr := f.readHeadersFromFirstLine(firstLine)
@@ -105,9 +110,43 @@ func lErrIsHeader(err error) bool {
 	return ok && fe.useContentLength
 }
 
+func hasMalformedContentLengthPrefix(line []byte) bool {
+	trimmed := bytes.TrimLeft(line, " \t")
+	const name = "content-length"
+	if !hasASCIIPrefixFold(trimmed, name) {
+		return false
+	}
+	rest := trimmed[len(name):]
+	trimmedRest := bytes.TrimLeftFunc(rest, func(r rune) bool {
+		return r != '\r' && r != '\n' && unicode.IsSpace(r)
+	})
+	return len(trimmedRest) < len(rest) && len(trimmedRest) > 0 && trimmedRest[0] == ':'
+}
+
+func hasHeaderLikeNamePrefix(b []byte) bool {
+	trimmed := bytes.TrimLeft(b, " \t")
+	for _, name := range []string{"content-length", "content-type"} {
+		if !hasASCIIPrefixFold(trimmed, name) {
+			continue
+		}
+		rest := trimmed[len(name):]
+		if len(rest) == 0 {
+			continue
+		}
+		if rest[0] == ':' {
+			return true
+		}
+		r, _ := utf8.DecodeRune(rest)
+		if r != '\r' && r != '\n' && unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
+}
+
 func hasHeaderPrefix(line []byte) bool {
 	trimmed := bytes.TrimLeft(line, " \t")
-	return hasASCIIPrefixFold(trimmed, "content-length:") || hasASCIIPrefixFold(trimmed, "content-type:")
+	return hasASCIIPrefixFold(trimmed, "content-length:") || hasASCIIPrefixFold(trimmed, "content-type:") || hasMalformedContentLengthPrefix(trimmed)
 }
 
 func hasASCIIPrefixFold(b []byte, prefix string) bool {
@@ -142,6 +181,7 @@ func (f *framer) readNDJSONLine() ([]byte, error) {
 	var buf bytes.Buffer
 	oversized := false
 	isHeader := false
+	headerDecided := false
 	seenNonSpace := false
 	leadingWS := 0
 	for {
@@ -164,8 +204,12 @@ func (f *framer) readNDJSONLine() ([]byte, error) {
 				buf.Reset()
 			} else {
 				buf.Write(frag)
-				if !isHeader {
-					isHeader = hasHeaderPrefix(buf.Bytes())
+				if !headerDecided && seenNonSpace {
+					tail := buf.Bytes()[leadingWS:]
+					if len(tail) >= len("content-length")+utf8.UTFMax || err != bufio.ErrBufferFull {
+						isHeader = hasHeaderLikeNamePrefix(tail)
+						headerDecided = true
+					}
 				}
 				if isHeader && buf.Len() > maxHeaderBytes {
 					return nil, &framingErr{code: -32600, message: "Invalid Request: oversized header", useContentLength: true, fatal: true}
