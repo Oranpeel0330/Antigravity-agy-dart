@@ -67,6 +67,7 @@ describe('MCP App Diagnostics UI', () => {
         new MessageEvent('message', {
           data,
           source: fakeParent,
+          origin: 'https://host.example',
         })
       );
     };
@@ -369,6 +370,73 @@ describe('MCP App Diagnostics UI', () => {
     );
     await flushMicrotasks();
     expect(posted.find((m) => m.id === 502 && m.result)).toEqual({ jsonrpc: '2.0', id: 502, result: {} });
+    expect(targets[targets.length - 1]).toBe('https://host.example');
+  });
+
+  it('rejects opaque "null" and empty "" origins even before host origin is locked', async () => {
+    container = document.createElement('div');
+    container.id = 'root';
+    document.body.appendChild(container);
+
+    const targets: string[] = [];
+    const posted: PostedMessage[] = [];
+    const fakeParent = {
+      postMessage: vi.fn((msg: PostedMessage, targetOrigin: string) => {
+        posted.push(msg);
+        targets.push(targetOrigin);
+      }),
+    } as unknown as Window;
+
+    Object.defineProperty(window, 'parent', {
+      value: fakeParent,
+      configurable: true,
+    });
+
+    render(<App win={window} doc={document} />, container);
+
+    const initReq = await vi.waitFor(() => {
+      const found = posted.find((m) => m.method === 'ui/initialize');
+      expect(found).toBeDefined();
+      return found!;
+    });
+
+    // Pre-lock messages with opaque "null" or empty "" origin must be rejected.
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
+        origin: 'null',
+        data: { jsonrpc: '2.0', id: 601, method: 'ping', params: {} },
+      })
+    );
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
+        origin: '',
+        data: { jsonrpc: '2.0', id: 602, method: 'ping', params: {} },
+      })
+    );
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
+        origin: 'null',
+        data: { jsonrpc: '2.0', id: initReq.id, result: { hostCapabilities: { serverTools: true } } },
+      })
+    );
+    await flushMicrotasks();
+    expect(posted.find((m) => m.id === 601)).toBeUndefined();
+    expect(posted.find((m) => m.id === 602)).toBeUndefined();
+    expect(posted.find((m) => m.method === 'ui/notifications/initialized')).toBeUndefined();
+
+    // First legitimate origin can still lock and complete handshake.
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
+        origin: 'https://host.example',
+        data: { jsonrpc: '2.0', id: initReq.id, result: { hostCapabilities: { serverTools: true } } },
+      })
+    );
+    await flushMicrotasks();
+    expect(posted.find((m) => m.method === 'ui/notifications/initialized')).toBeDefined();
     expect(targets[targets.length - 1]).toBe('https://host.example');
   });
 });
