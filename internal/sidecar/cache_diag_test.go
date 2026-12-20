@@ -628,3 +628,46 @@ func TestHandleResumeRedactsSeededCheckpointSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestCacheDiagMixedOrchestratorKeepsPrimaryWindowAndWatermark(t *testing.T) {
+	home := t.TempDir()
+	h := makeCacheDiagTestHandler(t, home)
+	convID := "conv-mixed-orchestrator"
+	logs := filepath.Join(home, ".gemini", "antigravity", "brain", convID, ".system_generated", "logs")
+	rows := []map[string]any{
+		{
+			"step_index":      0,
+			"created_at":      isoAtSec(1),
+			"type":            "PLANNER_RESPONSE",
+			"model":           "gemini-pro-orchestrator",
+			"agent":           "orchestrator",
+			"maxTokenLimit":   512000,
+			"maxOutputTokens": 8192,
+			"input_tokens":    6000,
+			"output_tokens":   20,
+		},
+		{
+			"step_index":      1,
+			"created_at":      isoAtSec(2),
+			"type":            "PLANNER_RESPONSE",
+			"source":          "SUBAGENT",
+			"model":           "gemini-pro-orchestrator",
+			"maxTokenLimit":   1000000,
+			"maxOutputTokens": 16384,
+			"input_tokens":    477000,
+			"output_tokens":   30,
+		},
+	}
+	writeJSONLRows(t, filepath.Join(logs, "transcript.jsonl"), rows)
+
+	diag := postCacheDiag(t, h, convID)
+	if !diag.TranscriptFound {
+		t.Fatalf("expected transcriptFound=true")
+	}
+	if diag.ModelProfile.WindowTokens != 512000 {
+		t.Fatalf("windowTokens=%d, want 512000", diag.ModelProfile.WindowTokens)
+	}
+	if diag.Watermark != "ok" {
+		t.Fatalf("watermark=%q, want ok", diag.Watermark)
+	}
+}
