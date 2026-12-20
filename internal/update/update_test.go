@@ -417,6 +417,21 @@ func TestDefaultSignatureAndURLValidation(t *testing.T) {
 	if len(cands) < 2 || !strings.HasPrefix(cands[0], CNMirrorPrefixes[0]+"https://github.com/") || cands[len(cands)-1] != goodAsset {
 		t.Fatalf("BuildDownloadCandidates(uppercase scheme) = %v, want mirrors + canonical", cands)
 	}
+	mirroredAsset := CNMirrorPrefixes[0] + goodAsset
+	mirroredCands := BuildDownloadCandidates(mirroredAsset, SourceCN, "zh")
+	wantMirrored := make([]string, 0, len(CNMirrorPrefixes)+1)
+	for _, pfx := range CNMirrorPrefixes {
+		wantMirrored = append(wantMirrored, pfx+goodAsset)
+	}
+	wantMirrored = append(wantMirrored, goodAsset)
+	if len(mirroredCands) != len(wantMirrored) {
+		t.Fatalf("BuildDownloadCandidates(mirrored canonical) = %v, want %v", mirroredCands, wantMirrored)
+	}
+	for i := range wantMirrored {
+		if mirroredCands[i] != wantMirrored[i] {
+			t.Fatalf("BuildDownloadCandidates(mirrored canonical)[%d] = %q, want %q (all=%v)", i, mirroredCands[i], wantMirrored[i], mirroredCands)
+		}
+	}
 
 	for _, badRel := range []string{
 		"javascript:alert(1)",

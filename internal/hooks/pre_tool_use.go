@@ -327,7 +327,11 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmSco
 		if res := inspectEnvSplitFallback(rt, activeCwd, sessionID, confirmScope, firstStage, db); res.blocked || res.needDBForWarn {
 			return res
 		}
-		if res := inspectSingleShellDumpSegment(rt, activeCwd, sessionID, confirmScope, seg, segCtx, db); res.blocked || res.needDBForWarn {
+		firstStageCtx := segCtx
+		if len(stages) > 0 {
+			firstStageCtx = stageDumpContext(segCtx, stages, 0)
+		}
+		if res := inspectSingleShellDumpSegment(rt, activeCwd, sessionID, confirmScope, seg, firstStageCtx, db); res.blocked || res.needDBForWarn {
 			return res
 		}
 
@@ -335,16 +339,17 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmSco
 			if res := inspectEnvSplitFallback(rt, activeCwd, sessionID, confirmScope, stages[idx], db); res.blocked || res.needDBForWarn {
 				return res
 			}
+			stageCtx := stageDumpContext(segCtx, stages, idx)
 			subPipe := strings.Join(stages[idx:], " | ")
-			if res := inspectSingleShellDumpSegment(rt, activeCwd, sessionID, confirmScope, subPipe, segCtx, db); res.blocked || res.needDBForWarn {
+			if res := inspectSingleShellDumpSegment(rt, activeCwd, sessionID, confirmScope, subPipe, stageCtx, db); res.blocked || res.needDBForWarn {
 				return res
 			}
 			for _, nestedItem := range extractNestedShellCommands(stages[idx]) {
 				mergedCtx := shellDumpContext{
-					isScalarOutput:         nestedItem.ctx.isScalarOutput || segCtx.isScalarOutput,
-					isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || segCtx.isOuterLimitedPipe,
-					isCapturedExpr:         nestedItem.ctx.isCapturedExpr || segCtx.isCapturedExpr,
-					hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
+					isScalarOutput:         nestedItem.ctx.isScalarOutput || stageCtx.isScalarOutput,
+					isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || stageCtx.isOuterLimitedPipe,
+					isCapturedExpr:         nestedItem.ctx.isCapturedExpr || stageCtx.isCapturedExpr,
+					hasOuterSummaryLimiter: stageCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
 				}
 				nestedCwd := resolveChdirSequence(rt, activeCwd, nestedItem.envDirs)
 				if res := inspectShellDumpRecursive(rt, nestedCwd, sessionID, confirmScope, nestedItem.command, depth+1, mergedCtx, db); res.blocked || res.needDBForWarn {
@@ -355,10 +360,10 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmSco
 
 		for _, nestedItem := range extractNestedShellCommands(firstStage) {
 			mergedCtx := shellDumpContext{
-				isScalarOutput:         nestedItem.ctx.isScalarOutput || segCtx.isScalarOutput,
-				isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || segCtx.isOuterLimitedPipe,
-				isCapturedExpr:         nestedItem.ctx.isCapturedExpr || segCtx.isCapturedExpr,
-				hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
+				isScalarOutput:         nestedItem.ctx.isScalarOutput || firstStageCtx.isScalarOutput,
+				isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || firstStageCtx.isOuterLimitedPipe,
+				isCapturedExpr:         nestedItem.ctx.isCapturedExpr || firstStageCtx.isCapturedExpr,
+				hasOuterSummaryLimiter: firstStageCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
 			}
 			nestedCwd := resolveChdirSequence(rt, activeCwd, nestedItem.envDirs)
 			if res := inspectShellDumpRecursive(rt, nestedCwd, sessionID, confirmScope, nestedItem.command, depth+1, mergedCtx, db); res.blocked || res.needDBForWarn {
@@ -368,6 +373,24 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmSco
 	}
 
 	return shellDumpResult{}
+}
+
+func stageDumpContext(segCtx shellDumpContext, stages []string, idx int) shellDumpContext {
+	stageCtx := segCtx
+	if segCtx.isOuterLimitedPipe {
+		return stageCtx
+	}
+	stageTailLimited := false
+	if idx+1 < len(stages) {
+		tailPipe := "| " + strings.Join(stages[idx+1:], " | ")
+		stageTailLimited = pipeLimiterRE.MatchString(stripQuotedLiterals(tailPipe))
+	}
+	if !stageTailLimited && strings.IndexByte(stages[idx], '>') >= 0 {
+		stageNoStderr := stderrRedirRE.ReplaceAllString(stages[idx], " ")
+		stageTailLimited = stdoutRedirectRE.MatchString(stripQuotedLiterals(stageNoStderr))
+	}
+	stageCtx.isOuterLimitedPipe = stageTailLimited
+	return stageCtx
 }
 
 func expandShellDumpPath(rt *Runtime, raw string) string {
@@ -1206,9 +1229,6 @@ func checkSensitiveFallback(rt *Runtime, cwdRaw, effCwd, sessionID string, confi
 		return shellDumpResult{}
 	}
 	cwds := []string{effCwd}
-	if cwdRaw != effCwd {
-		cwds = append(cwds, cwdRaw)
-	}
 	candidates := extractFallbackCandidates(payload)
 
 	for _, cand := range candidates {
@@ -1339,7 +1359,15 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 		return shellDumpResult{}
 	}
 
-	if strings.EqualFold(rt.Config.SensitiveFileGuard, "deny") {
+	guard := strings.ToLower(strings.TrimSpace(rt.Config.SensitiveFileGuard))
+	if guard == "deny" || guard == "warn" {
+		denyOrWarn := func(label, reason string) shellDumpResult {
+			if guard == "warn" {
+				res, _ := sensitiveGuardVerdict(rt, sessionID, confirmScope, db, label, reason, "file dump")
+				return res
+			}
+			return shellDumpResult{blocked: true, verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", label, reason))}
+		}
 		for _, rawTarget := range rawTargets {
 			candidates := []string{rawTarget}
 			if runtime.GOOS != "windows" && strings.ContainsRune(rawTarget, '\\') {
@@ -1356,12 +1384,16 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 					absPat, err := pathutil.Resolve(effCwd, cleanTarget)
 					if err == nil {
 						if sens, reason := security.DetectSensitiveFile(string(absPat)); sens {
-							return shellDumpResult{blocked: true, verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", rawTarget, reason))}
+							if res := denyOrWarn(rawTarget, reason); res.blocked || res.needDBForWarn {
+								return res
+							}
 						}
 						if matches, gErr := filepath.Glob(string(absPat)); gErr == nil {
 							for _, match := range matches {
 								if sens, reason := detectSensitiveResolved(match); sens {
-									return shellDumpResult{blocked: true, verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", rawTarget, reason))}
+									if res := denyOrWarn(rawTarget, reason); res.blocked || res.needDBForWarn {
+										return res
+									}
 								}
 							}
 						}
@@ -1373,7 +1405,9 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 					continue
 				}
 				if sens, reason := detectSensitiveResolved(string(absPath)); sens {
-					return shellDumpResult{blocked: true, verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", cleanTarget, reason))}
+					if res := denyOrWarn(cleanTarget, reason); res.blocked || res.needDBForWarn {
+						return res
+					}
 				}
 			}
 		}
