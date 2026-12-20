@@ -31,7 +31,8 @@ func parseInstructions(rawText string) parsedInstructionMessage {
 	initial := checkpoint()
 	var previous *parseCheckpoint
 
-	lines := strings.Split(strings.ReplaceAll(rawText, "\r\n", "\n"), "\n")
+	normText := strings.ReplaceAll(strings.ReplaceAll(rawText, "\r\n", "\n"), "\r", "\n")
+	lines := strings.Split(normText, "\n")
 	for _, rawLine := range lines {
 		nextFence, isBoundary := stepFenceState(fence, rawLine)
 		if isBoundary {
