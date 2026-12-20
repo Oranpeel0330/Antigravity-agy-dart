@@ -73,6 +73,11 @@ jobs:
             CGO_ENABLED=0 go build -ldflags="-s -w" -o dist/agy-dart ./cmd/agy-dart
           fi
 
+      - name: Build agy-dart-hook.exe (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File native/hook-fast-win/build.ps1 -OutPath dist/agy-dart-hook.exe
       - name: Audit Turn-0 prefix budget, cache config, and harness (isolated HOME)
         shell: bash
         run: |
