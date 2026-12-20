@@ -114,6 +114,18 @@ func (p *SseParser) Reset() {
 	p.eventDropped = false
 }
 
+// Flush settles any pending anomaly counters from an unterminated event at
+// stream EOF/close without dispatching the partial payload, then resets parser
+// buffers. Safe to call repeatedly.
+func (p *SseParser) Flush() {
+	if p.eventDropped {
+		p.droppedEvents++
+	} else if p.overflow {
+		p.truncatedEvents++
+	}
+	p.Reset()
+}
+
 // FeedBytes consumes chunk and returns the events completed by it.
 func (p *SseParser) FeedBytes(chunk []byte) []string {
 	var out []string
@@ -323,10 +335,10 @@ type NetClient struct {
 	sseLoggedTruncs int64
 }
 
-func (c *NetClient) logSSEAnomaly() {
+func (c *NetClient) logSSEAnomaly(force bool) {
 	c.sseLogMu.Lock()
 	defer c.sseLogMu.Unlock()
-	if c.sseLogStarted && time.Since(c.sseLogAt) < sseAnomalyLogInterval {
+	if !force && c.sseLogStarted && time.Since(c.sseLogAt) < sseAnomalyLogInterval {
 		return
 	}
 	totalDrops := c.droppedEvents.Load()
@@ -800,26 +812,34 @@ func (c *NetClient) runStream(ctx context.Context, cancel context.CancelFunc, my
 	var parser SseParser
 	var lastDrops int64
 	var lastTruncated int64
+	syncParserCounters := func() {
+		var dDrop, dTrunc int64
+		if curDrops := parser.DroppedEvents(); curDrops > lastDrops {
+			dDrop = curDrops - lastDrops
+			c.droppedEvents.Add(dDrop)
+			lastDrops = curDrops
+		}
+		if curTrunc := parser.TruncatedEvents(); curTrunc > lastTruncated {
+			dTrunc = curTrunc - lastTruncated
+			c.truncatedEvents.Add(dTrunc)
+			lastTruncated = curTrunc
+		}
+		if dDrop > 0 || dTrunc > 0 {
+			c.logSSEAnomaly(false)
+		}
+	}
+	defer func() {
+		parser.Flush()
+		syncParserCounters()
+		c.logSSEAnomaly(true)
+	}()
 	buf := make([]byte, streamReadChunkBytes)
 	for live() {
 		watchdog.Reset(streamIdleTimeout)
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			events := parser.FeedBytes(buf[:n])
-			var dDrop, dTrunc int64
-			if curDrops := parser.DroppedEvents(); curDrops > lastDrops {
-				dDrop = curDrops - lastDrops
-				c.droppedEvents.Add(dDrop)
-				lastDrops = curDrops
-			}
-			if curTrunc := parser.TruncatedEvents(); curTrunc > lastTruncated {
-				dTrunc = curTrunc - lastTruncated
-				c.truncatedEvents.Add(dTrunc)
-				lastTruncated = curTrunc
-			}
-			if dDrop > 0 || dTrunc > 0 {
-				c.logSSEAnomaly()
-			}
+			syncParserCounters()
 			for _, ev := range events {
 				if !live() {
 					break

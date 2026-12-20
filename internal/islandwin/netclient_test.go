@@ -2,6 +2,7 @@ package islandwin
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -1250,11 +1251,11 @@ func TestNetClientLogsSSEAnomalyRateLimited(t *testing.T) {
 
 	// Trigger additional anomalies immediately; must remain rate-limited.
 	c.truncatedEvents.Add(1)
-	c.logSSEAnomaly()
+	c.logSSEAnomaly(false)
 	c.droppedEvents.Add(1)
-	c.logSSEAnomaly()
+	c.logSSEAnomaly(false)
 	c.droppedEvents.Add(1)
-	c.logSSEAnomaly()
+	c.logSSEAnomaly(false)
 
 	raw, err := os.ReadFile(logPath)
 	if err != nil {
@@ -1281,7 +1282,7 @@ func TestNetClientLogsSSEAnomalyRateLimited(t *testing.T) {
 	c.sseLogMu.Lock()
 	c.sseLogAt = time.Now().Add(-sseAnomalyLogInterval - time.Second)
 	c.sseLogMu.Unlock()
-	c.logSSEAnomaly()
+	c.logSSEAnomaly(false)
 	raw2, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatalf("read crash log after window elapsed: %v", err)
@@ -1293,5 +1294,118 @@ func TestNetClientLogsSSEAnomalyRateLimited(t *testing.T) {
 	wantSecond := fmt.Sprintf("dropped=4 truncated=1 (+dropped=%d +truncated=1)", 4-firstDrops)
 	if !strings.Contains(lines2[1], wantSecond) {
 		t.Fatalf("second log line = %q, want substring %q", lines2[1], wantSecond)
+	}
+}
+
+func TestSseParserFlushSettlesMidEventAnomalies(t *testing.T) {
+	t.Run("truncated_then_oversized_mid_event", func(t *testing.T) {
+		p := SseParser{MaxLineBytes: 64, MaxEventBytes: 128}
+		got := p.FeedBytes([]byte(
+			"data: " + strings.Repeat("a", 50) + "\n" +
+				"data: " + strings.Repeat("b", 50) + "\n" +
+				"data: " + strings.Repeat("c", 50) + "\n" +
+				"data: " + strings.Repeat("x", 128) + "\n",
+		))
+		if len(got) != 0 {
+			t.Fatalf("expected no emitted payload before terminator, got %v", got)
+		}
+		if p.DroppedEvents() != 0 || p.TruncatedEvents() != 0 {
+			t.Fatalf("expected zero counters before Flush, got dropped=%d truncated=%d", p.DroppedEvents(), p.TruncatedEvents())
+		}
+		p.Flush()
+		if p.DroppedEvents() != 1 || p.TruncatedEvents() != 0 {
+			t.Fatalf("expected dropped=1 truncated=0 after Flush, got dropped=%d truncated=%d", p.DroppedEvents(), p.TruncatedEvents())
+		}
+		p.Flush()
+		if p.DroppedEvents() != 1 || p.TruncatedEvents() != 0 {
+			t.Fatalf("expected idempotent Flush, got dropped=%d truncated=%d", p.DroppedEvents(), p.TruncatedEvents())
+		}
+	})
+
+	t.Run("truncated_only_mid_event", func(t *testing.T) {
+		p := SseParser{MaxLineBytes: 64, MaxEventBytes: 128}
+		got := p.FeedBytes([]byte(
+			"data: " + strings.Repeat("a", 50) + "\n" +
+				"data: " + strings.Repeat("b", 50) + "\n" +
+				"data: " + strings.Repeat("c", 50) + "\n",
+		))
+		if len(got) != 0 {
+			t.Fatalf("expected no emitted payload before terminator, got %v", got)
+		}
+		p.Flush()
+		if p.DroppedEvents() != 0 || p.TruncatedEvents() != 1 {
+			t.Fatalf("expected dropped=0 truncated=1 after Flush, got dropped=%d truncated=%d", p.DroppedEvents(), p.TruncatedEvents())
+		}
+		p.Flush()
+		if p.DroppedEvents() != 0 || p.TruncatedEvents() != 1 {
+			t.Fatalf("expected idempotent Flush, got dropped=%d truncated=%d", p.DroppedEvents(), p.TruncatedEvents())
+		}
+	})
+
+	t.Run("incomplete_valid_event_not_dispatched", func(t *testing.T) {
+		p := SseParser{MaxLineBytes: 64, MaxEventBytes: 128}
+		got := p.FeedBytes([]byte(`data: {"partial":true}` + "\n"))
+		if len(got) != 0 {
+			t.Fatalf("expected no emitted payload for unterminated event, got %v", got)
+		}
+		p.Flush()
+		if p.DroppedEvents() != 0 || p.TruncatedEvents() != 0 {
+			t.Fatalf("expected zero anomaly counters for normal partial event, got dropped=%d truncated=%d", p.DroppedEvents(), p.TruncatedEvents())
+		}
+	})
+}
+
+func TestNetClientFlushesSSEAnomalyOnEOF(t *testing.T) {
+	origPath := GetCrashLogPath()
+	t.Cleanup(func() {
+		defaultCrashLog.mu.Lock()
+		defaultCrashLog.path = origPath
+		defaultCrashLog.mu.Unlock()
+	})
+	logPath := filepath.Join(t.TempDir(), "crash.log")
+	ConfigureCrashLog(logPath)
+
+	oversizedTerminated := "data: " + strings.Repeat("x", MaxSSELineBytes+16) + "\n\n"
+	oversizedUnterminated := "data: " + strings.Repeat("y", MaxSSELineBytes+16) + "\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/island-stream" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, oversizedTerminated)
+		_, _ = io.WriteString(w, oversizedUnterminated)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+	}))
+	defer srv.Close()
+
+	host, port := hostPort(t, srv.URL)
+	c := NewNetClient(host, port, "", nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	_, connected, hadError, _ := c.runStream(ctx, cancel, c.streamGen.Load(), "/api/island-stream?autoFollow=1")
+	if !connected || hadError {
+		t.Fatalf("runStream connected=%v hadError=%v, want connected=true hadError=false", connected, hadError)
+	}
+	if got := c.DroppedEvents(); got != 2 {
+		t.Fatalf("DroppedEvents() = %d, want 2 (1 terminated + 1 flushed at EOF)", got)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("expected crash log to be written at %s: %v", logPath, err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 crash log lines (initial + EOF flush), got %d:\n%s", len(lines), string(raw))
+	}
+	if !strings.Contains(lines[0], "dropped=1 truncated=0 (+dropped=1 +truncated=0)") {
+		t.Fatalf("first log line = %q, want initial +1 drop", lines[0])
+	}
+	if !strings.Contains(lines[1], "dropped=2 truncated=0 (+dropped=1 +truncated=0)") {
+		t.Fatalf("second log line = %q, want flushed +1 drop", lines[1])
 	}
 }
