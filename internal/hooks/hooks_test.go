@@ -1547,6 +1547,7 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 		for i := 0; i < 8; i++ {
 			benignBash = "bash -c " + strconvQuotePOSIX(benignBash)
 		}
+		wantCapDeny := "[agy-dart sensitive-file] Command exceeds wrapper/shell inspection depth limit and cannot be verified, blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny."
 		dbPath := filepath.Join(t.TempDir(), "db-benign.sqlite")
 		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
 			"conversationId": "c1",
@@ -1554,8 +1555,29 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": benignBash}},
 		}, makeEnv("deny", dbPath))
 		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "deny" || m["reason"] != wantCapDeny {
+			t.Fatalf("8x nested bash expected Option 1a deny, got %v", m)
+		}
+		if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+			t.Fatalf("8x nested bash deny created SQLite DB: err=%v", err)
+		}
+
+		benignBash5 := "echo hello"
+		for i := 0; i < 5; i++ {
+			benignBash5 = "bash -c " + strconvQuotePOSIX(benignBash5)
+		}
+		dbPath5 := filepath.Join(t.TempDir(), "db-benign5.sqlite")
+		code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": benignBash5}},
+		}, makeEnv("deny", dbPath5))
+		m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
 		if m["decision"] != "allow" {
-			t.Fatalf("benign nested bash expected allow, got %v", m)
+			t.Fatalf("5x nested bash expected allow, got %v", m)
+		}
+		if _, err := os.Stat(dbPath5); !os.IsNotExist(err) {
+			t.Fatalf("5x nested bash created SQLite DB: err=%v", err)
 		}
 	})
 
@@ -1949,9 +1971,80 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 	})
 
 	t.Run("linear_env_step_cap_fail_closed", func(t *testing.T) {
+		const (
+			wantCapDeny = "[agy-dart sensitive-file] Command exceeds wrapper/shell inspection depth limit and cannot be verified, blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny."
+			wantCapWarn = "[agy-dart sensitive-file] Warning: command exceeds wrapper/shell inspection depth limit and cannot be verified. Re-run the exact same command to confirm."
+		)
+		assertCapFailClosed := func(t *testing.T, name, cwd, cmd, otherCmd string) {
+			t.Helper()
+			t.Run("deny_"+name, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            cwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+				}, makeEnv("deny", dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if m["decision"] != "deny" || m["reason"] != wantCapDeny {
+					t.Fatalf("cmd %s expected Option 1a deny %q, got %v", name, wantCapDeny, m)
+				}
+				if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+					t.Fatalf("cmd %s deny created SQLite DB: err=%v", name, err)
+				}
+			})
+			t.Run("warn_"+name, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            cwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+				}, makeEnv("warn", dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if m["decision"] != "deny" || m["reason"] != wantCapWarn {
+					t.Fatalf("warn call 1 %s expected Option 1a warn %q, got %v", name, wantCapWarn, m)
+				}
+				code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            cwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+				}, makeEnv("warn", dbPath))
+				m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if m["decision"] != "allow" {
+					t.Fatalf("warn call 2 %s expected allow, got %v", name, m)
+				}
+				if otherCmd != "" {
+					code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+						"conversationId": "c1",
+						"cwd":            cwd,
+						"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": otherCmd}},
+					}, makeEnv("warn", dbPath))
+					m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+					if m["decision"] != "deny" || m["reason"] != wantCapWarn {
+						t.Fatalf("warn different cmd %s expected Option 1a warn %q, got %v", name, wantCapWarn, m)
+					}
+				}
+			})
+			t.Run("off_"+name, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            cwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+				}, makeEnv("off", dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if m["decision"] != "allow" {
+					t.Fatalf("off %s expected allow, got %v", name, m)
+				}
+				if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+					t.Fatalf("off %s created SQLite DB: err=%v", name, err)
+				}
+			})
+		}
+
 		envChain := strings.Repeat("env -i ", 520)
 		flagChain := "env " + strings.Repeat("-i ", 520)
 		splitByRedir := "env " + strings.Repeat("-i ", 200) + "2>/dev/null " + strings.Repeat("-i ", 350)
+		otherCappedCmd := "env " + strings.Repeat("-i ", 521) + "echo other"
 
 		scan, hasVerb := scanShellCommandPrefixes(envChain + "cat .env")
 		if hasVerb || !scan.hitCap {
@@ -1967,42 +2060,7 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 			{"single_env_520_flags_cat_env", flagChain + "cat .env"},
 			{"stderr_split_env_flags_cat_env", splitByRedir + "cat .env"},
 		} {
-			t.Run("deny_"+tc.name, func(t *testing.T) {
-				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
-				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
-					"conversationId": "c1",
-					"cwd":            ws,
-					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
-				}, makeEnv("deny", dbPath))
-				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
-				reason, _ := m["reason"].(string)
-				if m["decision"] != "deny" || !strings.Contains(reason, "env prefix limit") {
-					t.Fatalf("cmd %s expected deny via env prefix limit, got %v", tc.name, m)
-				}
-			})
-
-			t.Run("warn_"+tc.name, func(t *testing.T) {
-				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
-				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
-					"conversationId": "c1",
-					"cwd":            ws,
-					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
-				}, makeEnv("warn", dbPath))
-				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
-				reason, _ := m["reason"].(string)
-				if m["decision"] != "deny" || !strings.Contains(strings.ToLower(reason), "warning") || !strings.Contains(reason, "env prefix limit") || !strings.Contains(reason, "Re-run the exact same command to confirm.") {
-					t.Fatalf("warn call 1 %s expected env prefix limit warning deny, got %v", tc.name, m)
-				}
-				code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
-					"conversationId": "c1",
-					"cwd":            ws,
-					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
-				}, makeEnv("warn", dbPath))
-				m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
-				if m["decision"] != "allow" {
-					t.Fatalf("warn call 2 %s expected allow, got %v", tc.name, m)
-				}
-			})
+			assertCapFailClosed(t, tc.name, ws, tc.cmd, otherCappedCmd)
 		}
 
 		symDir := t.TempDir()
@@ -2010,17 +2068,7 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 			t.Fatal(err)
 		}
 		chdirCapCmd := fmt.Sprintf("env -C %s %scat sym.txt", strconvQuotePOSIX(symDir), strings.Repeat("-i ", 520))
-		dbPath := filepath.Join(t.TempDir(), "db.sqlite")
-		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
-			"conversationId": "c1",
-			"cwd":            benignWS,
-			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": chdirCapCmd}},
-		}, makeEnv("deny", dbPath))
-		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
-		reason, _ := m["reason"].(string)
-		if m["decision"] != "deny" || !strings.Contains(reason, "env prefix limit") {
-			t.Fatalf("chdir+cap cmd expected deny via env prefix limit, got %v", m)
-		}
+		assertCapFailClosed(t, "chdir_cap_cmd", benignWS, chdirCapCmd, otherCappedCmd)
 
 		parentDir := t.TempDir()
 		relSubDir := filepath.Join(parentDir, "sub")
@@ -2038,6 +2086,23 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 		if err := os.Symlink(filepath.Join(ws, ".env"), filepath.Join(spaceSymDir, "sym.txt")); err != nil {
 			t.Fatal(err)
 		}
+
+		makeLongSpaceSymDir := func(minLen int) string {
+			cur := t.TempDir()
+			seg := "space dir " + strings.Repeat("x", 80)
+			for len(cur) < minLen {
+				cur = filepath.Join(cur, seg)
+			}
+			if err := os.MkdirAll(cur, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(ws, ".env"), filepath.Join(cur, "sym.txt")); err != nil {
+				t.Fatal(err)
+			}
+			return cur
+		}
+		longSpaceSymDir := makeLongSpaceSymDir(530)
+
 		wrapSingleSh := func(inner string, levels int) string {
 			cmd := inner
 			for i := 0; i < levels; i++ {
@@ -2052,126 +2117,33 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 			}
 			return cmd
 		}
-
-		for _, tc := range []struct {
-			name        string
-			cmd         string
-			wantTrigger string
-		}{
-			{"flags_then_short_C_symdir", fmt.Sprintf("env %s-C %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
-			{"flags_then_attached_C_symdir", fmt.Sprintf("env %s-C%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
-			{"flags_then_cluster_iC_symdir", fmt.Sprintf("env %s-iC %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
-			{"flags_then_cluster_iC_attached_symdir", fmt.Sprintf("env %s-iC%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
-			{"chdir_benign_flags_then_short_C_symdir", fmt.Sprintf("env -C %s %s-C %s cat sym.txt", strconvQuotePOSIX(benignWS), strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
-			{"flags_then_ch_eq_symdir", fmt.Sprintf("env %s--ch=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
-			{"flags_then_c_eq_symdir", fmt.Sprintf("env %s--c=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
-			{"flags_then_chd_symdir", fmt.Sprintf("env %s--chd %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
-			{"flags_then_chdi_eq_symdir", fmt.Sprintf("env %s--chdi=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
-			{"flags_then_chdir_symdir", fmt.Sprintf("env %s--chdir %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
-			{"flags_then_chdir_eq_symdir", fmt.Sprintf("env %s--chdir=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir)), "env prefix limit"},
-			{"flags_then_split_string_chdir_symdir", fmt.Sprintf("env %s-S %s", strings.Repeat("-i ", 520), strconvQuotePOSIX("-C "+strconvQuotePOSIX(symDir)+" cat sym.txt")), "env prefix limit"},
-			{"stderr_split_flags_then_chdir_symdir", fmt.Sprintf("env %s2>/dev/null %s-C %s cat sym.txt", strings.Repeat("-i ", 200), strings.Repeat("-i ", 350), strconvQuotePOSIX(symDir)), "env prefix limit"},
-			{"flags_then_rel_chained_C_symdir", fmt.Sprintf("env %s-C %s -C sub cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(parentDir)), "env prefix limit"},
-			{"flags_then_nested_env_S_symdir", fmt.Sprintf("env %s-S 'env -S \"-C %s cat sym.txt\"'", strings.Repeat("-i ", 520), symDir), "env prefix limit"},
-			{"flags_then_nested_S_symdir", fmt.Sprintf("env %s-S '-S \"-C %s cat sym.txt\"'", strings.Repeat("-i ", 520), symDir), "env prefix limit"},
-			{"flags_then_nested_3x_env_S_symdir", fmt.Sprintf("env %s-S 'env -S \"env -S \\\"-C %s cat sym.txt\\\"\"'", strings.Repeat("-i ", 520), symDir), "env prefix limit"},
-			{"flags_then_nested_long_split_string_symdir", fmt.Sprintf("env %s--split-string='env --split-string=\"-C %s cat sym.txt\"'", strings.Repeat("-i ", 520), symDir), "env prefix limit"},
-			{"flags_then_nested_env_S_attached_iC_symdir", fmt.Sprintf("env %s-S 'env -S \"-iC%s cat sym.txt\"'", strings.Repeat("-i ", 520), symDir), "env prefix limit"},
-			{"flags_then_nested_env_S_attached_0C_symdir", fmt.Sprintf("env %s-S 'env -S \"-0C%s cat sym.txt\"'", strings.Repeat("-i ", 520), symDir), "env prefix limit"},
-			{"flags_then_nested_env_S_attached_vC_symdir", fmt.Sprintf("env %s-S 'env -S \"-vC%s cat sym.txt\"'", strings.Repeat("-i ", 520), symDir), "env prefix limit"},
-			{"flags_then_nested_env_S_rel_parent_sub", fmt.Sprintf("env %s-S 'env -S \"-C %s -C sub cat sym.txt\"'", strings.Repeat("-i ", 520), parentDir), "env prefix limit"},
-			{"flags_then_nested_env_S_dir_with_spaces", fmt.Sprintf("env %s-S %s", strings.Repeat("-i ", 520), strconvQuotePOSIX(fmt.Sprintf(`env -S "-C %s cat sym.txt"`, strconvQuotePOSIX(spaceSymDir)))), "env prefix limit"},
-			{"cap_inside_split_string_nested_S", fmt.Sprintf("env -S %s", strconvQuotePOSIX(fmt.Sprintf(`%s-S 'env -S "-C %s cat sym.txt"'`, strings.Repeat("-i ", 520), symDir))), "env split-string"},
-			{"nested_sh_c_7x_single_quoted", wrapSingleSh(fmt.Sprintf("env -C %s cat sym.txt", strconvQuotePOSIX(symDir)), 7), "nested wrapper depth limit"},
-			{"nested_sh_c_10x_single_quoted", wrapSingleSh(fmt.Sprintf("env -C %s cat sym.txt", strconvQuotePOSIX(symDir)), 10), "nested wrapper depth limit"},
-			{"nested_sh_c_7x_double_quoted", wrapDoubleSh(fmt.Sprintf("env -C %s cat sym.txt", strconvQuotePOSIX(symDir)), 7), "nested wrapper depth limit"},
-			{"nested_sh_c_10x_double_quoted", wrapDoubleSh(fmt.Sprintf("env -C %s cat sym.txt", strconvQuotePOSIX(symDir)), 10), "nested wrapper depth limit"},
-			{"nested_sh_c_10x_double_quoted_sym_quoted", wrapDoubleSh(fmt.Sprintf("env -C %s cat %s", strconvQuoteDoublePOSIX(symDir), strconvQuoteDoublePOSIX("sym.txt")), 10), "nested wrapper depth limit"},
-		} {
-			t.Run("deny_"+tc.name, func(t *testing.T) {
-				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
-				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
-					"conversationId": "c1",
-					"cwd":            benignWS,
-					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
-				}, makeEnv("deny", dbPath))
-				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
-				reason, _ := m["reason"].(string)
-				if m["decision"] != "deny" || !strings.Contains(reason, tc.wantTrigger) {
-					t.Fatalf("cmd %s expected deny via %s, got %v", tc.name, tc.wantTrigger, m)
-				}
-			})
-
-			t.Run("warn_"+tc.name, func(t *testing.T) {
-				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
-				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
-					"conversationId": "c1",
-					"cwd":            benignWS,
-					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
-				}, makeEnv("warn", dbPath))
-				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
-				reason, _ := m["reason"].(string)
-				if m["decision"] != "deny" || !strings.Contains(strings.ToLower(reason), "warning") || !strings.Contains(reason, tc.wantTrigger) || !strings.Contains(reason, "Re-run the exact same command to confirm.") {
-					t.Fatalf("warn call 1 %s expected %s warning deny, got %v", tc.name, tc.wantTrigger, m)
-				}
-				code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
-					"conversationId": "c1",
-					"cwd":            benignWS,
-					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
-				}, makeEnv("warn", dbPath))
-				m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
-				if m["decision"] != "allow" {
-					t.Fatalf("warn call 2 %s expected allow, got %v", tc.name, m)
-				}
-			})
-		}
-
-		dirA := t.TempDir()
-		dirB := t.TempDir()
-		if err := os.Symlink(filepath.Join(ws, ".env"), filepath.Join(dirA, "benign.txt")); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dirB, "benign.txt"), []byte("hello"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		for _, mode := range []string{"deny", "warn"} {
-			for _, tc := range []struct {
-				name string
-				cmd  string
-			}{
-				{"chained_echo", envChain + "echo ok"},
-				{"flags_echo", flagChain + "echo ok"},
-				{"flags_chdir_symdir_echo", fmt.Sprintf("env %s-C %s echo ok", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
-				{"flags_nested_env_S_symdir_echo", fmt.Sprintf("env %s-S 'env -S \"-C %s echo ok\"'", strings.Repeat("-i ", 520), symDir)},
-				{"nested_sh_c_7x_symdir_echo", wrapSingleSh(fmt.Sprintf("env -C %s echo ok", strconvQuotePOSIX(symDir)), 7)},
-				{"nested_sh_c_10x_symdir_echo", wrapSingleSh(fmt.Sprintf("env -C %s echo ok", strconvQuotePOSIX(symDir)), 10)},
-				{"uncapped_last_wins_env_S", fmt.Sprintf("env -C %s -C %s -S 'cat\\_benign.txt'", strconvQuotePOSIX(dirA), strconvQuotePOSIX(dirB))},
-				{"uncapped_last_wins_sh_c", fmt.Sprintf("env -C %s -C %s sh -c 'cat benign.txt'", strconvQuotePOSIX(dirA), strconvQuotePOSIX(dirB))},
-				{"large_100kb_dummy_tokens_echo", "env " + strings.Repeat("-i ", 520) + strings.Repeat("tok ", 25000) + "echo ok"},
-			} {
-				t.Run("benign_"+mode+"_"+tc.name, func(t *testing.T) {
-					benignDB := filepath.Join(t.TempDir(), "db.sqlite")
-					code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
-						"conversationId": "c1",
-						"cwd":            ws,
-						"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
-					}, makeEnv(mode, benignDB))
-					m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
-					if m["decision"] != "allow" {
-						t.Fatalf("benign %s (%s) expected allow, got %v", tc.name, mode, m)
-					}
-					if _, err := os.Stat(benignDB); !os.IsNotExist(err) {
-						t.Fatalf("benign %s (%s) created SQLite DB: err=%v", tc.name, mode, err)
-					}
-				})
+		wrapNestedEnvS := func(inner string, levels int) string {
+			cmd := inner
+			for i := 0; i < levels; i++ {
+				cmd = "env -S " + strconvQuotePOSIX(cmd)
 			}
+			return cmd
+		}
+		wrapNestedDashS := func(inner string, levels int) string {
+			cmd := inner
+			for i := 0; i < levels; i++ {
+				cmd = "-S " + strconvQuoteDoublePOSIX(cmd)
+			}
+			return "env " + cmd
 		}
 
 		decoyNames := make([]string, 20)
 		for i := range decoyNames {
 			name := fmt.Sprintf("d%02d", i)
 			decoyNames[i] = name
+			if err := os.MkdirAll(filepath.Join(benignWS, name), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		spaceDecoyNames := make([]string, 16)
+		for i := range spaceDecoyNames {
+			name := fmt.Sprintf("decoy dir %02d", i)
+			spaceDecoyNames[i] = strconvQuotePOSIX(name)
 			if err := os.MkdirAll(filepath.Join(benignWS, name), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -2187,17 +2159,98 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 		for i := range uniqueTokens {
 			uniqueTokens[i] = fmt.Sprintf("-u t%04d", i)
 		}
+
 		for _, tc := range []struct {
-			name        string
-			cmd         string
-			wantTrigger string
+			name string
+			cmd  string
 		}{
-			{"nested_S_16_decoy_u_dirs", fmt.Sprintf("env %s-S 'env -S \"%s -C %s cat sym.txt\"'", strings.Repeat("-i ", 520), uDecoys(16), symDir), "env prefix limit"},
-			{"nested_S_20_decoy_u_dirs", fmt.Sprintf("env %s-S 'env -S \"%s -C %s cat sym.txt\"'", strings.Repeat("-i ", 520), uDecoys(20), symDir), "env prefix limit"},
-			{"nested_sh_c_7x_16_decoy_true", wrapSingleSh(fmt.Sprintf("true %s; env -C %s cat sym.txt", strings.Join(decoyNames[:16], " "), strconvQuotePOSIX(symDir)), 7), "nested wrapper depth limit"},
-			{"nested_S_1025_unique_tokens", fmt.Sprintf("env %s-S 'env -S \"%s -C %s cat sym.txt\"'", strings.Repeat("-i ", 520), strings.Join(uniqueTokens, " "), symDir), "env prefix limit"},
+			{"flags_then_short_C_symdir", fmt.Sprintf("env %s-C %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_attached_C_symdir", fmt.Sprintf("env %s-C%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_cluster_iC_symdir", fmt.Sprintf("env %s-iC %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_cluster_iC_attached_symdir", fmt.Sprintf("env %s-iC%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"chdir_benign_flags_then_short_C_symdir", fmt.Sprintf("env -C %s %s-C %s cat sym.txt", strconvQuotePOSIX(benignWS), strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_ch_eq_symdir", fmt.Sprintf("env %s--ch=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_c_eq_symdir", fmt.Sprintf("env %s--c=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_chd_symdir", fmt.Sprintf("env %s--chd %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_chdi_eq_symdir", fmt.Sprintf("env %s--chdi=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_chdir_symdir", fmt.Sprintf("env %s--chdir %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_chdir_eq_symdir", fmt.Sprintf("env %s--chdir=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_split_string_chdir_symdir", fmt.Sprintf("env %s-S %s", strings.Repeat("-i ", 520), strconvQuotePOSIX("-C "+strconvQuotePOSIX(symDir)+" cat sym.txt"))},
+			{"stderr_split_flags_then_chdir_symdir", fmt.Sprintf("env %s2>/dev/null %s-C %s cat sym.txt", strings.Repeat("-i ", 200), strings.Repeat("-i ", 350), strconvQuotePOSIX(symDir))},
+			{"flags_then_rel_chained_C_symdir", fmt.Sprintf("env %s-C %s -C sub cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(parentDir))},
+			{"flags_then_nested_env_S_symdir", fmt.Sprintf("env %s-S 'env -S \"-C %s cat sym.txt\"'", strings.Repeat("-i ", 520), symDir)},
+			{"flags_then_nested_S_symdir", fmt.Sprintf("env %s-S '-S \"-C %s cat sym.txt\"'", strings.Repeat("-i ", 520), symDir)},
+			{"flags_then_nested_3x_env_S_symdir", fmt.Sprintf("env %s-S 'env -S \"env -S \\\"-C %s cat sym.txt\\\"\"'", strings.Repeat("-i ", 520), symDir)},
+			{"flags_then_nested_long_split_string_symdir", fmt.Sprintf("env %s--split-string='env --split-string=\"-C %s cat sym.txt\"'", strings.Repeat("-i ", 520), symDir)},
+			{"flags_then_nested_env_S_attached_iC_symdir", fmt.Sprintf("env %s-S 'env -S \"-iC%s cat sym.txt\"'", strings.Repeat("-i ", 520), symDir)},
+			{"flags_then_nested_env_S_attached_0C_symdir", fmt.Sprintf("env %s-S 'env -S \"-0C%s cat sym.txt\"'", strings.Repeat("-i ", 520), symDir)},
+			{"flags_then_nested_env_S_attached_vC_symdir", fmt.Sprintf("env %s-S 'env -S \"-vC%s cat sym.txt\"'", strings.Repeat("-i ", 520), symDir)},
+			{"flags_then_nested_env_S_rel_parent_sub", fmt.Sprintf("env %s-S 'env -S \"-C %s -C sub cat sym.txt\"'", strings.Repeat("-i ", 520), parentDir)},
+			{"flags_then_nested_env_S_dir_with_spaces", fmt.Sprintf("env %s-S %s", strings.Repeat("-i ", 520), strconvQuotePOSIX(fmt.Sprintf(`env -S "-C %s cat sym.txt"`, strconvQuotePOSIX(spaceSymDir))))},
+			{"cap_inside_split_string_nested_S", fmt.Sprintf("env -S %s", strconvQuotePOSIX(fmt.Sprintf(`%s-S 'env -S "-C %s cat sym.txt"'`, strings.Repeat("-i ", 520), symDir)))},
+			{"nested_sh_c_6x_echo", wrapSingleSh("echo ok", 6)},
+			{"nested_sh_c_7x_single_quoted", wrapSingleSh(fmt.Sprintf("env -C %s cat sym.txt", strconvQuotePOSIX(symDir)), 7)},
+			{"nested_sh_c_10x_single_quoted", wrapSingleSh(fmt.Sprintf("env -C %s cat sym.txt", strconvQuotePOSIX(symDir)), 10)},
+			{"nested_sh_c_7x_double_quoted", wrapDoubleSh(fmt.Sprintf("env -C %s cat sym.txt", strconvQuotePOSIX(symDir)), 7)},
+			{"nested_sh_c_10x_double_quoted", wrapDoubleSh(fmt.Sprintf("env -C %s cat sym.txt", strconvQuotePOSIX(symDir)), 10)},
+			{"nested_sh_c_10x_double_quoted_sym_quoted", wrapDoubleSh(fmt.Sprintf("env -C %s cat %s", strconvQuoteDoublePOSIX(symDir), strconvQuoteDoublePOSIX("sym.txt")), 10)},
+			{"nested_env_S_6x_echo", wrapNestedEnvS("echo ok", 6)},
+			{"nested_dash_S_6x_echo", wrapNestedDashS("echo ok", 6)},
+			{"env_513_steps_echo", "env " + strings.Repeat("-i ", 513) + "echo ok"},
+			{"sh7_513_exact", wrapSingleSh(fmt.Sprintf("env -C %s cat sym.txt", strconvQuotePOSIX(longSpaceSymDir)), 7)},
+			{"sh7_16_space_decoys_plus_513", wrapSingleSh(fmt.Sprintf("true %s; env -C %s cat sym.txt", strings.Join(spaceDecoyNames, " "), strconvQuotePOSIX(longSpaceSymDir)), 7)},
+			{"env520i_nestedS_512", fmt.Sprintf("env %s-S %s", strings.Repeat("-i ", 520), strconvQuotePOSIX(fmt.Sprintf(`env -S "-C '%s' cat sym.txt"`, longSpaceSymDir)))},
+			{"env520i_nestedS_16decoys_512", fmt.Sprintf("env %s-S %s", strings.Repeat("-i ", 520), strconvQuotePOSIX(fmt.Sprintf(`env -S "%s -C '%s' cat sym.txt"`, uDecoys(16), longSpaceSymDir)))},
+			{"chained_echo", envChain + "echo ok"},
+			{"flags_echo", flagChain + "echo ok"},
+			{"flags_chdir_symdir_echo", fmt.Sprintf("env %s-C %s echo ok", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_nested_env_S_symdir_echo", fmt.Sprintf("env %s-S 'env -S \"-C %s echo ok\"'", strings.Repeat("-i ", 520), symDir)},
+			{"nested_sh_c_7x_symdir_echo", wrapSingleSh(fmt.Sprintf("env -C %s echo ok", strconvQuotePOSIX(symDir)), 7)},
+			{"nested_sh_c_10x_symdir_echo", wrapSingleSh(fmt.Sprintf("env -C %s echo ok", strconvQuotePOSIX(symDir)), 10)},
+			{"large_100kb_dummy_tokens_echo", "env " + strings.Repeat("-i ", 520) + strings.Repeat("tok ", 25000) + "echo ok"},
+			{"nested_S_16_decoy_u_dirs", fmt.Sprintf("env %s-S 'env -S \"%s -C %s cat sym.txt\"'", strings.Repeat("-i ", 520), uDecoys(16), symDir)},
+			{"nested_S_20_decoy_u_dirs", fmt.Sprintf("env %s-S 'env -S \"%s -C %s cat sym.txt\"'", strings.Repeat("-i ", 520), uDecoys(20), symDir)},
+			{"nested_sh_c_7x_16_decoy_true", wrapSingleSh(fmt.Sprintf("true %s; env -C %s cat sym.txt", strings.Join(decoyNames[:16], " "), strconvQuotePOSIX(symDir)), 7)},
+			{"nested_S_1025_unique_tokens", fmt.Sprintf("env %s-S 'env -S \"%s -C %s cat sym.txt\"'", strings.Repeat("-i ", 520), strings.Join(uniqueTokens, " "), symDir)},
+			{"capped_520i_C_symdir_echo", fmt.Sprintf("env %s-C %s echo ok", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
 		} {
-			t.Run("cap_sat_deny_"+tc.name, func(t *testing.T) {
+			assertCapFailClosed(t, tc.name, benignWS, tc.cmd, otherCappedCmd)
+		}
+
+		t.Run("env_50000i_fast_deny", func(t *testing.T) {
+			cmd := "env " + strings.Repeat("-i ", 50000) + "echo ok"
+			dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+			start := time.Now()
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            benignWS,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+			}, makeEnv("deny", dbPath))
+			elapsed := time.Since(start)
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if m["decision"] != "deny" || m["reason"] != wantCapDeny {
+				t.Fatalf("50000x -i expected Option 1a deny %q, got %v", wantCapDeny, m)
+			}
+			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+				t.Fatalf("50000x -i deny created SQLite DB: err=%v", err)
+			}
+			if elapsed >= 50*time.Millisecond {
+				t.Fatalf("50000x -i took %v, want < 50ms", elapsed)
+			}
+		})
+
+		for _, tc := range []struct {
+			name     string
+			cmd      string
+			testWarn bool
+		}{
+			{"uncapped_env_S_530b_space_dir", fmt.Sprintf("env -S '-C \"%s\" cat sym.txt'", longSpaceSymDir), true},
+			{"uncapped_2x_env_S_530b_space_dir", fmt.Sprintf("env -S %s", strconvQuotePOSIX(fmt.Sprintf(`env -S "-C \"%s\" cat sym.txt"`, longSpaceSymDir))), true},
+			{"uncapped_5x_env_S_530b_space_dir", wrapNestedEnvS(fmt.Sprintf("env -C %s cat sym.txt", strconvQuotePOSIX(longSpaceSymDir)), 4), true},
+			{"uncapped_sh_1x_530b_space_dir", wrapSingleSh(fmt.Sprintf("env -C %s cat sym.txt", strconvQuotePOSIX(longSpaceSymDir)), 1), false},
+			{"uncapped_sh_5x_530b_space_dir", wrapSingleSh(fmt.Sprintf("env -C %s cat sym.txt", strconvQuotePOSIX(longSpaceSymDir)), 5), false},
+		} {
+			t.Run("uncapped_sensitive_deny_"+tc.name, func(t *testing.T) {
 				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
 				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
 					"conversationId": "c1",
@@ -2205,39 +2258,38 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
 				}, makeEnv("deny", dbPath))
 				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
-				reason, _ := m["reason"].(string)
-				if m["decision"] != "deny" || !strings.Contains(reason, tc.wantTrigger) || !strings.Contains(reason, "<fallback-budget-exceeded>") {
-					t.Fatalf("cap saturation deny %s expected budget-exceeded deny via %s, got %v", tc.name, tc.wantTrigger, m)
+				if m["decision"] != "deny" {
+					t.Fatalf("%s expected deny, got %v", tc.name, m)
 				}
 				if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
-					t.Fatalf("cap saturation deny %s created SQLite DB: err=%v", tc.name, err)
+					t.Fatalf("%s deny created SQLite DB: err=%v", tc.name, err)
 				}
 			})
-
-			t.Run("cap_sat_warn_"+tc.name, func(t *testing.T) {
-				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
-				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
-					"conversationId": "c1",
-					"cwd":            benignWS,
-					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
-				}, makeEnv("warn", dbPath))
-				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
-				reason, _ := m["reason"].(string)
-				if m["decision"] != "deny" || !strings.Contains(strings.ToLower(reason), "warning") || !strings.Contains(reason, tc.wantTrigger) || !strings.Contains(reason, "<fallback-budget-exceeded>") || !strings.Contains(reason, "Re-run the exact same command to confirm.") {
-					t.Fatalf("cap saturation warn call 1 %s expected warning deny via %s, got %v", tc.name, tc.wantTrigger, m)
-				}
-				code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
-					"conversationId": "c1",
-					"cwd":            benignWS,
-					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
-				}, makeEnv("warn", dbPath))
-				m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
-				if m["decision"] != "allow" {
-					t.Fatalf("cap saturation warn call 2 %s expected allow, got %v", tc.name, m)
-				}
-			})
-
-			t.Run("cap_sat_off_"+tc.name, func(t *testing.T) {
+			if tc.testWarn {
+				t.Run("uncapped_sensitive_warn_"+tc.name, func(t *testing.T) {
+					dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+					code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+						"conversationId": "c1",
+						"cwd":            benignWS,
+						"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+					}, makeEnv("warn", dbPath))
+					m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+					reason, _ := m["reason"].(string)
+					if m["decision"] != "deny" || !strings.Contains(strings.ToLower(reason), "warning") || !strings.Contains(reason, "Re-run the exact same command to confirm.") {
+						t.Fatalf("%s warn call 1 expected warning deny, got %v", tc.name, m)
+					}
+					code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+						"conversationId": "c1",
+						"cwd":            benignWS,
+						"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+					}, makeEnv("warn", dbPath))
+					m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+					if m["decision"] != "allow" {
+						t.Fatalf("%s warn call 2 expected allow, got %v", tc.name, m)
+					}
+				})
+			}
+			t.Run("uncapped_sensitive_off_"+tc.name, func(t *testing.T) {
 				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
 				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
 					"conversationId": "c1",
@@ -2246,23 +2298,38 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 				}, makeEnv("off", dbPath))
 				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
 				if m["decision"] != "allow" {
-					t.Fatalf("cap saturation off %s expected allow, got %v", tc.name, m)
+					t.Fatalf("%s off expected allow, got %v", tc.name, m)
 				}
 				if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
-					t.Fatalf("cap saturation off %s created SQLite DB: err=%v", tc.name, err)
+					t.Fatalf("%s off created SQLite DB: err=%v", tc.name, err)
 				}
 			})
 		}
 
-		for _, mode := range []string{"deny", "warn"} {
+		dirA := t.TempDir()
+		dirB := t.TempDir()
+		if err := os.Symlink(filepath.Join(ws, ".env"), filepath.Join(dirA, "benign.txt")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dirB, "benign.txt"), []byte("hello"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, mode := range []string{"deny", "warn", "off"} {
 			for _, tc := range []struct {
 				name string
 				cmd  string
 			}{
-				{"uncapped_20_subdirs_echo", "echo " + strings.Join(decoyNames, " ")},
-				{"capped_520i_C_symdir_echo", fmt.Sprintf("env %s-C %s echo ok", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+				{"env_S_echo_hello", "env -S 'echo hello'"},
+				{"env_S_command_v_cat", "env -S 'command -v cat'"},
+				{"env_i_i_echo_ok", "env -i -i echo ok"},
+				{"sh_5x_echo_ok", wrapSingleSh("echo ok", 5)},
+				{"echo_20_subdirs", "echo " + strings.Join(decoyNames, " ")},
+				{"large_100kb_uncapped_echo", "echo " + strings.Repeat("tok ", 25000) + "end"},
+				{"uncapped_last_wins_env_S", fmt.Sprintf("env -C %s -C %s -S 'cat\\_benign.txt'", strconvQuotePOSIX(dirA), strconvQuotePOSIX(dirB))},
+				{"uncapped_last_wins_sh_c", fmt.Sprintf("env -C %s -C %s sh -c 'cat benign.txt'", strconvQuotePOSIX(dirA), strconvQuotePOSIX(dirB))},
 			} {
-				t.Run("cap_sat_benign_"+mode+"_"+tc.name, func(t *testing.T) {
+				t.Run("benign_"+mode+"_"+tc.name, func(t *testing.T) {
 					benignDB := filepath.Join(t.TempDir(), "db.sqlite")
 					code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
 						"conversationId": "c1",
@@ -2271,13 +2338,29 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 					}, makeEnv(mode, benignDB))
 					m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
 					if m["decision"] != "allow" {
-						t.Fatalf("cap saturation benign %s (%s) expected allow, got %v", tc.name, mode, m)
+						t.Fatalf("benign %s (%s) expected allow, got %v", tc.name, mode, m)
 					}
 					if _, err := os.Stat(benignDB); !os.IsNotExist(err) {
-						t.Fatalf("cap saturation benign %s (%s) created SQLite DB: err=%v", tc.name, mode, err)
+						t.Fatalf("benign %s (%s) created SQLite DB: err=%v", tc.name, mode, err)
 					}
 				})
 			}
+
+			t.Run("benign_"+mode+"_read_file_agents_md", func(t *testing.T) {
+				benignDB := filepath.Join(t.TempDir(), "db.sqlite")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            benignWS,
+					"toolCall":       map[string]any{"name": "read_file", "args": map[string]any{"Path": filepath.Join(benignWS, "AGENTS.md")}},
+				}, makeEnv(mode, benignDB))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if m["decision"] != "allow" {
+					t.Fatalf("read_file AGENTS.md (%s) expected allow, got %v", mode, m)
+				}
+				if _, err := os.Stat(benignDB); !os.IsNotExist(err) {
+					t.Fatalf("read_file AGENTS.md (%s) created SQLite DB: err=%v", mode, err)
+				}
+			})
 		}
 	})
 }
