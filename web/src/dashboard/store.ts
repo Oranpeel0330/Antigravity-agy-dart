@@ -525,6 +525,12 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       disconnected: false,
       lastUpdatedMs: Date.now(),
     };
+    if (state.disconnected || lastDisconnectedFallback) {
+      lastDisconnectedFallback = false;
+      if (lastPartialFailedEndpoints.length === 0) {
+        patchState.lastError = '';
+      }
+    }
     if (typeof snap.autoFollow === 'boolean') {
       patchState.autoFollow = snap.autoFollow;
     }

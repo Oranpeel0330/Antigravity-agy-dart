@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { render } from 'preact';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IslandSnapshotResponse } from '../generated/api-contract';
 import type { FetchLike } from '../shared/api-client';
 import { ApiClient } from '../shared/api-client';
 import { LANG_STORAGE_KEY, t } from '../shared/i18n';
@@ -914,5 +915,140 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
 
     await store.setLocale('en');
     expect(store.getState().lastError).toBe(t('en', 'disconnected'));
+  });
+
+  it('clears stale disconnect errors when an SSE snapshot reconnects without touching partial refresh errors', async () => {
+    const encoder = new TextEncoder();
+    const calls: CallRecord[] = [];
+    const baseFetch = createMockBackend(calls);
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    let mode: 'empty-disconnect' | 'msg-disconnect' | 'partial-stats-fail' = 'empty-disconnect';
+
+    const pushSnapshot = (): void => {
+      const snap: IslandSnapshotResponse = {
+        ok: true,
+        status: {
+          ok: true,
+          alwaysOnTop: false,
+          alwaysOnTopSupported: false,
+          popoutUrl: '',
+          windowTitle: 'agy-dart Dynamic Island',
+          showQuota: true,
+          hostOnly: true,
+          autoLaunch: false,
+          prefsSeq: 1,
+          focusSeq: 0,
+        },
+        autoFollow: true,
+        activeConversationId: 'sess-p2-1',
+        activeConversationTitle: 'Recovered SSE Chat',
+        activePhase: 'IDLE',
+        isBusy: false,
+        hasUsage: false,
+        contextTokens: 0,
+        windowTokens: 200_000,
+        contextPct: 0,
+        watermark: 'normal',
+        ttlRemainingSec: 0,
+        ttlMaxSec: 300,
+        keepalive: { enabled: false, usedCount: 0, maxCount: 3 },
+        quota: { available: false, status: 'unavailable', refreshing: false, fetchedAt: 0, stale: false },
+        sessions: [],
+      };
+      streamController?.enqueue(encoder.encode(`data: ${JSON.stringify(snap)}\n\n`));
+    };
+
+    const wrappedFetch: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const path = new URL(url, 'http://127.0.0.1').pathname;
+      if (path === '/api/island-stream') {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+          },
+          cancel() {
+            streamController = null;
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      }
+      if (mode === 'empty-disconnect') {
+        throw new Error('');
+      }
+      if (mode === 'msg-disconnect') {
+        throw new Error('Failed to fetch');
+      }
+      if (mode === 'partial-stats-fail' && path === '/api/stats') {
+        return jsonResp({ ok: false, error: 'stats boom' }, 500);
+      }
+      return baseFetch(input, init);
+    };
+
+    const client = new ApiClient({ fetchImpl: wrappedFetch, doc: document });
+    const store = createDashboardStore({ api: client, doc: document, storage: localStorage, pollIntervalMs: 60_000 });
+    const container = document.createElement('div');
+    container.id = 'app';
+    document.body.appendChild(container);
+    root = container;
+    activeStore = store;
+    render(<App store={store} />, container);
+    await store.setLocale('en');
+    store.start();
+    await flushUi();
+
+    expect(streamController).not.toBeNull();
+    expect(store.getState().disconnected).toBe(true);
+    expect(store.getState().lastError).toBe(t('en', 'disconnected'));
+
+    pushSnapshot();
+    await flushUi();
+    expect(store.getState().disconnected).toBe(false);
+    expect(store.getState().lastError).toBe('');
+    expect(document.getElementById('refresh-error-text')).toBeNull();
+
+    await store.setLocale('zh');
+    await flushUi();
+    expect(store.getState().lastError).toBe('');
+    expect(document.getElementById('refresh-error-text')).toBeNull();
+
+    await store.setLocale('en');
+    expect(store.getState().lastError).toBe('');
+
+    mode = 'msg-disconnect';
+    await store.refreshAll(false);
+    expect(store.getState().disconnected).toBe(true);
+    expect(store.getState().lastError).toBe('Failed to fetch');
+
+    pushSnapshot();
+    await flushUi();
+    expect(store.getState().disconnected).toBe(false);
+    expect(store.getState().lastError).toBe('');
+    expect(document.getElementById('refresh-error-text')).toBeNull();
+
+    await store.setLocale('zh');
+    await flushUi();
+    expect(store.getState().lastError).toBe('');
+
+    await store.setLocale('en');
+    mode = 'partial-stats-fail';
+    await store.refreshAll(false);
+    expect(store.getState().disconnected).toBe(false);
+    const partialMsgEn = t('en', 'partialRefreshError', { endpoints: 'stats', err: 'stats boom' });
+    expect(store.getState().lastError).toBe(partialMsgEn);
+
+    pushSnapshot();
+    await flushUi();
+    expect(store.getState().disconnected).toBe(false);
+    expect(store.getState().lastError).toBe(partialMsgEn);
+    expect(document.getElementById('refresh-error-text')?.textContent).toBe(partialMsgEn);
+
+    await store.setLocale('zh');
+    await flushUi();
+    expect(store.getState().lastError).toBe(
+      t('zh', 'partialRefreshError', { endpoints: 'stats', err: 'stats boom' })
+    );
   });
 });
