@@ -1347,47 +1347,73 @@ func (s *Service) handleToggleActive(_ context.Context, _ *http.Request, data ma
 	return ToggleActiveResponse{OK: true, Paused: cur}, nil
 }
 
+func isReservedPurgeScopeToken(s string) bool {
+	switch s {
+	case "app", "session", "all", "lifetime":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolvePurgeTarget(data map[string]any) (store.PurgeScope, identity.SessionID, string, error) {
+	rawScope := strings.ToLower(strings.TrimSpace(strField(data, "scope")))
+	convID := strField(data, "conversationId")
+	sessID := strField(data, "sessionId")
+	convLower := strings.ToLower(strings.TrimSpace(convID))
+	sessLower := strings.ToLower(strings.TrimSpace(sessID))
+	invalidScopeErr := func(val string) error {
+		return badRequest(fmt.Sprintf("Invalid 'scope' value %q: expected conversation, stale, worktree, lifetime, or all", val))
+	}
+	resolveTargetSession := func() (identity.SessionID, error) {
+		if convID != "" {
+			if isReservedPurgeScopeToken(convLower) {
+				return "", invalidScopeErr(convLower)
+			}
+			return identity.SessionID(convID), nil
+		}
+		if isReservedPurgeScopeToken(sessLower) {
+			return "", invalidScopeErr(sessLower)
+		}
+		if sessID != "" {
+			return identity.SessionID(sessID), nil
+		}
+		return identity.SessionID("default"), nil
+	}
+
+	switch rawScope {
+	case "stale":
+		return store.PurgeStale, "", "", nil
+	case "worktree":
+		worktree := strings.TrimSpace(strField(data, "worktree"))
+		if worktree == "" {
+			return "", "", "", badRequest("Field 'worktree' is required for purge scope 'worktree'")
+		}
+		sess, err := resolveTargetSession()
+		if err != nil {
+			return "", "", "", err
+		}
+		return store.PurgeWorktree, sess, worktree, nil
+	case "all", "lifetime":
+		return store.PurgeAll, identity.SessionID("all"), "", nil
+	case "", "conversation":
+		sess, err := resolveTargetSession()
+		if err != nil {
+			return "", "", "", err
+		}
+		return store.PurgeSession, sess, "", nil
+	default:
+		return "", "", "", invalidScopeErr(rawScope)
+	}
+}
+
 func (s *Service) handlePurge(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
 	if err := validateStringFields(data, "scope", "conversationId", "sessionId", "worktree"); err != nil {
 		return nil, err
 	}
-	rawScope := strings.ToLower(strings.TrimSpace(strField(data, "scope")))
-	var pScope store.PurgeScope
-	var sess identity.SessionID
-	var worktree string
-	switch rawScope {
-	case "stale":
-		pScope = store.PurgeStale
-	case "worktree":
-		pScope = store.PurgeWorktree
-		worktree = strings.TrimSpace(strField(data, "worktree"))
-		if worktree == "" {
-			return nil, badRequest("Field 'worktree' is required for purge scope 'worktree'")
-		}
-		_, resolvedSess, err := resolveSessionScope(map[string]any{
-			"conversationId": data["conversationId"],
-			"sessionId":      data["sessionId"],
-		})
-		if err != nil {
-			return nil, err
-		}
-		sess = resolvedSess
-	case "", "conversation", "lifetime", "all":
-		scope, resolvedSess, err := resolveSessionScope(data)
-		if err != nil {
-			return nil, err
-		}
-		if scope == "app" || (rawScope == "" && scope == "lifetime") {
-			invalidScope := strings.ToLower(strings.TrimSpace(strField(data, "sessionId")))
-			return nil, badRequest(fmt.Sprintf("Invalid 'scope' value %q: expected conversation, stale, worktree, lifetime, or all", invalidScope))
-		}
-		sess = resolvedSess
-		pScope = store.PurgeSession
-		if scope == "lifetime" {
-			pScope = store.PurgeAll
-		}
-	default:
-		return nil, badRequest(fmt.Sprintf("Invalid 'scope' value %q: expected conversation, stale, worktree, lifetime, or all", rawScope))
+	pScope, sess, worktree, err := resolvePurgeTarget(data)
+	if err != nil {
+		return nil, err
 	}
 	if s.deps.DB == nil {
 		return nil, &apiError{status: http.StatusServiceUnavailable, message: "Database unavailable; purge was not executed"}

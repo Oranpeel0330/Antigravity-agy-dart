@@ -274,10 +274,21 @@ func TestSidecarStatsIncludesNetROIAndAppScope(t *testing.T) {
 				t.Fatalf("unexpected error message for scope=\"\" sessionId=%q: got %q, want %q", tc.raw, apiErr.message, wantMsg)
 			}
 		}
-		for _, valid := range []map[string]any{
-			{"scope": "", "conversationId": "conv-1"},
+		for _, invalid := range []map[string]any{
 			{"scope": "conversation", "sessionId": "app"},
 			{"scope": "conversation", "sessionId": "all"},
+			{"scope": "conversation", "sessionId": "session"},
+			{"scope": "conversation", "sessionId": "lifetime"},
+			{"scope": "worktree", "worktree": "/tmp/ws", "sessionId": "all"},
+		} {
+			if _, err := nilSvc.handlePurge(t.Context(), nil, invalid); err == nil {
+				t.Fatalf("handlePurge(%v) must return 400 error", invalid)
+			} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 400 {
+				t.Fatalf("expected 400 apiError for purge %v, got %T (%v)", invalid, err, err)
+			}
+		}
+		for _, valid := range []map[string]any{
+			{"scope": "", "conversationId": "conv-1"},
 			{"scope": "all"},
 			{"scope": "lifetime"},
 		} {
