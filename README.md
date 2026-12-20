@@ -90,13 +90,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.7/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.8/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.7/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.8/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -104,13 +104,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.22.7 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.22.8 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.22.7 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.22.8 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -232,6 +232,29 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## Changelog
+
+### v1.22.8
+
+#### 本次更新了什么
+
+- **编排器模式下，灵动岛和侧边栏持续显示主会话的上下文占用。** 子任务返回时，主会话的百分比不会再跟着子任务跳动，也不会因为子任务用了不同的模型窗口而误报警。
+- 子任务的用量与费用仍计入总额。主会话真正压缩或切换模型时，显示会照常更新。
+
+#### 怎么更新
+
+在 agy-dart Context 面板点击「检查更新」，再点「立即更新」。也可以重新运行安装命令，然后重启 Antigravity。更新保留现有设置和用量记录。
+
+#### English Summary
+
+- The island and sidebar now track the main conversation’s context usage and window size while workers run.
+- Worker usage and costs still count toward totals. The display follows actual compaction and model changes in the main conversation.
+
+<details>
+<summary>技术细节与验证 / Technical Details & Verification</summary>
+
+使用合成会话回放侧边栏和灵动岛的数据接口。主会话占用 138K 时，8.4K 的子任务返回后仍显示 27%。另一个用例中，477K 的子任务不再让 6K 的主会话触发高占用警告。单独查看只有子任务用量的记录时，仍可看到该任务的用量。
+
+</details>
 
 ### v1.22.7
 
