@@ -2,12 +2,16 @@ package workspace
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
 func TestParseRootURIOrPathRejectsUnsafeFileURIs(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
 	dir := filepath.ToSlash(t.TempDir())
+	if !strings.HasPrefix(dir, "/") {
+		dir = "/" + dir
+	}
 
 	valid := []string{
 		"file://" + dir,

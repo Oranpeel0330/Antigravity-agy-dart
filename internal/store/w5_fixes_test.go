@@ -369,6 +369,9 @@ func TestNormalizeSafeSessionWorkspaceDirRejectsUnsafeFileURIs(t *testing.T) {
 	otherTmp := filepath.Join(parent, "othertmp")
 	opts := SessionWorkspaceOptions{Home: home, TmpDir: otherTmp}
 	slash := filepath.ToSlash(wsDir)
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash
+	}
 
 	if _, ok := normalizeSafeSessionWorkspaceDir("file://"+slash, opts); !ok {
 		t.Fatalf("expected plain local file:// URI to pass")
