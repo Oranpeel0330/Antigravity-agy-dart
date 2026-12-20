@@ -180,6 +180,21 @@ func TestFramerFatalHeaderErrorsAbortDesyncStream(t *testing.T) {
 			wantMsg: "duplicate Content-Length header",
 		},
 		{
+			name:    "space_before_colon_cl_header",
+			payload: fmt.Sprintf("Content-Type: application/json\r\nContent-Length : 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "malformed Content-Length header",
+		},
+		{
+			name:    "valid_cl_then_space_before_colon_cl_header",
+			payload: fmt.Sprintf("Content-Length: 42\r\nContent-Length : 99\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "malformed Content-Length header",
+		},
+		{
+			name:    "tab_before_colon_cl_header",
+			payload: fmt.Sprintf("Content-Type: application/json\r\nContent-Length\t: 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "malformed Content-Length header",
+		},
+		{
 			name:    "oversized_cl_42_line_16mb",
 			payload: fmt.Sprintf("Content-Length: 42%s\r\n\r\n%s%s", strings.Repeat(" ", maxFrameBytes+1024), smuggledBody, followUp),
 			wantMsg: "oversized header",
