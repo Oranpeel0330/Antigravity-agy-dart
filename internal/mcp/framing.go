@@ -18,6 +18,7 @@ type framingErr struct {
 	code             int
 	message          string
 	useContentLength bool
+	fatal            bool
 }
 
 func (e *framingErr) Error() string { return e.message }
@@ -58,7 +59,7 @@ func (f *framer) Next() (msg []byte, useContentLength bool, err error) {
 				continue
 			}
 			if contentLen < 0 || contentLen > maxFrameBytes {
-				return nil, true, &framingErr{code: -32600, message: "Invalid Request: frame exceeds size limit", useContentLength: true}
+				return nil, true, &framingErr{code: -32600, message: "Invalid Request: frame exceeds size limit", useContentLength: true, fatal: true}
 			}
 			body := make([]byte, contentLen)
 			if _, rErr := io.ReadFull(f.r, body); rErr != nil {
@@ -79,8 +80,7 @@ func (f *framer) readHeadersFromFirstLine(firstLine []byte) ([]byte, error) {
 	var buf bytes.Buffer
 	buf.Write(firstLine)
 	if buf.Len() > maxHeaderBytes {
-		f.drainOversizedHeader(buf.Bytes())
-		return nil, &framingErr{code: -32600, message: "Invalid Request: oversized header", useContentLength: true}
+		return nil, &framingErr{code: -32600, message: "Invalid Request: oversized header", useContentLength: true, fatal: true}
 	}
 	for {
 		b, err := f.r.ReadByte()
@@ -89,8 +89,7 @@ func (f *framer) readHeadersFromFirstLine(firstLine []byte) ([]byte, error) {
 		}
 		buf.WriteByte(b)
 		if buf.Len() > maxHeaderBytes {
-			f.drainOversizedHeader(buf.Bytes())
-			return nil, &framingErr{code: -32600, message: "Invalid Request: oversized header", useContentLength: true}
+			return nil, &framingErr{code: -32600, message: "Invalid Request: oversized header", useContentLength: true, fatal: true}
 		}
 		raw := buf.Bytes()
 		if bytes.HasSuffix(raw, []byte("\r\n\r\n")) {
@@ -99,48 +98,6 @@ func (f *framer) readHeadersFromFirstLine(firstLine []byte) ([]byte, error) {
 		if bytes.HasSuffix(raw, []byte("\n\n")) {
 			return raw[:len(raw)-2], nil
 		}
-	}
-}
-
-func (f *framer) drainOversizedHeader(prefix []byte) {
-	contentLen, hasCL := parseContentLength(prefix)
-	var tail []byte
-	if len(prefix) > 4 {
-		tail = append([]byte(nil), prefix[len(prefix)-4:]...)
-	} else {
-		tail = append([]byte(nil), prefix...)
-	}
-	var lineBuf []byte
-	if !hasCL {
-		if nl := bytes.LastIndexByte(prefix, '\n'); nl >= 0 && nl+1 < len(prefix) {
-			lineBuf = append([]byte(nil), prefix[nl+1:]...)
-			if len(lineBuf) > 64 {
-				lineBuf = lineBuf[:64]
-			}
-		}
-	}
-	for !bytes.HasSuffix(tail, []byte("\r\n\r\n")) && !bytes.HasSuffix(tail, []byte("\n\n")) {
-		b, err := f.r.ReadByte()
-		if err != nil {
-			return
-		}
-		tail = append(tail, b)
-		if len(tail) > 4 {
-			tail = tail[len(tail)-4:]
-		}
-		if !hasCL {
-			if b == '\n' {
-				if n, ok := parseContentLength(lineBuf); ok {
-					contentLen, hasCL = n, true
-				}
-				lineBuf = lineBuf[:0]
-			} else if len(lineBuf) < 64 {
-				lineBuf = append(lineBuf, b)
-			}
-		}
-	}
-	if hasCL && contentLen > 0 && contentLen <= maxFrameBytes {
-		_, _ = io.CopyN(io.Discard, f.r, int64(contentLen))
 	}
 }
 

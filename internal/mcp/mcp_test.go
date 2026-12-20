@@ -615,38 +615,81 @@ func TestFramingShortFrameAndOversizedNDJSONDrain(t *testing.T) {
 	_ = inW.Close()
 	<-done
 
-	smuggled := strings.Repeat(" ", maxFrameBytes+65536) + `{"jsonrpc":"2.0","id":99,"method":"ping"}` + "\n"
+	followUp := `{"jsonrpc":"2.0","id":100,"method":"ping"}` + "\n"
+	smuggled := strings.Repeat(" ", maxFrameBytes+65536) + `{"jsonrpc":"2.0","id":99,"method":"ping"}` + "\n" + followUp
 	var outBuf bytes.Buffer
-	srv.ServeStream(context.Background(), strings.NewReader(smuggled), &outBuf)
+	if rc := srv.ServeStream(context.Background(), strings.NewReader(smuggled), &outBuf); rc != 0 {
+		t.Fatalf("oversized NDJSON ServeStream rc = %d, want 0", rc)
+	}
 	outStr := outBuf.String()
 	if strings.Contains(outStr, `"id":99`) {
 		t.Fatalf("oversized NDJSON line executed smuggled trailing payload: %q", outStr)
 	}
-	if !strings.Contains(outStr, "-32600") || strings.Count(outStr, "\n") != 1 {
-		t.Fatalf("expected single -32600 error line, got %q", outStr)
+	if !strings.Contains(outStr, "-32600") || !strings.Contains(outStr, `"id":100`) || strings.Count(outStr, "\n") != 2 {
+		t.Fatalf("expected -32600 error line followed by id:100 response, got %q", outStr)
 	}
 
-	smuggledBody := `{"jsonrpc":"2.0","id":99,"method":"ping"}`
-	followUp := `{"jsonrpc":"2.0","id":100,"method":"ping"}` + "\n"
-	oversizedCL := fmt.Sprintf("Content-Length: %d\r\nX-Pad: %s\r\n\r\n%s%s", len(smuggledBody), strings.Repeat("A", maxHeaderBytes+1024), smuggledBody, followUp)
-	outBuf.Reset()
-	srv.ServeStream(context.Background(), strings.NewReader(oversizedCL), &outBuf)
-	clOut := outBuf.String()
-	if strings.Contains(clOut, `"id":99`) {
-		t.Fatalf("oversized Content-Length header executed smuggled id:99: %q", clOut)
+	smuggledBody := `{"jsonrpc":"2.0","id":99,"method":"ping"}` + "\n"
+	cases := []struct {
+		name    string
+		payload string
+		wantMsg string
+	}{
+		{
+			name:    "no_cl_oversized_header",
+			payload: fmt.Sprintf("Content-Type: application/json\r\nX-Pad: %s\r\n\r\n%s%s", strings.Repeat("N", maxHeaderBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "cl_gt_max_frame_bytes",
+			payload: fmt.Sprintf("Content-Length: %d\r\n\r\n%s%s", maxFrameBytes+1, smuggledBody, followUp),
+			wantMsg: "frame exceeds size limit",
+		},
+		{
+			name:    "cl_gt_max_frame_bytes_in_oversized_header",
+			payload: fmt.Sprintf("Content-Type: application/json\r\nX-Pad: %s\r\nContent-Length: %d\r\n\r\n%s%s", strings.Repeat("M", maxHeaderBytes+1024), maxFrameBytes+1, smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "cl_line_over_64_bytes_after_overflow",
+			payload: fmt.Sprintf("Content-Type: application/json\r\nX-Pad: %s\r\nContent-Length:%s%d\r\n\r\n%s%s", strings.Repeat("L", maxHeaderBytes+1024), strings.Repeat(" ", 60), len(smuggledBody), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "cl_before_overflow",
+			payload: fmt.Sprintf("Content-Length: %d\r\nX-Pad: %s\r\n\r\n%s%s", len(smuggledBody), strings.Repeat("A", maxHeaderBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "cl_after_overflow",
+			payload: fmt.Sprintf("Content-Type: application/json\r\nX-Pad: %s\r\nContent-Length: %d\r\n\r\n%s%s", strings.Repeat("B", maxHeaderBytes+1024), len(smuggledBody), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "negative_cl",
+			payload: fmt.Sprintf("Content-Length: -1\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "frame exceeds size limit",
+		},
+		{
+			name:    "non_numeric_cl",
+			payload: fmt.Sprintf("Content-Length: abc\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "frame exceeds size limit",
+		},
 	}
-	if !strings.Contains(clOut, "oversized header") || !strings.Contains(clOut, `"id":100`) {
-		t.Fatalf("expected oversized header error and follow-up id:100 response, got %q", clOut)
-	}
-
-	lateCL := fmt.Sprintf("Content-Type: application/json\r\nX-Pad: %s\r\nContent-Length: %d\r\n\r\n%s%s", strings.Repeat("B", maxHeaderBytes+1024), len(smuggledBody), smuggledBody, followUp)
-	outBuf.Reset()
-	srv.ServeStream(context.Background(), strings.NewReader(lateCL), &outBuf)
-	lateOut := outBuf.String()
-	if strings.Contains(lateOut, `"id":99`) {
-		t.Fatalf("late oversized Content-Length header executed smuggled id:99: %q", lateOut)
-	}
-	if !strings.Contains(lateOut, "oversized header") || !strings.Contains(lateOut, `"id":100`) {
-		t.Fatalf("expected oversized header error and follow-up id:100 response for late CL, got %q", lateOut)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			outBuf.Reset()
+			rc := srv.ServeStream(context.Background(), strings.NewReader(tc.payload), &outBuf)
+			if rc != 0 {
+				t.Fatalf("ServeStream rc = %d, want 0", rc)
+			}
+			got := outBuf.String()
+			if strings.Contains(got, `"id":99`) || strings.Contains(got, `"id":100`) {
+				t.Fatalf("desynchronized Content-Length stream executed trailing request: %q", got)
+			}
+			if !strings.Contains(got, "-32600") || !strings.Contains(got, tc.wantMsg) {
+				t.Fatalf("expected -32600 (%q), got %q", tc.wantMsg, got)
+			}
+		})
 	}
 }
