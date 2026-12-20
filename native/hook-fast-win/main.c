@@ -505,12 +505,18 @@ static int resolve_go_binary(wchar_t *out, DWORD out_cap) {
     return 0;
 }
 
-static void append_quoted_w(wchar_t *dst, size_t cap, const wchar_t *arg) {
+static int append_quoted_w(wchar_t *dst, size_t cap, const wchar_t *arg) {
     if (cap == 0) {
-        return;
+        return 0;
     }
     size_t len = wcslen(dst);
-    if (len > 0 && len + 1 < cap) {
+    if (len >= cap) {
+        return 0;
+    }
+    if (len > 0) {
+        if (len + 1 >= cap) {
+            return 0;
+        }
         dst[len++] = L' ';
         dst[len] = L'\0';
     }
@@ -523,14 +529,16 @@ static void append_quoted_w(wchar_t *dst, size_t cap, const wchar_t *arg) {
     }
     if (!need_quotes) {
         size_t alen = wcslen(arg);
-        if (len + alen < cap) {
-            wmemcpy(dst + len, arg, alen + 1);
+        if (alen >= cap - len) {
+            return 0;
         }
-        return;
+        wmemcpy(dst + len, arg, alen + 1);
+        return 1;
     }
-    if (len + 1 < cap) {
-        dst[len++] = L'"';
+    if (len + 1 >= cap) {
+        return 0;
     }
+    dst[len++] = L'"';
     const wchar_t *p = arg;
     while (*p) {
         size_t bs = 0;
@@ -539,32 +547,39 @@ static void append_quoted_w(wchar_t *dst, size_t cap, const wchar_t *arg) {
             p++;
         }
         if (*p == L'\0') {
-            for (size_t i = 0; i < bs * 2 && len + 1 < cap; i++) {
+            if (cap - len < 2 || bs > (cap - len - 2) / 2) {
+                return 0;
+            }
+            for (size_t i = 0; i < bs * 2; i++) {
                 dst[len++] = L'\\';
             }
             break;
         }
         if (*p == L'"') {
-            for (size_t i = 0; i < bs * 2 + 1 && len + 1 < cap; i++) {
+            if (cap - len < 4 || bs > (cap - len - 4) / 2) {
+                return 0;
+            }
+            for (size_t i = 0; i < bs * 2 + 1; i++) {
                 dst[len++] = L'\\';
             }
-            if (len + 1 < cap) {
-                dst[len++] = L'"';
-            }
+            dst[len++] = L'"';
         } else {
-            for (size_t i = 0; i < bs && len + 1 < cap; i++) {
+            if (cap - len < 3 || bs > cap - len - 3) {
+                return 0;
+            }
+            for (size_t i = 0; i < bs; i++) {
                 dst[len++] = L'\\';
             }
-            if (len + 1 < cap) {
-                dst[len++] = *p;
-            }
+            dst[len++] = *p;
         }
         p++;
     }
-    if (len + 1 < cap) {
-        dst[len++] = L'"';
+    if (len + 1 >= cap) {
+        return 0;
     }
+    dst[len++] = L'"';
     dst[len] = L'\0';
+    return 1;
 }
 
 static int forward_to_go(int argc, wchar_t **argv, int inject_hook_verb, const char *buf, size_t buf_len, int stdin_eof) {
@@ -577,13 +592,19 @@ static int forward_to_go(int argc, wchar_t **argv, int inject_hook_verb, const c
     }
 
     wchar_t cmdline[8192];
+    size_t cmdline_cap = sizeof(cmdline) / sizeof(cmdline[0]);
     cmdline[0] = L'\0';
-    append_quoted_w(cmdline, sizeof(cmdline) / sizeof(cmdline[0]), go_bin);
-    if (inject_hook_verb) {
-        append_quoted_w(cmdline, sizeof(cmdline) / sizeof(cmdline[0]), L"hook");
+    int ok = append_quoted_w(cmdline, cmdline_cap, go_bin);
+    if (ok && inject_hook_verb) {
+        ok = append_quoted_w(cmdline, cmdline_cap, L"hook");
     }
-    for (int i = 1; i < argc; i++) {
-        append_quoted_w(cmdline, sizeof(cmdline) / sizeof(cmdline[0]), argv[i]);
+    for (int i = 1; ok && i < argc; i++) {
+        ok = append_quoted_w(cmdline, cmdline_cap, argv[i]);
+    }
+    if (!ok) {
+        DWORD nw = 0;
+        WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), "{}\n", 3, &nw, NULL);
+        return 0;
     }
 
     SECURITY_ATTRIBUTES sa;
