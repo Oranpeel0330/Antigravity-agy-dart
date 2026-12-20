@@ -372,29 +372,42 @@ func MergeUserInputText(topText, itemsText string) string {
 	if len(topLines) == len(itemLines) && isContiguousSubsequence(topLines, itemLines) {
 		return topText
 	}
-	if isContiguousSubsequence(topLines, itemLines) {
-		return itemsText
-	}
-	if isContiguousSubsequence(itemLines, topLines) {
-		return topText
-	}
 
+	topHasRestriction := false
+	topSet := make(map[string]bool, len(topLines))
 	seen := make(map[string]bool, len(topLines)+len(itemLines))
 	for _, line := range topLines {
+		topSet[line] = true
 		seen[line] = true
+		k := ClassifyInstructionKind(line)
+		if k == InstructionRestriction || k == InstructionRevocation {
+			topHasRestriction = true
+		}
 	}
+	lastTopMatchIdx := -1
+	for i, line := range itemLines {
+		if topSet[line] {
+			lastTopMatchIdx = i
+		}
+	}
+	var preGrants []string
 	var extraLines []string
-	for _, line := range itemLines {
+	for i, line := range itemLines {
 		if seen[line] {
 			continue
 		}
 		seen[line] = true
-		extraLines = append(extraLines, line)
+		if i < lastTopMatchIdx || (topHasRestriction && ClassifyInstructionKind(line) == InstructionGrant) {
+			preGrants = append(preGrants, line)
+		} else {
+			extraLines = append(extraLines, line)
+		}
 	}
-	if len(extraLines) == 0 {
+	if len(preGrants) == 0 && len(extraLines) == 0 {
 		return topText
 	}
-	merged := make([]string, 0, len(topLines)+len(extraLines))
+	merged := make([]string, 0, len(preGrants)+len(topLines)+len(extraLines))
+	merged = append(merged, preGrants...)
 	merged = append(merged, topLines...)
 	merged = append(merged, extraLines...)
 	return strings.Join(merged, "\n")
