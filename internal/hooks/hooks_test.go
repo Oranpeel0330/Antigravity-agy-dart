@@ -2022,6 +2022,72 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 			t.Fatalf("chdir+cap cmd expected deny via env prefix limit, got %v", m)
 		}
 
+		parentDir := t.TempDir()
+		relSubDir := filepath.Join(parentDir, "sub")
+		if err := os.MkdirAll(relSubDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(ws, ".env"), filepath.Join(relSubDir, "sym.txt")); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, tc := range []struct {
+			name string
+			cmd  string
+		}{
+			{"flags_then_short_C_symdir", fmt.Sprintf("env %s-C %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_attached_C_symdir", fmt.Sprintf("env %s-C%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_cluster_iC_symdir", fmt.Sprintf("env %s-iC %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_cluster_iC_attached_symdir", fmt.Sprintf("env %s-iC%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"chdir_benign_flags_then_short_C_symdir", fmt.Sprintf("env -C %s %s-C %s cat sym.txt", strconvQuotePOSIX(benignWS), strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_ch_eq_symdir", fmt.Sprintf("env %s--ch=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_c_eq_symdir", fmt.Sprintf("env %s--c=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_chd_symdir", fmt.Sprintf("env %s--chd %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_chdi_eq_symdir", fmt.Sprintf("env %s--chdi=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_chdir_symdir", fmt.Sprintf("env %s--chdir %s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_chdir_eq_symdir", fmt.Sprintf("env %s--chdir=%s cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
+			{"flags_then_split_string_chdir_symdir", fmt.Sprintf("env %s-S %s", strings.Repeat("-i ", 520), strconvQuotePOSIX("-C "+strconvQuotePOSIX(symDir)+" cat sym.txt"))},
+			{"stderr_split_flags_then_chdir_symdir", fmt.Sprintf("env %s2>/dev/null %s-C %s cat sym.txt", strings.Repeat("-i ", 200), strings.Repeat("-i ", 350), strconvQuotePOSIX(symDir))},
+			{"flags_then_rel_chained_C_symdir", fmt.Sprintf("env %s-C %s -C sub cat sym.txt", strings.Repeat("-i ", 520), strconvQuotePOSIX(parentDir))},
+		} {
+			t.Run("deny_"+tc.name, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            benignWS,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+				}, makeEnv("deny", dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				reason, _ := m["reason"].(string)
+				if m["decision"] != "deny" || !strings.Contains(reason, "env prefix limit") {
+					t.Fatalf("cmd %s expected deny via env prefix limit, got %v", tc.name, m)
+				}
+			})
+
+			t.Run("warn_"+tc.name, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            benignWS,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+				}, makeEnv("warn", dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				reason, _ := m["reason"].(string)
+				if m["decision"] != "deny" || !strings.Contains(strings.ToLower(reason), "warning") || !strings.Contains(reason, "env prefix limit") || !strings.Contains(reason, "Re-run the exact same command to confirm.") {
+					t.Fatalf("warn call 1 %s expected env prefix limit warning deny, got %v", tc.name, m)
+				}
+				code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            benignWS,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+				}, makeEnv("warn", dbPath))
+				m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if m["decision"] != "allow" {
+					t.Fatalf("warn call 2 %s expected allow, got %v", tc.name, m)
+				}
+			})
+		}
+
 		for _, mode := range []string{"deny", "warn"} {
 			for _, tc := range []struct {
 				name string
@@ -2029,6 +2095,7 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 			}{
 				{"chained_echo", envChain + "echo ok"},
 				{"flags_echo", flagChain + "echo ok"},
+				{"flags_chdir_symdir_echo", fmt.Sprintf("env %s-C %s echo ok", strings.Repeat("-i ", 520), strconvQuotePOSIX(symDir))},
 			} {
 				t.Run("benign_"+mode+"_"+tc.name, func(t *testing.T) {
 					benignDB := filepath.Join(t.TempDir(), "db.sqlite")

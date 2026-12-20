@@ -264,12 +264,13 @@ type nestedShellCmd struct {
 }
 
 type shellPrefixScan struct {
-	cmdStart  int
-	verbBase  string
-	verbEnd   int
-	splitCmds []string
-	envDirs   []string
-	hitCap    bool
+	cmdStart     int
+	verbBase     string
+	verbEnd      int
+	splitCmds    []string
+	envDirs      []string
+	fallbackDirs []string
+	hitCap       bool
 }
 
 type shellDumpResult struct {
@@ -286,7 +287,8 @@ func inspectShellDump(rt *Runtime, c Call, cmd string, db *store.DB) shellDumpRe
 
 func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, cmd string, depth int, parentCtx shellDumpContext, db *store.DB) shellDumpResult {
 	if depth >= maxShellDumpInspectDepth {
-		return checkSensitiveFallback(rt, cwdRaw, sessionID, confirmScope, cmd, "nested wrapper depth limit", db)
+		fbCwds := resolveFallbackCwds(rt, cwdRaw, cwdRaw, collectFallbackEnvChdirs(cmd))
+		return checkSensitiveFallback(rt, cwdRaw, sessionID, confirmScope, cmd, fbCwds, "nested wrapper depth limit", db)
 	}
 	cleanCmd := strings.TrimSpace(cmd)
 	if cleanCmd == "" {
@@ -704,6 +706,159 @@ func resolveChdirSequence(rt *Runtime, cwdRaw string, dirs []string) string {
 	return active
 }
 
+func collectFallbackEnvChdirs(s string) []string {
+	var dirs []string
+	seen := make(map[string]struct{})
+	addDir := func(d string) {
+		if d == "" {
+			return
+		}
+		if _, ok := seen[d]; ok {
+			return
+		}
+		seen[d] = struct{}{}
+		dirs = append(dirs, d)
+	}
+	collectEnvChdirsFromText(s, addDir, true)
+	return dirs
+}
+
+func collectEnvChdirsFromText(s string, addDir func(string), scanSplit bool) {
+	n := len(s)
+	pos := 0
+	for pos < n {
+		_, fUnq, fStart, fEnd := nextShellWord(s, pos)
+		if fStart == fEnd {
+			for fEnd < n && isShellWS(s[fEnd]) {
+				fEnd++
+			}
+			if fEnd >= n {
+				break
+			}
+			pos = fEnd + 1
+			continue
+		}
+		pos = fEnd
+		if strings.HasPrefix(fUnq, "--") && len(fUnq) > 2 {
+			optName, optVal, hasEq := strings.Cut(fUnq[2:], "=")
+			if matchGNUEnvLongOpt(optName, "chdir", "c") {
+				if hasEq {
+					addDir(optVal)
+					continue
+				}
+				_, vUnq, vStart, vEnd := nextShellWord(s, pos)
+				if vStart != vEnd {
+					addDir(vUnq)
+					pos = vEnd
+				}
+			} else if matchGNUEnvLongOpt(optName, "split-string", "s") {
+				splitVal := optVal
+				if !hasEq {
+					_, vUnq, vStart, vEnd := nextShellWord(s, pos)
+					if vStart != vEnd {
+						splitVal = vUnq
+						pos = vEnd
+					}
+				}
+				if scanSplit && splitVal != "" {
+					collectEnvChdirsFromText(decodeEnvSplitString(splitVal), addDir, false)
+				}
+			} else if !hasEq && matchGNUEnvLongOpt(optName, "unset", "u") {
+				_, _, vStart, vEnd := nextShellWord(s, pos)
+				if vStart != vEnd {
+					pos = vEnd
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(fUnq, "-") && !strings.HasPrefix(fUnq, "--") && len(fUnq) > 1 {
+			for j := 1; j < len(fUnq); j++ {
+				switch fUnq[j] {
+				case 'i', '0', 'v':
+					continue
+				case 'C':
+					if j+1 < len(fUnq) {
+						addDir(fUnq[j+1:])
+					} else {
+						_, vUnq, vStart, vEnd := nextShellWord(s, pos)
+						if vStart != vEnd {
+							addDir(vUnq)
+							pos = vEnd
+						}
+					}
+				case 'S':
+					var splitVal string
+					if j+1 < len(fUnq) {
+						splitVal = fUnq[j+1:]
+					} else {
+						_, vUnq, vStart, vEnd := nextShellWord(s, pos)
+						if vStart != vEnd {
+							splitVal = vUnq
+							pos = vEnd
+						}
+					}
+					if scanSplit && splitVal != "" {
+						collectEnvChdirsFromText(decodeEnvSplitString(splitVal), addDir, false)
+					}
+				case 'u':
+					if j+1 >= len(fUnq) {
+						_, _, vStart, vEnd := nextShellWord(s, pos)
+						if vStart != vEnd {
+							pos = vEnd
+						}
+					}
+				}
+				break
+			}
+		}
+	}
+}
+
+func resolveFallbackCwds(rt *Runtime, cwdRaw, effCwd string, fallbackDirs []string) []string {
+	out := []string{effCwd}
+	seen := map[string]struct{}{effCwd: {}}
+	add := func(dir string) {
+		if dir == "" {
+			return
+		}
+		if _, ok := seen[dir]; ok {
+			return
+		}
+		seen[dir] = struct{}{}
+		out = append(out, dir)
+	}
+	if cwdRaw != effCwd {
+		add(cwdRaw)
+	}
+	seqFromEff := effCwd
+	seqFromOrig := cwdRaw
+	for _, rawDir := range fallbackDirs {
+		dir := expandShellDumpPath(rt, rawDir)
+		if dir == "" {
+			continue
+		}
+		if resolved, err := pathutil.Resolve(effCwd, dir); err == nil {
+			add(string(resolved))
+		}
+		if cwdRaw != effCwd {
+			if resolved, err := pathutil.Resolve(cwdRaw, dir); err == nil {
+				add(string(resolved))
+			}
+		}
+		if resolved, err := pathutil.Resolve(seqFromEff, dir); err == nil {
+			seqFromEff = string(resolved)
+			add(seqFromEff)
+		}
+		if cwdRaw != effCwd {
+			if resolved, err := pathutil.Resolve(seqFromOrig, dir); err == nil {
+				seqFromOrig = string(resolved)
+				add(seqFromOrig)
+			}
+		}
+	}
+	return out
+}
+
 func matchGNUEnvLongOpt(name, full, minPrefix string) bool {
 	return len(name) >= len(minPrefix) && strings.HasPrefix(full, name) && strings.HasPrefix(name, minPrefix)
 }
@@ -747,6 +902,7 @@ func scanShellCommandPrefixesFrom(s, initChdir string, depth int, envSteps *int)
 						res.hitCap = true
 					}
 					res.envDirs = append(res.envDirs, inner.envDirs...)
+					res.fallbackDirs = append(res.fallbackDirs, inner.fallbackDirs...)
 					if len(inner.splitCmds) > 0 {
 						res.splitCmds = append(res.splitCmds, inner.splitCmds...)
 					} else if innerHasVerb && inner.cmdStart > 0 && inner.cmdStart < len(full) {
@@ -765,6 +921,7 @@ func scanShellCommandPrefixesFrom(s, initChdir string, depth int, envSteps *int)
 				if *envSteps > maxLinearEnvSteps {
 					flushChdir()
 					res.hitCap = true
+					res.fallbackDirs = append(res.fallbackDirs, collectFallbackEnvChdirs(s[pos:])...)
 					return res, false
 				}
 				_, fUnq, fStart, fEnd := nextShellWord(s, pos)
@@ -1115,10 +1272,14 @@ func sensitiveGuardVerdict(rt *Runtime, sessionID string, confirmScope pathutil.
 	}, true
 }
 
-func checkSensitiveFallback(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, payload, trigger string, db *store.DB) shellDumpResult {
+func checkSensitiveFallback(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, payload string, fallbackCwds []string, trigger string, db *store.DB) shellDumpResult {
 	guard := strings.ToLower(strings.TrimSpace(rt.Config.SensitiveFileGuard))
 	if guard != "deny" && guard != "warn" {
 		return shellDumpResult{}
+	}
+	cwds := fallbackCwds
+	if len(cwds) == 0 {
+		cwds = []string{cwdRaw}
 	}
 	seen := make(map[string]struct{})
 	var candidates []string
@@ -1165,32 +1326,34 @@ func checkSensitiveFallback(rt *Runtime, cwdRaw, sessionID string, confirmScope 
 		if cleanTarget == "" {
 			continue
 		}
-		if strings.ContainsAny(cand, "*?") {
-			if absPat, err := pathutil.Resolve(cwdRaw, cleanTarget); err == nil {
-				if sens, reason := security.DetectSensitiveFile(string(absPat)); sens {
-					if res, decided := sensitiveGuardVerdict(rt, sessionID, confirmScope, db, cand, reason, trigger); decided {
-						return res
+		for _, cwd := range cwds {
+			if strings.ContainsAny(cand, "*?") {
+				if absPat, err := pathutil.Resolve(cwd, cleanTarget); err == nil {
+					if sens, reason := security.DetectSensitiveFile(string(absPat)); sens {
+						if res, decided := sensitiveGuardVerdict(rt, sessionID, confirmScope, db, cand, reason, trigger); decided {
+							return res
+						}
 					}
-				}
-				if matches, gErr := filepath.Glob(string(absPat)); gErr == nil {
-					for _, match := range matches {
-						if sens, reason := detectSensitiveResolved(match); sens {
-							if res, decided := sensitiveGuardVerdict(rt, sessionID, confirmScope, db, cand, reason, trigger); decided {
-								return res
+					if matches, gErr := filepath.Glob(string(absPat)); gErr == nil {
+						for _, match := range matches {
+							if sens, reason := detectSensitiveResolved(match); sens {
+								if res, decided := sensitiveGuardVerdict(rt, sessionID, confirmScope, db, cand, reason, trigger); decided {
+									return res
+								}
 							}
 						}
 					}
 				}
+				continue
 			}
-			continue
-		}
-		absPath, err := pathutil.Resolve(cwdRaw, cleanTarget)
-		if err != nil {
-			continue
-		}
-		if sens, reason := detectSensitiveResolved(string(absPath)); sens {
-			if res, decided := sensitiveGuardVerdict(rt, sessionID, confirmScope, db, cand, reason, trigger); decided {
-				return res
+			absPath, err := pathutil.Resolve(cwd, cleanTarget)
+			if err != nil {
+				continue
+			}
+			if sens, reason := detectSensitiveResolved(string(absPath)); sens {
+				if res, decided := sensitiveGuardVerdict(rt, sessionID, confirmScope, db, cand, reason, trigger); decided {
+					return res
+				}
 			}
 		}
 	}
@@ -1207,15 +1370,19 @@ func inspectEnvSplitFallback(rt *Runtime, cwdRaw, sessionID string, confirmScope
 	if len(res.splitCmds) == 0 {
 		trigger = "env prefix limit"
 	}
-	if fb := checkSensitiveFallback(rt, effCwd, sessionID, confirmScope, seg, trigger, db); fb.blocked || fb.needDBForWarn {
+	fbCwds := resolveFallbackCwds(rt, cwdRaw, effCwd, res.fallbackDirs)
+	if fb := checkSensitiveFallback(rt, effCwd, sessionID, confirmScope, seg, fbCwds, trigger, db); fb.blocked || fb.needDBForWarn {
 		return fb
 	}
 	for _, sc := range res.splitCmds {
 		scCwd := effCwd
-		if scRes, _ := scanShellCommandPrefixes(sc); len(scRes.envDirs) > 0 {
+		var scFallback []string
+		if scRes, _ := scanShellCommandPrefixes(sc); len(scRes.envDirs) > 0 || len(scRes.fallbackDirs) > 0 {
 			scCwd = resolveChdirSequence(rt, effCwd, scRes.envDirs)
+			scFallback = scRes.fallbackDirs
 		}
-		if fb := checkSensitiveFallback(rt, scCwd, sessionID, confirmScope, sc, "env split-string", db); fb.blocked || fb.needDBForWarn {
+		scCwds := resolveFallbackCwds(rt, effCwd, scCwd, scFallback)
+		if fb := checkSensitiveFallback(rt, scCwd, sessionID, confirmScope, sc, scCwds, "env split-string", db); fb.blocked || fb.needDBForWarn {
 			return fb
 		}
 	}
@@ -1264,7 +1431,8 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 	prefixRes, hasVerb := scanShellCommandPrefixes(cmdNoStderr)
 	if prefixRes.hitCap {
 		effCwd := resolveChdirSequence(rt, cwdRaw, prefixRes.envDirs)
-		return checkSensitiveFallback(rt, effCwd, sessionID, confirmScope, cmdNoStderr, "env prefix limit", db)
+		fbCwds := resolveFallbackCwds(rt, cwdRaw, effCwd, prefixRes.fallbackDirs)
+		return checkSensitiveFallback(rt, effCwd, sessionID, confirmScope, cmdNoStderr, fbCwds, "env prefix limit", db)
 	}
 	if !hasVerb {
 		return shellDumpResult{}
