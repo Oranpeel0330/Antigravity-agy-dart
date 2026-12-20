@@ -488,3 +488,34 @@ func TestCoordinatorRequiresSignatureByDefaultAndRestrictsRepoURLs(t *testing.T)
 		t.Fatalf("expected ErrDisallowedURL for javascript: ReleaseURL, got %v", err)
 	}
 }
+
+func TestBuildDownloadCandidatesNormalizesUppercaseGitHubPrefix(t *testing.T) {
+	canonical := "https://github.com/" + Repo + "/releases/download/v1.22.0/agy-dart"
+	for _, input := range []string{
+		"HTTPS://github.com/" + Repo + "/releases/download/v1.22.0/agy-dart",
+		"https://GitHub.com/" + Repo + "/releases/download/v1.22.0/agy-dart",
+	} {
+		cn := BuildDownloadCandidates(input, SourceCN, "zh")
+		if len(cn) != len(CNMirrorPrefixes)+1 {
+			t.Fatalf("BuildDownloadCandidates(%q, SourceCN) len = %d, got %v", input, len(cn), cn)
+		}
+		for i, pfx := range CNMirrorPrefixes {
+			if cn[i] != pfx+canonical {
+				t.Errorf("cn[%d] = %q, want %q", i, cn[i], pfx+canonical)
+			}
+		}
+		if cn[len(cn)-1] != canonical {
+			t.Errorf("cn[last] = %q, want %q", cn[len(cn)-1], canonical)
+		}
+
+		official := BuildDownloadCandidates(input, SourceOfficial, "en")
+		if len(official) != len(CNMirrorPrefixes)+1 || official[0] != canonical {
+			t.Fatalf("BuildDownloadCandidates(%q, SourceOfficial) = %v, want %q first", input, official, canonical)
+		}
+		for i, pfx := range CNMirrorPrefixes {
+			if official[i+1] != pfx+canonical {
+				t.Errorf("official[%d] = %q, want %q", i+1, official[i+1], pfx+canonical)
+			}
+		}
+	}
+}
