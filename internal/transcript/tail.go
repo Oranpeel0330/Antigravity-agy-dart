@@ -379,21 +379,29 @@ func MergeUserInputText(topText, itemsText string) string {
 	}
 
 	topHasRestriction := false
+	topSet := make(map[string]bool, len(topLines))
 	seen := make(map[string]bool, len(topLines)+len(itemLines))
 	for _, line := range topLines {
+		topSet[line] = true
 		seen[line] = true
 		if reMergeBanLine.MatchString(line) {
 			topHasRestriction = true
 		}
 	}
+	lastTopMatchIdx := -1
+	for i, line := range itemLines {
+		if topSet[line] {
+			lastTopMatchIdx = i
+		}
+	}
 	var preGrants []string
 	var extraLines []string
-	for _, line := range itemLines {
+	for i, line := range itemLines {
 		if seen[line] {
 			continue
 		}
 		seen[line] = true
-		if topHasRestriction && reMergeGrantLine.MatchString(line) {
+		if i < lastTopMatchIdx || (topHasRestriction && reMergeGrantLine.MatchString(line)) {
 			preGrants = append(preGrants, line)
 		} else {
 			extraLines = append(extraLines, line)

@@ -576,6 +576,13 @@ func TestMergeUserInputTextInterrogateB1Regressions(t *testing.T) {
 			wantForbid:   []string{"允许修改 b.go"},
 		},
 		{
+			name:         "english_only_append_scope_blocks_prior_grant",
+			top:          "Only append to log.txt; do not edit other files.",
+			items:        "You may edit a.ts",
+			wantContains: []string{"log.txt"},
+			wantForbid:   []string{"You may edit a.ts"},
+		},
+		{
 			name:         "revoke_all_previous_permissions_blocks_grant",
 			top:          "Revoke all previous permissions.",
 			items:        "You may edit a.ts",
