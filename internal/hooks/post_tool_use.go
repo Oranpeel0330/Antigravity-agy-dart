@@ -17,7 +17,7 @@ import (
 var (
 	applyPatchPathRE          = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
 	runChecksHeaderRE         = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
-	runChecksBlockRE          = regexp.MustCompile("(?m)^(?:##[ \\t]+\\[(PASS|FAIL|ERROR|TIMEOUT|SKIPPED|CANCELLED)\\b[^\\]]*\\][ \\t]+(.+?)|-[ \\t]+\\[(PASS)\\b[^\\]]*\\][ \\t]+(.+?\\s+\\(`[^`]+`\\):.*?))\\s*$")
+	runChecksBlockRE          = regexp.MustCompile("(?m)^(?:##[ \\t]+\\[(PASS|FAIL|ERROR|TIMEOUT|SKIPPED|CANCELLED)\\b[^\\]]*\\][ \\t]+(.+?)|-[ \\t]+\\[(PASS)\\b[^\\]]*\\][ \\t]+(.+?\\s+\\(`[^`]+`\\):.*?))[ \\t]*\\r?$")
 	runChecksExitRE           = regexp.MustCompile(`(?i)\bexit\s+(\d+)\b`)
 	runChecksCompactTailRE    = regexp.MustCompile("^(.+?)\\s+\\(`([^`]+)`\\):(?:\\s|$)")
 	runChecksDurationSuffixRE = regexp.MustCompile(`(?i)\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)$`)
@@ -216,7 +216,14 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 				}
 				byName[name] = append(byName[name], bc)
 			}
-			blockMatches := runChecksBlockRE.FindAllStringSubmatchIndex(c.Result.Output, -1)
+			rawMatches := runChecksBlockRE.FindAllStringSubmatchIndex(c.Result.Output, -1)
+			blockMatches := rawMatches[:0]
+			for _, loc := range rawMatches {
+				if loc[2] >= 0 && !strings.HasPrefix(c.Result.Output[loc[1]:], "\n$ ") {
+					continue
+				}
+				blockMatches = append(blockMatches, loc)
+			}
 			for idx, loc := range blockMatches {
 				status := ""
 				rawTail := ""

@@ -309,6 +309,23 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, paren
 					return v, true
 				}
 			}
+			stages := splitTopLevelPipelineStages(seg)
+			for i := 1; i < len(stages); i++ {
+				tailLimited := false
+				if i+1 < len(stages) {
+					tailPipe := "| " + strings.Join(stages[i+1:], " | ")
+					tailLimited = pipeLimiterRE.MatchString(stripQuotedLiterals(tailPipe))
+				}
+				stageCtx := shellDumpContext{
+					isScalarOutput:         segCtx.isScalarOutput,
+					isOuterLimitedPipe:     segCtx.isOuterLimitedPipe || tailLimited,
+					isCapturedExpr:         segCtx.isCapturedExpr,
+					hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || tailLimited,
+				}
+				if v, deny := inspectShellDumpRecursive(rt, activeCwd, stages[i], depth+1, stageCtx); deny {
+					return v, true
+				}
+			}
 		}
 	}
 
@@ -399,6 +416,10 @@ func stripShellCommandWrappers(cmd string) string {
 		}
 		base := shellCmdBase(tok)
 		rest := strings.TrimSpace(s[restPos:])
+		if isShellAssignment(tok) {
+			s = rest
+			continue
+		}
 		switch base {
 		case "env":
 			next := skipEnvWrapperArgs(rest)
@@ -414,6 +435,12 @@ func stripShellCommandWrappers(cmd string) string {
 			s = next
 		case "exec":
 			next := skipExecWrapperArgs(rest)
+			if next == "" || next == s {
+				return ""
+			}
+			s = next
+		case "nohup":
+			next := skipNohupWrapperArgs(rest)
 			if next == "" || next == s {
 				return ""
 			}
@@ -497,10 +524,79 @@ func isShellAssignment(tok string) bool {
 	return true
 }
 
+func expandEnvSplitString(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	var quote byte
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if quote == '\'' {
+			if ch == '\'' {
+				quote = 0
+			}
+			b.WriteByte(ch)
+			continue
+		}
+		if ch == '\\' && i+1 < len(raw) {
+			next := raw[i+1]
+			switch next {
+			case '_':
+				b.WriteByte(' ')
+			case 'c':
+				return b.String()
+			case 't':
+				b.WriteByte('\t')
+			case 'n':
+				b.WriteByte('\n')
+			case 'r':
+				b.WriteByte('\r')
+			case 'f':
+				b.WriteByte('\f')
+			case 'v':
+				b.WriteByte('\v')
+			case '#':
+				b.WriteByte('#')
+			default:
+				b.WriteByte(ch)
+				b.WriteByte(next)
+			}
+			i++
+			continue
+		}
+		if quote == '"' {
+			if ch == '"' {
+				quote = 0
+			}
+			b.WriteByte(ch)
+			continue
+		}
+		if ch == '#' && (i == 0 || raw[i-1] == ' ' || raw[i-1] == '\t') {
+			break
+		}
+		if ch == '\'' || ch == '"' {
+			quote = ch
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
+}
+
+func prependEnvSplitArgs(splitRaw, afterArg string) string {
+	expanded := strings.TrimSpace(expandEnvSplitString(splitRaw))
+	switch {
+	case expanded == "":
+		return afterArg
+	case afterArg == "":
+		return expanded
+	default:
+		return expanded + " " + afterArg
+	}
+}
+
 func skipEnvWrapperArgs(rest string) string {
 	s := rest
 	afterDash := false
-	for s != "" {
+	for steps := 0; steps < 16 && s != ""; steps++ {
 		tok, nextPos := readShellLeadToken(s)
 		if tok == "" {
 			return ""
@@ -512,19 +608,86 @@ func skipEnvWrapperArgs(rest string) string {
 				s = rem
 				continue
 			}
-			if tok == "-u" || tok == "-C" || tok == "-S" || tok == "--unset" || tok == "--chdir" {
-				_, skipPos := readShellLeadToken(rem)
-				s = strings.TrimSpace(rem[skipPos:])
-				continue
-			}
-			if strings.HasPrefix(tok, "-") {
+			if strings.HasPrefix(tok, "--") {
+				flagName := tok
+				eq := strings.IndexByte(tok, '=')
+				if eq >= 0 {
+					flagName = tok[:eq]
+				}
+				if len(flagName) >= 3 && strings.HasPrefix("--split-string", flagName) {
+					if eq >= 0 {
+						s = prependEnvSplitArgs(tok[eq+1:], rem)
+					} else {
+						splitVal, skipPos := readShellLeadToken(rem)
+						afterArg := strings.TrimSpace(rem[skipPos:])
+						s = prependEnvSplitArgs(splitVal, afterArg)
+					}
+					continue
+				}
+				if (len(flagName) >= 3 && strings.HasPrefix("--unset", flagName)) ||
+					(len(flagName) >= 3 && strings.HasPrefix("--chdir", flagName)) {
+					if eq >= 0 {
+						s = rem
+					} else {
+						_, skipPos := readShellLeadToken(rem)
+						s = strings.TrimSpace(rem[skipPos:])
+					}
+					continue
+				}
 				s = rem
 				continue
 			}
-			if isShellAssignment(tok) {
+			if strings.HasPrefix(tok, "-") && len(tok) > 1 {
+				consumed := false
+				for j := 1; j < len(tok); j++ {
+					switch tok[j] {
+					case 'S':
+						if j+1 < len(tok) {
+							s = prependEnvSplitArgs(tok[j+1:], rem)
+						} else {
+							splitVal, skipPos := readShellLeadToken(rem)
+							afterArg := strings.TrimSpace(rem[skipPos:])
+							s = prependEnvSplitArgs(splitVal, afterArg)
+						}
+						consumed = true
+					case 'u', 'C':
+						if j+1 < len(tok) {
+							s = rem
+						} else {
+							_, skipPos := readShellLeadToken(rem)
+							s = strings.TrimSpace(rem[skipPos:])
+						}
+						consumed = true
+					}
+					if consumed {
+						break
+					}
+				}
+				if !consumed {
+					s = rem
+				}
+				continue
+			}
+			if tok == "-" || isShellAssignment(tok) {
 				s = rem
 				continue
 			}
+		}
+		return s
+	}
+	return ""
+}
+
+func skipNohupWrapperArgs(rest string) string {
+	s := rest
+	for s != "" {
+		tok, nextPos := readShellLeadToken(s)
+		if tok == "" {
+			return ""
+		}
+		rem := strings.TrimSpace(s[nextPos:])
+		if tok == "--" {
+			return rem
 		}
 		return s
 	}
@@ -824,6 +987,78 @@ func splitTopLevelCommandSegments(cmd string) []string {
 		segments = append(segments, tail)
 	}
 	return segments
+}
+
+func splitTopLevelPipelineStages(cmd string) []string {
+	var stages []string
+	start := 0
+	n := len(cmd)
+	for i := 0; i < n; {
+		ch := cmd[i]
+		if ch == '"' {
+			i = scanDoubleQuotedEnd(cmd, i)
+			continue
+		}
+		if ch == '\'' {
+			i = scanSingleQuotedEnd(cmd, i)
+			continue
+		}
+		if ch == '\\' && i+1 < n {
+			i += 2
+			continue
+		}
+		if ch == '`' {
+			end := i + 1
+			for end < n && cmd[end] != '`' {
+				if cmd[end] == '\\' && end+1 < n {
+					end += 2
+					continue
+				}
+				end++
+			}
+			if end < n {
+				i = end + 1
+				continue
+			}
+		}
+		if ch == '(' {
+			if closeEnd := findBalancedDelimiterEnd(cmd, i, '(', ')'); closeEnd != -1 {
+				i = closeEnd
+				continue
+			}
+			i++
+			continue
+		}
+		if ch == '{' {
+			if closeEnd := findBalancedDelimiterEnd(cmd, i, '{', '}'); closeEnd != -1 {
+				i = closeEnd
+				continue
+			}
+			i++
+			continue
+		}
+		if ch == '|' {
+			if i+1 < n && cmd[i+1] == '|' {
+				i += 2
+				continue
+			}
+			if stage := strings.TrimSpace(cmd[start:i]); stage != "" {
+				stages = append(stages, stage)
+			}
+			if i+1 < n && cmd[i+1] == '&' {
+				i += 2
+			} else {
+				i++
+			}
+			start = i
+			continue
+		}
+		i++
+	}
+	if tail := strings.TrimSpace(cmd[start:]); tail != "" {
+		stages = append(stages, tail)
+	}
+	return stages
 }
 
 func unquoteShellScriptArg(raw string) string {

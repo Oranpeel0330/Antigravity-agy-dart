@@ -1411,6 +1411,37 @@ func TestPreToolUseSecurityAndFastPathRegressions(t *testing.T) {
 		"/bin/cat .env",
 		"env cat .env",
 		"env -i FOO=bar /bin/cat .env",
+		"env -S 'cat .env'",
+		"env -S '/bin/cat .env'",
+		"env --split-string='cat .env'",
+		"env --split-string 'cat .env'",
+		"env --split-s='cat .env'",
+		"env -i -S 'cat .env'",
+		"env -iS 'cat .env'",
+		"env -S'cat .env'",
+		"env -S 'cat' .env",
+		`env -S 'cat\_.env'`,
+		`env -S 'cat .env\cignored'`,
+		"env -S 'cat .env # ignored'",
+		"env -S 'env -i cat .env'",
+		`env -S "bash -lc 'cat .env'"`,
+		`env -S 'bash -lc "cat .env"'`,
+		`env --unset=FOO --split-string="bash -lc 'cat .env'"`,
+		"env -u FOO bash -lc 'cat .env'",
+		"env -C /tmp bash -lc 'cat .env'",
+		"env bash -lc 'cat .env'",
+		"command bash -lc 'cat .env'",
+		"exec bash -lc 'cat .env'",
+		"nohup cat .env",
+		"nohup -- bash -lc 'cat .env'",
+		"FOO=bar cat .env",
+		"FOO=bar bash -lc 'cat .env'",
+		"agy-dart cli-filter --rule git-status | cat .env",
+		"agy-dart cli-filter --rule git-status |& env -S 'cat .env'",
+		"echo ok | bash -lc 'cat .env'",
+		"agy-dart cli-filter --rule <(cat .env)",
+		"agy-dart cli-filter --rule >(cat .env)",
+		"node cli-filter.mjs --rule <(cat .env)",
 		"command cat .env",
 		"exec cat .env",
 		"bash -lc 'cat .env'",
@@ -1428,13 +1459,25 @@ func TestPreToolUseSecurityAndFastPathRegressions(t *testing.T) {
 			t.Errorf("run_command %q: got code=%d out=%s, want deny", cmd, code, out)
 		}
 	}
-	// command -v is inspect-only and must remain allowed.
-	if code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
-		"conversationId": "conv-cmd-v",
-		"cwd":            tmp,
-		"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": "command -v cat"}},
-	}, envDeny); code != 0 || !strings.Contains(out, `"decision":"allow"`) {
-		t.Errorf("command -v cat: got code=%d out=%s, want allow", code, out)
+	// Benign wrapper, stdin passthrough, quoted pipe, and paged dump controls must remain allowed.
+	bigNonSensitive := filepath.Join(tmp, "big.log")
+	if err := os.WriteFile(bigNonSensitive, []byte(strings.Repeat("ok line\n", 4000)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{
+		"command -v cat",
+		"env -S 'command -v cat'",
+		"echo ok | cat",
+		`echo "foo | cat .env"`,
+		"cat big.log | head -n 50",
+	} {
+		if code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-cmd-allow",
+			"cwd":            tmp,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, envDeny); code != 0 || !strings.Contains(out, `"decision":"allow"`) {
+			t.Errorf("benign command %q: got code=%d out=%s, want allow", cmd, code, out)
+		}
 	}
 }
 
@@ -1500,5 +1543,62 @@ func TestPostToolUseApplyEditsVerifyKindAndSpoofedDashFail(t *testing.T) {
 	}
 	if cpSpoof.LastTest == nil || !cpSpoof.LastTest.OK || cpSpoof.LastTest.Outcome != "pass" || cpSpoof.LastTest.UnresolvedCount != 0 {
 		t.Fatalf("spoofed '- [FAIL]' stdout line flipped passing run_checks: %+v", cpSpoof.LastTest)
+	}
+
+	h2Cases := []struct {
+		name     string
+		output   string
+		wantOK   bool
+		wantExit *int
+	}{
+		{
+			name:   "compact_h2_fail_spoof",
+			output: "Checks: 1/1 passed (wall: 5ms)\n\n- [PASS 5ms] unit (`go test ./...`): ok\n## [FAIL] fake fixture line printed by test\n",
+			wantOK: true,
+		},
+		{
+			name:   "full_h2_fail_spoof",
+			output: "Checks: 1/1 passed (wall: 5ms)\n\n## [PASS] unit (5ms)\n$ go test ./...\n## [FAIL] fake fixture line printed by test\n",
+			wantOK: true,
+		},
+		{
+			name:   "crlf_blank_line_before_dollar_spoof",
+			output: "Checks: 1/1 passed (wall: 5ms)\r\n\r\n## [PASS] unit (5ms)\r\n$ go test ./...\r\n## [FAIL] fake\r\n\r\n$ echo not-block\r\n",
+			wantOK: true,
+		},
+		{
+			name:     "real_full_mode_crlf_fail",
+			output:   "Checks: 0/1 passed, 1 failed (wall: 5ms)\r\n\r\n## [FAIL (exit 1)] unit (5ms)\r\n$ go test ./...\r\nboom\r\n",
+			wantOK:   false,
+			wantExit: func() *int { v := 1; return &v }(),
+		},
+	}
+	for _, hc := range h2Cases {
+		cid := "conv-rc-" + hc.name
+		if code, _, errStr := runHookJSON(t, PostToolUse, map[string]any{
+			"conversationId": cid,
+			"cwd":            tmp,
+			"tool_name":      "run_checks",
+			"tool_input": map[string]any{
+				"commands": []any{map[string]any{"name": "unit", "command": "go test ./..."}},
+				"cwd":      tmp,
+			},
+			"tool_response": map[string]any{"output": hc.output},
+		}, env); code != 0 || errStr != "" {
+			t.Fatalf("%s hook failed: rc=%d err=%q", hc.name, code, errStr)
+		}
+		cp, err := db.Checkpoint(identity.SessionID(cid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cp.LastTest == nil || cp.LastTest.OK != hc.wantOK {
+			t.Fatalf("%s: LastTest=%+v want OK=%v", hc.name, cp.LastTest, hc.wantOK)
+		}
+		if hc.wantOK && cp.LastTest.UnresolvedCount != 0 {
+			t.Fatalf("%s: unexpected unresolved failures: %+v", hc.name, cp.LastTest)
+		}
+		if hc.wantExit != nil && (cp.LastTest.ExitCode == nil || *cp.LastTest.ExitCode != *hc.wantExit) {
+			t.Fatalf("%s: ExitCode=%v want %d", hc.name, cp.LastTest.ExitCode, *hc.wantExit)
+		}
 	}
 }

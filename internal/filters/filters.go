@@ -79,7 +79,7 @@ func hasUnquotedShellChain(cmd string) bool {
 		if ch == ';' || ch == '|' || ch == '&' || ch == '\n' || ch == '\r' || ch == '`' {
 			return true
 		}
-		if ch == '$' && i+1 < len(cmd) && cmd[i+1] == '(' {
+		if (ch == '$' || ch == '<' || ch == '>') && i+1 < len(cmd) && cmd[i+1] == '(' {
 			return true
 		}
 	}
