@@ -323,6 +323,15 @@ func TestSidecarStatsIncludesNetROIAndAppScope(t *testing.T) {
 		} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 503 {
 			t.Fatalf("expected 503 apiError on nil DB stale purge, got %T (%v)", err, err)
 		}
+		for _, staleData := range []map[string]any{
+			{"scope": "stale", "sessionId": "all"},
+			{"scope": "stale", "conversationId": "all"},
+		} {
+			gotScope, gotSess, gotWT, err := resolvePurgeTarget(staleData)
+			if err != nil || gotScope != store.PurgeStale || gotSess != "" || gotWT != "" {
+				t.Fatalf("resolvePurgeTarget(%v) = (%q, %q, %q, %v), want (%q, \"\", \"\", nil)", staleData, gotScope, gotSess, gotWT, err, store.PurgeStale)
+			}
+		}
 	})
 
 	t.Run("db_read_errors_surface_instead_of_zeroed_ok", func(t *testing.T) {
