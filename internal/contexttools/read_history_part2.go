@@ -459,9 +459,7 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 								batch = nil
 							} else if matched {
 								if idx == groupBatchIndex {
-									if len(batch.receipts) == 0 {
-										unfinishedGroups++
-									}
+									batch.groupReplies++
 								} else if !ambiguousWS && idx >= 0 && idx < len(batch.calls) {
 									ambiguousWS = rhConfirmsOtherWorkspace(batch.planner, batch.calls[idx], step, cwd)
 								}
@@ -511,6 +509,10 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 									}
 									registerRHMirror(mirrors, location, pair, rec, step, isCompact)
 									if idx == groupBatchIndex {
+										if !batch.countedUnfinished {
+											batch.countedUnfinished = true
+											unfinishedGroups++
+										}
 										batch.receipts = append(batch.receipts, pair)
 									} else {
 										pairs = append(pairs, pair)
@@ -533,10 +535,11 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 									}
 								}
 								if idx == groupBatchIndex {
-									if rec == nil {
-										batch = nil
-									} else if len(batch.receipts) >= len(batch.calls) {
-										unfinishedGroups--
+									if batch.groupReplies >= len(batch.calls) {
+										if batch.countedUnfinished {
+											unfinishedGroups--
+											batch.countedUnfinished = false
+										}
 										pairs = append(pairs, batch.receipts...)
 										batch = nil
 									}

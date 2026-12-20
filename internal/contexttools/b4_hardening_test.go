@@ -539,3 +539,90 @@ func TestOversizedUserInputSuppressesEarlierPermissionGrantAcrossAllSurfaces(t *
 		})
 	}
 }
+
+func TestReadHistoryGroupedBatchPreservesValidReceiptsOnNilReply(t *testing.T) {
+	cwd, _, db, d, writeLog := newHistoryGapFixture(t, "conv-rh-grp-nil-1")
+	pub := filepath.Join(cwd, "pub.md")
+	sec := filepath.Join(cwd, ".env")
+	if err := os.WriteFile(pub, []byte("public-text\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sec, []byte("SECRET=123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeLog("transcript.jsonl", []map[string]any{
+		{"type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE", "step_index": 1, "timestamp": "2026-12-16T00:00:00Z", "tool_calls": []map[string]any{
+			{"name": "read_file", "args": map[string]any{"Path": sec}},
+			{"name": "read_file", "args": map[string]any{"Path": pub}},
+		}},
+		{"type": "GENERIC", "source": "MODEL", "status": "DONE", "step_index": 2, "content": "error: permission denied"},
+		rhTestNativeReply(3, "public-text"),
+		{"type": "CHECKPOINT", "compacted": true, "step_index": 4, "timestamp": "2026-12-16T00:01:00Z"},
+	})
+	avail, inc := indexReadHistory(db, identity.ConvID("conv-rh-grp-nil-1"), cwd, d.BrainRoots, !d.DisableDefaultBrainRoots, false)
+	if avail || inc {
+		t.Fatalf("sensitive+pub grouped batch: avail=%v incomplete=%v, want false/false", avail, inc)
+	}
+
+	cwd2, _, db2, d2, writeLog2 := newHistoryGapFixture(t, "conv-rh-grp-nil-2")
+	pub2 := filepath.Join(cwd2, "a.md")
+	if err := os.WriteFile(pub2, []byte("hello-a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeLog2("transcript.jsonl", []map[string]any{
+		{"type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE", "step_index": 1, "timestamp": "2026-12-16T00:00:00Z", "tool_calls": []map[string]any{
+			{"name": "read_file", "args": map[string]any{"Path": pub2}},
+			{"name": "read_file", "args": map[string]any{"Path": filepath.Join(cwd2, "missing.md")}},
+		}},
+		rhTestNativeReply(2, "hello-a"),
+		{"type": "GENERIC", "source": "MODEL", "status": "ERROR", "step_index": 3, "content": "ENOENT"},
+		{"type": "CHECKPOINT", "compacted": true, "step_index": 4, "timestamp": "2026-12-16T00:01:00Z"},
+	})
+	avail2, inc2 := indexReadHistory(db2, identity.ConvID("conv-rh-grp-nil-2"), cwd2, d2.BrainRoots, !d2.DisableDefaultBrainRoots, false)
+	if !avail2 || inc2 {
+		t.Fatalf("pub+ENOENT grouped batch: avail=%v incomplete=%v, want true/false", avail2, inc2)
+	}
+}
+
+func TestCtxStatsIsolatesExplicitConfigDirFromHome(t *testing.T) {
+	home := t.TempDir()
+	customCfg := t.TempDir()
+	ws := t.TempDir()
+	db, err := store.Open(pathutil.Abs(filepath.Join(t.TempDir(), "ctx.db")), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	homePlugin := filepath.Join(home, ".gemini", "config", "plugins", "agy-dart")
+	if err := os.MkdirAll(homePlugin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(homePlugin, "mcp_config.json"), []byte(`{"mcpServers":{"fast":{"tools":{"a":{"eager":true}}},"context":{"tools":{"b":{"eager":true}}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := Deps{
+		Env: config.MapEnv{
+			Vars: map[string]string{
+				"HOME":                   home,
+				"ANTIGRAVITY_CONFIG_DIR": customCfg,
+				"AGY_DART_CONFIG_PATH":   filepath.Join(t.TempDir(), "no-config.json"),
+			},
+			HomeDir: home,
+			CwdDir:  ws,
+		},
+		Store: func() (*store.DB, error) { return db, nil },
+	}
+	rep := d.callStats(context.Background(), mcp.Call{Args: json.RawMessage(`{"cwd":"` + filepath.ToSlash(ws) + `"}`)})
+	var parsed struct {
+		NetROI struct {
+			CurrentToolLoading string `json:"currentToolLoading"`
+		} `json:"netRoi"`
+	}
+	if err := json.Unmarshal([]byte(rep.Fit(8800).Text), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.NetROI.CurrentToolLoading != "fast-eager" {
+		t.Fatalf("ctx_stats leaked $HOME toolLoading=%q with explicit ANTIGRAVITY_CONFIG_DIR, want fast-eager", parsed.NetROI.CurrentToolLoading)
+	}
+}

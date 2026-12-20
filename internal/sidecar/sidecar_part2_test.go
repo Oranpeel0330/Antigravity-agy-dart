@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -881,5 +883,35 @@ func TestSidecarSecurityContainmentAndHeaderValidation(t *testing.T) {
 		if recM.Code != http.StatusBadRequest {
 			t.Fatalf("POST /api/maintenance %s: got %d, want 400 (%s)", badBody, recM.Code, recM.Body.String())
 		}
+	}
+}
+
+func TestHandleHandoffUsesDepsEnv(t *testing.T) {
+	fakeGemini := t.TempDir()
+	convID := "conv-handoff-env-123"
+	logsDir := filepath.Join(fakeGemini, "antigravity", "brain", convID, ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tx := filepath.Join(logsDir, "transcript.jsonl")
+	if err := os.WriteFile(tx, []byte(`{"step_index":0,"type":"USER_INPUT","content":"Do not edit secrets.yaml"}`+"\n"+`{"step_index":1,"type":"CHECKPOINT","compacted":true}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(ServiceDeps{
+		Env: config.MapEnv{
+			HomeDir: t.TempDir(),
+			Vars:    map[string]string{"ANTIGRAVITY_GEMINI_DIR": fakeGemini},
+		},
+	})
+	res, err := svc.handleHandoff(context.Background(), &http.Request{Method: http.MethodPost}, map[string]any{
+		"conversationId": convID,
+		"confirmed":      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hr := res.(HandoffResponse)
+	if !strings.Contains(hr.Markdown, "secrets.yaml") {
+		t.Fatalf("handleHandoff ignored ServiceDeps.Env ANTIGRAVITY_GEMINI_DIR; markdown=%q", hr.Markdown)
 	}
 }

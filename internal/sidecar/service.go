@@ -604,7 +604,11 @@ func (s *Service) handleHandoff(ctx context.Context, r *http.Request, data map[s
 
 	var txPath pathutil.Abs
 	if confirmedConv {
-		if p, err := transcript.LocateTranscript(identity.ConvID(responseConvID)); err == nil {
+		var geminiDir string
+		if s.deps.Env != nil {
+			geminiDir, _ = s.deps.Env.Lookup("ANTIGRAVITY_GEMINI_DIR")
+		}
+		if p, _, err := transcript.LocateTranscriptForCacheDiagWithEnv(identity.ConvID(responseConvID), home, geminiDir); err == nil {
 			txPath = p
 		}
 	}

@@ -82,6 +82,29 @@ type Brief struct {
 
 const nextStepLine = "Continue from the checkpoint and indexed handles above; use `ctx_search` / `ctx_chunk_window` to inspect specific indexed details instead of re-reading full files."
 
+func deriveBrainRootFromTranscriptPath(txPath pathutil.Abs, convID identity.ConvID) pathutil.Abs {
+	if txPath == "" || convID == "" {
+		return ""
+	}
+	logsDir := filepath.Dir(string(txPath))
+	if !strings.EqualFold(filepath.Base(logsDir), "logs") {
+		return ""
+	}
+	sysGenDir := filepath.Dir(logsDir)
+	if !strings.EqualFold(filepath.Base(sysGenDir), ".system_generated") {
+		return ""
+	}
+	convDir := filepath.Dir(sysGenDir)
+	if filepath.Base(convDir) != string(identity.SanitizeConvID(string(convID))) {
+		return ""
+	}
+	root := filepath.Dir(convDir)
+	if root == "" || root == convDir {
+		return ""
+	}
+	return pathutil.Abs(root)
+}
+
 func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 	if ctx == nil {
 		ctx = context.Background()
@@ -134,12 +157,17 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 				rawCP = gotRaw
 			}
 		}
+		var brainRoots []pathutil.Abs
+		if root := deriveBrainRootFromTranscriptPath(opts.TranscriptPath, identity.ConvID(sid)); root != "" {
+			brainRoots = []pathutil.Abs{root}
+		}
 		rec := RecoverSession(RecoverSessionOptions{
 			ConvID:              identity.ConvID(sid),
 			Store:               q,
 			Checkpoint:          rawCP,
 			CheckpointSessionID: sid,
 			TranscriptPath:      opts.TranscriptPath,
+			BrainRoots:          brainRoots,
 			IncludeDefaultRoots: true,
 			ConstraintDetail:    false,
 		})
