@@ -1516,7 +1516,14 @@ func unwrapCommandWrappers(cmd string) unwrapResult {
 	cur := cmd
 	pos := 0
 	splices := 0
+	lastChdir := ""
 	res := unwrapResult{}
+	flushChdir := func() {
+		if lastChdir != "" {
+			res.chdirs = append(res.chdirs, lastChdir)
+			lastChdir = ""
+		}
+	}
 	baseName := func(raw string) string {
 		s := strings.ReplaceAll(raw, "\\", "/")
 		if idx := strings.LastIndexByte(s, '/'); idx >= 0 {
@@ -1560,6 +1567,7 @@ func unwrapCommandWrappers(cmd string) unwrapResult {
 				flagSaved := pos
 				flagTok, flagEnd := readShellToken(cur, pos)
 				if flagTok == "" {
+					flushChdir()
 					return res
 				}
 				pos = flagEnd
@@ -1572,6 +1580,7 @@ func unwrapCommandWrappers(cmd string) unwrapResult {
 				if flagTok == "-S" || (len(flagTok) >= 3 && strings.HasPrefix("--split-string", flagTok)) {
 					splitArg, splitEnd := readShellToken(cur, pos)
 					if !spliceEnvSplit(splitArg, splitEnd) {
+						flushChdir()
 						return res
 					}
 					restarted = true
@@ -1580,26 +1589,27 @@ func unwrapCommandWrappers(cmd string) unwrapResult {
 				if eqIdx := strings.IndexByte(flagTok, '='); eqIdx >= 3 && strings.HasPrefix("--split-string", flagTok[:eqIdx]) {
 					splitArg := flagTok[eqIdx+1:]
 					if !spliceEnvSplit(splitArg, pos) {
+						flushChdir()
 						return res
 					}
 					restarted = true
 					break
 				}
-				if flagTok == "-u" || flagTok == "-a" || flagTok == "--unset" || flagTok == "--argv0" {
+				if flagTok == "-u" || flagTok == "-a" || flagTok == "--argv0" || (len(flagTok) >= 3 && strings.HasPrefix("--unset", flagTok)) {
 					_, pos = readShellToken(cur, pos)
 					continue
 				}
-				if flagTok == "-C" || flagTok == "--chdir" {
+				if flagTok == "-C" || (len(flagTok) >= 3 && strings.HasPrefix("--chdir", flagTok)) {
 					var dir string
 					dir, pos = readShellToken(cur, pos)
 					if dir != "" {
-						res.chdirs = append(res.chdirs, dir)
+						lastChdir = dir
 					}
 					continue
 				}
-				if strings.HasPrefix(flagTok, "--chdir=") {
-					if dir := flagTok[len("--chdir="):]; dir != "" {
-						res.chdirs = append(res.chdirs, dir)
+				if eqIdx := strings.IndexByte(flagTok, '='); eqIdx >= 3 && strings.HasPrefix("--chdir", flagTok[:eqIdx]) {
+					if dir := flagTok[eqIdx+1:]; dir != "" {
+						lastChdir = dir
 					}
 					continue
 				}
@@ -1615,6 +1625,7 @@ func unwrapCommandWrappers(cmd string) unwrapResult {
 								splitArg, tailIdx = readShellToken(cur, pos)
 							}
 							if !spliceEnvSplit(splitArg, tailIdx) {
+								flushChdir()
 								return res
 							}
 							restarted = true
@@ -1628,7 +1639,7 @@ func unwrapCommandWrappers(cmd string) unwrapResult {
 								dir, pos = readShellToken(cur, pos)
 							}
 							if dir != "" {
-								res.chdirs = append(res.chdirs, dir)
+								lastChdir = dir
 							}
 							break
 						}
@@ -1653,6 +1664,7 @@ func unwrapCommandWrappers(cmd string) unwrapResult {
 			if restarted {
 				continue
 			}
+			flushChdir()
 			continue
 		case "command":
 			for {
