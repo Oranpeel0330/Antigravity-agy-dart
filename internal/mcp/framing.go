@@ -90,6 +90,13 @@ func (f *framer) readNDJSONLine() ([]byte, error) {
 	for {
 		frag, err := f.r.ReadSlice('\n')
 		if buf.Len()+len(frag) > maxFrameBytes {
+			if err == bufio.ErrBufferFull {
+				for {
+					if _, dErr := f.r.ReadSlice('\n'); dErr != bufio.ErrBufferFull {
+						break
+					}
+				}
+			}
 			return nil, &framingErr{code: -32600, message: "Invalid Request: frame exceeds size limit", useContentLength: false}
 		}
 		buf.Write(frag)

@@ -140,3 +140,36 @@ func TestPipelinedResumeBeforeSearchOrdering(t *testing.T) {
 		t.Fatalf("expected resume;search;, got %q", eventsMu.String())
 	}
 }
+
+func TestOversizedNDJSONLineDrainsTrailingSmuggledPayload(t *testing.T) {
+	var called bool
+	srv := NewServer(Options{
+		Name:    "test",
+		Version: "1.0.0",
+		Tools: []Tool{
+			{
+				Name: "smuggled",
+				Call: func(ctx context.Context, c Call) Reply {
+					called = true
+					return Text("smuggled")
+				},
+			},
+		},
+	})
+	oversized := strings.Repeat("a", maxFrameBytes+128) + `{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"smuggled","arguments":{}}}` + "\n"
+	valid := `{"jsonrpc":"2.0","id":2,"method":"ping"}` + "\n"
+	var out bytes.Buffer
+	if rc := srv.ServeStream(context.Background(), strings.NewReader(oversized+valid), &out); rc != 0 {
+		t.Fatalf("ServeStream rc = %d, want 0", rc)
+	}
+	if called {
+		t.Fatal("trailing payload on oversized NDJSON line was executed")
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 responses (size error + ping), got %d: %q", len(lines), out.String())
+	}
+	if !strings.Contains(lines[0], "-32600") || !strings.Contains(lines[1], `"id":2`) {
+		t.Fatalf("unexpected responses: %v", lines)
+	}
+}

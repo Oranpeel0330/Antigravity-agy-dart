@@ -755,6 +755,9 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 						otherSlot.FailureExcerpt = top.FailureExcerpt
 						otherSlot.Summary = top.Summary
 						otherSlot.SourceID = top.SourceID
+						otherSlot.BatchTotalCount = 0
+						otherSlot.BatchKeys = nil
+						otherSlot.BatchCommands = nil
 						if top.At != "" {
 							otherSlot.At = top.At
 						}
@@ -763,7 +766,7 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 						prevCopy := top
 						otherSlot.PreviousFailure = &prevCopy
 					}
-				} else if !otherSlot.OK && !wasTimeout {
+				} else if !otherSlot.OK && !wasTimeout && !otherSlot.MissingDetails {
 					zero := 0
 					otherSlot.OK = true
 					otherSlot.Outcome = "pass"
@@ -771,6 +774,8 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 					otherSlot.FailureExcerpt = ""
 					otherSlot.PreviousFailure = nil
 					otherSlot.At = nowIso
+				} else if wasTimeout {
+					otherSlot.PreviousFailure = nil
 				}
 				if ob, oErr := json.Marshal(otherSlot); oErr == nil {
 					if isBuild {
