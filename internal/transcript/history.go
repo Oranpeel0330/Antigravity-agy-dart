@@ -401,11 +401,11 @@ type InstructionRecoveryResult struct {
 }
 
 var (
-	reRevocation  = regexp.MustCompile(`(?i)\b(?:no longer|revoke|cancel|stop allowing|do not allow|disallow|forbid)\b`)
-	reRestriction = regexp.MustCompile(`(?i)\b(?:do not|don't|never|must not|only|avoid|without|forbid|prohibit)\b`)
+	reRevocation  = regexp.MustCompile(`(?i)\b(?:no longer|revoke|cancel|stop allowing|do not allow|disallow|forbid)\b|撤销|撤回|收回|取消|不再允许`)
+	reRestriction = regexp.MustCompile(`(?i)\b(?:do not|don't|never|must not|not allowed|only|avoid|without|forbid|prohibit)\b|禁止|严禁|不要|不得|不能|请勿|切勿|不允许|不可以|不可|只读`)
 	reCondition   = regexp.MustCompile(`(?i)\b(?:until|unless|before|after|when|only if|require|verify)\b`)
 	reScope       = regexp.MustCompile(`(?i)\b(?:only in|inside|scope|limit to|restrict to|within)\b`)
-	reGrant       = regexp.MustCompile(`(?i)\b(?:allow|permit|approved|you may|go ahead|authorized|grant)\b`)
+	reGrant       = regexp.MustCompile(`(?i)\b(?:allow|permit|approved|you may|you can|you\s+are\s+(?:now\s+)?(?:allowed|authorized|permitted)\s+to|you['’]re\s+(?:now\s+)?(?:allowed|authorized|permitted)\s+to|go ahead|authorized|grant)\b|(?:允许|可以|请(?:你)?)(?:编辑|修改|改动|改|读取|查看)`)
 )
 
 func ClassifyInstructionKind(text string) InstructionKind {

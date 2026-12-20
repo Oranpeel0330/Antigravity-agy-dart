@@ -449,14 +449,21 @@ func MergeUserInputText(topText, itemsText string) string {
 			topHasRestrict = true
 		}
 	}
+	firstTopIdx := -1
+	for i, line := range itemLines {
+		if seen[line] {
+			firstTopIdx = i
+			break
+		}
+	}
 	var preGrants []string
 	var extraLines []string
-	for _, line := range itemLines {
+	for i, line := range itemLines {
 		if seen[line] {
 			continue
 		}
 		seen[line] = true
-		if topHasRestrict && ClassifyInstructionKind(line) == InstructionGrant {
+		if (firstTopIdx >= 0 && i < firstTopIdx) || (topHasRestrict && ClassifyInstructionKind(line) == InstructionGrant) {
 			preGrants = append(preGrants, line)
 		} else {
 			extraLines = append(extraLines, line)

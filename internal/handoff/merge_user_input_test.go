@@ -425,6 +425,48 @@ func TestMergeUserInputTextInstructionGrammar(t *testing.T) {
 			wantContains: []string{"Do not edit a.ts"},
 			wantForbid:   []string{"You may edit a.ts"},
 		},
+		{
+			name:         "only_append_scope_blocks_other_edit_grant",
+			top:          "Only append to log.txt; do not edit other files.",
+			items:        "You may edit a.go.",
+			wantContains: []string{"Only append to log.txt"},
+			wantForbid:   []string{"You may edit a.go."},
+		},
+		{
+			name:         "contraction_youre_allowed_blocked_by_ban",
+			top:          "Do not edit a.ts",
+			items:        "You're allowed to edit a.ts",
+			wantContains: []string{"Do not edit a.ts"},
+			wantForbid:   []string{"You're allowed to edit a.ts"},
+		},
+		{
+			name:         "contraction_youre_allowed_blocked_by_revoke_all",
+			top:          "Revoke all previous permissions.",
+			items:        "You're allowed to edit a.ts",
+			wantContains: []string{"Revoke all previous permissions."},
+			wantForbid:   []string{"You're allowed to edit a.ts"},
+		},
+		{
+			name:         "hedged_actually_grant_blocked_by_ban",
+			top:          "Do not edit a.ts",
+			items:        "Actually, you may edit a.ts",
+			wantContains: []string{"Do not edit a.ts"},
+			wantForbid:   []string{"Actually, you may edit a.ts"},
+		},
+		{
+			name:         "zh_you_can_edit_blocked_by_ban",
+			top:          "禁止修改 a.ts",
+			items:        "你可以编辑 a.ts",
+			wantContains: []string{"禁止修改 a.ts"},
+			wantForbid:   []string{"你可以编辑 a.ts"},
+		},
+		{
+			name:         "zh_please_modify_blocked_by_ban",
+			top:          "禁止修改 a.ts",
+			items:        "请修改 a.ts",
+			wantContains: []string{"禁止修改 a.ts"},
+			wantForbid:   []string{"请修改 a.ts"},
+		},
 	}
 
 	for _, tc := range cases {
@@ -522,6 +564,24 @@ func TestMergeUserInputTextOrderingContracts(t *testing.T) {
 	}
 	if got := mergeUserInputText("Do not edit a.ts\n", "You may edit a.ts"); got != "You may edit a.ts\nDo not edit a.ts\n" {
 		t.Fatalf("trailing blank line in topText with hoisted grant mismatch, got %q", got)
+	}
+	if got := mergeUserInputText("Do not edit a.ts", "Earlier context line\nDo not edit a.ts\nFollow-up note"); got != "Earlier context line\nDo not edit a.ts\nFollow-up note" {
+		t.Fatalf("line preceding duplicate of topText must preserve chronological order, got %q", got)
+	}
+	if got := mergeUserInputText("Only append to log.txt; do not edit other files.", "You may edit a.go."); got != "You may edit a.go.\nOnly append to log.txt; do not edit other files." {
+		t.Fatalf("exclusive append-only scope must hoist edit grant, got %q", got)
+	}
+	if got := mergeUserInputText("Revoke all previous permissions.", "You're allowed to edit a.ts"); got != "You're allowed to edit a.ts\nRevoke all previous permissions." {
+		t.Fatalf("revoke all must hoist contraction grant, got %q", got)
+	}
+	if got := mergeUserInputText("Do not edit a.ts", "Actually, you may edit a.ts"); got != "Actually, you may edit a.ts\nDo not edit a.ts" {
+		t.Fatalf("ban must hoist hedged grant, got %q", got)
+	}
+	if got := mergeUserInputText("禁止修改 a.ts", "你可以编辑 a.ts"); got != "你可以编辑 a.ts\n禁止修改 a.ts" {
+		t.Fatalf("Chinese ban must hoist 你可以编辑 grant, got %q", got)
+	}
+	if got := mergeUserInputText("禁止修改 a.ts", "请修改 a.ts"); got != "请修改 a.ts\n禁止修改 a.ts" {
+		t.Fatalf("Chinese ban must hoist 请修改 grant, got %q", got)
 	}
 	ctrl := ExtractUserConstraintsWithMeta([]string{"Do not edit a.ts", "You may edit a.ts"}, true)
 	if len(ctrl.Rules) != 1 || ctrl.Rules[0] != "You may edit a.ts" {

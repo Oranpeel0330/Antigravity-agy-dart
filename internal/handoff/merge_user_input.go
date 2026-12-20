@@ -329,6 +329,56 @@ func mergeUserInputText(topText, itemsText string) string {
 	normTop := strings.ReplaceAll(strings.ReplaceAll(topText, "\r\n", "\n"), "\r", "\n")
 	topRawLines := strings.Split(normTop, "\n")
 	normItems := strings.ReplaceAll(strings.ReplaceAll(itemsText, "\r\n", "\n"), "\r", "\n")
+	itemRawLines := strings.Split(normItems, "\n")
+
+	firstTopIdx := -1
+	{
+		var scanFence *fenceState
+		var scanReport *reportState
+		for idx, rawLine := range itemRawLines {
+			nextFence, isBoundary := stepFenceState(scanFence, rawLine)
+			trimmed := strings.TrimSpace(rawLine)
+			if isBoundary {
+				scanFence = nextFence
+				if scanReport != nil && scanFence == nil {
+					scanReport.heading = false
+				}
+				continue
+			}
+			if scanFence != nil {
+				continue
+			}
+			if trimmed == "" {
+				if scanReport != nil {
+					scanReport.blank = true
+				}
+				continue
+			}
+			_, isBullet := stripBulletPrefix(trimmed)
+			indent := len(rawLine) - len(strings.TrimLeft(rawLine, " \t"))
+			if scanReport != nil {
+				sibling := isBullet && scanReport.hasListInd && indent >= scanReport.listIndent
+				if !scanReport.blank || scanReport.heading || sibling || indent > scanReport.indent {
+					if isBullet && !scanReport.hasListInd {
+						scanReport.hasListInd = true
+						scanReport.listIndent = indent
+					}
+					scanReport.blank = false
+					scanReport.heading = false
+					continue
+				}
+				scanReport = nil
+			}
+			if seenTop[trimmed] {
+				firstTopIdx = idx
+				break
+			}
+			if lr := detectReportHeaderForLine(trimmed, indent); lr != nil {
+				scanReport = lr
+			}
+		}
+	}
+
 	var preGrants []string
 	var extraClauses []string
 	seenExtra := make(map[string]bool, len(itemLines))
@@ -337,7 +387,7 @@ func mergeUserInputText(topText, itemsText string) string {
 	reportBlankPending := false
 	lastTarget := ""
 
-	for _, rawLine := range strings.Split(normItems, "\n") {
+	for lineIdx, rawLine := range itemRawLines {
 		nextFence, isBoundary := stepFenceState(fence, rawLine)
 		trimmed := strings.TrimSpace(rawLine)
 		if isBoundary {
@@ -426,8 +476,13 @@ func mergeUserInputText(topText, itemsText string) string {
 		}
 
 		if !hasConflict {
-			extraClauses = append(extraClauses, trimmed)
-			lastTarget = "extra"
+			if firstTopIdx >= 0 && lineIdx < firstTopIdx && lineReport == nil {
+				preGrants = append(preGrants, trimmed)
+				lastTarget = "pre"
+			} else {
+				extraClauses = append(extraClauses, trimmed)
+				lastTarget = "extra"
+			}
 			continue
 		}
 		if len(clauses) == 1 {
