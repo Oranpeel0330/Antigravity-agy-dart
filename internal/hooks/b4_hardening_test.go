@@ -412,6 +412,34 @@ func TestSensitiveFileGuardBypassesAndZeroSQLiteFastPath(t *testing.T) {
 		`env -iS'cat .env'`,
 		`env -S 'sh -c' 'cat .env'`,
 		`env -S 'env -S "cat .env"'`,
+		`env -S 'cat\_.env'`,
+		`env -S "cat\_.env"`,
+		`env -S 'bash\_-lc\_"cat\_.env"'`,
+		`env -S 'cat\t.env'`,
+		`env -S 'cat\n.env'`,
+		`env -S 'cat\r.env'`,
+		`env -S 'cat\v.env'`,
+		`env -S 'cat\f.env'`,
+		`env -S 'echo hi\c.env'`,
+		`env -S 'obscured\_verb\_.env'`,
+		`env -S 'cat\_secret.pdf'`,
+		`env -S $'cat\n.env'`,
+		`env -S $'cat\t.env'`,
+		`env -S $'cat\x20.env'`,
+		`env -S $'cat\u0020\x2eenv'`,
+		`env -S $'cat\U00000020.env'`,
+		`env -S $'cat\040.env'`,
+		`env -S 'cat'$'\x20''.env'`,
+		`env -S 'cat\_.env`,
+		`env --split-string=$'cat\x20.env'`,
+		`env --split-string="cat\_.env"`,
+		`bash -c $'cat .env'`,
+		`bash -c $'cat\t.env'`,
+		`bash -c $'cat\x20.env'`,
+		`cat $'\x2eenv'`,
+		strings.Repeat("env -i ", 20) + "cat .env",
+		strings.Repeat("env -i ", 100) + "cat .env",
+		strings.Repeat("env -i ", 600) + "cat .env",
 		`agy-dart cli-filter "` + "`cat .env`" + `"`,
 		`node cli-filter.mjs "` + "`cat .env`" + `"`,
 		`cat .e\nv`,
@@ -425,6 +453,90 @@ func TestSensitiveFileGuardBypassesAndZeroSQLiteFastPath(t *testing.T) {
 		if m["decision"] != "deny" {
 			t.Fatalf("cmd=%q: expected deny, got %v", cmd, m)
 		}
+	}
+
+	// Deeply nested env -S (10x) and bash -c (8x) must fail closed via sensitive-target fallback.
+	nestedEnvS := `cat\_.env`
+	for range 10 {
+		nestedEnvS = `env -S '` + strings.ReplaceAll(nestedEnvS, `'`, `'\''`) + `'`
+	}
+	nestedBash := `cat .env`
+	for range 8 {
+		nestedBash = `bash -c '` + strings.ReplaceAll(nestedBash, `'`, `'\''`) + `'`
+	}
+	for _, tc := range []struct {
+		name string
+		cmd  string
+	}{
+		{"env_s_10x", nestedEnvS},
+		{"bash_c_8x", nestedBash},
+	} {
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-depth-guard",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+		}, envDeny)
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "deny" {
+			t.Fatalf("%s: expected deny, got %v", tc.name, m)
+		}
+	}
+
+	// Warn mode on env -S fallback must warn first, then allow after confirmation.
+	warnDB := filepath.Join(t.TempDir(), "warn.db")
+	envWarn := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":              warnDB,
+			"AGY_DART_SENSITIVE_FILE_GUARD": "warn",
+		},
+		HomeDir: ws,
+		CwdDir:  ws,
+	}
+	warnPayload := map[string]any{
+		"conversationId": "conv-env-s-warn",
+		"cwd":            ws,
+		"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": `env -S 'obscured\_.env'`}},
+	}
+	code, out, errStr := runHookJSON(t, PreToolUse, warnPayload, envWarn)
+	m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	if m["decision"] != "deny" || !strings.Contains(m["reason"].(string), "warning") {
+		t.Fatalf("expected warn-mode first call to warn/deny, got %v", m)
+	}
+	code, out, errStr = runHookJSON(t, PreToolUse, warnPayload, envWarn)
+	m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	if m["decision"] != "allow" {
+		t.Fatalf("expected warn-mode second call to confirm/allow, got %v", m)
+	}
+	otherWarnPayload := map[string]any{
+		"conversationId": "conv-env-s-warn",
+		"cwd":            ws,
+		"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": `env -S 'obscured2\_.env'`}},
+	}
+	code, out, errStr = runHookJSON(t, PreToolUse, otherWarnPayload, envWarn)
+	m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	if m["decision"] != "deny" || !strings.Contains(m["reason"].(string), "warning") {
+		t.Fatalf("expected distinct env -S command in warn mode to still warn, got %v", m)
+	}
+	freshWarnDB := filepath.Join(t.TempDir(), "warn-benign.db")
+	code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+		"conversationId": "conv-env-s-warn-benign",
+		"cwd":            ws,
+		"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": `env -S 'echo hello'`}},
+	}, config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                freshWarnDB,
+			"AGY_DART_SENSITIVE_FILE_GUARD":   "warn",
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: ws,
+		CwdDir:  ws,
+	})
+	m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	if m["decision"] != "allow" {
+		t.Fatalf("expected benign env -S in warn mode to allow, got %v", m)
+	}
+	if _, err := os.Stat(freshWarnDB); err == nil {
+		t.Fatalf("expected benign env -S in warn mode to keep 0-SQLite, found %s", freshWarnDB)
 	}
 
 	// Benign AGENTS.md read must preserve 0-SQLite fast path under off, warn, and deny.
@@ -455,8 +567,12 @@ func TestSensitiveFileGuardBypassesAndZeroSQLiteFastPath(t *testing.T) {
 	// Benign command lookups and Windows-style paths must remain allowed.
 	for _, benignCmd := range []string{
 		`command -v cat`,
+		`env -S 'echo hello'`,
+		`env -S 'command -v cat'`,
+		`env -S 'echo "a\_b"'`,
 		`"C:\bin\agy-dart.exe" cli-filter --rule git-status --b64 b:Z2l0IHN0YXR1cw`,
 		`echo $env:TEMP\notes.txt`,
+		`echo $env:TEMP\a.txt`,
 	} {
 		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
 			"conversationId": "conv-benign-cmd",
@@ -481,6 +597,28 @@ func TestSensitiveFileGuardBypassesAndZeroSQLiteFastPath(t *testing.T) {
 		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
 		if m["decision"] != "deny" {
 			t.Fatalf("symlink AGENTS.md -> .env expected deny, got %v", m)
+		}
+	}
+}
+
+func TestPOSIXDoubleQuoteAndANSICDecoding(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{`"cat\_.env"`, `cat\_.env`},
+		{`"C:\bin\agy-dart.exe"`, `C:\bin\agy-dart.exe`},
+		{`"a\"b\\c\` + "`" + `d\$e"`, "a\"b\\c`d$e"},
+		{"\"a\\\nb\"", "ab"},
+		{`$'cat\n\t\r\v\f\x20\u002e\U00000065\156\x76'`, "cat\n\t\r\v\f .env"},
+		{`'cat\_.env'`, `cat\_.env`},
+	} {
+		_, deobf, _, ok := leadingShellToken(tc.in)
+		if !ok || deobf != tc.want {
+			t.Errorf("leadingShellToken(%q) = (%q, %v), want (%q, true)", tc.in, deobf, ok, tc.want)
+		}
+		if got := unquoteShellScriptArg(tc.in); got != tc.want {
+			t.Errorf("unquoteShellScriptArg(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }

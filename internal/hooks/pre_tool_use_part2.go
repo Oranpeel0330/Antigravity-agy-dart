@@ -46,6 +46,11 @@ func stripQuotedLiterals(cmd string) string {
 	b.Grow(len(cmd))
 	for i := 0; i < len(cmd); {
 		ch := cmd[i]
+		if ch == '$' && i+1 < len(cmd) && cmd[i+1] == '\'' {
+			b.WriteString(`""`)
+			i = scanANSICQuotedEnd(cmd, i)
+			continue
+		}
 		if ch == '"' || ch == '\'' {
 			b.WriteString(`""`)
 			i++
@@ -88,7 +93,9 @@ func extractFileDumpTargets(cmdAfterVerb, verb string) []string {
 		}
 		for i < n && !isSpace(cmdAfterVerb[i]) && !isDelim(cmdAfterVerb[i]) {
 			c := cmdAfterVerb[i]
-			if c == '"' || c == '\'' {
+			if c == '$' && i+1 < n && cmdAfterVerb[i+1] == '\'' {
+				i = scanANSICQuotedEnd(cmdAfterVerb, i)
+			} else if c == '"' || c == '\'' {
 				q := c
 				i++
 				for i < n && cmdAfterVerb[i] != q {
@@ -163,7 +170,12 @@ func extractFileDumpTargets(cmdAfterVerb, verb string) []string {
 		startedWithQuote := i < n && (cmdAfterVerb[i] == '"' || cmdAfterVerb[i] == '\'')
 		for i < n && !isSpace(cmdAfterVerb[i]) && !isDelim(cmdAfterVerb[i]) {
 			ch := cmdAfterVerb[i]
-			if ch == '"' || ch == '\'' {
+			if ch == '$' && i+1 < n && cmdAfterVerb[i+1] == '\'' {
+				wasQuoted = true
+				dec, end, _ := decodeANSICQuoted(cmdAfterVerb, i)
+				tok.WriteString(dec)
+				i = end
+			} else if ch == '"' || ch == '\'' {
 				wasQuoted = true
 				q := ch
 				i++
