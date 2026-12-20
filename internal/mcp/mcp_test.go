@@ -625,4 +625,28 @@ func TestFramingShortFrameAndOversizedNDJSONDrain(t *testing.T) {
 	if !strings.Contains(outStr, "-32600") || strings.Count(outStr, "\n") != 1 {
 		t.Fatalf("expected single -32600 error line, got %q", outStr)
 	}
+
+	smuggledBody := `{"jsonrpc":"2.0","id":99,"method":"ping"}`
+	followUp := `{"jsonrpc":"2.0","id":100,"method":"ping"}` + "\n"
+	oversizedCL := fmt.Sprintf("Content-Length: %d\r\nX-Pad: %s\r\n\r\n%s%s", len(smuggledBody), strings.Repeat("A", maxHeaderBytes+1024), smuggledBody, followUp)
+	outBuf.Reset()
+	srv.ServeStream(context.Background(), strings.NewReader(oversizedCL), &outBuf)
+	clOut := outBuf.String()
+	if strings.Contains(clOut, `"id":99`) {
+		t.Fatalf("oversized Content-Length header executed smuggled id:99: %q", clOut)
+	}
+	if !strings.Contains(clOut, "oversized header") || !strings.Contains(clOut, `"id":100`) {
+		t.Fatalf("expected oversized header error and follow-up id:100 response, got %q", clOut)
+	}
+
+	lateCL := fmt.Sprintf("Content-Type: application/json\r\nX-Pad: %s\r\nContent-Length: %d\r\n\r\n%s%s", strings.Repeat("B", maxHeaderBytes+1024), len(smuggledBody), smuggledBody, followUp)
+	outBuf.Reset()
+	srv.ServeStream(context.Background(), strings.NewReader(lateCL), &outBuf)
+	lateOut := outBuf.String()
+	if strings.Contains(lateOut, `"id":99`) {
+		t.Fatalf("late oversized Content-Length header executed smuggled id:99: %q", lateOut)
+	}
+	if !strings.Contains(lateOut, "oversized header") || !strings.Contains(lateOut, `"id":100`) {
+		t.Fatalf("expected oversized header error and follow-up id:100 response for late CL, got %q", lateOut)
+	}
 }
