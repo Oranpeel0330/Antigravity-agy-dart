@@ -690,7 +690,15 @@ func resolveChdirSequence(rt *Runtime, cwdRaw string, dirs []string) string {
 	return active
 }
 
+func matchGNUEnvLongOpt(name, full, minPrefix string) bool {
+	return len(name) >= len(minPrefix) && strings.HasPrefix(full, name) && strings.HasPrefix(name, minPrefix)
+}
+
 func scanShellCommandPrefixes(s string) (shellPrefixScan, bool) {
+	return scanShellCommandPrefixesFrom(s, "", 0)
+}
+
+func scanShellCommandPrefixesFrom(s, initChdir string, depth int) (shellPrefixScan, bool) {
 	var res shellPrefixScan
 	pos := 0
 	for {
@@ -706,6 +714,34 @@ func scanShellCommandPrefixes(s string) (shellPrefixScan, bool) {
 		switch base {
 		case "env":
 			pos = end
+			lastChdir := initChdir
+			initChdir = ""
+			flushChdir := func() {
+				if lastChdir != "" {
+					res.envDirs = append(res.envDirs, lastChdir)
+					lastChdir = ""
+				}
+			}
+			handleSplit := func(splitVal string, valEnd int) (shellPrefixScan, bool) {
+				decoded := decodeEnvSplitString(splitVal)
+				combined := strings.TrimSpace(decoded + s[valEnd:])
+				if strings.HasPrefix(strings.TrimSpace(decoded), "-") && depth < maxShellDumpInspectDepth {
+					full := "env " + combined
+					inner, innerHasVerb := scanShellCommandPrefixesFrom(full, lastChdir, depth+1)
+					res.envDirs = append(res.envDirs, inner.envDirs...)
+					if len(inner.splitCmds) > 0 {
+						res.splitCmds = append(res.splitCmds, inner.splitCmds...)
+					} else if innerHasVerb && inner.cmdStart > 0 && inner.cmdStart < len(full) {
+						res.splitCmds = append(res.splitCmds, strings.TrimSpace(full[inner.cmdStart:]))
+					} else if combined != "" {
+						res.splitCmds = append(res.splitCmds, combined)
+					}
+					return res, false
+				}
+				flushChdir()
+				res.splitCmds = append(res.splitCmds, formatEnvSplitCommand(splitVal, s[valEnd:]))
+				return res, false
+			}
 			for {
 				_, fUnq, fStart, fEnd := nextShellWord(s, pos)
 				if fStart == fEnd {
@@ -715,52 +751,62 @@ func scanShellCommandPrefixes(s string) (shellPrefixScan, bool) {
 					pos = fEnd
 					break
 				}
-				if envAssignPrefixRE.MatchString(fUnq) || fUnq == "--ignore-environment" || fUnq == "--null" || fUnq == "--debug" {
+				if envAssignPrefixRE.MatchString(fUnq) {
 					pos = fEnd
 					continue
 				}
-				if fUnq == "--unset" {
-					_, _, vStart, vEnd := nextShellWord(s, fEnd)
-					if vStart == vEnd {
-						return res, false
+				if strings.HasPrefix(fUnq, "--") && len(fUnq) > 2 {
+					optName, optVal, hasEq := strings.Cut(fUnq[2:], "=")
+					switch {
+					case !hasEq && (matchGNUEnvLongOpt(optName, "ignore-environment", "ignore-e") ||
+						matchGNUEnvLongOpt(optName, "null", "n") ||
+						matchGNUEnvLongOpt(optName, "debug", "deb") ||
+						matchGNUEnvLongOpt(optName, "list-signal-handling", "l")):
+						pos = fEnd
+						continue
+					case matchGNUEnvLongOpt(optName, "block-signal", "b") ||
+						matchGNUEnvLongOpt(optName, "default-signal", "def") ||
+						matchGNUEnvLongOpt(optName, "ignore-signal", "ignore-s"):
+						pos = fEnd
+						continue
+					case matchGNUEnvLongOpt(optName, "unset", "u"):
+						if hasEq {
+							pos = fEnd
+							continue
+						}
+						_, _, vStart, vEnd := nextShellWord(s, fEnd)
+						if vStart == vEnd {
+							return res, false
+						}
+						pos = vEnd
+						continue
+					case matchGNUEnvLongOpt(optName, "chdir", "c"):
+						if hasEq {
+							if optVal != "" {
+								lastChdir = optVal
+							}
+							pos = fEnd
+							continue
+						}
+						_, vUnq, vStart, vEnd := nextShellWord(s, fEnd)
+						if vStart == vEnd {
+							return res, false
+						}
+						if vUnq != "" {
+							lastChdir = vUnq
+						}
+						pos = vEnd
+						continue
+					case matchGNUEnvLongOpt(optName, "split-string", "s"):
+						if hasEq {
+							return handleSplit(optVal, fEnd)
+						}
+						_, vUnq, vStart, vEnd := nextShellWord(s, fEnd)
+						if vStart == vEnd {
+							return res, false
+						}
+						return handleSplit(vUnq, vEnd)
 					}
-					pos = vEnd
-					continue
-				}
-				if fUnq == "--chdir" {
-					_, vUnq, vStart, vEnd := nextShellWord(s, fEnd)
-					if vStart == vEnd {
-						return res, false
-					}
-					if vUnq != "" {
-						res.envDirs = append(res.envDirs, vUnq)
-					}
-					pos = vEnd
-					continue
-				}
-				if strings.HasPrefix(fUnq, "--unset=") {
-					pos = fEnd
-					continue
-				}
-				if strings.HasPrefix(fUnq, "--chdir=") {
-					if dir := strings.TrimPrefix(fUnq, "--chdir="); dir != "" {
-						res.envDirs = append(res.envDirs, dir)
-					}
-					pos = fEnd
-					continue
-				}
-				if fUnq == "--split-string" {
-					_, vUnq, vStart, vEnd := nextShellWord(s, fEnd)
-					if vStart == vEnd {
-						return res, false
-					}
-					res.splitCmds = append(res.splitCmds, formatEnvSplitCommand(vUnq, s[vEnd:]))
-					return res, false
-				}
-				if strings.HasPrefix(fUnq, "--split-string=") {
-					splitVal := strings.TrimPrefix(fUnq, "--split-string=")
-					res.splitCmds = append(res.splitCmds, formatEnvSplitCommand(splitVal, s[fEnd:]))
-					return res, false
 				}
 				if strings.HasPrefix(fUnq, "-") && !strings.HasPrefix(fUnq, "--") && len(fUnq) > 1 {
 					consumed := false
@@ -794,7 +840,7 @@ func scanShellCommandPrefixes(s string) (shellPrefixScan, bool) {
 								pos = vEnd
 							}
 							if dir != "" {
-								res.envDirs = append(res.envDirs, dir)
+								lastChdir = dir
 							}
 							consumed = true
 						case 'S':
@@ -811,8 +857,7 @@ func scanShellCommandPrefixes(s string) (shellPrefixScan, bool) {
 								splitVal = vUnq
 								valEnd = vEnd
 							}
-							res.splitCmds = append(res.splitCmds, formatEnvSplitCommand(splitVal, s[valEnd:]))
-							return res, false
+							return handleSplit(splitVal, valEnd)
 						default:
 							known = false
 						}
@@ -831,6 +876,7 @@ func scanShellCommandPrefixes(s string) (shellPrefixScan, bool) {
 				pos = fStart
 				break
 			}
+			flushChdir()
 			continue
 		case "command":
 			pos = end

@@ -1602,10 +1602,16 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 			fmt.Sprintf(`env --chdir=%s cat sym.txt | head -n 50`, strconvQuotePOSIX(ws)),
 			fmt.Sprintf(`env --chdir %s cat sym.txt | head -n 50`, strconvQuotePOSIX(ws)),
 			fmt.Sprintf(`env -iC %s -S 'cat\_sym.txt'`, strconvQuotePOSIX(ws)),
-			fmt.Sprintf(`env -C %s -C sub cat sym2.txt | head -n 50`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env -C %s env -C sub cat sym2.txt | head -n 50`, strconvQuotePOSIX(ws)),
 			fmt.Sprintf(`env -C %s bash -c 'cat sym.txt | head -n 50'`, strconvQuotePOSIX(ws)),
-			fmt.Sprintf(`env -C %s -S '-C\_sub\_cat\_sym2.txt'`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env -C %s -S 'env\_-C\_sub\_cat\_sym2.txt'`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env -C %s -S '-i\_env\_-C\_sub\_cat\_sym2.txt'`, strconvQuotePOSIX(ws)),
 			fmt.Sprintf(`echo ok | env -C %s cat sym.txt | head -n 50`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env --block-signal=INT -C %s -S 'cat\_sym.txt'`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env --default-signal=INT -C %s -S 'cat\_sym.txt'`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env --ignore-signal=PIPE -C %s -S 'cat\_sym.txt'`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env --list-signal-handling -C %s -S 'cat\_sym.txt'`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env --b=INT --def=INT --ignore-s=PIPE --deb --ignore-e --l -C %s cat sym.txt | head -n 50`, strconvQuotePOSIX(ws)),
 		}
 		for _, cmd := range denyCmds {
 			t.Run("deny_"+cmd, func(t *testing.T) {
@@ -1618,6 +1624,107 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
 				if m["decision"] != "deny" {
 					t.Fatalf("cmd %q from benign cwd expected deny, got %v", cmd, m)
+				}
+			})
+		}
+
+		directWSDenyCmds := []string{
+			`env --block-signal=INT cat .env`,
+			`env --default-signal=INT cat .env`,
+			`env --ignore-signal=PIPE cat .env`,
+			`env --ignore-signal cat .env`,
+			`env --list-signal-handling cat .env`,
+			`env --u FOO cat .env`,
+			`env --un=FOO cat .env`,
+			`env --b=INT --def=INT --ignore-s=PIPE --deb --ignore-e --l cat .env`,
+		}
+		for _, cmd := range directWSDenyCmds {
+			t.Run("direct_ws_deny_"+cmd, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            ws,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+				}, makeEnv("deny", dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if m["decision"] != "deny" {
+					t.Fatalf("cmd %q from ws expected deny, got %v", cmd, m)
+				}
+			})
+		}
+
+		sibParent := t.TempDir()
+		sibDir1 := filepath.Join(sibParent, "dir1")
+		sibDir2 := filepath.Join(sibParent, "dir2")
+		if err := os.MkdirAll(sibDir1, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(sibDir2, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sibDir1, "sym.txt"), []byte("hello\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(ws, ".env"), filepath.Join(sibDir2, "sym.txt")); err != nil {
+			t.Fatal(err)
+		}
+		sibDenyCmds := []string{
+			`env -C dir1 -C dir2 cat sym.txt | head -n 50`,
+			`env -C dir1 -C dir2 -S 'bash\_-lc\_"cat\_sym.txt | head -n 50"'`,
+			`env -C dir1 -S '-C\_dir2\_bash\_-lc\_"cat\_sym.txt | head -n 50"'`,
+			`env -C dir1 -S '-C\_dir2\_cat\_sym.txt'`,
+			`env -C dir1 --c=dir2 cat sym.txt | head -n 50`,
+			`env -C dir1 --chd dir2 cat sym.txt | head -n 50`,
+			`env -C dir2 -S '-i\_cat\_sym.txt'`,
+		}
+		for _, cmd := range sibDenyCmds {
+			t.Run("sibling_deny_"+cmd, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            sibParent,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+				}, makeEnv("deny", dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if m["decision"] != "deny" {
+					t.Fatalf("cmd %q expected deny under GNU env last-wins chdir, got %v", cmd, m)
+				}
+			})
+		}
+		for _, cmd := range []string{
+			`env -C dir1 -C dir2 -S 'bash\_-lc\_"cat\_sym.txt | head -n 50"'`,
+			`env -C dir1 -S '-C\_dir2\_bash\_-lc\_"cat\_sym.txt | head -n 50"'`,
+		} {
+			t.Run("sibling_warn_"+cmd, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            sibParent,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+				}, makeEnv("warn", dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				reason, _ := m["reason"].(string)
+				if m["decision"] != "deny" || !strings.Contains(reason, "Warning:") {
+					t.Fatalf("warn mode cmd %q expected warning deny, got %v", cmd, m)
+				}
+			})
+		}
+		sibAllowCmds := []string{
+			`env -C dir2 -C dir1 cat sym.txt | head -n 50`,
+			`env -C dir2 -S '-C\_dir1\_cat\_sym.txt'`,
+			`env -C dir1 -S '-i\_cat\_sym.txt'`,
+		}
+		for _, cmd := range sibAllowCmds {
+			t.Run("sibling_allow_"+cmd, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            sibParent,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+				}, makeEnv("deny", dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if m["decision"] != "allow" {
+					t.Fatalf("cmd %q expected allow under GNU env last-wins chdir, got %v", cmd, m)
 				}
 			})
 		}
@@ -1639,6 +1746,7 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 
 		allowCmds := []string{
 			fmt.Sprintf(`env -C %s -S 'echo hello'`, strconvQuotePOSIX(ws)),
+			fmt.Sprintf(`env --ignore-signal=PIPE -C %s -S 'echo hello'`, strconvQuotePOSIX(ws)),
 			fmt.Sprintf(`env -C %s -S 'echo hi' | cat sym.txt | head -n 50`, strconvQuotePOSIX(ws)),
 			fmt.Sprintf(`env -C %s cat sym.txt | head -n 50`, strconvQuotePOSIX(benignWS)),
 		}
