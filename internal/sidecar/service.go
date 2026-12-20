@@ -24,7 +24,37 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
+
+var defaultExemptCategories = []string{"images", "documents", "models3d", "music", "video", "archives"}
+
+var knownExemptCategories = map[string]bool{
+	"images":    true,
+	"documents": true,
+	"code":      true,
+	"models3d":  true,
+	"music":     true,
+	"video":     true,
+	"archives":  true,
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
+}
 
 const (
 	MaxSearchQueries       = 20
@@ -51,11 +81,12 @@ type Service struct {
 	stream    *IslandStreamHub
 	startedTs int64
 
-	mu         sync.Mutex
-	paused     bool
-	cliFilter  bool
-	readDedup  bool
-	exemptions []string
+	mu               sync.Mutex
+	paused           bool
+	cliFilter        bool
+	readDedup        bool
+	exemptions       []string
+	exemptCategories []string
 }
 
 func NewService(deps ServiceDeps) *Service {
@@ -69,10 +100,11 @@ func NewService(deps ServiceDeps) *Service {
 		deps.StreamPoll = 1 * time.Second
 	}
 	s := &Service{
-		deps:      deps,
-		startedTs: time.Now().UnixMilli(),
-		cliFilter: true,
-		readDedup: true,
+		deps:             deps,
+		startedTs:        time.Now().UnixMilli(),
+		cliFilter:        true,
+		readDedup:        true,
+		exemptCategories: append([]string(nil), defaultExemptCategories...),
 	}
 	if deps.Config != nil {
 		snap := deps.Config.Current()
@@ -959,19 +991,14 @@ func (s *Service) handleSearch(_ context.Context, _ *http.Request, data map[stri
 			if !ok {
 				return nil, badRequest("Each item in 'queries' must be a string")
 			}
-			if len(str) > MaxSearchQueryChars {
-				str = str[:MaxSearchQueryChars]
-			}
+			str = truncateRunes(str, MaxSearchQueryChars)
 			queries = append(queries, str)
 		}
 	} else {
 		if err := validateStringFields(data, "query"); err != nil {
 			return nil, err
 		}
-		q := strField(data, "query")
-		if len(q) > MaxSearchQueryChars {
-			q = q[:MaxSearchQueryChars]
-		}
+		q := truncateRunes(strField(data, "query"), MaxSearchQueryChars)
 		queries = []string{q}
 	}
 	if s.deps.DB == nil {
@@ -1142,8 +1169,8 @@ func (s *Service) handleCutoff(_ context.Context, _ *http.Request, data map[stri
 		return nil, badRequest("cutoffBytes is required")
 	}
 	num, ok := rawVal.(float64)
-	if !ok || num < 0 {
-		return nil, badRequest("cutoffBytes must be a non-negative number")
+	if !ok || math.IsNaN(num) || math.IsInf(num, 0) || num < 0 || num > math.MaxInt32 {
+		return nil, badRequest("cutoffBytes must be a finite non-negative number within int32 range")
 	}
 	if s.deps.DB != nil {
 		scope, sess := resolveSessionScope(data)
@@ -1164,20 +1191,59 @@ func (s *Service) handleExemptions(_ context.Context, _ *http.Request, data map[
 	ext := strField(data, "ext")
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if action == "add" && ext != "" {
-		s.exemptions = append(s.exemptions, ext)
-	} else if action == "remove" && ext != "" {
-		filtered := s.exemptions[:0]
-		for _, item := range s.exemptions {
-			if item != ext {
-				filtered = append(filtered, item)
+	switch action {
+	case "", "list":
+	case "add":
+		if ext != "" {
+			exists := false
+			for _, item := range s.exemptions {
+				if item == ext {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				s.exemptions = append(s.exemptions, ext)
 			}
 		}
-		s.exemptions = filtered
+	case "remove":
+		if ext != "" {
+			filtered := s.exemptions[:0]
+			for _, item := range s.exemptions {
+				if item != ext {
+					filtered = append(filtered, item)
+				}
+			}
+			s.exemptions = filtered
+		}
+	case "toggleCategory":
+		if !knownExemptCategories[ext] {
+			return nil, badRequest(fmt.Sprintf("Unknown exemption category %q", ext))
+		}
+		found := false
+		filtered := make([]string, 0, len(s.exemptCategories))
+		for _, cat := range s.exemptCategories {
+			if cat == ext {
+				found = true
+				continue
+			}
+			filtered = append(filtered, cat)
+		}
+		if !found {
+			filtered = append(filtered, ext)
+		}
+		s.exemptCategories = filtered
+	case "reset":
+		s.exemptions = []string{}
+		s.exemptCategories = append([]string(nil), defaultExemptCategories...)
+	default:
+		return nil, badRequest(fmt.Sprintf("Unknown exemptions action %q", action))
 	}
 	out := make([]string, len(s.exemptions))
 	copy(out, s.exemptions)
-	return ExemptionsResponse{OK: true, Exemptions: out}, nil
+	cats := make([]string, len(s.exemptCategories))
+	copy(cats, s.exemptCategories)
+	return ExemptionsResponse{OK: true, Exemptions: out, ActiveCategories: cats}, nil
 }
 
 func (s *Service) handleToggleActive(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
@@ -1224,10 +1290,15 @@ func (s *Service) handleMaintenance(ctx context.Context, _ *http.Request, data m
 	}
 	action := strField(data, "action")
 	if action == "uiAppearance" && s.deps.DB != nil {
-		app := store.UIAppearance{
-			Theme:   strField(data, "theme"),
-			Palette: strField(data, "palette"),
-			Lang:    strField(data, "lang"),
+		app := s.currentUIAppearance()
+		if theme := strField(data, "theme"); theme != "" {
+			app.Theme = theme
+		}
+		if palette := strField(data, "palette"); palette != "" {
+			app.Palette = palette
+		}
+		if lang := strField(data, "lang"); lang != "" {
+			app.Lang = lang
 		}
 		if err := store.SetMeta(s.deps.DB.Q, store.KeyUIAppearance(), app); err != nil {
 			return nil, err

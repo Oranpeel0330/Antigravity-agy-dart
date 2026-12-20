@@ -302,10 +302,11 @@ type UIAppearance struct {
 }
 
 type RemoteNotifyConfig struct {
-	Enabled   bool   `json:"enabled"`
-	Webhook   string `json:"webhook,omitempty"`
-	Channel   string `json:"channel,omitempty"`
-	UpdatedTs int64  `json:"updatedTs,omitempty"`
+	Enabled     bool   `json:"enabled"`
+	Webhook     string `json:"webhook,omitempty"`
+	Channel     string `json:"channel,omitempty"`
+	CooldownSec int    `json:"cooldownSec,omitempty"`
+	UpdatedTs   int64  `json:"updatedTs,omitempty"`
 }
 
 type StarPromptState struct {

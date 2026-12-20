@@ -535,11 +535,13 @@ func NewHandler(
 			if !runGuards(w, r, rt) {
 				return
 			}
-			cleanRel := strings.TrimPrefix(path.Clean(reqPath), "/")
-			if cleanRel == "" || strings.Contains(cleanRel, "..") || assets == nil {
+			cleaned := path.Clean(reqPath)
+			if !strings.HasPrefix(cleaned, "/ui/") || strings.ContainsRune(reqPath, '\\') || assets == nil {
+				w.Header().Set("X-Content-Type-Options", "nosniff")
 				http.Error(w, f.NotFoundBody, http.StatusNotFound)
 				return
 			}
+			cleanRel := strings.TrimPrefix(cleaned, "/")
 			data, err := fs.ReadFile(assets, cleanRel)
 			if err != nil {
 				http.Error(w, f.NotFoundBody, http.StatusNotFound)

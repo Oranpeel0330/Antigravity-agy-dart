@@ -676,3 +676,199 @@ func TestSetGlobalKeepalivePersistsAcrossRestartAndHydratesWatchdog(t *testing.T
 		t.Fatalf("expected persisted global max 0, got saved=%d ok=%v err=%v", saved, ok, err)
 	}
 }
+
+func TestSidecarInterrogateB2Regressions(t *testing.T) {
+	const tok = "tok-interrogate-b2"
+	ctx := context.Background()
+	db := newTestDB(t)
+	now := int64(1_700_000_000_000)
+	env := config.MapEnv{
+		HomeDir: t.TempDir(),
+		CwdDir:  t.TempDir(),
+		Vars:    map[string]string{"AGY_DART_DISABLE_POPOUT_SPAWN": "1"},
+	}
+	cfg := config.NewProvider(env)
+	desk := &fakeDesktopNotifier{}
+	focusCalls := 0
+	wd := watchdog.New(watchdog.Deps{
+		DB:        db,
+		Config:    cfg,
+		Host:      &fakeConversations{},
+		Notifiers: watchdog.Notifiers{Desktop: desk},
+		NowWallMs: func() int64 { return now },
+		NowMono:   func() time.Duration { return 10 * time.Second },
+		FocusFn: func(_ context.Context, _ watchdog.FocusRequest) error {
+			focusCalls++
+			return nil
+		},
+	})
+	cid := identity.ConvID("conv-b2-reg")
+	if err := db.Update(ctx, func(tx *store.Tx) error {
+		return store.SetMeta(tx.Q, store.KeyWatchdogLease(cid), lease.Lease{
+			V: 1, ConversationID: cid, Phase: lease.LLMInflight,
+			UpdatedTs: now - 200_000, PhaseChangedTs: now - 200_000, LastHeartbeatTs: now - 200_000,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	popMgr := NewPopoutManager(env, ModeStandalone, "", tok, nil)
+	popMgr.SetBaseURL("http://127.0.0.1:44444")
+	t.Cleanup(popMgr.Close)
+	svc := NewService(ServiceDeps{DB: db, Watchdog: wd, Config: cfg, Env: env, Popout: popMgr})
+	assets := agydart.Dashboard()
+	page, err := NewPageRenderer(assets, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(svc.Routes(), StandaloneFront(tok), assets, page, nil)
+
+	doReq := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host = "127.0.0.1:8765"
+		req.Header.Set("X-Agy-Dart-Token", tok)
+		if method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// /ui/../ path traversal must return 404.
+	for _, p := range []string{"/ui/../index.html", "/ui/../popout-island-mac.js", "/ui/sub/../../index.html"} {
+		rec := doReq(http.MethodGet, p, "")
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s: got %d, want 404", p, rec.Code)
+		}
+	}
+
+	// UTF-8 rune-safe query truncation in /api/search.
+	cjk90 := strings.Repeat("中", 90)
+	if _, err := db.IndexContent(store.IndexInput{
+		SessionID: identity.SessionID("conv-b2-reg"),
+		Kind:      "file",
+		Label:     "cjk.md",
+		Content:   "prefix " + strings.Repeat("中", 300) + " suffix",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recSearch := doReq(http.MethodPost, "/api/search", fmt.Sprintf(`{"query":%q,"conversationId":"conv-b2-reg"}`, cjk90))
+	if recSearch.Code != http.StatusOK || !strings.Contains(recSearch.Body.String(), `"returned":1`) {
+		t.Fatalf("expected 1 hit for 90 CJK runes, got %d %s", recSearch.Code, recSearch.Body.String())
+	}
+
+	// /api/cutoff rejects negative and overflow floats.
+	for _, body := range []string{`{"cutoffBytes":-1}`, `{"cutoffBytes":1e30}`} {
+		rec := doReq(http.MethodPost, "/api/cutoff", body)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("cutoff %s: got %d (%s), want 400", body, rec.Code, rec.Body.String())
+		}
+	}
+
+	// /api/maintenance uiAppearance merges partial fields instead of wiping omitted ones.
+	if rec := doReq(http.MethodPost, "/api/maintenance", `{"action":"uiAppearance","theme":"mocha","palette":"sakura","lang":"zh"}`); rec.Code != http.StatusOK {
+		t.Fatalf("seed uiAppearance: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/maintenance", `{"action":"uiAppearance","theme":"light"}`); rec.Code != http.StatusOK {
+		t.Fatalf("partial uiAppearance: %d %s", rec.Code, rec.Body.String())
+	}
+	app, ok, err := store.GetMeta(db.Q, store.KeyUIAppearance())
+	if err != nil || !ok || app.Theme != "light" || app.Palette != "sakura" || app.Lang != "zh" {
+		t.Fatalf("partial uiAppearance wiped fields: ok=%v err=%v app=%+v", ok, err, app)
+	}
+
+	// setGlobalKeepalive honors enabled:false even when maxCount is supplied.
+	recKAOff := doReq(http.MethodPost, "/api/watchdog/action", `{"action":"setGlobalKeepalive","maxCount":5,"enabled":false}`)
+	if recKAOff.Code != http.StatusOK || !strings.Contains(recKAOff.Body.String(), `"globalTtlKeepaliveMaxCount":0`) {
+		t.Fatalf("setGlobalKeepalive enabled:false with maxCount:5: got %d %s", recKAOff.Code, recKAOff.Body.String())
+	}
+
+	// Watchdog params forwarded for setDesktopNotify, snooze, setConvKeepalive, focus.
+	if rec := doReq(http.MethodPost, "/api/watchdog/action", `{"action":"setDesktopNotify","enabled":false}`); rec.Code != http.StatusOK {
+		t.Fatalf("setDesktopNotify: %d %s", rec.Code, rec.Body.String())
+	}
+	wd.Tick(ctx)
+	if len(desk.msgs) != 0 {
+		t.Fatalf("expected 0 desktop alerts after enabled:false, got %d", len(desk.msgs))
+	}
+	recSnooze := doReq(http.MethodPost, "/api/watchdog/action", `{"action":"snooze","conversationId":"conv-b2-reg","snoozeSec":60}`)
+	var snoozeResp struct {
+		SnoozedUntilTs int64 `json:"snoozedUntilTs"`
+	}
+	if err := json.Unmarshal(recSnooze.Body.Bytes(), &snoozeResp); err != nil || snoozeResp.SnoozedUntilTs != now+60_000 {
+		t.Fatalf("snoozeSec=60 not forwarded: got %s err=%v", recSnooze.Body.String(), err)
+	}
+	if rec := doReq(http.MethodPost, "/api/watchdog/action", `{"action":"setConvKeepalive","conversationId":"conv-b2-reg","enabled":false,"maxCount":7,"intervalSec":120}`); rec.Code != http.StatusOK {
+		t.Fatalf("setConvKeepalive: %d %s", rec.Code, rec.Body.String())
+	}
+	ks, ok, _ := store.GetMeta(db.Q, store.KeyKeepaliveConv(cid))
+	if !ok || ks.Enabled == nil || *ks.Enabled || ks.MaxCount == nil || *ks.MaxCount != 7 || ks.IntervalSec == nil || *ks.IntervalSec != 120 {
+		t.Fatalf("setConvKeepalive dropped fields: ok=%v ks=%+v", ok, ks)
+	}
+	if rec := doReq(http.MethodPost, "/api/watchdog/action", `{"action":"focus","conversationId":"conv-b2-reg","skipOSFocus":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("focus skipOSFocus: %d %s", rec.Code, rec.Body.String())
+	}
+	if focusCalls != 0 {
+		t.Fatalf("focus skipOSFocus:true still invoked FocusFn %d times", focusCalls)
+	}
+
+	// handlePopout forwards hostOnly/showQuota/autoLaunch on open and rejects unknown action before mutating alwaysOnTop.
+	recOpen := doReq(http.MethodPost, "/api/popout", `{"action":"open","hostOnly":false,"showQuota":false,"autoLaunch":true}`)
+	if recOpen.Code != http.StatusOK {
+		t.Fatalf("popout open: %d %s", recOpen.Code, recOpen.Body.String())
+	}
+	var openSt PopoutStatus
+	if err := json.Unmarshal(recOpen.Body.Bytes(), &openSt); err != nil {
+		t.Fatal(err)
+	}
+	if openSt.HostOnly || openSt.ShowQuota || !openSt.AutoLaunch {
+		t.Fatalf("popout open dropped flags: %+v", openSt)
+	}
+	if rec := doReq(http.MethodPost, "/api/popout", `{"action":"bogus","alwaysOnTop":true}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("popout bogus: got %d, want 400", rec.Code)
+	}
+	if popMgr.Status().AlwaysOnTop {
+		t.Fatalf("unknown popout action mutated alwaysOnTop to true")
+	}
+
+	// PopoutManager.Close clears baseURL/token in sidecar-app mode so reopen works.
+	sidecarPop := NewPopoutManager(env, ModeSidecarApp, "", "", func(token string) http.Handler {
+		return NewHandler(svc.Routes(), StandaloneFront(token), assets, page, nil)
+	})
+	u1, t1, err := sidecarPop.EnsureCompanion()
+	if err != nil || u1 == "" || t1 == "" {
+		t.Fatalf("EnsureCompanion first: u=%q t=%q err=%v", u1, t1, err)
+	}
+	sidecarPop.Close()
+	u2, t2, err := sidecarPop.EnsureCompanion()
+	if err != nil || u2 == "" || t2 == "" {
+		t.Fatalf("EnsureCompanion after Close: u=%q t=%q err=%v", u2, t2, err)
+	}
+	defer sidecarPop.Close()
+	resp, err := http.Get(u2 + "/")
+	if err != nil {
+		t.Fatalf("companion unreachable after Close+reopen: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	// handleExemptions handles toggleCategory and reset.
+	_ = doReq(http.MethodPost, "/api/exemptions", `{"action":"add","ext":".foo"}`)
+	recTog := doReq(http.MethodPost, "/api/exemptions", `{"action":"toggleCategory","ext":"images"}`)
+	if recTog.Code != http.StatusOK || strings.Contains(recTog.Body.String(), `"images"`) {
+		t.Fatalf("toggleCategory images did not disable images: %d %s", recTog.Code, recTog.Body.String())
+	}
+	recReset := doReq(http.MethodPost, "/api/exemptions", `{"action":"reset"}`)
+	if recReset.Code != http.StatusOK || !strings.Contains(recReset.Body.String(), `"exemptions":[]`) || !strings.Contains(recReset.Body.String(), `"images"`) {
+		t.Fatalf("exemptions reset failed: %d %s", recReset.Code, recReset.Body.String())
+	}
+
+	// handleRemoteNotify honors enabled:false, url fallback, and cooldownSec.
+	if rec := doReq(http.MethodPost, "/api/remote-notify", `{"action":"save","channel":"webhook","enabled":false,"url":"https://example.com/hook","cooldownSec":120}`); rec.Code != http.StatusOK {
+		t.Fatalf("remote-notify save: %d %s", rec.Code, rec.Body.String())
+	}
+	rn, ok, _ := store.GetMeta(db.Q, store.KeyRemoteNotifyConfig())
+	if !ok || rn.Enabled || rn.Webhook != "https://example.com/hook" || rn.CooldownSec != 120 {
+		t.Fatalf("remote-notify save lost fields: ok=%v rn=%+v", ok, rn)
+	}
+}

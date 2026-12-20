@@ -130,6 +130,7 @@ export interface ExemptionsRequest {
 export interface ExemptionsResponse {
   ok: boolean;
   exemptions: string[];
+  activeCategories?: string[];
 }
 
 export interface FeatureROIMetric {
@@ -406,6 +407,8 @@ export interface RemoteNotifyRequest {
   channel?: RemoteNotifyChannel;
   webhook?: string;
   url?: string;
+  enabled?: boolean | null;
+  cooldownSec?: number | null;
 }
 
 export interface RemoteNotifyResponse {
@@ -708,6 +711,7 @@ export interface WatchdogActionRequest {
   intervalSec?: number | null;
   followGlobal?: boolean | null;
   resetCount?: boolean | null;
+  skipOSFocus?: boolean | null;
 }
 
 export interface WatchdogActionResult {
@@ -723,6 +727,12 @@ export interface WatchdogActionResult {
 export interface WatchdogFallbackActionResponse {
   ok: boolean;
   action: string;
+}
+
+export interface WatchdogGlobalKeepaliveResponse {
+  ok: boolean;
+  action: string;
+  globalTtlKeepaliveMaxCount: number;
 }
 
 export interface WatchdogKeepaliveResponse {
@@ -788,7 +798,7 @@ export type MaintenanceResponse = MaintenanceResult | MaintenanceUIAppearanceRes
 export type QuotaResponse = QuotaDisabledResponse | QuotaSnapshotResponse;
 export type UpdateResponse = UpdateAppliedResponse | UpdateUnavailableResponse;
 export type VersionResponse = VersionErrorResponse | VersionStatusResponse;
-export type WatchdogActionResponse = WatchdogActionResult | WatchdogFallbackActionResponse | WatchdogKeepaliveResponse | WatchdogUIAppearanceResponse | WatchdogUILangResponse;
+export type WatchdogActionResponse = WatchdogActionResult | WatchdogFallbackActionResponse | WatchdogGlobalKeepaliveResponse | WatchdogKeepaliveResponse | WatchdogUIAppearanceResponse | WatchdogUILangResponse;
 
 export interface MaintenanceActionOverloads {
   "": { request: MaintenanceRequest; response: MaintenanceResult };
@@ -817,7 +827,7 @@ export interface WatchdogActionOverloads {
   "resetTtlKeepaliveOverride": { request: WatchdogActionRequest; response: WatchdogKeepaliveResponse };
   "setConvKeepalive": { request: WatchdogActionRequest; response: WatchdogActionResult | WatchdogFallbackActionResponse };
   "setDesktopNotify": { request: WatchdogActionRequest; response: WatchdogActionResult | WatchdogFallbackActionResponse };
-  "setGlobalKeepalive": { request: WatchdogActionRequest; response: WatchdogActionResult | WatchdogFallbackActionResponse };
+  "setGlobalKeepalive": { request: WatchdogActionRequest; response: WatchdogGlobalKeepaliveResponse };
   "setTtlKeepalive": { request: WatchdogActionRequest; response: WatchdogKeepaliveResponse };
   "setUiAppearance": { request: WatchdogActionRequest; response: WatchdogUIAppearanceResponse };
   "setUiLang": { request: WatchdogActionRequest; response: WatchdogUILangResponse };
