@@ -3082,3 +3082,65 @@ func TestCombinedEnvSAndShellDepthCap(t *testing.T) {
 		})
 	}
 }
+func TestEnvSplitStringDepthCapParity(t *testing.T) {
+	ws := t.TempDir()
+	wrapEnvS := func(inner string, levels int) string {
+		cmd := inner
+		for range levels {
+			cmd = "env -S '" + strings.ReplaceAll(cmd, "'", `'\''`) + "'"
+		}
+		return cmd
+	}
+	newEnv := func() (config.MapEnv, string) {
+		dbPath := filepath.Join(t.TempDir(), "cap.db")
+		return config.MapEnv{
+			Vars: map[string]string{
+				"AGY_DART_DB_PATH":                dbPath,
+				"AGY_DART_SENSITIVE_FILE_GUARD":   "deny",
+				"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+			},
+			HomeDir: ws,
+			CwdDir:  ws,
+		}, dbPath
+	}
+
+	const capDenyMsg = "[agy-dart sensitive-file] Command exceeds wrapper/shell inspection depth limit and cannot be verified, blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny."
+
+	t.Run("nested_6_env_S_deny", func(t *testing.T) {
+		env, dbPath := newEnv()
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-env-s-6",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": wrapEnvS("echo ok", 6)}},
+		}, env)
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		reason, _ := m["reason"].(string)
+		if m["decision"] != "deny" || reason != capDenyMsg {
+			t.Fatalf("got decision=%v reason=%q, want deny %q", m["decision"], reason, capDenyMsg)
+		}
+		if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+			t.Fatalf("deny mode should not touch sqlite db (err=%v)", err)
+		}
+	})
+
+	t.Run("linear_10_env_assignments_allow", func(t *testing.T) {
+		env, dbPath := newEnv()
+		var assigns []string
+		for i := range 10 {
+			assigns = append(assigns, "K"+string(rune('0'+i))+"=v")
+		}
+		cmd := strings.Join(assigns, " ") + " echo ok"
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-env-linear-10",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, env)
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "allow" {
+			t.Fatalf("got decision=%v (raw=%s), want allow", m["decision"], out)
+		}
+		if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+			t.Fatalf("allow path should not touch sqlite db (err=%v)", err)
+		}
+	})
+}

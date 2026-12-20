@@ -969,7 +969,7 @@ func decodeEnvSplitString(s string) string {
 			case 'c':
 				return b.String()
 			case '\\', '"', '\'', '$', '#':
-				if inDouble && (next == '\\' || next == '"' || next == '$') {
+				if !inDouble || next == '\\' || next == '"' || next == '$' {
 					b.WriteByte('\\')
 				}
 				b.WriteByte(next)
