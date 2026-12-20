@@ -195,7 +195,8 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 
 	case watchdog.ActionSetTTLKeepalive:
 		rawConv := strField(data, "conversationId")
-		if rawConv != "" && !isReservedIslandConvID(rawConv) && !isSafeConvIDValue(rawConv) {
+		lowConv := strings.ToLower(rawConv)
+		if lowConv != "" && lowConv != "default" && lowConv != "__unbound__" && (isReservedIslandConvID(rawConv) || !isSafeConvIDValue(rawConv)) {
 			return nil, badRequest("Invalid 'conversationId' value")
 		}
 		if rawEnabled, exists := data["enabled"]; exists {

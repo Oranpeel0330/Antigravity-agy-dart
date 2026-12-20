@@ -359,6 +359,13 @@ func TestWatchdogCamelCaseAndSetTTLKeepalive(t *testing.T) {
 		t.Fatalf("setTtlKeepalive unbound: got %d (%s)", recKAUnbound.Code, recKAUnbound.Body.String())
 	}
 
+	for _, allowed := range []string{"default", " DEFAULT ", "__unbound__", " __UNBOUND__ ", "conv-global-1"} {
+		recAllowed := doPost("/api/watchdog/action", fmt.Sprintf(`{"action":"setTtlKeepalive","conversationId":%q,"enabled":true}`, allowed))
+		if recAllowed.Code != http.StatusOK {
+			t.Fatalf("setTtlKeepalive allowed conversationId %q: got %d (%s), want 200", allowed, recAllowed.Code, recAllowed.Body.String())
+		}
+	}
+
 	// followGlobal resets custom override
 	recKAFollow := doPost("/api/watchdog/action", `{"action":"setTtlKeepalive","conversationId":"conv-parity-1","followGlobal":true}`)
 	if recKAFollow.Code != http.StatusOK {
@@ -386,6 +393,13 @@ func TestWatchdogCamelCaseAndSetTTLKeepalive(t *testing.T) {
 		`{"action":"setTtlKeepalive","enabled":"notabool"}`,
 		`{"action":"setTtlKeepalive","enabled":null}`,
 		`{"action":"setTtlKeepalive","conversationId":"../evil"}`,
+		`{"action":"setTtlKeepalive","conversationId":"global","enabled":true}`,
+		`{"action":"setTtlKeepalive","conversationId":"GLOBAL","enabled":true}`,
+		`{"action":"setTtlKeepalive","conversationId":" global ","enabled":true}`,
+		`{"action":"setTtlKeepalive","conversationId":"all","enabled":true}`,
+		`{"action":"setTtlKeepalive","conversationId":"ALL","enabled":true}`,
+		`{"action":"setTtlKeepalive","conversationId":"app","enabled":true}`,
+		`{"action":"setTtlKeepalive","conversationId":"lifetime","enabled":true}`,
 	} {
 		recBad := doPost("/api/watchdog/action", bad)
 		if recBad.Code != http.StatusBadRequest {
