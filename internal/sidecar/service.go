@@ -1366,14 +1366,14 @@ func resolvePurgeTarget(data map[string]any) (store.PurgeScope, identity.Session
 		return badRequest(fmt.Sprintf("Invalid 'scope' value %q: expected conversation, stale, worktree, lifetime, or all", val))
 	}
 	resolveTargetSession := func() (identity.SessionID, error) {
-		if convID != "" {
-			if isReservedPurgeScopeToken(convLower) {
-				return "", invalidScopeErr(convLower)
-			}
-			return identity.SessionID(convID), nil
+		if isReservedPurgeScopeToken(convLower) {
+			return "", invalidScopeErr(convLower)
 		}
 		if isReservedPurgeScopeToken(sessLower) {
 			return "", invalidScopeErr(sessLower)
+		}
+		if convID != "" {
+			return identity.SessionID(convID), nil
 		}
 		if sessID != "" {
 			return identity.SessionID(sessID), nil

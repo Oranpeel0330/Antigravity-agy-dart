@@ -274,21 +274,31 @@ func TestSidecarStatsIncludesNetROIAndAppScope(t *testing.T) {
 				t.Fatalf("unexpected error message for scope=\"\" sessionId=%q: got %q, want %q", tc.raw, apiErr.message, wantMsg)
 			}
 		}
-		for _, invalid := range []map[string]any{
-			{"scope": "conversation", "sessionId": "app"},
-			{"scope": "conversation", "sessionId": "all"},
-			{"scope": "conversation", "sessionId": "session"},
-			{"scope": "conversation", "sessionId": "lifetime"},
-			{"scope": "worktree", "worktree": "/tmp/ws", "sessionId": "all"},
+		for _, invalid := range []struct {
+			data map[string]any
+			want string
+		}{
+			{map[string]any{"scope": "conversation", "sessionId": "app"}, "app"},
+			{map[string]any{"scope": "conversation", "sessionId": "all"}, "all"},
+			{map[string]any{"scope": "conversation", "sessionId": "session"}, "session"},
+			{map[string]any{"scope": "conversation", "sessionId": "lifetime"}, "lifetime"},
+			{map[string]any{"scope": "worktree", "worktree": "/tmp/ws", "sessionId": "all"}, "all"},
+			{map[string]any{"scope": "", "conversationId": "conv-1", "sessionId": "all"}, "all"},
+			{map[string]any{"scope": "conversation", "conversationId": "conv-1", "sessionId": "all"}, "all"},
+			{map[string]any{"scope": "worktree", "worktree": "/tmp/ws", "conversationId": "conv-1", "sessionId": "app"}, "app"},
+			{map[string]any{"scope": "conversation", "conversationId": "conv-1", "sessionId": " SESSION "}, "session"},
 		} {
-			if _, err := nilSvc.handlePurge(t.Context(), nil, invalid); err == nil {
-				t.Fatalf("handlePurge(%v) must return 400 error", invalid)
+			if _, err := nilSvc.handlePurge(t.Context(), nil, invalid.data); err == nil {
+				t.Fatalf("handlePurge(%v) must return 400 error", invalid.data)
 			} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 400 {
-				t.Fatalf("expected 400 apiError for purge %v, got %T (%v)", invalid, err, err)
+				t.Fatalf("expected 400 apiError for purge %v, got %T (%v)", invalid.data, err, err)
+			} else if wantMsg := `Invalid 'scope' value "` + invalid.want + `": expected conversation, stale, worktree, lifetime, or all`; apiErr.message != wantMsg {
+				t.Fatalf("unexpected error message for purge %v: got %q, want %q", invalid.data, apiErr.message, wantMsg)
 			}
 		}
 		for _, valid := range []map[string]any{
 			{"scope": "", "conversationId": "conv-1"},
+			{"scope": "conversation", "conversationId": "conv-1", "sessionId": "sess-1"},
 			{"scope": "all"},
 			{"scope": "lifetime"},
 		} {
