@@ -793,6 +793,26 @@ func TestFramingShortFrameAndOversizedNDJSONDrain(t *testing.T) {
 			payload: fmt.Sprintf("Content-Type: application/json\r\nContent-Length\t: 42\r\n\r\n%s%s", smuggledBody, followUp),
 			wantMsg: "malformed Content-Length header",
 		},
+		{
+			name:    "line1_cl_space_before_colon_then_valid_cl",
+			payload: fmt.Sprintf("Content-Length : 42\r\nContent-Length: 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "malformed Content-Length header",
+		},
+		{
+			name:    "line1_cl_tab_before_colon_then_valid_cl",
+			payload: fmt.Sprintf("Content-Length\t: 42\r\nContent-Length: 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "malformed Content-Length header",
+		},
+		{
+			name:    "line1_cl_space_before_colon_empty_headers",
+			payload: fmt.Sprintf("Content-Length : 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "malformed Content-Length header",
+		},
+		{
+			name:    "line1_cl_space_before_colon_single_lf_smuggled_followup",
+			payload: fmt.Sprintf("Content-Length : 42\n%s", followUp),
+			wantMsg: "malformed Content-Length header",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
