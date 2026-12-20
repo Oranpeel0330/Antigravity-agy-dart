@@ -901,24 +901,32 @@ func TestSetTTLKeepaliveRejectsReservedPseudoIDs(t *testing.T) {
 		h.ServeHTTP(rec, req)
 		return rec
 	}
-	for _, bad := range []string{"global", "GLOBAL", " global ", "all", "ALL", "app", "lifetime", " ALL ", "../bad"} {
-		body, err := json.Marshal(map[string]any{"action": "setTtlKeepalive", "conversationId": bad, "enabled": true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		rec := doPost(string(body))
-		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Invalid 'conversationId' value") {
-			t.Errorf("setTtlKeepalive conversationId=%q: got %d (%s), want 400 Invalid 'conversationId' value", bad, rec.Code, rec.Body.String())
-		}
+	actions := []string{
+		string(watchdog.ActionSetTTLKeepalive),
+		string(watchdog.ActionResetTTLKeepalive),
+		string(watchdog.ActionResetTTLKeepaliveOverride),
+		string(watchdog.ActionSetConvKeepalive),
 	}
-	for _, good := range []string{"", "   ", "default", "DEFAULT", " default ", "__unbound__", "__UNBOUND__", "conv-123"} {
-		body, err := json.Marshal(map[string]any{"action": "setTtlKeepalive", "conversationId": good, "enabled": true})
-		if err != nil {
-			t.Fatal(err)
+	for _, action := range actions {
+		for _, bad := range []string{"global", "GLOBAL", " global ", "all", "ALL", " ALL ", "app", "APP", " app ", "lifetime", "LIFETIME", " lifetime ", "../bad"} {
+			body, err := json.Marshal(map[string]any{"action": action, "conversationId": bad, "enabled": true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := doPost(string(body))
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Invalid 'conversationId' value") {
+				t.Errorf("%s conversationId=%q: got %d (%s), want 400 Invalid 'conversationId' value", action, bad, rec.Code, rec.Body.String())
+			}
 		}
-		rec := doPost(string(body))
-		if rec.Code != http.StatusOK {
-			t.Errorf("setTtlKeepalive conversationId=%q: got %d (%s), want 200", good, rec.Code, rec.Body.String())
+		for _, good := range []string{"", "   ", "default", "DEFAULT", " default ", "__unbound__", "__UNBOUND__", " __unbound__ ", "conv-123"} {
+			body, err := json.Marshal(map[string]any{"action": action, "conversationId": good, "enabled": true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := doPost(string(body))
+			if rec.Code != http.StatusOK {
+				t.Errorf("%s conversationId=%q: got %d (%s), want 200", action, good, rec.Code, rec.Body.String())
+			}
 		}
 	}
 }

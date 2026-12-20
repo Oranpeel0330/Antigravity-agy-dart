@@ -128,8 +128,7 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 		}, nil
 
 	case watchdog.ActionResetTTLKeepalive, watchdog.ActionResetTTLKeepaliveOverride:
-		rawConv := strField(data, "conversationId")
-		if rawConv != "" && !isReservedIslandConvID(rawConv) && !isSafeConvIDValue(rawConv) {
+		if !isAllowedKeepaliveConvID(strField(data, "conversationId")) {
 			return nil, badRequest("Invalid 'conversationId' value")
 		}
 		if s.deps.Watchdog == nil {
@@ -198,9 +197,7 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 		}, nil
 
 	case watchdog.ActionSetTTLKeepalive:
-		rawConv := strField(data, "conversationId")
-		lowConv := strings.ToLower(strings.TrimSpace(rawConv))
-		if lowConv != "" && lowConv != "default" && lowConv != "__unbound__" && (isReservedIslandConvID(rawConv) || !isSafeConvIDValue(rawConv)) {
+		if !isAllowedKeepaliveConvID(strField(data, "conversationId")) {
 			return nil, badRequest("Invalid 'conversationId' value")
 		}
 		if rawEnabled, exists := data["enabled"]; exists {
@@ -285,6 +282,9 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 		}
 
 	case watchdog.ActionSetConvKeepalive:
+		if !isAllowedKeepaliveConvID(strField(data, "conversationId")) {
+			return nil, badRequest("Invalid 'conversationId' value")
+		}
 		if rawEnabled, exists := data["enabled"]; exists {
 			if rawEnabled == nil {
 				return nil, badRequest("Field 'enabled' must be a boolean")
@@ -327,6 +327,14 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 		return WatchdogFallbackActionResponse{OK: true, Action: action}, nil
 	}
 	return s.deps.Watchdog.Act(ctx, ua)
+}
+
+func isAllowedKeepaliveConvID(rawConv string) bool {
+	lowConv := strings.ToLower(strings.TrimSpace(rawConv))
+	if lowConv == "" || lowConv == "default" || lowConv == "__unbound__" {
+		return true
+	}
+	return !isReservedIslandConvID(rawConv) && isSafeConvIDValue(rawConv)
 }
 
 func parseStrictKeepaliveInt(raw any, minVal, maxVal int, errMsg string) (int, error) {
