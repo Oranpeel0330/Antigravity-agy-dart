@@ -246,3 +246,79 @@ func TestReadHistorySnapshotMismatchMarksIncomplete(t *testing.T) {
 		t.Fatalf("expected skipped snapshot not to persist read_history meta")
 	}
 }
+
+func TestReadHistoryCrossFileUnfinishedGroupBeforeLaterCheckpoint(t *testing.T) {
+	const convID = "conv-rh-crossfile-unfinished"
+	cwd, _, db, d, writeLog := newHistoryGapFixture(t, convID)
+	east := filepath.Join(cwd, "east.md")
+	west := filepath.Join(cwd, "west.md")
+	if err := os.WriteFile(east, []byte("crossfile-policy\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(west, []byte("crossfile-policy\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	callA := map[string]any{"name": "read_file", "args": map[string]any{"Path": east}}
+	callB := map[string]any{"name": "read_file", "args": map[string]any{"Path": west}}
+	writeLog("transcript.jsonl", []map[string]any{
+		{
+			"type":       "PLANNER_RESPONSE",
+			"source":     "MODEL",
+			"status":     "DONE",
+			"step_index": 1,
+			"timestamp":  "2026-12-16T00:00:00Z",
+			"tool_calls": []map[string]any{callA, callB},
+		},
+		rhTestNativeReply(2, "crossfile-policy"),
+		{
+			"type":       "PLANNER_RESPONSE",
+			"source":     "MODEL",
+			"status":     "DONE",
+			"step_index": 3,
+			"timestamp":  "2026-12-16T00:00:02Z",
+		},
+	})
+	writeLog("transcript_full.jsonl", []map[string]any{
+		{
+			"type":         "PLANNER_RESPONSE",
+			"source":       "MODEL",
+			"status":       "DONE",
+			"step_index":   10,
+			"timestamp":    "2026-12-16T00:01:00Z",
+			"model":        "same",
+			"input_tokens": 120000,
+		},
+		{
+			"type":         "PLANNER_RESPONSE",
+			"source":       "MODEL",
+			"status":       "DONE",
+			"step_index":   11,
+			"timestamp":    "2026-12-16T00:02:00Z",
+			"model":        "same",
+			"input_tokens": 5000,
+		},
+	})
+
+	argsJSON, _ := json.Marshal(map[string]any{"cwd": cwd, "sessionId": convID})
+	pay := d.callResume(context.Background(), mcp.Call{
+		Args: argsJSON,
+		Meta: mcp.Meta{ConversationID: convID},
+	}).Fit(utf8cap.Budget(8800))
+	if pay.IsError {
+		t.Fatalf("ctx_resume returned error: %s", pay.Text)
+	}
+	var doc struct {
+		Hint string `json:"hint"`
+	}
+	if err := json.Unmarshal([]byte(pay.Text), &doc); err != nil {
+		t.Fatalf("invalid ctx_resume JSON: %v\n%s", err, pay.Text)
+	}
+	if !strings.Contains(doc.Hint, "Pre-compaction read history is incomplete") {
+		t.Fatalf("expected incomplete hint for cross-file unfinished group before later checkpoint, got hint=%q", doc.Hint)
+	}
+	_, incomplete := indexReadHistory(db, identity.ConvID(convID), cwd, d.BrainRoots, !d.DisableDefaultBrainRoots, false)
+	if !incomplete {
+		t.Fatalf("expected indexReadHistory incomplete=true, got false")
+	}
+}

@@ -686,10 +686,11 @@ func indexReadHistory(db *store.DB, convID identity.ConvID, cwd string, extraRoo
 	var plainSlices []*rhPair
 
 	type scannedFile struct {
-		lm           readHistoryLogMeta
-		pairs        []*rhPair
-		boundary     int64
-		boundaryTime int64
+		lm               readHistoryLogMeta
+		pairs            []*rhPair
+		boundary         int64
+		boundaryTime     int64
+		unfinishedGroups int
 	}
 	var scanned []scannedFile
 	var latestCheckpointTime int64
@@ -705,23 +706,24 @@ func indexReadHistory(db *store.DB, convID identity.ConvID, cwd string, extraRoo
 		if res.ambiguousWS {
 			ambiguousWorkspace = true
 		}
-		if res.unfinishedGroups > 0 && (res.boundary >= 0 || latestCheckpointTime > 0) {
-			incomplete = true
-		}
 		if res.fileCheckpointTime > latestCheckpointTime {
 			latestCheckpointTime = res.fileCheckpointTime
 		}
 		scanned = append(scanned, scannedFile{
-			lm:           res.lm,
-			pairs:        res.pairs,
-			boundary:     res.boundary,
-			boundaryTime: res.boundaryTime,
+			lm:               res.lm,
+			pairs:            res.pairs,
+			boundary:         res.boundary,
+			boundaryTime:     res.boundaryTime,
+			unfinishedGroups: res.unfinishedGroups,
 		})
 	}
 
 	var fileLogs []readHistoryLogMeta
 	var filePairs [][]*rhPair
 	for _, sf := range scanned {
+		if sf.unfinishedGroups > 0 && (sf.boundary >= 0 || latestCheckpointTime > 0) {
+			incomplete = true
+		}
 		var kept []*rhPair
 		for _, p := range sf.pairs {
 			var replyOffset int64 = -1
