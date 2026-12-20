@@ -523,7 +523,19 @@ func capUnresolvedPreview(cp *store.SessionCheckpoint, limit int) bool {
 			if limit == 0 {
 				slot.UnresolvedFailures = nil
 			} else {
-				slot.UnresolvedFailures = slot.UnresolvedFailures[:limit]
+				preview := append([]store.UnresolvedFailure(nil), slot.UnresolvedFailures[:limit]...)
+				unknownIdx := -1
+				for i, f := range slot.UnresolvedFailures {
+					if f.MissingDetails {
+						unknownIdx = i
+						break
+					}
+				}
+				if unknownIdx >= limit {
+					unknown := slot.UnresolvedFailures[unknownIdx]
+					preview = append([]store.UnresolvedFailure{unknown}, preview[:limit-1]...)
+				}
+				slot.UnresolvedFailures = preview
 			}
 			slot.UnresolvedFailuresOmitted = total - len(slot.UnresolvedFailures)
 			changed = true

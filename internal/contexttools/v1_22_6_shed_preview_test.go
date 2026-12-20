@@ -202,3 +202,118 @@ func TestV1226CompactCheckpointForBudgetCommandPreviewAndWireCap(t *testing.T) {
 		t.Fatalf("wire response is not valid JSON")
 	}
 }
+
+func TestCapUnresolvedPreviewPromotesMissingDetails(t *testing.T) {
+	t.Run("six_failures_missing_details_at_index_5", func(t *testing.T) {
+		orig := []store.UnresolvedFailure{
+			{Name: "f0", Command: "go test ./pkg0"},
+			{Name: "f1", Command: "go test ./pkg1"},
+			{Name: "f2", Command: "go test ./pkg2"},
+			{Name: "f3", Command: "go test ./pkg3"},
+			{Name: "f4", Command: "go test ./pkg4"},
+			{Name: "f5-missing", Command: "run_checks", MissingDetails: true},
+		}
+		origCopy := append([]store.UnresolvedFailure(nil), orig...)
+		cp := &store.SessionCheckpoint{
+			LastTest: &store.VerificationSlot{
+				UnresolvedCount:    len(orig),
+				UnresolvedFailures: orig,
+			},
+		}
+		if !capUnresolvedPreview(cp, 5) {
+			t.Fatalf("expected capUnresolvedPreview to report change")
+		}
+		got := cp.LastTest.UnresolvedFailures
+		if len(got) != 5 {
+			t.Fatalf("expected 5 preview items, got %d", len(got))
+		}
+		wantOrder := []string{"f5-missing", "f0", "f1", "f2", "f3"}
+		for i, want := range wantOrder {
+			if got[i].Name != want {
+				t.Fatalf("index %d: expected %q, got %q (full=%+v)", i, want, got[i].Name, got)
+			}
+		}
+		if cp.LastTest.UnresolvedCount != 6 {
+			t.Fatalf("expected UnresolvedCount=6, got %d", cp.LastTest.UnresolvedCount)
+		}
+		if cp.LastTest.UnresolvedFailuresOmitted != 1 {
+			t.Fatalf("expected UnresolvedFailuresOmitted=1, got %d", cp.LastTest.UnresolvedFailuresOmitted)
+		}
+		for i := range origCopy {
+			if orig[i].Name != origCopy[i].Name {
+				t.Fatalf("caller slice mutated at index %d: got %q, want %q", i, orig[i].Name, origCopy[i].Name)
+			}
+		}
+	})
+
+	t.Run("limit_one_missing_details_at_index_2", func(t *testing.T) {
+		cp := &store.SessionCheckpoint{
+			LastTest: &store.VerificationSlot{
+				UnresolvedCount: 3,
+				UnresolvedFailures: []store.UnresolvedFailure{
+					{Name: "f0", Command: "go test ./pkg0"},
+					{Name: "f1", Command: "go test ./pkg1"},
+					{Name: "f2-missing", Command: "run_checks", MissingDetails: true},
+				},
+			},
+		}
+		if !capUnresolvedPreview(cp, 1) {
+			t.Fatalf("expected capUnresolvedPreview to report change")
+		}
+		if len(cp.LastTest.UnresolvedFailures) != 1 || cp.LastTest.UnresolvedFailures[0].Name != "f2-missing" {
+			t.Fatalf("expected single promoted missing-details item, got %+v", cp.LastTest.UnresolvedFailures)
+		}
+		if cp.LastTest.UnresolvedCount != 3 || cp.LastTest.UnresolvedFailuresOmitted != 2 {
+			t.Fatalf("unexpected counts: unresolved=%d omitted=%d", cp.LastTest.UnresolvedCount, cp.LastTest.UnresolvedFailuresOmitted)
+		}
+	})
+
+	t.Run("missing_details_already_in_preview_preserves_order", func(t *testing.T) {
+		cp := &store.SessionCheckpoint{
+			LastTest: &store.VerificationSlot{
+				UnresolvedCount: 6,
+				UnresolvedFailures: []store.UnresolvedFailure{
+					{Name: "f0", Command: "go test ./pkg0"},
+					{Name: "f1-missing", Command: "run_checks", MissingDetails: true},
+					{Name: "f2", Command: "go test ./pkg2"},
+					{Name: "f3", Command: "go test ./pkg3"},
+					{Name: "f4", Command: "go test ./pkg4"},
+					{Name: "f5", Command: "go test ./pkg5"},
+				},
+			},
+		}
+		if !capUnresolvedPreview(cp, 5) {
+			t.Fatalf("expected capUnresolvedPreview to report change")
+		}
+		wantOrder := []string{"f0", "f1-missing", "f2", "f3", "f4"}
+		for i, want := range wantOrder {
+			if cp.LastTest.UnresolvedFailures[i].Name != want {
+				t.Fatalf("index %d: expected %q, got %q", i, want, cp.LastTest.UnresolvedFailures[i].Name)
+			}
+		}
+		if cp.LastTest.UnresolvedCount != 6 || cp.LastTest.UnresolvedFailuresOmitted != 1 {
+			t.Fatalf("unexpected counts: unresolved=%d omitted=%d", cp.LastTest.UnresolvedCount, cp.LastTest.UnresolvedFailuresOmitted)
+		}
+	})
+
+	t.Run("limit_zero_drops_preview_without_panic", func(t *testing.T) {
+		cp := &store.SessionCheckpoint{
+			LastTest: &store.VerificationSlot{
+				UnresolvedCount: 2,
+				UnresolvedFailures: []store.UnresolvedFailure{
+					{Name: "f0", Command: "go test ./pkg0"},
+					{Name: "f1-missing", Command: "run_checks", MissingDetails: true},
+				},
+			},
+		}
+		if !capUnresolvedPreview(cp, 0) {
+			t.Fatalf("expected capUnresolvedPreview to report change")
+		}
+		if cp.LastTest.UnresolvedFailures != nil {
+			t.Fatalf("expected nil preview at limit=0, got %+v", cp.LastTest.UnresolvedFailures)
+		}
+		if cp.LastTest.UnresolvedCount != 2 || cp.LastTest.UnresolvedFailuresOmitted != 2 {
+			t.Fatalf("unexpected counts: unresolved=%d omitted=%d", cp.LastTest.UnresolvedCount, cp.LastTest.UnresolvedFailuresOmitted)
+		}
+	})
+}

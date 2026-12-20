@@ -742,15 +742,26 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 				otherSlot.UnresolvedCount = countUnresolvedFailures(remainingOther)
 				if len(remainingOther) > 0 {
 					top := remainingOther[0]
-					otherSlot.Command = top.Command
-					otherSlot.Name = top.Name
-					otherSlot.CheckKey = top.CheckKey
-					otherSlot.ExitCode = top.ExitCode
-					otherSlot.FailureExcerpt = top.FailureExcerpt
-					otherSlot.Summary = top.Summary
-					otherSlot.SourceID = top.SourceID
-					if top.At != "" {
-						otherSlot.At = top.At
+					wasTimeout := otherSlot.Outcome == "timeout" || otherSlot.TimedOut
+					if !otherSlot.OK && !wasTimeout && !otherSlot.MissingDetails && otherSlot.CheckKey != top.CheckKey {
+						cmdText := top.Command
+						if cmdText == "" {
+							cmdText = top.Name
+						}
+						otherSlot.Command = redactAndPreviewCmd(cmdText, 140, top.CheckKey)
+						otherSlot.Name = top.Name
+						otherSlot.CheckKey = top.CheckKey
+						otherSlot.ExitCode = top.ExitCode
+						otherSlot.FailureExcerpt = top.FailureExcerpt
+						otherSlot.Summary = top.Summary
+						otherSlot.SourceID = top.SourceID
+						if top.At != "" {
+							otherSlot.At = top.At
+						}
+					}
+					if otherSlot.PreviousFailure != nil {
+						prevCopy := top
+						otherSlot.PreviousFailure = &prevCopy
 					}
 				} else if !otherSlot.OK && !otherSlot.TimedOut {
 					zero := 0
