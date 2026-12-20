@@ -307,6 +307,22 @@ func TestWatchdogCamelCaseAndSetTTLKeepalive(t *testing.T) {
 			t.Fatalf("bad setTtlKeepalive %s: got %d (%s), want 400", bad, recBad.Code, recBad.Body.String())
 		}
 	}
+
+	for _, reserved := range []string{"global", "GLOBAL", " global ", "all", "app", "lifetime"} {
+		body := fmt.Sprintf(`{"action":"setTtlKeepalive","conversationId":%q,"enabled":true}`, reserved)
+		recBad := doPost("/api/watchdog/action", body)
+		if recBad.Code != http.StatusBadRequest || !strings.Contains(recBad.Body.String(), "Invalid 'conversationId' value") {
+			t.Fatalf("reserved setTtlKeepalive %q: got %d (%s), want 400 Invalid 'conversationId' value", reserved, recBad.Code, recBad.Body.String())
+		}
+	}
+
+	for _, allowed := range []string{"", "default", "__unbound__", "conv-123"} {
+		body := fmt.Sprintf(`{"action":"setTtlKeepalive","conversationId":%q,"enabled":true}`, allowed)
+		recOK := doPost("/api/watchdog/action", body)
+		if recOK.Code != http.StatusOK {
+			t.Fatalf("allowed setTtlKeepalive %q: got %d (%s), want 200", allowed, recOK.Code, recOK.Body.String())
+		}
+	}
 }
 
 func TestVersionEndpointCamelCase(t *testing.T) {
