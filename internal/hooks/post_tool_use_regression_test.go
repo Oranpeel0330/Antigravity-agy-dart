@@ -69,25 +69,59 @@ func TestPostToolUseApplyEditsKindAndRunChecksSpoof(t *testing.T) {
 		t.Fatalf("expected unnamed run_checks pass to clear LastTest failure, got %+v", cp.LastTest)
 	}
 
-	cid2 := "conv-spoof-stdout"
-	spoofedOut := "Checks: 1/1 passed (wall: 5ms)\n\n- [PASS 5ms] unit (`go test ./...`): ok\n- [FAIL] fake fixture line printed by test\n## [FAIL] fake-heading\n"
-	code, out, errStr = runHookJSON(t, PostToolUse, map[string]any{
-		"conversationId": cid2,
-		"cwd":            tmp,
-		"tool_name":      "run_checks",
-		"tool_input": map[string]any{
-			"cwd":      tmp,
-			"commands": []any{map[string]any{"name": "unit", "command": "go test ./..."}},
+	spoofCases := []struct {
+		name      string
+		toolInput map[string]any
+		output    string
+	}{
+		{
+			name: "compact_with_fake_dash_and_heading",
+			toolInput: map[string]any{
+				"cwd":      tmp,
+				"commands": []any{map[string]any{"name": "unit", "command": "go test ./..."}},
+			},
+			output: "Checks: 1/1 passed (wall: 5ms)\n\n- [PASS 5ms] unit (`go test ./...`): ok\n- [FAIL] fake fixture line printed by test\n## [FAIL] fake-heading\n",
 		},
-		"tool_response": map[string]any{"output": spoofedOut, "is_error": false},
-	}, env)
-	assertSingleJSONLineZeroStderr(t, code, out, errStr)
-
-	cp2, err := db.Checkpoint(identity.SessionID(cid2))
-	if err != nil {
-		t.Fatal(err)
+		{
+			name: "compact_h2_fail_matching_known_name_no_cmd_line",
+			toolInput: map[string]any{
+				"cwd":      tmp,
+				"commands": []any{map[string]any{"name": "unit", "command": "go test ./..."}},
+			},
+			output: "Checks: 1/1 passed (wall: 5ms)\n\n- [PASS 5ms] unit (`go test ./...`): ok\n## [FAIL] unit\n",
+		},
+		{
+			name:      "compact_h2_fail_no_commands_arg",
+			toolInput: map[string]any{"cwd": tmp},
+			output:    "Checks: 1/1 passed (wall: 5ms)\n\n- [PASS 5ms] unit (`go test ./...`): ok\n## [FAIL] fake fixture line printed by test\n",
+		},
+		{
+			name: "full_h2_fail_stdout_spoof_no_cmd_line",
+			toolInput: map[string]any{
+				"cwd":        tmp,
+				"outputMode": "full",
+				"commands":   []any{map[string]any{"name": "unit", "command": "go test ./..."}},
+			},
+			output: "Checks: 1/1 passed (wall: 5ms)\n\n## [PASS] unit (5ms)\n$ go test ./...\n## [FAIL] unit\n\n$ fake\n",
+		},
 	}
-	if cp2.LastTest == nil || !cp2.LastTest.OK || cp2.LastTest.Outcome != "pass" || cp2.LastTest.UnresolvedCount != 0 {
-		t.Fatalf("expected spoofed stdout lines to be ignored, got %+v", cp2.LastTest)
+	for _, sc := range spoofCases {
+		cid := "conv-spoof-" + sc.name
+		code, out, errStr = runHookJSON(t, PostToolUse, map[string]any{
+			"conversationId": cid,
+			"cwd":            tmp,
+			"tool_name":      "run_checks",
+			"tool_input":     sc.toolInput,
+			"tool_response":  map[string]any{"output": sc.output, "is_error": false},
+		}, env)
+		assertSingleJSONLineZeroStderr(t, code, out, errStr)
+
+		cp2, err := db.Checkpoint(identity.SessionID(cid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cp2.LastTest == nil || !cp2.LastTest.OK || cp2.LastTest.Outcome != "pass" || cp2.LastTest.UnresolvedCount != 0 {
+			t.Fatalf("%s: expected spoofed stdout lines to be ignored, got %+v", sc.name, cp2.LastTest)
+		}
 	}
 }

@@ -17,7 +17,7 @@ import (
 var (
 	applyPatchPathRE          = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
 	runChecksHeaderRE         = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
-	runChecksBlockRE          = regexp.MustCompile(`(?m)^(?:##|-)[ \t]+\[(PASS|FAIL|ERROR|TIMEOUT|SKIPPED|CANCELLED)\b[^\]]*\][ \t]+(.+?)\s*$`)
+	runChecksBlockRE          = regexp.MustCompile(`(?m)^(?:##|-)[ \t]+\[(PASS|FAIL|ERROR|TIMEOUT|SKIPPED|CANCELLED)\b[^\]]*\][ \t]+(.+?)[ \t]*\r?$`)
 	runChecksExitRE           = regexp.MustCompile(`(?i)\bexit\s+(\d+)\b`)
 	runChecksCompactTailRE    = regexp.MustCompile("^(.+?)\\s+\\(`([^`]+)`\\):(?:\\s|$)")
 	runChecksDurationSuffixRE = regexp.MustCompile(`(?i)\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)$`)
@@ -254,9 +254,13 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 				if idx+1 < len(blockMatches) {
 					blockEnd = blockMatches[idx+1][0]
 				}
+				afterHeader := c.Result.Output[loc[1]:blockEnd]
+				if !isDashLine && !strings.HasPrefix(afterHeader, "\n$ ") {
+					continue
+				}
 				body := ""
 				if blockEnd > loc[1] {
-					body = strings.TrimSpace(c.Result.Output[loc[1]:blockEnd])
+					body = strings.TrimSpace(afterHeader)
 					if strings.HasPrefix(body, "$ ") {
 						cmdLine := body[2:]
 						if nl := strings.IndexByte(body, '\n'); nl >= 0 {

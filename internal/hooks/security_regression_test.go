@@ -113,6 +113,26 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 		`/bin/cat .env`,
 		`env cat .env`,
 		`env -i FOO=1 /bin/cat .env`,
+		`env -S 'cat .env'`,
+		`env -i -S 'cat .env'`,
+		`env -S '/bin/cat .env'`,
+		`env -S "bash -lc 'cat .env'"`,
+		`env --split-string='cat .env'`,
+		`env -iS 'cat .env'`,
+		`env -S 'cat' .env`,
+		`env -S "bash -lc \"cat .env\""`,
+		`env -S "-i bash -lc 'cat .env'"`,
+		`env bash -lc 'cat .env'`,
+		`command bash -lc 'cat .env'`,
+		`exec bash -lc 'cat .env'`,
+		`exec -c bash -lc 'cat .env'`,
+		`nohup bash -lc 'cat .env'`,
+		`agy-dart cli-filter --rule git-status | cat .env`,
+		`echo ok | cat .env | head -n 50`,
+		`echo ok | env -S "bash -lc 'cat .env'"`,
+		`agy-dart cli-filter --rule <(cat .env)`,
+		`agy-dart cli-filter --rule >(cat .env)`,
+		`node cli-filter.mjs --rule <(cat .env)`,
 		`command cat .env`,
 		`command -- /bin/cat .env`,
 		`bash -lc 'cat .env'`,
@@ -134,14 +154,26 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 		}
 	}
 
-	env, _ := newEnv("deny")
-	code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
-		"conversationId": "c1",
-		"cwd":            ws,
-		"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": "command -v cat"}},
-	}, env)
-	assertSingleJSONLineZeroStderr(t, code, out, errStr)
-	if dec := extractDecision(t, out); dec != "allow" {
-		t.Errorf("command -v cat: got %q, want allow", dec)
+	bigFile := filepath.Join(ws, "big.log")
+	if err := os.WriteFile(bigFile, make([]byte, 32*1024), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, allowCmd := range []string{
+		`command -v cat`,
+		`command -pv bash -c 'cat .env'`,
+		`echo ok | cat big.log | head -n 50`,
+		`echo "foo | cat .env"`,
+		`env -S 'echo hello'`,
+	} {
+		env, _ := newEnv("deny")
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": allowCmd}},
+		}, env)
+		assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if dec := extractDecision(t, out); dec != "allow" {
+			t.Errorf("cmd %q: got %q, want allow (raw=%s)", allowCmd, dec, out)
+		}
 	}
 }

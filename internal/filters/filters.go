@@ -98,6 +98,9 @@ func hasTopLevelShellControl(cmd string) bool {
 		if ch == '$' && i+1 < len(cmd) && cmd[i+1] == '(' {
 			return true
 		}
+		if (ch == '<' || ch == '>') && i+1 < len(cmd) && cmd[i+1] == '(' {
+			return true
+		}
 	}
 	return false
 }

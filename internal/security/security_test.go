@@ -309,6 +309,9 @@ func TestValidateReadOnlyGitArgsBlocksGrepAndLsFilesFileReadAndPager(t *testing.
 		{"ls-files", "-cX/etc/passwd"},
 		{"ls-files", "--exclude-from=/etc/passwd"},
 		{"ls-files", "--exclude-f=/etc/passwd"},
+		{"ls-files", "--exclude-per-directory", "/etc/passwd"},
+		{"ls-files", "--exclude-per-directory=/etc/passwd"},
+		{"ls-files", "--exclude-p=/etc/passwd"},
 	}
 	for _, args := range blocked {
 		if _, err := ValidateReadOnlyGitArgs(args); err == nil {

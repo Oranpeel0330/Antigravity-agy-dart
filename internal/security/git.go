@@ -413,7 +413,8 @@ func validateLsFilesArgs(rest []string) error {
 			if eq != -1 {
 				flagName = arg[:eq]
 			}
-			if len(flagName) >= 11 && strings.HasPrefix("--exclude-from", flagName) {
+			if (len(flagName) >= 11 && strings.HasPrefix("--exclude-from", flagName)) ||
+				(len(flagName) >= 11 && strings.HasPrefix("--exclude-per-directory", flagName)) {
 				return fmt.Errorf("flag %q is not allowed in read-only git ls-files query", arg)
 			}
 			if eq == -1 && flagName == "--exclude" {
