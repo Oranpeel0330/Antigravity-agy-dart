@@ -1399,7 +1399,7 @@ func stripQuotedLiterals(cmd string) string {
 }
 
 const (
-	maxEnvSplices     = 512
+	maxEnvSplices     = maxShellDumpInspectDepth
 	maxLinearEnvSteps = 512
 )
 
@@ -1581,11 +1581,11 @@ func unwrapCommandWrappers(cmd string) unwrapResult {
 	spliceEnvSplit := func(splitArg string, tailIdx int) bool {
 		res.usedEnvSplit = true
 		res.splitArgs = append(res.splitArgs, splitArg)
+		splices++
 		if splices >= maxEnvSplices {
 			res.hitLimit = true
 			return false
 		}
-		splices++
 		decoded := decodeEnvSplitArg(splitArg)
 		tail := cur[tailIdx:]
 		if tail != "" && tail[0] != ' ' && tail[0] != '\t' && tail[0] != '\r' && tail[0] != '\n' {

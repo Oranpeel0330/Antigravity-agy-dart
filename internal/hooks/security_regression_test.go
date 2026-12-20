@@ -975,6 +975,22 @@ func TestInspectionCapBoundaries(t *testing.T) {
 		}
 		return cmd
 	}
+	wrapSingleEnvS := func(inner string, levels int) string {
+		cmd := inner
+		for range levels {
+			cmd = "env -S '" + strings.ReplaceAll(cmd, "'", `'\''`) + "'"
+		}
+		return cmd
+	}
+	wrapDoubleEnvS := func(inner string, levels int) string {
+		cmd := inner
+		for range levels {
+			escaped := strings.ReplaceAll(cmd, `\`, `\\`)
+			escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+			cmd = `env -S "` + escaped + `"`
+		}
+		return cmd
+	}
 
 	const capDenyMsg = "[agy-dart sensitive-file] Command exceeds wrapper/shell inspection depth limit and cannot be verified, blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny."
 	for _, tc := range []struct {
@@ -986,8 +1002,10 @@ func TestInspectionCapBoundaries(t *testing.T) {
 		{"env_512_i_deny", "env " + strings.Repeat("-i ", 512) + "echo ok", "deny"},
 		{"sh_5_allow", wrapSingleSh("echo ok", 5), "allow"},
 		{"sh_6_deny", wrapSingleSh("echo ok", 6), "deny"},
-		{"env_511_s_allow", "env " + strings.Repeat("-S '' ", 511) + "echo ok", "allow"},
-		{"env_512_s_deny", "env " + strings.Repeat("-S '' ", 512) + "echo ok", "deny"},
+		{"env_5_nested_s_single_allow", wrapSingleEnvS("echo ok", 5), "allow"},
+		{"env_6_nested_s_single_deny", wrapSingleEnvS("echo ok", 6), "deny"},
+		{"env_5_nested_s_double_allow", wrapDoubleEnvS("echo ok", 5), "allow"},
+		{"env_6_nested_s_double_deny", wrapDoubleEnvS("echo ok", 6), "deny"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env, dbPath := newEnv("deny")
@@ -1006,6 +1024,62 @@ func TestInspectionCapBoundaries(t *testing.T) {
 			}
 			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
 				t.Fatalf("%s broke 0-SQLite fast path (db stat err=%v)", tc.name, err)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		cmd  string
+	}{
+		{"single", wrapSingleEnvS("echo ok", 6)},
+		{"double", wrapDoubleEnvS("echo ok", 6)},
+	} {
+		t.Run("env_6_nested_s_"+tc.name+"_warn_and_off", func(t *testing.T) {
+			warnEnv, warnDB := newEnv("warn")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            ws,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+			}, warnEnv)
+			assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "Sensitive file guard warning") || !strings.Contains(out, "inspection depth limit") {
+				t.Fatalf("warn 1st: got %q, want cap warning deny (raw=%s)", dec, out)
+			}
+			if _, err := os.Stat(warnDB); err != nil {
+				t.Fatalf("warn 1st did not persist confirm DB (err=%v)", err)
+			}
+			code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            ws,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd + " # other"}},
+			}, warnEnv)
+			assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "Sensitive file guard warning") {
+				t.Fatalf("warn distinct: got %q, want warning deny not pre-confirmed (raw=%s)", dec, out)
+			}
+			code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            ws,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+			}, warnEnv)
+			assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if dec := extractDecision(t, out); dec != "allow" {
+				t.Fatalf("warn 2nd: got %q, want allow after confirmation (raw=%s)", dec, out)
+			}
+
+			offEnv, offDB := newEnv("off")
+			code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            ws,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+			}, offEnv)
+			assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if dec := extractDecision(t, out); dec != "allow" {
+				t.Fatalf("off: got %q, want allow (raw=%s)", dec, out)
+			}
+			if _, err := os.Stat(offDB); !os.IsNotExist(err) {
+				t.Fatalf("off broke 0-SQLite fast path (db stat err=%v)", err)
 			}
 		})
 	}
