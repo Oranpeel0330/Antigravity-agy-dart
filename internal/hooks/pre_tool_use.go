@@ -97,9 +97,11 @@ func (preToolUseHandler) Fast(rt *Runtime, c Call) Step[PreToolVerdict] {
 			}
 			return Continue[PreToolVerdict]()
 		}
-		if v, ok := maybeShellDumpDeny(rt, c, cmd); ok {
+		if res := inspectShellDump(rt, c, cmd, nil); res.needDBForWarn {
+			return Continue[PreToolVerdict]()
+		} else if res.blocked {
 			if !rt.Config.StallWatchdog || !rt.DBExists() {
-				return Done(v)
+				return Done(res.verdict)
 			}
 			return Continue[PreToolVerdict]()
 		}
@@ -129,7 +131,7 @@ func (preToolUseHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreTool
 	case "read_file", "view_file":
 		v = handleReadSlow(rt, c, db)
 	case "run_command":
-		v = handleCommandSlow(rt, c)
+		v = handleCommandSlow(rt, c, db)
 	default:
 		v = Allow()
 	}
@@ -151,7 +153,7 @@ func (preToolUseHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreTool
 	return Emit(v)
 }
 
-func handleCommandSlow(rt *Runtime, c Call) PreToolVerdict {
+func handleCommandSlow(rt *Runtime, c Call, db *store.DB) PreToolVerdict {
 	cmd := firstNonEmptyStr(c.Tool.Args, "CommandLine", "command", "cmd")
 	if cmd == "" || clifilter.IsSelfInvocation(cmd) {
 		return Allow()
@@ -159,8 +161,8 @@ func handleCommandSlow(rt *Runtime, c Call) PreToolVerdict {
 	if v, ok := maybeDaemonRewrite(rt, c.Tool.Args, cmd); ok {
 		return v
 	}
-	if v, ok := maybeShellDumpDeny(rt, c, cmd); ok {
-		return v
+	if res := inspectShellDump(rt, c, cmd, db); res.blocked {
+		return res.verdict
 	}
 	if rt.Config.CLIFilter {
 		if v, ok := maybeCLIRewrite(rt, c, cmd); ok {
@@ -266,17 +268,25 @@ type shellPrefixScan struct {
 	envDirs   []string
 }
 
-func maybeShellDumpDeny(rt *Runtime, c Call, cmd string) (PreToolVerdict, bool) {
-	return inspectShellDumpRecursive(rt, c.CwdRaw, cmd, 0, shellDumpContext{})
+type shellDumpResult struct {
+	blocked       bool
+	verdict       PreToolVerdict
+	needDBForWarn bool
 }
 
-func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, parentCtx shellDumpContext) (PreToolVerdict, bool) {
+func inspectShellDump(rt *Runtime, c Call, cmd string, db *store.DB) shellDumpResult {
+	sum := sha256.Sum256([]byte(c.CwdRaw + "\x00" + strings.TrimSpace(cmd)))
+	confirmScope := pathutil.Abs("cmd-warn:" + hex.EncodeToString(sum[:]))
+	return inspectShellDumpRecursive(rt, c.CwdRaw, string(c.ID.Session), confirmScope, cmd, 0, shellDumpContext{}, db)
+}
+
+func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, cmd string, depth int, parentCtx shellDumpContext, db *store.DB) shellDumpResult {
 	if depth >= maxShellDumpInspectDepth {
-		return checkSensitiveFallback(rt, cwdRaw, cmd)
+		return checkSensitiveFallback(rt, cwdRaw, sessionID, confirmScope, cmd, "nested wrapper depth limit", db)
 	}
 	cleanCmd := strings.TrimSpace(cmd)
 	if cleanCmd == "" {
-		return PreToolVerdict{}, false
+		return shellDumpResult{}
 	}
 
 	unquotedFull := stripQuotedLiterals(cleanCmd)
@@ -284,7 +294,7 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, paren
 
 	segments := splitTopLevelCommandSegments(cleanCmd)
 	if len(segments) == 0 {
-		return PreToolVerdict{}, false
+		return shellDumpResult{}
 	}
 
 	activeCwd := cwdRaw
@@ -310,20 +320,20 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, paren
 		if len(stages) > 0 {
 			firstStage = stages[0]
 		}
-		if v, deny := inspectEnvSplitFallback(rt, activeCwd, firstStage); deny {
-			return v, true
+		if res := inspectEnvSplitFallback(rt, activeCwd, sessionID, confirmScope, firstStage, db); res.blocked || res.needDBForWarn {
+			return res
 		}
 		if v, deny := inspectSingleShellDumpSegment(rt, activeCwd, seg, segCtx); deny {
-			return v, true
+			return shellDumpResult{blocked: true, verdict: v}
 		}
 
 		for idx := 1; idx < len(stages); idx++ {
-			if v, deny := inspectEnvSplitFallback(rt, activeCwd, stages[idx]); deny {
-				return v, true
+			if res := inspectEnvSplitFallback(rt, activeCwd, sessionID, confirmScope, stages[idx], db); res.blocked || res.needDBForWarn {
+				return res
 			}
 			subPipe := strings.Join(stages[idx:], " | ")
 			if v, deny := inspectSingleShellDumpSegment(rt, activeCwd, subPipe, segCtx); deny {
-				return v, true
+				return shellDumpResult{blocked: true, verdict: v}
 			}
 			for _, nestedItem := range extractNestedShellCommands(stages[idx]) {
 				mergedCtx := shellDumpContext{
@@ -333,8 +343,8 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, paren
 					hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
 				}
 				nestedCwd := resolveChdirSequence(rt, activeCwd, nestedItem.envDirs)
-				if v, deny := inspectShellDumpRecursive(rt, nestedCwd, nestedItem.command, depth+1, mergedCtx); deny {
-					return v, true
+				if res := inspectShellDumpRecursive(rt, nestedCwd, sessionID, confirmScope, nestedItem.command, depth+1, mergedCtx, db); res.blocked || res.needDBForWarn {
+					return res
 				}
 			}
 		}
@@ -347,13 +357,13 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, paren
 				hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
 			}
 			nestedCwd := resolveChdirSequence(rt, activeCwd, nestedItem.envDirs)
-			if v, deny := inspectShellDumpRecursive(rt, nestedCwd, nestedItem.command, depth+1, mergedCtx); deny {
-				return v, true
+			if res := inspectShellDumpRecursive(rt, nestedCwd, sessionID, confirmScope, nestedItem.command, depth+1, mergedCtx, db); res.blocked || res.needDBForWarn {
+				return res
 			}
 		}
 	}
 
-	return PreToolVerdict{}, false
+	return shellDumpResult{}
 }
 
 func expandShellDumpPath(rt *Runtime, raw string) string {
@@ -1069,10 +1079,32 @@ func splitFallbackTokens(payload string, splitAllEscapes bool) []string {
 	return tokens
 }
 
-func checkSensitiveFallback(rt *Runtime, cwdRaw, payload string) (PreToolVerdict, bool) {
+func sensitiveGuardVerdict(rt *Runtime, sessionID string, confirmScope pathutil.Abs, db *store.DB, cand, reason, trigger string) (shellDumpResult, bool) {
+	guard := strings.ToLower(strings.TrimSpace(rt.Config.SensitiveFileGuard))
+	if guard == "warn" {
+		if db == nil {
+			return shellDumpResult{needDBForWarn: true}, true
+		}
+		confirmKey := store.KeySensitiveReadConfirm(sessionID, confirmScope)
+		if prev, ok, _ := store.GetMeta(db.Q, confirmKey); !ok || rt.Now()-prev.Ts > defaultConfirmTTLMs {
+			_ = store.SetMeta(db.Q, confirmKey, store.Timed[int]{V: 1, Ts: rt.Now()})
+			return shellDumpResult{
+				blocked: true,
+				verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Sensitive file guard warning for '%s' (%s) via %s. Re-run the exact same command to confirm.", cand, reason, trigger)),
+			}, true
+		}
+		return shellDumpResult{}, true
+	}
+	return shellDumpResult{
+		blocked: true,
+		verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command references sensitive file '%s' (%s) via %s, blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", cand, reason, trigger)),
+	}, true
+}
+
+func checkSensitiveFallback(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, payload, trigger string, db *store.DB) shellDumpResult {
 	guard := strings.ToLower(strings.TrimSpace(rt.Config.SensitiveFileGuard))
 	if guard != "deny" && guard != "warn" {
-		return PreToolVerdict{}, false
+		return shellDumpResult{}
 	}
 	seen := make(map[string]struct{})
 	var candidates []string
@@ -1114,13 +1146,6 @@ func checkSensitiveFallback(rt *Runtime, cwdRaw, payload string) (PreToolVerdict
 		collect(tok)
 	}
 
-	makeVerdict := func(cand, reason string) PreToolVerdict {
-		if guard == "warn" {
-			return Deny(fmt.Sprintf("[agy-dart sensitive-file] Warning: command uses env -S or exceeds wrapper inspection depth and references sensitive file '%s' (%s).", cand, reason))
-		}
-		return Deny(fmt.Sprintf("[agy-dart sensitive-file] Command uses env -S or exceeds wrapper inspection depth and references sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", cand, reason))
-	}
-
 	for _, cand := range candidates {
 		cleanTarget := expandShellDumpPath(rt, cand)
 		if cleanTarget == "" {
@@ -1129,12 +1154,16 @@ func checkSensitiveFallback(rt *Runtime, cwdRaw, payload string) (PreToolVerdict
 		if strings.ContainsAny(cand, "*?") {
 			if absPat, err := pathutil.Resolve(cwdRaw, cleanTarget); err == nil {
 				if sens, reason := security.DetectSensitiveFile(string(absPat)); sens {
-					return makeVerdict(cand, reason), true
+					if res, decided := sensitiveGuardVerdict(rt, sessionID, confirmScope, db, cand, reason, trigger); decided {
+						return res
+					}
 				}
 				if matches, gErr := filepath.Glob(string(absPat)); gErr == nil {
 					for _, match := range matches {
 						if sens, reason := detectSensitiveResolved(match); sens {
-							return makeVerdict(cand, reason), true
+							if res, decided := sensitiveGuardVerdict(rt, sessionID, confirmScope, db, cand, reason, trigger); decided {
+								return res
+							}
 						}
 					}
 				}
@@ -1146,31 +1175,33 @@ func checkSensitiveFallback(rt *Runtime, cwdRaw, payload string) (PreToolVerdict
 			continue
 		}
 		if sens, reason := detectSensitiveResolved(string(absPath)); sens {
-			return makeVerdict(cand, reason), true
+			if res, decided := sensitiveGuardVerdict(rt, sessionID, confirmScope, db, cand, reason, trigger); decided {
+				return res
+			}
 		}
 	}
-	return PreToolVerdict{}, false
+	return shellDumpResult{}
 }
 
-func inspectEnvSplitFallback(rt *Runtime, cwdRaw, seg string) (PreToolVerdict, bool) {
+func inspectEnvSplitFallback(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, seg string, db *store.DB) shellDumpResult {
 	res, _ := scanShellCommandPrefixes(seg)
 	if len(res.splitCmds) == 0 {
-		return PreToolVerdict{}, false
+		return shellDumpResult{}
 	}
 	effCwd := resolveChdirSequence(rt, cwdRaw, res.envDirs)
-	if v, deny := checkSensitiveFallback(rt, effCwd, seg); deny {
-		return v, true
+	if fb := checkSensitiveFallback(rt, effCwd, sessionID, confirmScope, seg, "env split-string", db); fb.blocked || fb.needDBForWarn {
+		return fb
 	}
 	for _, sc := range res.splitCmds {
 		scCwd := effCwd
 		if scRes, _ := scanShellCommandPrefixes(sc); len(scRes.envDirs) > 0 {
 			scCwd = resolveChdirSequence(rt, effCwd, scRes.envDirs)
 		}
-		if v, deny := checkSensitiveFallback(rt, scCwd, sc); deny {
-			return v, true
+		if fb := checkSensitiveFallback(rt, scCwd, sessionID, confirmScope, sc, "env split-string", db); fb.blocked || fb.needDBForWarn {
+			return fb
 		}
 	}
-	return PreToolVerdict{}, false
+	return shellDumpResult{}
 }
 
 func isWinStylePath(s string) bool {

@@ -1390,21 +1390,29 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 	}
 
 	for _, mode := range []string{"off", "warn", "deny"} {
-		t.Run("benign_agents_0_sqlite_"+mode, func(t *testing.T) {
-			dbPath := filepath.Join(t.TempDir(), "fresh.sqlite")
-			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
-				"conversationId": "c1",
-				"cwd":            benignWS,
-				"toolCall":       map[string]any{"name": "read_file", "args": map[string]any{"Path": filepath.Join(benignWS, "AGENTS.md")}},
-			}, makeEnv(mode, dbPath))
-			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
-			if m["decision"] != "allow" {
-				t.Fatalf("mode=%s expected allow, got %v", mode, m)
-			}
-			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
-				t.Fatalf("mode=%s broke 0-SQLite fast path: %s created", mode, dbPath)
-			}
-		})
+		for _, tc := range []struct {
+			tool string
+			args map[string]any
+		}{
+			{"read_file", map[string]any{"Path": filepath.Join(benignWS, "AGENTS.md")}},
+			{"view_file", map[string]any{"AbsolutePath": filepath.Join(benignWS, "AGENTS.md")}},
+		} {
+			t.Run("benign_agents_0_sqlite_"+tc.tool+"_"+mode, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "fresh.sqlite")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            benignWS,
+					"toolCall":       map[string]any{"name": tc.tool, "args": tc.args},
+				}, makeEnv(mode, dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if m["decision"] != "allow" {
+					t.Fatalf("mode=%s tool=%s expected allow, got %v", mode, tc.tool, m)
+				}
+				if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+					t.Fatalf("mode=%s tool=%s broke 0-SQLite fast path: %s created", mode, tc.tool, dbPath)
+				}
+			})
+		}
 	}
 
 	cmdDeny := []string{
@@ -1553,15 +1561,88 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 
 	t.Run("env_split_warn_and_off_modes", func(t *testing.T) {
 		dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+		cmd := `env -S 'cat\_.env'`
 		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
 			"conversationId": "c1",
 			"cwd":            ws,
-			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": `env -S 'cat\_.env'`}},
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
 		}, makeEnv("warn", dbPath))
 		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
 		reason, _ := m["reason"].(string)
-		if m["decision"] != "deny" || !strings.Contains(reason, "Warning:") {
-			t.Fatalf("warn mode expected warning deny, got %v", m)
+		if m["decision"] != "deny" || !strings.Contains(strings.ToLower(reason), "warning") || !strings.Contains(reason, "Re-run the exact same command to confirm.") {
+			t.Fatalf("warn mode call 1 expected two-strike warning deny, got %v", m)
+		}
+
+		code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, makeEnv("warn", dbPath))
+		m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "allow" {
+			t.Fatalf("warn mode call 2 of exact same command expected allow, got %v", m)
+		}
+
+		otherCmd := `env --split-string='cat\_.env'`
+		code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": otherCmd}},
+		}, makeEnv("warn", dbPath))
+		m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		reason, _ = m["reason"].(string)
+		if m["decision"] != "deny" || !strings.Contains(strings.ToLower(reason), "warning") {
+			t.Fatalf("warn mode different command expected fresh warning deny, got %v", m)
+		}
+
+		code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            benignWS,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": fmt.Sprintf(`env -C %s -S 'cat\_.env'`, strconvQuotePOSIX(ws))}},
+		}, makeEnv("warn", dbPath))
+		m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		reason, _ = m["reason"].(string)
+		if m["decision"] != "deny" || !strings.Contains(strings.ToLower(reason), "warning") {
+			t.Fatalf("warn mode different cwd command expected fresh warning deny, got %v", m)
+		}
+
+		dbPathDepth := filepath.Join(t.TempDir(), "db-depth.sqlite")
+		nestedBash := "cat .env"
+		for i := 0; i < 8; i++ {
+			nestedBash = "bash -c " + strconvQuotePOSIX(nestedBash)
+		}
+		code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": nestedBash}},
+		}, makeEnv("warn", dbPathDepth))
+		m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		reason, _ = m["reason"].(string)
+		if m["decision"] != "deny" || !strings.Contains(reason, "Re-run the exact same command to confirm.") {
+			t.Fatalf("depth limit warn call 1 expected warning deny, got %v", m)
+		}
+		code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": nestedBash}},
+		}, makeEnv("warn", dbPathDepth))
+		m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "allow" {
+			t.Fatalf("depth limit warn call 2 expected allow, got %v", m)
+		}
+
+		dbPathBenign := filepath.Join(t.TempDir(), "db-benign.sqlite")
+		code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            benignWS,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": `env -S 'echo hello'`}},
+		}, makeEnv("warn", dbPathBenign))
+		m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "allow" {
+			t.Fatalf("benign env -S under warn expected allow, got %v", m)
+		}
+		if _, err := os.Stat(dbPathBenign); !os.IsNotExist(err) {
+			t.Fatalf("benign env -S under warn broke 0-SQLite fast path: %s created", dbPathBenign)
 		}
 
 		dbPathOff := filepath.Join(t.TempDir(), "db-off.sqlite")
@@ -1714,8 +1795,17 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 				}, makeEnv("warn", dbPath))
 				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
 				reason, _ := m["reason"].(string)
-				if m["decision"] != "deny" || !strings.Contains(reason, "Warning:") {
-					t.Fatalf("warn mode cmd %q expected warning deny, got %v", cmd, m)
+				if m["decision"] != "deny" || !strings.Contains(strings.ToLower(reason), "warning") || !strings.Contains(reason, "Re-run the exact same command to confirm.") {
+					t.Fatalf("warn mode cmd %q call 1 expected warning deny, got %v", cmd, m)
+				}
+				code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            sibParent,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+				}, makeEnv("warn", dbPath))
+				m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if m["decision"] != "allow" {
+					t.Fatalf("warn mode cmd %q call 2 expected allow, got %v", cmd, m)
 				}
 			})
 		}
@@ -1750,8 +1840,17 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 			}, makeEnv("warn", dbPath))
 			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
 			reason, _ := m["reason"].(string)
-			if m["decision"] != "deny" || !strings.Contains(reason, "Warning:") {
-				t.Fatalf("warn mode expected warning deny, got %v", m)
+			if m["decision"] != "deny" || !strings.Contains(strings.ToLower(reason), "warning") || !strings.Contains(reason, "Re-run the exact same command to confirm.") {
+				t.Fatalf("warn mode call 1 expected warning deny, got %v", m)
+			}
+			code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            benignWS,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+			}, makeEnv("warn", dbPath))
+			m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if m["decision"] != "allow" {
+				t.Fatalf("warn mode call 2 expected allow, got %v", m)
 			}
 		})
 
