@@ -199,19 +199,31 @@ func TestSidecarAPIRegressions(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("setConvKeepalive failed: %d", code)
 	}
-	for _, badConv := range []string{"global", "GLOBAL", " global ", "all", "ALL", "app", "lifetime"} {
-		c, resp := post("/api/watchdog/action", `{"action":"setTtlKeepalive","conversationId":`+`"`+badConv+`"`+`,"enabled":false}`)
-		if c != http.StatusBadRequest {
-			t.Errorf("setTtlKeepalive(%q): got %d (%v), want 400", badConv, c, resp)
+	for _, act := range []string{"setTtlKeepalive", "resetTtlKeepalive", "resetTtlKeepaliveOverride", "setConvKeepalive"} {
+		badExtra := ""
+		okExtra := ""
+		if act == "setTtlKeepalive" || act == "setConvKeepalive" {
+			badExtra = `,"enabled":false`
+			okExtra = `,"enabled":true`
 		}
-		if errMsg, _ := resp["error"].(string); !strings.Contains(errMsg, "Invalid 'conversationId' value") {
-			t.Errorf("setTtlKeepalive(%q) error = %q, want Invalid 'conversationId' value", badConv, errMsg)
+		for _, badConv := range []string{"global", "GLOBAL", " global ", "all", "ALL", "app", "lifetime", "../evil"} {
+			c, resp := post("/api/watchdog/action", `{"action":"`+act+`","conversationId":"`+badConv+`"`+badExtra+`}`)
+			if c != http.StatusBadRequest {
+				t.Errorf("%s(%q): got %d (%v), want 400", act, badConv, c, resp)
+			}
+			if errMsg, _ := resp["error"].(string); !strings.Contains(errMsg, "Invalid 'conversationId' value") {
+				t.Errorf("%s(%q) error = %q, want Invalid 'conversationId' value", act, badConv, errMsg)
+			}
 		}
-	}
-	for _, okConv := range []string{"", "default", "DEFAULT", " default ", "__unbound__", " __unbound__ ", "conv-global-1"} {
-		c, resp := post("/api/watchdog/action", `{"action":"setTtlKeepalive","conversationId":`+`"`+okConv+`"`+`,"enabled":true}`)
-		if c != http.StatusOK {
-			t.Errorf("setTtlKeepalive(%q): got %d (%v), want 200", okConv, c, resp)
+		okConvs := []string{"", "default", "DEFAULT", " default ", "__unbound__", " __unbound__ ", "conv-global-1", "conv-123"}
+		if act == "setConvKeepalive" {
+			okConvs = []string{"__unbound__", " __unbound__ ", "conv-global-1", "conv-123"}
+		}
+		for _, okConv := range okConvs {
+			c, resp := post("/api/watchdog/action", `{"action":"`+act+`","conversationId":"`+okConv+`"`+okExtra+`}`)
+			if c != http.StatusOK {
+				t.Errorf("%s(%q): got %d (%v), want 200", act, okConv, c, resp)
+			}
 		}
 	}
 	ks, ok, err := store.GetMeta(db.Q, store.KeyKeepaliveConv(cid))
