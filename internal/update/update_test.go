@@ -16,7 +16,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -460,9 +459,33 @@ func TestCoordinatorRequiresSignatureAndCanonicalURLsByDefault(t *testing.T) {
 			t.Errorf("ValidateDownloadURL(%q) unexpected err: %v", good, err)
 		}
 	}
-	candsUpper := BuildDownloadCandidates("HTTPS://github.com/"+Repo+"/releases/download/v1.22.2/agy-dart-1.22.2.tgz", SourceCN, "zh")
-	if len(candsUpper) < 2 || !strings.HasPrefix(candsUpper[0], CNMirrorPrefixes[0]) {
-		t.Errorf("BuildDownloadCandidates uppercase github.com missing mirrors: %v", candsUpper)
+	candsUpper := BuildDownloadCandidates("HTTPS://GITHUB.COM/"+Repo+"/releases/download/v1.22.2/agy-dart-1.22.2.tgz", SourceCN, "zh")
+	wantCanonical := "https://github.com/" + Repo + "/releases/download/v1.22.2/agy-dart-1.22.2.tgz"
+	if len(candsUpper) != len(CNMirrorPrefixes)+1 || candsUpper[len(candsUpper)-1] != wantCanonical {
+		t.Fatalf("BuildDownloadCandidates uppercase github.com unexpected candidates: %v", candsUpper)
+	}
+	for i, pfx := range CNMirrorPrefixes {
+		want := pfx + wantCanonical
+		if candsUpper[i] != want {
+			t.Errorf("BuildDownloadCandidates[%d] = %q, want %q", i, candsUpper[i], want)
+		}
+	}
+	candsUpperOfficial := BuildDownloadCandidates("HTTPS://GITHUB.COM/"+Repo+"/releases/download/v1.22.2/agy-dart-1.22.2.tgz", SourceOfficial, "en")
+	if len(candsUpperOfficial) != len(CNMirrorPrefixes)+1 || candsUpperOfficial[0] != wantCanonical || candsUpperOfficial[1] != CNMirrorPrefixes[0]+wantCanonical {
+		t.Fatalf("BuildDownloadCandidates official uppercase unexpected candidates: %v", candsUpperOfficial)
+	}
+	for _, nonCanonical := range []string{
+		"https://github.com/evil/repo/releases/download/v1.22.2/agy-dart.tgz",
+		"https://github.com/" + Repo + "/releases/download/v1.22.2/agy-dart.tgz?x=1",
+		"https://github.com/" + Repo + "/releases/download/v1.22.2/agy-dart.tgz#frag",
+		"https://github.com/" + Repo + "/releases/download/v1.22.2/a%5cb.tgz",
+	} {
+		for _, src := range []Source{SourceCN, SourceOfficial} {
+			got := BuildDownloadCandidates(nonCanonical, src, "zh")
+			if len(got) != 1 || got[0] != nonCanonical {
+				t.Errorf("BuildDownloadCandidates(%q, %q) = %v, want only original URL with zero mirrors", nonCanonical, src, got)
+			}
+		}
 	}
 
 	for _, badRel := range []string{
