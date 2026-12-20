@@ -776,12 +776,10 @@ func extractStepTokenLimit(step map[string]any, keys []string) int {
 	return 0
 }
 
-// ExtractStepMaxTokenLimit extracts a positive per-step context window limit override.
 func ExtractStepMaxTokenLimit(step map[string]any) int {
 	return extractStepTokenLimit(step, []string{"max_token_limit", "maxTokenLimit"})
 }
 
-// ExtractStepMaxOutputTokens extracts a positive per-step max output tokens override.
 func ExtractStepMaxOutputTokens(step map[string]any) int {
 	return extractStepTokenLimit(step, []string{"max_output_tokens", "maxOutputTokens", "defaultMaxTokens", "default_max_tokens"})
 }

@@ -91,7 +91,6 @@ func TestOrchestratorWorkerUsageCountsWithoutReplacingActiveContext(t *testing.T
 			mixed.EstimatedCostUSD, before.EstimatedCostUSD, childOnly.EstimatedCostUSD, diff)
 	}
 
-	// Verify Warmth reflects primary's lastPlannerAt rather than child's timestamp.
 	afterRoot := orchAnalyze(t, root, orchMain(139000))
 	if afterRoot.CurrentContextTokens != 139000 {
 		t.Fatalf("afterRoot CurrentContextTokens=%d, want 139000", afterRoot.CurrentContextTokens)
@@ -120,13 +119,11 @@ func TestOrchestratorWorkerLimitsAndWatermarksStayLocal(t *testing.T) {
 		t.Fatalf("Watermark=%q, want ok", mixed.Watermark)
 	}
 
-	// Worker appearing BEFORE primary with same model must not leak its window limit.
 	workerFirst := orchAnalyze(t, child, orchMain(6000))
 	if workerFirst.ModelProfile.WindowTokens != 512000 {
 		t.Fatalf("workerFirst WindowTokens=%d, want 512000", workerFirst.ModelProfile.WindowTokens)
 	}
 
-	// Standalone worker-only transcript still reports its own context and limits.
 	workerOnly := orchAnalyze(t, child)
 	if workerOnly.CurrentContextTokens != 477000 {
 		t.Fatalf("workerOnly CurrentContextTokens=%d, want 477000", workerOnly.CurrentContextTokens)
@@ -161,7 +158,6 @@ func TestOrchestratorNamedPrimaryAndExplicitlyTaggedChild(t *testing.T) {
 		t.Fatalf("mixed CompactionCount=%d, want 0", mixed.CompactionCount)
 	}
 
-	// Verify rawStepLine.isSubagent() applies the same rule.
 	if (&rawStepLine{Type: "PLANNER_RESPONSE", Agent: "orchestrator"}).isSubagent() {
 		t.Fatalf("rawStepLine PLANNER_RESPONSE agent=orchestrator should be primary")
 	}
@@ -172,7 +168,6 @@ func TestOrchestratorNamedPrimaryAndExplicitlyTaggedChild(t *testing.T) {
 		t.Fatalf("rawStepLine subagentId should override agent_name=Orchestrator")
 	}
 
-	// Verify ReadTail + populateTailSummary keeps orchestrator Model/Usage intact.
 	dir := t.TempDir()
 	mixedPath := filepath.Join(dir, "mixed.jsonl")
 	var sb strings.Builder
