@@ -1762,6 +1762,13 @@ func TestPipeAmpAndStandaloneAmp(t *testing.T) {
 		{"redir_amp_gt", `echo hi &>out`, []string{`echo hi &>out`}},
 		{"redir_amp_gtgt", `echo hi &>>out`, []string{`echo hi &>>out`}},
 		{"pipe_amp_kept_for_pipe_splitter", `echo ok |& sh -c 'cat .env'`, []string{`echo ok |& sh -c 'cat .env'`}},
+		{"esc_pipe_amp", `echo ok \|& sh -c 'cat .env'`, []string{`echo ok \|`, `sh -c 'cat .env'`}},
+		{"esc_gt_amp", `echo ok \>& sh -c 'cat .env'`, []string{`echo ok \>`, `sh -c 'cat .env'`}},
+		{"esc_lt_amp", `echo ok \<& sh -c 'cat .env'`, []string{`echo ok \<`, `sh -c 'cat .env'`}},
+		{"esc3_gt_amp", `echo ok \\\>& sh -c 'cat .env'`, []string{`echo ok \\\>`, `sh -c 'cat .env'`}},
+		{"esc3_pipe_amp", `echo ok \\\|& sh -c 'cat .env'`, []string{`echo ok \\\|`, `sh -c 'cat .env'`}},
+		{"esc2_pipe_amp", `echo ok \\|& sh -c 'cat .env'`, []string{`echo ok \\|& sh -c 'cat .env'`}},
+		{"esc2_gt_amp", `echo ok \\>& sh -c 'cat .env'`, []string{`echo ok \\>& sh -c 'cat .env'`}},
 		{"and_and_split", `echo ok && echo hi`, []string{`echo ok`, `echo hi`}},
 	}
 	for _, tc := range splitCases {
@@ -1950,6 +1957,75 @@ func TestPipeAmpAndStandaloneAmp(t *testing.T) {
 			wantWarn:     true,
 			wantContains: wantCapReason,
 		},
+		{
+			name:         "esc_pipe_amp_sh_dotenv",
+			cwd:          symDir,
+			cmd:          `echo ok \|& sh -c 'cat .env'`,
+			wantContains: "sensitive file '.env'",
+		},
+		{
+			name:         "esc_gt_amp_sh_dotenv",
+			cwd:          symDir,
+			cmd:          `echo ok \>& sh -c 'cat .env'`,
+			wantContains: "sensitive file '.env'",
+		},
+		{
+			name:         "esc_lt_amp_sh_dotenv",
+			cwd:          symDir,
+			cmd:          `echo ok \<& sh -c 'cat .env'`,
+			wantContains: "sensitive file '.env'",
+		},
+		{
+			name:         "esc3_gt_amp_sh_dotenv",
+			cwd:          symDir,
+			cmd:          `echo ok \\\>& sh -c 'cat .env'`,
+			wantContains: "sensitive file '.env'",
+		},
+		{
+			name:         "esc3_pipe_amp_sh_dotenv",
+			cwd:          symDir,
+			cmd:          `echo ok \\\|& sh -c 'cat .env'`,
+			wantContains: "sensitive file '.env'",
+		},
+		{
+			name:         "esc_pipe_amp_direct_cat",
+			cwd:          symDir,
+			cmd:          `echo ok \|& cat .env`,
+			wantContains: "sensitive file '.env'",
+		},
+		{
+			name:         "esc_pipe_amp_sh6_echo",
+			cwd:          benignCwd,
+			cmd:          `echo ok \|& ` + sh6Echo,
+			altCmd:       `echo ok \|& ` + sh6EchoAlt,
+			wantCap:      true,
+			wantWarn:     true,
+			wantContains: wantCapReason,
+		},
+		{
+			name:         "esc_gt_amp_sh6_echo",
+			cwd:          benignCwd,
+			cmd:          `echo ok \>& ` + sh6Echo,
+			altCmd:       `echo ok \>& ` + sh6EchoAlt,
+			wantCap:      true,
+			wantWarn:     true,
+			wantContains: wantCapReason,
+		},
+		{
+			name:         "esc_lt_amp_sh6_echo",
+			cwd:          benignCwd,
+			cmd:          `echo ok \<& ` + sh6Echo,
+			altCmd:       `echo ok \<& ` + sh6EchoAlt,
+			wantCap:      true,
+			wantWarn:     true,
+			wantContains: wantCapReason,
+		},
+		{
+			name:         "esc2_pipe_amp_sh_dotenv",
+			cwd:          symDir,
+			cmd:          `echo ok \\|& sh -c 'cat .env'`,
+			wantContains: "sensitive file '.env'",
+		},
 	}
 
 	for _, tc := range denyCases {
@@ -2064,6 +2140,8 @@ func TestPipeAmpAndStandaloneAmp(t *testing.T) {
 		{"echo_hi_ampgt_devnull", `echo hi &> /dev/null`},
 		{"echo_ok_amp_echo_done", `echo ok & echo done`},
 		{"leading_amp_echo_hello", `& echo hello`},
+		{"esc2_gt_amp_sh_dotenv", `echo ok \\>& sh -c 'cat .env'`},
+		{"esc_pipe_amp_echo_done", `echo ok \|& echo done`},
 	}
 
 	for _, mode := range []string{"deny", "warn", "off"} {
