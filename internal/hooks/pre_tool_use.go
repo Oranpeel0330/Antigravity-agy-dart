@@ -1265,6 +1265,10 @@ func shellTokenBase(tok string) string {
 	return tok
 }
 
+func matchGNUEnvLongOpt(name, full, minPrefix string) bool {
+	return len(name) >= len(minPrefix) && strings.HasPrefix(full, name) && strings.HasPrefix(name, minPrefix)
+}
+
 func stripShellWrapperPrefixWithMeta(s string) (string, wrapperMeta, bool) {
 	var meta wrapperMeta
 	_, deobf, rest, ok := leadingShellToken(s)
@@ -1300,26 +1304,25 @@ func stripShellWrapperPrefixWithMeta(s string) (string, wrapperMeta, bool) {
 			}
 			return true
 		}
+		endOfOpts := false
 		for after != "" {
 			_, opt, optRest, ok := leadingShellToken(after)
 			if !ok {
 				break
 			}
-			if opt == "--" {
+			if !endOfOpts && opt == "--" {
 				flushChdir()
 				return strings.TrimLeft(optRest, " \t\r\n"), meta, true
 			}
-			if strings.HasPrefix(opt, "--") {
-				flagName := opt
-				val := ""
-				hasEq := false
-				if eq := strings.IndexByte(opt, '='); eq != -1 {
-					flagName = opt[:eq]
-					val = opt[eq+1:]
-					hasEq = true
-				}
-				isUnset := len(flagName) >= 3 && strings.HasPrefix("--unset", flagName)
-				isChdir := len(flagName) >= 3 && strings.HasPrefix("--chdir", flagName)
+			if !endOfOpts && opt == "-" {
+				endOfOpts = true
+				after = strings.TrimLeft(optRest, " \t\r\n")
+				continue
+			}
+			if !endOfOpts && strings.HasPrefix(opt, "--") && len(opt) > 2 {
+				optName, val, hasEq := strings.Cut(opt[2:], "=")
+				isUnset := matchGNUEnvLongOpt(optName, "unset", "u")
+				isChdir := matchGNUEnvLongOpt(optName, "chdir", "c")
 				if isUnset || isChdir {
 					if hasEq {
 						if isChdir && val != "" {
@@ -1340,7 +1343,7 @@ func stripShellWrapperPrefixWithMeta(s string) (string, wrapperMeta, bool) {
 					after = strings.TrimLeft(nextRest, " \t\r\n")
 					continue
 				}
-				if len(flagName) >= len("--s") && strings.HasPrefix("--split-string", flagName) {
+				if matchGNUEnvLongOpt(optName, "split-string", "s") {
 					meta.usedEnvSplitString = true
 					trailing := strings.TrimLeft(optRest, " \t\r\n")
 					payload := val
@@ -1359,10 +1362,22 @@ func stripShellWrapperPrefixWithMeta(s string) (string, wrapperMeta, bool) {
 					}
 					continue
 				}
-				after = strings.TrimLeft(optRest, " \t\r\n")
-				continue
+				if !hasEq && (matchGNUEnvLongOpt(optName, "ignore-environment", "ignore-e") ||
+					matchGNUEnvLongOpt(optName, "null", "n") ||
+					matchGNUEnvLongOpt(optName, "debug", "deb") ||
+					matchGNUEnvLongOpt(optName, "list-signal-handling", "l")) {
+					after = strings.TrimLeft(optRest, " \t\r\n")
+					continue
+				}
+				if matchGNUEnvLongOpt(optName, "block-signal", "b") ||
+					matchGNUEnvLongOpt(optName, "default-signal", "def") ||
+					matchGNUEnvLongOpt(optName, "ignore-signal", "ignore-s") {
+					after = strings.TrimLeft(optRest, " \t\r\n")
+					continue
+				}
+				break
 			}
-			if strings.HasPrefix(opt, "-") && len(opt) > 1 {
+			if !endOfOpts && strings.HasPrefix(opt, "-") && len(opt) > 1 {
 				chars := opt[1:]
 				consumedNext := false
 				for j := 0; j < len(chars); j++ {

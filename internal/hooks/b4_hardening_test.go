@@ -443,6 +443,21 @@ func TestSensitiveFileGuardBypassesAndZeroSQLiteFastPath(t *testing.T) {
 		`agy-dart cli-filter "` + "`cat .env`" + `"`,
 		`node cli-filter.mjs "` + "`cat .env`" + `"`,
 		`cat .e\nv`,
+		`env - cat .env`,
+		`env - FOO=1 cat .env`,
+		`env - cat .env | head -n 5`,
+		`env -i - cat .env`,
+		`env --ignore-signal=PIPE - cat .env`,
+		`env --block-signal=INT cat .env`,
+		`env --block-signal cat .env`,
+		`env --default-signal=INT cat .env`,
+		`env --default-signal cat .env`,
+		`env --ignore-signal cat .env`,
+		`env --list-signal-handling cat .env`,
+		`env --debug cat .env`,
+		`env --ignore-environment cat .env`,
+		`env --null cat .env`,
+		`env --b=INT --def=INT --ignore-s=PIPE --deb --ignore-e --l cat .env`,
 	} {
 		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
 			"conversationId": "conv-cmd-guard",
@@ -706,6 +721,11 @@ func TestEnvChdirPropagationAndControls(t *testing.T) {
 		`env -C ../target-ws cat sym.txt | head -n 5`,
 		`env --chdir=../target-ws -S 'cat\_sym.txt' | head -n 5`,
 		`env --chdir ` + targetWS + ` -S 'cat\_sym.txt' | head -n 5`,
+		`env -C dir-a -C dir-b - cat target.txt | head -n 5`,
+		`env -C dir-b - FOO=1 cat target.txt | head -n 5`,
+		`env --block-signal=INT -C dir-b -S 'cat\_target.txt' | head -n 5`,
+		`env --list-signal-handling -C dir-b cat target.txt | head -n 5`,
+		`env --b=INT --def=INT --ignore-s=PIPE --deb --ignore-e --l -C dir-b cat target.txt | head -n 5`,
 	} {
 		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
 			"conversationId": "conv-env-chdir-deny",
@@ -766,6 +786,11 @@ func TestEnvChdirPropagationAndControls(t *testing.T) {
 			`env -C dir-a -S '-C dir-b' cat same.txt | head -n 5`,
 			`env -C dir-a env -C dir-b cat target.txt | head -n 5`,
 			`env --un=FOO --c=` + targetWS + ` cat benign.txt | head -n 5`,
+			`env - -C dir-b cat target.txt | head -n 5`,
+			`env - echo hello`,
+			`env - -- cat ` + envFile,
+			`env --ignore-environment=1 cat ` + envFile,
+			`env --debug=1 cat ` + envFile,
 		} {
 			freshDB := filepath.Join(t.TempDir(), "benign-"+mode+".db")
 			envMode := config.MapEnv{
