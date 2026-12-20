@@ -131,13 +131,45 @@ func TestSidecarAPIRegressions(t *testing.T) {
 		t.Fatalf("exemptions reset failed: code=%d resp=%v", code, ex)
 	}
 
+	code, _ = post("/api/remote-notify", `{"action":"save","channel":"slack","webhook":"https://example.com/first","cooldownSec":90}`)
+	if code != 200 {
+		t.Fatalf("remote-notify initial save failed: %d", code)
+	}
+	rnCfg, ok, err := store.GetMeta(db.Q, store.KeyRemoteNotifyConfig())
+	if err != nil || !ok || !rnCfg.Enabled || rnCfg.Channel != "slack" || rnCfg.Webhook != "https://example.com/first" || rnCfg.URL != "https://example.com/first" || rnCfg.CooldownSec != 90 {
+		t.Fatalf("remote-notify default enabled mismatch: ok=%v err=%v cfg=%+v", ok, err, rnCfg)
+	}
+
 	code, _ = post("/api/remote-notify", `{"action":"save","channel":"webhook","url":"https://example.com/hook","enabled":false,"cooldownSec":120}`)
 	if code != 200 {
 		t.Fatalf("remote-notify save failed: %d", code)
 	}
-	rnCfg, ok, err := store.GetMeta(db.Q, store.KeyRemoteNotifyConfig())
+	rnCfg, ok, err = store.GetMeta(db.Q, store.KeyRemoteNotifyConfig())
 	if err != nil || !ok || rnCfg.Enabled || rnCfg.URL != "https://example.com/hook" || rnCfg.CooldownSec != 120 {
 		t.Fatalf("remote-notify config mismatch: ok=%v err=%v cfg=%+v", ok, err, rnCfg)
+	}
+
+	code, _ = post("/api/remote-notify", `{"action":"save","cooldownSec":60}`)
+	if code != 200 {
+		t.Fatalf("remote-notify partial cooldown update failed: %d", code)
+	}
+	rnCfg, ok, err = store.GetMeta(db.Q, store.KeyRemoteNotifyConfig())
+	if err != nil || !ok || rnCfg.Enabled || rnCfg.Channel != "webhook" || rnCfg.Webhook != "https://example.com/hook" || rnCfg.URL != "https://example.com/hook" || rnCfg.CooldownSec != 60 {
+		t.Fatalf("remote-notify partial cooldown did not preserve prior fields: ok=%v err=%v cfg=%+v", ok, err, rnCfg)
+	}
+
+	code, _ = post("/api/remote-notify", `{"action":"save","webhook":"https://example.com/second"}`)
+	if code != 200 {
+		t.Fatalf("remote-notify partial webhook update failed: %d", code)
+	}
+	rnCfg, ok, err = store.GetMeta(db.Q, store.KeyRemoteNotifyConfig())
+	if err != nil || !ok || rnCfg.Enabled || rnCfg.Channel != "webhook" || rnCfg.Webhook != "https://example.com/second" || rnCfg.URL != "https://example.com/second" || rnCfg.CooldownSec != 60 {
+		t.Fatalf("remote-notify partial webhook did not preserve prior fields: ok=%v err=%v cfg=%+v", ok, err, rnCfg)
+	}
+
+	code, _ = post("/api/remote-notify", `{"action":"save","enabled":null}`)
+	if code != 400 {
+		t.Fatalf("remote-notify enabled=null expected 400, got %d", code)
 	}
 
 	code, kaResp := post("/api/watchdog/action", `{"action":"setGlobalKeepalive","maxCount":5,"enabled":false}`)
@@ -221,4 +253,15 @@ func TestPopoutManagerSidecarAppCloseClearsURLForReopen(t *testing.T) {
 		t.Fatalf("reopen after close unreachable: url=%s err=%v", st2.PopoutURL, err)
 	}
 	r2.Body.Close()
+}
+
+func TestIsReservedIslandConvIDIncludesGlobal(t *testing.T) {
+	for _, id := range []string{"", "default", "__unbound__", "all", "app", "lifetime", "global", "GLOBAL", " Global "} {
+		if !isReservedIslandConvID(id) {
+			t.Errorf("isReservedIslandConvID(%q) = false, want true", id)
+		}
+	}
+	if isReservedIslandConvID("conv-global-1") {
+		t.Errorf("isReservedIslandConvID(%q) = true, want false", "conv-global-1")
+	}
 }

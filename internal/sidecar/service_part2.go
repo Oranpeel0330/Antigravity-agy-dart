@@ -393,14 +393,29 @@ func (s *Service) handleRemoteNotify(ctx context.Context, _ *http.Request, data 
 		tested := true
 		return RemoteNotifyResponse{OK: true, Tested: &tested}, nil
 	}
-	enabled, hasEnabled, err := boolField(data, "enabled")
-	if err != nil {
-		return nil, err
+	var prev store.RemoteNotifyConfig
+	hasPrev := false
+	if s.deps.DB != nil {
+		if existing, ok, err := store.GetMeta(s.deps.DB.Q, store.KeyRemoteNotifyConfig()); err == nil && ok {
+			prev = existing
+			hasPrev = true
+		}
 	}
-	if !hasEnabled {
-		enabled = targetURL != ""
+	enabled := true
+	if hasPrev {
+		enabled = prev.Enabled
 	}
-	cooldownSec := 0
+	if rawEnabled, exists := data["enabled"]; exists {
+		if rawEnabled == nil {
+			return nil, badRequest("Field 'enabled' must be a boolean")
+		}
+		en, _, err := boolField(data, "enabled")
+		if err != nil {
+			return nil, err
+		}
+		enabled = en
+	}
+	cooldownSec := prev.CooldownSec
 	if rawCD, exists := data["cooldownSec"]; exists && rawCD != nil {
 		n, err := parseStrictKeepaliveInt(rawCD, 0, 86400, "Invalid 'cooldownSec' value: expected integer between 0 and 86400")
 		if err != nil {
@@ -408,11 +423,26 @@ func (s *Service) handleRemoteNotify(ctx context.Context, _ *http.Request, data 
 		}
 		cooldownSec = n
 	}
+	channel := strField(data, "channel")
+	if _, hasChannel := data["channel"]; !hasChannel && hasPrev {
+		channel = prev.Channel
+	}
+	webhook := strField(data, "webhook")
+	_, hasWebhook := data["webhook"]
+	_, hasURL := data["url"]
+	if !hasWebhook && !hasURL && hasPrev {
+		webhook = prev.Webhook
+		targetURL = prev.URL
+	} else if !hasURL && hasWebhook {
+		targetURL = webhook
+	} else if !hasWebhook && hasURL {
+		webhook = targetURL
+	}
 	if s.deps.DB != nil {
 		cfg := store.RemoteNotifyConfig{
 			Enabled:     enabled,
-			Channel:     strField(data, "channel"),
-			Webhook:     strField(data, "webhook"),
+			Channel:     channel,
+			Webhook:     webhook,
 			URL:         targetURL,
 			CooldownSec: cooldownSec,
 			UpdatedTs:   time.Now().UnixMilli(),

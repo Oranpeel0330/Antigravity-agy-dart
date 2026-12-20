@@ -735,7 +735,7 @@ func (s *Service) handleIslandState(ctx context.Context, _ *http.Request, data m
 
 func isReservedIslandConvID(id string) bool {
 	low := strings.ToLower(strings.TrimSpace(id))
-	return low == "" || low == "default" || low == "__unbound__" || low == "all" || low == "app" || low == "lifetime"
+	return low == "" || low == "default" || low == "__unbound__" || low == "all" || low == "app" || low == "lifetime" || low == "global"
 }
 
 func isSafeConvIDValue(id string) bool {
