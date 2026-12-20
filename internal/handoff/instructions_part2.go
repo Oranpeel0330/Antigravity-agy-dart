@@ -4,6 +4,7 @@ import (
 	"agy-dart/internal/security"
 	"agy-dart/internal/transcript"
 	"agy-dart/internal/utf8cap"
+	"io"
 	"os"
 	"runtime"
 	"strings"
@@ -655,13 +656,21 @@ func ReadTaskMdPartial(filePath string, limit int) TaskMdResult {
 	if limit <= 0 {
 		limit = 6
 	}
-	raw, err := os.ReadFile(filePath)
+	const (
+		maxSample       = 64 * 1024
+		redactionMargin = 16 * 1024
+	)
+	f, err := os.Open(filePath)
+	if err != nil {
+		return TaskMdResult{}
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxSample+redactionMargin))
+	_ = f.Close()
 	if err != nil || len(raw) == 0 {
 		return TaskMdResult{}
 	}
-	const maxSample = 64 * 1024
 	partial := len(raw) > maxSample
-	// Redact the full read before truncating so secrets spanning maxSample never leak.
+	// Redact the bounded read (with margin) before truncating so secrets spanning maxSample never leak.
 	text, _ := security.Redact(string(raw))
 	if partial && len(text) > maxSample {
 		text = utf8cap.Truncate(text, maxSample)

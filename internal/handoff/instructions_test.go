@@ -219,4 +219,23 @@ func TestReadTaskMdPartialRedactsBefore64KiBTruncate(t *testing.T) {
 	if strings.Contains(pemJoined, "BEGIN RSA PRIVATE KEY") || strings.Contains(pemJoined, "MIIEowIBAAKCAQEA") {
 		t.Fatalf("PEM block straddling 64 KiB sample boundary leaked: %q", pemJoined)
 	}
+
+	const redactionMargin = 16 * 1024
+	largeTail := "- [ ] past_80k_marker_should_be_ignored\n" + strings.Repeat("z", 1024*1024)
+	largeContent := filler + "- [ ] token=" + secret + " trailing\n" + strings.Repeat("m", redactionMargin) + "\n" + largeTail
+	largePath := filepath.Join(t.TempDir(), "task_large.md")
+	if err := os.WriteFile(largePath, []byte(largeContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	largeRes := ReadTaskMdPartial(largePath, 5)
+	if !largeRes.Partial {
+		t.Fatalf("expected Partial=true for >1 MB file")
+	}
+	largeJoined := strings.Join(largeRes.Tasks, "\n")
+	if strings.Contains(largeJoined, "sk-ant-api03-") {
+		t.Fatalf("secret straddling 64 KiB boundary in >1 MB file leaked: %q", largeJoined)
+	}
+	if strings.Contains(largeJoined, "past_80k_marker_should_be_ignored") {
+		t.Fatalf("content past 80 KiB was not ignored: %q", largeJoined)
+	}
 }
