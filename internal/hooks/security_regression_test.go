@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
+	"time"
 
 	"agy-dart/internal/config"
 )
@@ -573,23 +575,83 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 		} {
 			assertTwoStrikeWarn(benignCwd, cmd)
 		}
-		for _, mode := range []string{"deny", "warn"} {
-			env, dbPath := newEnv(mode)
-			env.Vars["AGY_DART_DISABLE_STALL_WATCHDOG"] = "1"
-			cmd := `env ` + manyI + `-C ` + chdirDir + ` echo ok`
-			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
-				"conversationId": "c1",
-				"cwd":            benignCwd,
-				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
-			}, env)
-			assertSingleJSONLineZeroStderr(t, code, out, errStr)
-			if dec := extractDecision(t, out); dec != "allow" {
-				t.Errorf("capped env benign mode=%s: got %q, want allow (raw=%s)", mode, dec, out)
-			}
-			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
-				t.Errorf("capped env benign mode=%s broke 0-SQLite fast path (db stat err=%v)", mode, err)
-			}
+		const (
+			capDenyMsg = "[agy-dart sensitive-file] Command exceeds wrapper/shell inspection depth limit and cannot be verified, blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny."
+			capWarnSub = "Command exceeds wrapper/shell inspection depth limit and cannot be verified"
+		)
+		assertCapFailClosed := func(st *testing.T, name, cwd, cmd string) {
+			st.Helper()
+			st.Run("cap_deny_"+name, func(t *testing.T) {
+				env, dbPath := newEnv("deny")
+				env.Vars["AGY_DART_DISABLE_STALL_WATCHDOG"] = "1"
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            cwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+				}, env)
+				assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, capDenyMsg) {
+					t.Errorf("%s deny: got %q, want %q (raw=%s)", name, dec, capDenyMsg, out)
+				}
+				if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+					t.Errorf("%s deny broke 0-SQLite fast path (db stat err=%v)", name, err)
+				}
+			})
+			st.Run("cap_warn_"+name, func(t *testing.T) {
+				env, dbPath := newEnv("warn")
+				env.Vars["AGY_DART_DISABLE_STALL_WATCHDOG"] = "1"
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            cwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+				}, env)
+				assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "Sensitive file guard warning") || !strings.Contains(out, capWarnSub) || !strings.Contains(out, "Re-run the exact same command to confirm.") {
+					t.Errorf("%s warn call 1: got %q, want cap warning deny (raw=%s)", name, dec, out)
+				}
+				if _, err := os.Stat(dbPath); err != nil {
+					t.Errorf("%s warn call 1 did not persist confirm DB (err=%v)", name, err)
+				}
+				diffCmd := cmd + " # other"
+				code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            cwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": diffCmd}},
+				}, env)
+				assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "Sensitive file guard warning") || !strings.Contains(out, capWarnSub) {
+					t.Errorf("%s warn distinct: got %q, want cap warning deny (raw=%s)", name, dec, out)
+				}
+				code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            cwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+				}, env)
+				assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if dec := extractDecision(t, out); dec != "allow" {
+					t.Errorf("%s warn call 2: got %q, want allow (raw=%s)", name, dec, out)
+				}
+			})
+			st.Run("cap_off_"+name, func(t *testing.T) {
+				env, dbPath := newEnv("off")
+				env.Vars["AGY_DART_DISABLE_STALL_WATCHDOG"] = "1"
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            cwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+				}, env)
+				assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if dec := extractDecision(t, out); dec != "allow" {
+					t.Errorf("%s off: got %q, want allow (raw=%s)", name, dec, out)
+				}
+				if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+					t.Errorf("%s off broke 0-SQLite fast path (db stat err=%v)", name, err)
+				}
+			})
 		}
+
+		assertCapFailClosed(t, "capped_env_520i_symdir_echo_ok", benignCwd, `env `+manyI+`-C `+chdirDir+` echo ok`)
+		assertCapFailClosed(t, "capped_env_520i_echo_ok", benignCwd, `env `+manyI+`echo ok`)
 
 		quotePOSIX := func(s string) string {
 			return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
@@ -612,6 +674,34 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 			}
 			return cmd
 		}
+		makeNestedSpaceDir := func(totalLen int) string {
+			cur := filepath.Join(t.TempDir(), fmt.Sprintf("d%d", totalLen))
+			for len(cur) < totalLen {
+				rem := totalLen - len(cur) - 1
+				if rem <= 0 {
+					break
+				}
+				segLen := min(rem, 120)
+				if rem > 120 && rem-120 < 4 {
+					segLen = 100
+				}
+				seg := strings.Repeat("a", segLen)
+				if segLen >= 4 {
+					seg = "s " + strings.Repeat("a", segLen-2)
+				}
+				cur = filepath.Join(cur, seg)
+			}
+			if len(cur) != totalLen {
+				t.Fatalf("nested space dir len=%d, want %d", len(cur), totalLen)
+			}
+			if err := os.MkdirAll(cur, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(chdirEnvFile, filepath.Join(cur, "sym.txt")); err != nil {
+				t.Fatal(err)
+			}
+			return cur
+		}
 		parentDir := t.TempDir()
 		subDir := filepath.Join(parentDir, "sub")
 		if err := os.MkdirAll(subDir, 0o755); err != nil {
@@ -626,6 +716,19 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 		}
 		if err := os.Symlink(chdirEnvFile, filepath.Join(spaceSymDir, "sym.txt")); err != nil {
 			t.Fatal(err)
+		}
+		spaceDir512 := makeNestedSpaceDir(512)
+		spaceDir513 := makeNestedSpaceDir(513)
+		spaceDir530 := makeNestedSpaceDir(530)
+
+		spaceDecoyCwd := t.TempDir()
+		spaceDecoyArgs := make([]string, 16)
+		for i := range spaceDecoyArgs {
+			name := fmt.Sprintf("d %02d", i)
+			if err := os.MkdirAll(filepath.Join(spaceDecoyCwd, name), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			spaceDecoyArgs[i] = quotePOSIX(name)
 		}
 
 		deepFallbackDenyCmds := []struct {
@@ -649,60 +752,94 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 			{"nested_sh_c_10x_double_sym_quoted", wrapDoubleSh(`env -C `+quoteDoublePOSIX(chdirDir)+` cat `+quoteDoublePOSIX("sym.txt"), 10)},
 			{"nested_sh_c_7x_single_space_symdir", wrapSingleSh(`env -C `+quotePOSIX(spaceSymDir)+` cat sym.txt`, 7)},
 			{"nested_sh_c_10x_double_space_symdir", wrapDoubleSh(`env -C `+quotePOSIX(spaceSymDir)+` cat sym.txt`, 10)},
-		}
-		assertTwoStrikeWarnSub := func(st *testing.T, cwd, warnCmd string) {
-			st.Helper()
-			env, dbPath := newEnv("warn")
-			code, out, errStr := runHookJSON(st, PreToolUse, map[string]any{
-				"conversationId": "c1",
-				"cwd":            cwd,
-				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": warnCmd}},
-			}, env)
-			assertSingleJSONLineZeroStderr(st, code, out, errStr)
-			if dec := extractDecision(st, out); dec != "deny" || !strings.Contains(out, "Sensitive file guard warning") {
-				st.Errorf("warn cmd 1st %q: got %q, want sensitive-file warning deny (raw=%s)", warnCmd, dec, out)
-			}
-			if _, err := os.Stat(dbPath); err != nil {
-				st.Errorf("warn cmd 1st %q did not persist confirm DB (err=%v)", warnCmd, err)
-			}
-
-			diffCmd := warnCmd + " # other"
-			code, out, errStr = runHookJSON(st, PreToolUse, map[string]any{
-				"conversationId": "c1",
-				"cwd":            cwd,
-				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": diffCmd}},
-			}, env)
-			assertSingleJSONLineZeroStderr(st, code, out, errStr)
-			if dec := extractDecision(st, out); dec != "deny" || !strings.Contains(out, "Sensitive file guard warning") {
-				st.Errorf("warn distinct cmd %q: got %q, want warning deny not pre-confirmed (raw=%s)", diffCmd, dec, out)
-			}
-
-			code, out, errStr = runHookJSON(st, PreToolUse, map[string]any{
-				"conversationId": "c1",
-				"cwd":            cwd,
-				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": warnCmd}},
-			}, env)
-			assertSingleJSONLineZeroStderr(st, code, out, errStr)
-			if dec := extractDecision(st, out); dec != "allow" {
-				st.Errorf("warn cmd 2nd %q: got %q, want allow after confirmation (raw=%s)", warnCmd, dec, out)
-			}
+			{"sh7_513_exact", wrapSingleSh(`env -C `+quotePOSIX(spaceDir513)+` cat sym.txt`, 7)},
+			{"env520i_nestedS_512", `env ` + manyI + `-S 'env -S "-C \"` + spaceDir512 + `\" cat sym.txt"'`},
+			{"nested_env_S_symdir_echo", `env ` + manyI + `-S 'env -S "-C ` + chdirDir + ` echo ok"'`},
+			{"nested_sh_c_7x_symdir_echo", wrapSingleSh(`env -C `+quotePOSIX(chdirDir)+` echo ok`, 7)},
+			{"nested_sh_c_10x_symdir_echo", wrapSingleSh(`env -C `+quotePOSIX(chdirDir)+` echo ok`, 10)},
+			{"nested_sh_c_10x_echo_ok", wrapSingleSh("echo ok", 10)},
+			{"capped_100kb_dummy_tokens_echo", `env ` + manyI + strings.Repeat("tok ", 25000) + `echo ok`},
 		}
 		for _, tc := range deepFallbackDenyCmds {
-			t.Run("deep_deny_"+tc.name, func(t *testing.T) {
-				env, _ := newEnv("deny")
+			assertCapFailClosed(t, tc.name, benignCwd, tc.cmd)
+		}
+		assertCapFailClosed(t, "sh7_16_space_decoys_plus_513", spaceDecoyCwd, wrapSingleSh("true "+strings.Join(spaceDecoyArgs, " ")+`; env -C `+quotePOSIX(spaceDir513)+` cat sym.txt`, 7))
+
+		assertUncappedSensitiveModes := func(st *testing.T, name, cwd, cmd string) {
+			st.Helper()
+			st.Run("uncapped_sens_deny_"+name, func(t *testing.T) {
+				env, dbPath := newEnv("deny")
+				env.Vars["AGY_DART_DISABLE_STALL_WATCHDOG"] = "1"
 				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
 					"conversationId": "c1",
-					"cwd":            benignCwd,
-					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+					"cwd":            cwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
 				}, env)
 				assertSingleJSONLineZeroStderr(t, code, out, errStr)
-				if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "[agy-dart sensitive-file]") {
-					t.Errorf("%s: got %q, want sensitive-file deny (raw=%s)", tc.name, dec, out)
+				if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "[agy-dart sensitive-file]") || strings.Contains(out, capWarnSub) {
+					t.Errorf("%s deny: got %q, want direct sensitive-file deny (raw=%s)", name, dec, out)
+				}
+				if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+					t.Errorf("%s deny broke 0-SQLite fast path (db stat err=%v)", name, err)
 				}
 			})
-			t.Run("deep_warn_"+tc.name, func(t *testing.T) {
-				assertTwoStrikeWarnSub(t, benignCwd, tc.cmd)
+			st.Run("uncapped_sens_warn_"+name, func(t *testing.T) {
+				env, dbPath := newEnv("warn")
+				env.Vars["AGY_DART_DISABLE_STALL_WATCHDOG"] = "1"
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            cwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+				}, env)
+				assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "Sensitive file guard warning") || !strings.Contains(out, "Re-run the exact same command to confirm.") || strings.Contains(out, capWarnSub) {
+					t.Errorf("%s warn call 1: got %q, want direct warning deny (raw=%s)", name, dec, out)
+				}
+				if _, err := os.Stat(dbPath); err != nil {
+					t.Errorf("%s warn call 1 did not persist confirm DB (err=%v)", name, err)
+				}
+				diffCmd := cmd + " # other"
+				code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            cwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": diffCmd}},
+				}, env)
+				assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "Sensitive file guard warning") {
+					t.Errorf("%s warn distinct: got %q, want warning deny (raw=%s)", name, dec, out)
+				}
+				code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            cwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+				}, env)
+				assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if dec := extractDecision(t, out); dec != "allow" {
+					t.Errorf("%s warn call 2: got %q, want allow (raw=%s)", name, dec, out)
+				}
 			})
+			st.Run("uncapped_sens_off_"+name, func(t *testing.T) {
+				env, dbPath := newEnv("off")
+				env.Vars["AGY_DART_DISABLE_STALL_WATCHDOG"] = "1"
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            cwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+				}, env)
+				assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if dec := extractDecision(t, out); dec != "allow" {
+					t.Errorf("%s off: got %q, want allow (raw=%s)", name, dec, out)
+				}
+				if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+					t.Errorf("%s off broke 0-SQLite fast path (db stat err=%v)", name, err)
+				}
+			})
+		}
+
+		assertUncappedSensitiveModes(t, "env_S_1x_530", benignCwd, `env -S '-C "`+spaceDir530+`" cat sym.txt'`)
+		assertUncappedSensitiveModes(t, "env_S_2x_530", benignCwd, `env -S 'env -S "-C \"`+spaceDir530+`\" cat sym.txt"'`)
+		for level := 1; level <= 5; level++ {
+			assertUncappedSensitiveModes(t, fmt.Sprintf("sh_c_%dx_530", level), benignCwd, wrapSingleSh(`env -C "`+spaceDir530+`" cat sym.txt`, level))
 		}
 
 		dirA := t.TempDir()
@@ -713,20 +850,22 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dirB, "benign.txt"), []byte("hello\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		deepBenignCmds := []struct {
+		uncappedBenignCmds := []struct {
 			name string
 			cmd  string
 		}{
-			{"nested_env_S_symdir_echo", `env ` + manyI + `-S 'env -S "-C ` + chdirDir + ` echo ok"'`},
-			{"nested_sh_c_7x_symdir_echo", wrapSingleSh(`env -C `+quotePOSIX(chdirDir)+` echo ok`, 7)},
-			{"nested_sh_c_10x_symdir_echo", wrapSingleSh(`env -C `+quotePOSIX(chdirDir)+` echo ok`, 10)},
+			{"uncapped_env_i_i_echo_ok", `env -i -i echo ok`},
+			{"uncapped_sh_c_5x_echo_ok", wrapSingleSh("echo ok", 5)},
+			{"uncapped_100kb_echo_tok", `echo ` + strings.Repeat("tok ", 25000) + `ok`},
+			{"uncapped_env_S_echo_hello", `env -S 'echo hello'`},
+			{"uncapped_env_S_command_v_cat", `env -S 'command -v cat'`},
+			{"uncapped_last_wins_cat", `env -C ` + quotePOSIX(dirA) + ` -C ` + quotePOSIX(dirB) + ` cat benign.txt`},
 			{"uncapped_last_wins_env_S", `env -C ` + quotePOSIX(dirA) + ` -C ` + quotePOSIX(dirB) + ` -S 'cat\_benign.txt'`},
 			{"uncapped_last_wins_sh_c", `env -C ` + quotePOSIX(dirA) + ` -C ` + quotePOSIX(dirB) + ` sh -c 'cat benign.txt'`},
-			{"large_100kb_dummy_tokens_echo", `env ` + manyI + strings.Repeat("tok ", 25000) + `echo ok`},
 		}
-		for _, mode := range []string{"deny", "warn"} {
-			for _, tc := range deepBenignCmds {
-				t.Run("deep_benign_"+mode+"_"+tc.name, func(t *testing.T) {
+		for _, mode := range []string{"deny", "warn", "off"} {
+			for _, tc := range uncappedBenignCmds {
+				t.Run("uncapped_benign_"+mode+"_"+tc.name, func(t *testing.T) {
 					env, dbPath := newEnv(mode)
 					env.Vars["AGY_DART_DISABLE_STALL_WATCHDOG"] = "1"
 					code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
@@ -770,180 +909,135 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 		tok1025 := strings.Join(tok1025Parts, " ")
 
 		capSatCases := []struct {
-			name       string
-			cmd        string
-			wantBudget bool
-		}{
-			{"k16_env_S_u_sym_cat", `env ` + manyI + `-S 'env -S "` + uDecoys(16) + ` -C ` + chdirDir + ` cat sym.txt"'`, false},
-			{"k20_env_S_u_sym_cat", `env ` + manyI + `-S 'env -S "` + uDecoys(20) + ` -C ` + chdirDir + ` cat sym.txt"'`, false},
-			{"k16_env_S_true_sym_cat", `env ` + manyI + `-S 'env -S "` + trueDecoys(16) + `; env -C ` + chdirDir + ` cat sym.txt"'`, false},
-			{"k20_env_S_true_sym_cat", `env ` + manyI + `-S 'env -S "` + trueDecoys(20) + `; env -C ` + chdirDir + ` cat sym.txt"'`, false},
-			{"k16_env_S_u_sym_echo", `env ` + manyI + `-S 'env -S "` + uDecoys(16) + ` -C ` + chdirDir + ` echo ok"'`, true},
-			{"k20_env_S_u_echo", `env ` + manyI + `-S 'env -S "` + uDecoys(20) + ` echo ok"'`, true},
-			{"k16_sh_c_7x_true_sym_cat", wrapSingleSh(trueDecoys(16)+`; env -C `+quotePOSIX(chdirDir)+` cat sym.txt`, 7), true},
-			{"k20_sh_c_7x_true_sym_cat", wrapSingleSh(trueDecoys(20)+`; env -C `+quotePOSIX(chdirDir)+` cat sym.txt`, 7), true},
-			{"k16_sh_c_10x_true_sym_cat", wrapSingleSh(trueDecoys(16)+`; env -C `+quotePOSIX(chdirDir)+` cat sym.txt`, 10), true},
-			{"k20_sh_c_10x_true_sym_cat", wrapSingleSh(trueDecoys(20)+`; env -C `+quotePOSIX(chdirDir)+` cat sym.txt`, 10), true},
-			{"tok1025_env_S_sym_cat", `env ` + manyI + `-S 'env -S "` + tok1025 + ` -C ` + chdirDir + ` cat sym.txt"'`, false},
-			{"tok1025_env_S_echo", `env ` + manyI + `-S 'env -S "` + tok1025 + ` echo ok"'`, true},
-			{"tok1025_sh_c_10x_sym_cat", wrapSingleSh(tok1025+`; env -C `+quotePOSIX(chdirDir)+` cat sym.txt`, 10), true},
-		}
-		for _, tc := range capSatCases {
-			t.Run("cap_sat_deny_"+tc.name, func(t *testing.T) {
-				env, dbPath := newEnv("deny")
-				env.Vars["AGY_DART_DISABLE_STALL_WATCHDOG"] = "1"
-				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
-					"conversationId": "c1",
-					"cwd":            satCwd,
-					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
-				}, env)
-				assertSingleJSONLineZeroStderr(t, code, out, errStr)
-				dec := extractDecision(t, out)
-				if dec != "deny" || !strings.Contains(out, "[agy-dart sensitive-file]") {
-					t.Errorf("%s deny: got %q, want sensitive-file deny (raw=%s)", tc.name, dec, out)
-				}
-				if tc.wantBudget && !strings.Contains(out, "fallback directory/candidate inspection limit") {
-					t.Errorf("%s deny: expected fallback budget limit reason (raw=%s)", tc.name, out)
-				}
-				if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
-					t.Errorf("%s deny broke 0-SQLite fast path (db stat err=%v)", tc.name, err)
-				}
-			})
-			t.Run("cap_sat_warn_"+tc.name, func(t *testing.T) {
-				env, dbPath := newEnv("warn")
-				env.Vars["AGY_DART_DISABLE_STALL_WATCHDOG"] = "1"
-				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
-					"conversationId": "c1",
-					"cwd":            satCwd,
-					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
-				}, env)
-				assertSingleJSONLineZeroStderr(t, code, out, errStr)
-				if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "Sensitive file guard warning") || !strings.Contains(out, "Re-run the exact same command to confirm.") {
-					t.Errorf("%s warn call 1: got %q, want warning deny (raw=%s)", tc.name, dec, out)
-				}
-				if tc.wantBudget && !strings.Contains(out, "fallback directory/candidate inspection limit") {
-					t.Errorf("%s warn call 1: expected fallback budget limit reason (raw=%s)", tc.name, out)
-				}
-				if _, err := os.Stat(dbPath); err != nil {
-					t.Errorf("%s warn call 1 did not persist confirm DB (err=%v)", tc.name, err)
-				}
-				diffCmd := tc.cmd + " # other"
-				code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
-					"conversationId": "c1",
-					"cwd":            satCwd,
-					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": diffCmd}},
-				}, env)
-				assertSingleJSONLineZeroStderr(t, code, out, errStr)
-				if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "Sensitive file guard warning") {
-					t.Errorf("%s warn distinct: got %q, want warning deny (raw=%s)", tc.name, dec, out)
-				}
-				code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
-					"conversationId": "c1",
-					"cwd":            satCwd,
-					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
-				}, env)
-				assertSingleJSONLineZeroStderr(t, code, out, errStr)
-				if dec := extractDecision(t, out); dec != "allow" {
-					t.Errorf("%s warn call 2: got %q, want allow (raw=%s)", tc.name, dec, out)
-				}
-			})
-			t.Run("cap_sat_off_"+tc.name, func(t *testing.T) {
-				env, dbPath := newEnv("off")
-				env.Vars["AGY_DART_DISABLE_STALL_WATCHDOG"] = "1"
-				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
-					"conversationId": "c1",
-					"cwd":            satCwd,
-					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
-				}, env)
-				assertSingleJSONLineZeroStderr(t, code, out, errStr)
-				if dec := extractDecision(t, out); dec != "allow" {
-					t.Errorf("%s off: got %q, want allow (raw=%s)", tc.name, dec, out)
-				}
-				if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
-					t.Errorf("%s off broke 0-SQLite fast path (db stat err=%v)", tc.name, err)
-				}
-			})
-		}
-
-		dup16 := strings.Join(decoyNames[:16], " ") + " " + strings.Join(decoyNames[:16], " ")
-		capSatBenign := []struct {
 			name string
 			cmd  string
 		}{
-			{"uncapped_echo_d00_d19", "echo " + strings.Join(decoyNames, " ")},
-			{"capped_env_symdir_echo_ok", `env ` + manyI + `-C ` + chdirDir + ` echo ok`},
-			{"nested_sh_c_10x_echo_ok", wrapSingleSh("echo ok", 10)},
-			{"capped_100kb_repeated_tok_echo", `env ` + manyI + strings.Repeat("tok ", 25000) + `echo ok`},
-			{"capped_16_existing_dirs_with_dups", `env ` + manyI + `echo ` + dup16},
+			{"k16_env_S_u_sym_cat", `env ` + manyI + `-S 'env -S "` + uDecoys(16) + ` -C ` + chdirDir + ` cat sym.txt"'`},
+			{"k20_env_S_u_sym_cat", `env ` + manyI + `-S 'env -S "` + uDecoys(20) + ` -C ` + chdirDir + ` cat sym.txt"'`},
+			{"k16_env_S_true_sym_cat", `env ` + manyI + `-S 'env -S "` + trueDecoys(16) + `; env -C ` + chdirDir + ` cat sym.txt"'`},
+			{"k20_env_S_true_sym_cat", `env ` + manyI + `-S 'env -S "` + trueDecoys(20) + `; env -C ` + chdirDir + ` cat sym.txt"'`},
+			{"k16_env_S_u_sym_echo", `env ` + manyI + `-S 'env -S "` + uDecoys(16) + ` -C ` + chdirDir + ` echo ok"'`},
+			{"k20_env_S_u_echo", `env ` + manyI + `-S 'env -S "` + uDecoys(20) + ` echo ok"'`},
+			{"k16_sh_c_7x_true_sym_cat", wrapSingleSh(trueDecoys(16)+`; env -C `+quotePOSIX(chdirDir)+` cat sym.txt`, 7)},
+			{"k20_sh_c_7x_true_sym_cat", wrapSingleSh(trueDecoys(20)+`; env -C `+quotePOSIX(chdirDir)+` cat sym.txt`, 7)},
+			{"k16_sh_c_10x_true_sym_cat", wrapSingleSh(trueDecoys(16)+`; env -C `+quotePOSIX(chdirDir)+` cat sym.txt`, 10)},
+			{"k20_sh_c_10x_true_sym_cat", wrapSingleSh(trueDecoys(20)+`; env -C `+quotePOSIX(chdirDir)+` cat sym.txt`, 10)},
+			{"tok1025_env_S_sym_cat", `env ` + manyI + `-S 'env -S "` + tok1025 + ` -C ` + chdirDir + ` cat sym.txt"'`},
+			{"tok1025_env_S_echo", `env ` + manyI + `-S 'env -S "` + tok1025 + ` echo ok"'`},
+			{"tok1025_sh_c_10x_sym_cat", wrapSingleSh(tok1025+`; env -C `+quotePOSIX(chdirDir)+` cat sym.txt`, 10)},
 		}
-		for _, mode := range []string{"deny", "warn"} {
-			for _, tc := range capSatBenign {
-				t.Run("cap_sat_benign_"+mode+"_"+tc.name, func(t *testing.T) {
-					env, dbPath := newEnv(mode)
-					env.Vars["AGY_DART_DISABLE_STALL_WATCHDOG"] = "1"
-					code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
-						"conversationId": "c1",
-						"cwd":            satCwd,
-						"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
-					}, env)
-					assertSingleJSONLineZeroStderr(t, code, out, errStr)
-					if dec := extractDecision(t, out); dec != "allow" {
-						t.Errorf("%s mode=%s: got %q, want allow (raw=%s)", tc.name, mode, dec, out)
-					}
-					if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
-						t.Errorf("%s mode=%s broke 0-SQLite fast path (db stat err=%v)", tc.name, mode, err)
-					}
-				})
-			}
+		for _, tc := range capSatCases {
+			assertCapFailClosed(t, tc.name, satCwd, tc.cmd)
+		}
+
+		dup16 := strings.Join(decoyNames[:16], " ") + " " + strings.Join(decoyNames[:16], " ")
+		assertCapFailClosed(t, "capped_16_existing_dirs_with_dups", satCwd, `env `+manyI+`echo `+dup16)
+		for _, mode := range []string{"deny", "warn", "off"} {
+			t.Run("cap_sat_benign_"+mode+"_uncapped_echo_d00_d19", func(t *testing.T) {
+				env, dbPath := newEnv(mode)
+				env.Vars["AGY_DART_DISABLE_STALL_WATCHDOG"] = "1"
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            satCwd,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": "echo " + strings.Join(decoyNames, " ")}},
+				}, env)
+				assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if dec := extractDecision(t, out); dec != "allow" {
+					t.Errorf("uncapped_echo_d00_d19 mode=%s: got %q, want allow (raw=%s)", mode, dec, out)
+				}
+				if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+					t.Errorf("uncapped_echo_d00_d19 mode=%s broke 0-SQLite fast path (db stat err=%v)", mode, err)
+				}
+			})
 		}
 	}
 }
 
-func TestFallbackBudgetOverflowBoundaries(t *testing.T) {
-	exact1024 := make([]string, maxFallbackDirCandidates)
-	for i := range exact1024 {
-		exact1024[i] = fmt.Sprintf("cand%04d", i)
-	}
-	withDups := strings.Join(exact1024, " ") + " . / \\ " + exact1024[0] + " " + exact1024[1023]
-	got, truncated := extractSensitiveFallbackCandidatesBounded(maxFallbackDirCandidates, withDups)
-	if truncated || len(got) != maxFallbackDirCandidates {
-		t.Fatalf("exact 1024 with dups: got len=%d truncated=%v, want len=%d truncated=false", len(got), truncated, maxFallbackDirCandidates)
-	}
-
-	with1025 := strings.Join(exact1024, " ") + " cand1024"
-	got, truncated = extractSensitiveFallbackCandidatesBounded(maxFallbackDirCandidates, with1025)
-	if !truncated || len(got) != maxFallbackDirCandidates {
-		t.Fatalf("1025 unique: got len=%d truncated=%v, want len=%d truncated=true", len(got), truncated, maxFallbackDirCandidates)
-	}
-
-	got, truncated = extractSensitiveFallbackCandidatesBounded(0, with1025)
-	if truncated || len(got) != maxFallbackDirCandidates+1 {
-		t.Fatalf("unbounded 1025: got len=%d truncated=%v, want len=%d truncated=false", len(got), truncated, maxFallbackDirCandidates+1)
-	}
-
-	rt := &Runtime{Config: config.Snapshot{SensitiveFileGuard: "deny"}}
-	quotedOverflow := strings.Join(exact1024[:maxFallbackDirCandidates-2], " ") + " 'alpha beta'"
-	_, exceeded := collectFallbackExistingDirs(rt, t.TempDir(), "", quotedOverflow)
-	if !exceeded {
-		t.Fatalf("quoted dir span pushing dirCands to 1025 did not set budgetExceeded")
-	}
-
+func TestInspectionCapBoundaries(t *testing.T) {
 	ws := t.TempDir()
-	names := make([]string, maxFallbackExistingDirs+1)
-	for i := range names {
-		names[i] = fmt.Sprintf("dir%02d", i)
-		if err := os.MkdirAll(filepath.Join(ws, names[i]), 0o755); err != nil {
-			t.Fatal(err)
+	newEnv := func(mode string) (config.MapEnv, string) {
+		dbPath := filepath.Join(t.TempDir(), "context.db")
+		return config.MapEnv{
+			Vars: map[string]string{
+				"AGY_DART_DB_PATH":                dbPath,
+				"AGY_DART_CONFIG_PATH":            filepath.Join(t.TempDir(), "missing.json"),
+				"AGY_DART_SENSITIVE_FILE_GUARD":   mode,
+				"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+			},
+			HomeDir: ws,
+			CwdDir:  ws,
+		}, dbPath
+	}
+	wrapSingleSh := func(inner string, levels int) string {
+		cmd := inner
+		for range levels {
+			cmd = "sh -c '" + strings.ReplaceAll(cmd, "'", `'\''`) + "'"
 		}
+		return cmd
 	}
-	dup16 := strings.Join(names[:maxFallbackExistingDirs], " ") + " " + strings.Join(names[:maxFallbackExistingDirs], " ")
-	dirs, exceeded := collectFallbackExistingDirs(rt, ws, ws, dup16)
-	if exceeded || len(dirs) != maxFallbackExistingDirs {
-		t.Fatalf("16 existing dirs with duplicates: got len=%d exceeded=%v, want len=%d exceeded=false", len(dirs), exceeded, maxFallbackExistingDirs)
+
+	const capDenyMsg = "[agy-dart sensitive-file] Command exceeds wrapper/shell inspection depth limit and cannot be verified, blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny."
+	for _, tc := range []struct {
+		name string
+		cmd  string
+		want string
+	}{
+		{"env_511_i_allow", "env " + strings.Repeat("-i ", 511) + "echo ok", "allow"},
+		{"env_512_i_deny", "env " + strings.Repeat("-i ", 512) + "echo ok", "deny"},
+		{"sh_5_allow", wrapSingleSh("echo ok", 5), "allow"},
+		{"sh_6_deny", wrapSingleSh("echo ok", 6), "deny"},
+		{"env_511_s_allow", "env " + strings.Repeat("-S '' ", 511) + "echo ok", "allow"},
+		{"env_512_s_deny", "env " + strings.Repeat("-S '' ", 512) + "echo ok", "deny"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, dbPath := newEnv("deny")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            ws,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+			}, env)
+			assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			dec := extractDecision(t, out)
+			if dec != tc.want {
+				t.Fatalf("%s: got %q, want %q (raw=%s)", tc.name, dec, tc.want, out)
+			}
+			if tc.want == "deny" && !strings.Contains(out, capDenyMsg) {
+				t.Fatalf("%s: missing cap deny message (raw=%s)", tc.name, out)
+			}
+			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+				t.Fatalf("%s broke 0-SQLite fast path (db stat err=%v)", tc.name, err)
+			}
+		})
 	}
-	overflow17 := dup16 + " " + names[maxFallbackExistingDirs]
-	dirs, exceeded = collectFallbackExistingDirs(rt, ws, ws, overflow17)
-	if !exceeded || len(dirs) != maxFallbackExistingDirs {
-		t.Fatalf("17th existing dir after duplicates: got len=%d exceeded=%v, want len=%d exceeded=true", len(dirs), exceeded, maxFallbackExistingDirs)
-	}
+
+	t.Run("env_50000_i_latency_and_fail_closed", func(t *testing.T) {
+		cmd := "env " + strings.Repeat("-i ", 50000) + "echo ok"
+		env, dbPath := newEnv("deny")
+		start := time.Now()
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, env)
+		elapsed := time.Since(start)
+		assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, capDenyMsg) {
+			t.Fatalf("50000x -i: got %q, want cap deny (raw=%s)", dec, out)
+		}
+		if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+			t.Fatalf("50000x -i broke 0-SQLite fast path (db stat err=%v)", err)
+		}
+		maxElapsed := 50 * time.Millisecond
+		if bi, ok := debug.ReadBuildInfo(); ok {
+			for _, s := range bi.Settings {
+				if s.Key == "-race" && s.Value == "true" {
+					maxElapsed = time.Second
+					break
+				}
+			}
+		}
+		if elapsed >= maxElapsed {
+			t.Fatalf("50000x -i took %v, want < %v", elapsed, maxElapsed)
+		}
+	})
 }

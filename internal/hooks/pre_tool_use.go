@@ -286,16 +286,7 @@ func inspectShellDump(rt *Runtime, c Call, cmd string, db *store.DB) shellDumpRe
 
 func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, cmd string, depth int, parentCtx shellDumpContext, db *store.DB) shellDumpResult {
 	if depth >= maxShellDumpInspectDepth {
-		cwds, budgetExceeded := fallbackCwds(rt, cwdRaw, cwdRaw, true, cmd)
-		for _, candCwd := range cwds {
-			if res := checkFailClosedSensitiveFallback(rt, candCwd, sessionID, confirmScope, "wrapper recursion depth limit", db, cmd); res.blocked || res.needDBForWarn {
-				return res
-			}
-		}
-		if budgetExceeded {
-			return checkFallbackBudgetVerdict(rt, sessionID, confirmScope, "wrapper recursion depth limit", db)
-		}
-		return shellDumpResult{}
+		return checkInspectionCapVerdict(rt, sessionID, confirmScope, db)
 	}
 	cleanCmd := strings.TrimSpace(cmd)
 	if cleanCmd == "" {
@@ -450,36 +441,24 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 
 	cmdNoStderr := stderrRedirRE.ReplaceAllString(cleanCmd, " ")
 	unwrapRes := unwrapCommandWrappers(cmdNoStderr)
+	if unwrapRes.hitLimit {
+		return checkInspectionCapVerdict(rt, sessionID, confirmScope, db)
+	}
 	activeCwd := resolveChdirs(rt, cwdRaw, unwrapRes.chdirs)
 	runFallback := func() shellDumpResult {
-		if !unwrapRes.usedEnvSplit && !unwrapRes.hitLimit {
+		if !unwrapRes.usedEnvSplit {
 			return shellDumpResult{}
-		}
-		trigger := "env -S"
-		if unwrapRes.hitLimit {
-			trigger = "wrapper unwrap limit"
 		}
 		texts := make([]string, 0, 2+len(unwrapRes.splitArgs))
 		texts = append(texts, cleanCmd, unwrapRes.effective)
 		texts = append(texts, unwrapRes.splitArgs...)
-		var dirTexts []string
-		if unwrapRes.hitLimit {
-			dirTexts = make([]string, 0, len(texts)+len(unwrapRes.splitArgs))
-			dirTexts = append(dirTexts, texts...)
-			for _, sa := range unwrapRes.splitArgs {
-				if dec := decodeEnvSplitArg(sa); dec != sa {
-					dirTexts = append(dirTexts, dec)
-				}
-			}
+		if res := checkFailClosedSensitiveFallback(rt, activeCwd, sessionID, confirmScope, "env -S", db, texts...); res.blocked || res.needDBForWarn {
+			return res
 		}
-		cwds, budgetExceeded := fallbackCwds(rt, cwdRaw, activeCwd, unwrapRes.hitLimit, dirTexts...)
-		for _, candCwd := range cwds {
-			if res := checkFailClosedSensitiveFallback(rt, candCwd, sessionID, confirmScope, trigger, db, texts...); res.blocked || res.needDBForWarn {
+		if cwdRaw != activeCwd {
+			if res := checkFailClosedSensitiveFallback(rt, cwdRaw, sessionID, confirmScope, "env -S", db, texts...); res.blocked || res.needDBForWarn {
 				return res
 			}
-		}
-		if budgetExceeded {
-			return checkFallbackBudgetVerdict(rt, sessionID, confirmScope, trigger, db)
 		}
 		return shellDumpResult{}
 	}
@@ -496,7 +475,8 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 		return runFallback()
 	}
 
-	if strings.EqualFold(rt.Config.SensitiveFileGuard, "deny") {
+	guard := strings.ToLower(strings.TrimSpace(rt.Config.SensitiveFileGuard))
+	if guard == "deny" || guard == "warn" {
 		for _, rawTarget := range rawTargets {
 			cleanTarget := expandShellDumpPath(rt, rawTarget)
 			if cleanTarget == "" {
@@ -506,12 +486,22 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 				absPat, err := pathutil.Resolve(activeCwd, cleanTarget)
 				if err == nil {
 					if sens, reason := security.DetectSensitiveFile(string(absPat)); sens {
-						return shellDumpResult{blocked: true, verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", rawTarget, reason))}
+						if guard == "deny" {
+							return shellDumpResult{blocked: true, verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", rawTarget, reason))}
+						}
+						if res := sensitiveGuardVerdict(rt, sessionID, confirmScope, db, rawTarget, reason, "file dump"); res.blocked || res.needDBForWarn {
+							return res
+						}
 					}
 					if matches, gErr := filepath.Glob(string(absPat)); gErr == nil {
 						for _, match := range matches {
 							if sens, reason := detectSensitiveResolved(match); sens {
-								return shellDumpResult{blocked: true, verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", rawTarget, reason))}
+								if guard == "deny" {
+									return shellDumpResult{blocked: true, verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", rawTarget, reason))}
+								}
+								if res := sensitiveGuardVerdict(rt, sessionID, confirmScope, db, rawTarget, reason, "file dump"); res.blocked || res.needDBForWarn {
+									return res
+								}
 							}
 						}
 					}
@@ -523,7 +513,12 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 				continue
 			}
 			if sens, reason := detectSensitiveResolved(string(absPath)); sens {
-				return shellDumpResult{blocked: true, verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", cleanTarget, reason))}
+				if guard == "deny" {
+					return shellDumpResult{blocked: true, verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", cleanTarget, reason))}
+				}
+				if res := sensitiveGuardVerdict(rt, sessionID, confirmScope, db, cleanTarget, reason, "file dump"); res.blocked || res.needDBForWarn {
+					return res
+				}
 			}
 		}
 	}
@@ -1398,10 +1393,8 @@ func stripQuotedLiterals(cmd string) string {
 }
 
 const (
-	maxEnvSplices            = 512
-	maxLinearEnvSteps        = 512
-	maxFallbackDirCandidates = 1024
-	maxFallbackExistingDirs  = 16
+	maxEnvSplices     = 512
+	maxLinearEnvSteps = 512
 )
 
 func matchGNUEnvLongOpt(name, full, minPrefix string) bool {
@@ -1803,64 +1796,12 @@ func isWinStylePath(s string) bool {
 	return len(s) >= 3 && s[0] == '%' && strings.ContainsRune(s[1:], '%')
 }
 
-func stripAttachedEnvChdirPrefix(tok string) (string, bool) {
-	if len(tok) < 3 || tok[0] != '-' || tok[1] == '-' {
-		return "", false
-	}
-	for i := 1; i < len(tok)-1; i++ {
-		switch tok[i] {
-		case 'i', '0', 'v':
-			continue
-		case 'C':
-			return tok[i+1:], true
-		default:
-			return "", false
-		}
-	}
-	return "", false
-}
-
-func extractQuotedDirSpans(payload string, add func(string)) {
-	for _, q := range []byte{'\'', '"'} {
-		for i := 0; i < len(payload); i++ {
-			if payload[i] != q {
-				continue
-			}
-			end := strings.IndexByte(payload[i+1:], q)
-			if end < 0 {
-				break
-			}
-			span := payload[i+1 : i+1+end]
-			if len(span) > 0 && len(span) <= 512 && strings.ContainsAny(span, " \t") && !strings.ContainsAny(span, "\r\n;|&") {
-				add(span)
-				if runtime.GOOS != "windows" && !isWinStylePath(span) && strings.ContainsRune(span, '\\') {
-					add(strings.Trim(span, "\\"))
-				}
-			}
-			i += end
-		}
-	}
-}
-
 func extractSensitiveFallbackCandidates(texts ...string) []string {
-	out, _ := extractSensitiveFallbackCandidatesBounded(0, texts...)
-	return out
-}
-
-func extractSensitiveFallbackCandidatesBounded(maxUnique int, texts ...string) ([]string, bool) {
 	seen := make(map[string]bool)
 	var out []string
-	truncated := false
 	add := func(cand string) {
-		if truncated {
-			return
-		}
 		cand = strings.TrimSpace(cand)
 		if cand == "" || cand == "." || cand == "/" || cand == `\` || seen[cand] {
-			return
-		}
-		if maxUnique > 0 && len(out) >= maxUnique {
-			truncated = true
 			return
 		}
 		seen[cand] = true
@@ -1868,9 +1809,6 @@ func extractSensitiveFallbackCandidatesBounded(maxUnique int, texts ...string) (
 	}
 	addWithTrim := func(tok string) {
 		add(tok)
-		if truncated {
-			return
-		}
 		if runtime.GOOS != "windows" && !isWinStylePath(tok) && strings.ContainsRune(tok, '\\') {
 			if trimmed := strings.Trim(tok, "\\"); trimmed != tok {
 				add(trimmed)
@@ -1878,9 +1816,6 @@ func extractSensitiveFallbackCandidatesBounded(maxUnique int, texts ...string) (
 		}
 	}
 	splitInto := func(s string) {
-		if truncated {
-			return
-		}
 		tokens := strings.FieldsFunc(s, func(r rune) bool {
 			switch r {
 			case ' ', '\t', '\n', '\r', '\v', '\f',
@@ -1893,9 +1828,6 @@ func extractSensitiveFallbackCandidatesBounded(maxUnique int, texts ...string) (
 		})
 		for _, tok := range tokens {
 			addWithTrim(tok)
-			if truncated {
-				break
-			}
 		}
 	}
 	replaceEscSeparators := func(s string) string {
@@ -1976,14 +1908,8 @@ func extractSensitiveFallbackCandidatesBounded(maxUnique int, texts ...string) (
 	}
 	emitVariants := func(s string) {
 		splitInto(s)
-		if truncated {
-			return
-		}
 		if joined := decodeQuotesKeepWords(s); joined != "" {
 			splitInto(joined)
-			if truncated {
-				return
-			}
 			if stripped := stripBackslashes(joined); stripped != joined {
 				splitInto(stripped)
 			}
@@ -2020,21 +1946,12 @@ func extractSensitiveFallbackCandidatesBounded(maxUnique int, texts ...string) (
 		return b.String(), true
 	}
 	for _, raw := range texts {
-		if truncated {
-			break
-		}
 		if raw == "" {
 			continue
 		}
 		emitVariants(raw)
-		if truncated {
-			break
-		}
 		if sep := replaceEscSeparators(raw); sep != raw {
 			emitVariants(sep)
-			if truncated {
-				break
-			}
 			if stripped := stripBackslashes(sep); stripped != sep {
 				emitVariants(stripped)
 			}
@@ -2042,122 +1959,28 @@ func extractSensitiveFallbackCandidatesBounded(maxUnique int, texts ...string) (
 			emitVariants(stripped)
 		}
 		cur := raw
-		for i := 0; i < 4 && !truncated; i++ {
+		for i := 0; i < 4; i++ {
 			next, changed := unwrapShellLayer(cur)
 			if !changed || next == "" {
 				break
 			}
 			emitVariants(next)
-			if truncated {
-				break
-			}
 			if sep := replaceEscSeparators(next); sep != next {
 				emitVariants(sep)
 			}
 			cur = next
 		}
-		if !truncated {
-			if ansi := decodeANSICSpans(raw); ansi != "" {
-				emitVariants(ansi)
-				if truncated {
-					break
-				}
-				if sep := replaceEscSeparators(ansi); sep != ansi {
-					emitVariants(sep)
-				}
+		if ansi := decodeANSICSpans(raw); ansi != "" {
+			emitVariants(ansi)
+			if sep := replaceEscSeparators(ansi); sep != ansi {
+				emitVariants(sep)
 			}
 		}
 	}
-	return out, truncated
+	return out
 }
 
-func collectFallbackExistingDirs(rt *Runtime, origCwd, activeCwd string, dirTexts ...string) ([]string, bool) {
-	rawCands, budgetExceeded := extractSensitiveFallbackCandidatesBounded(maxFallbackDirCandidates, dirTexts...)
-	dirCands := make([]string, 0, len(rawCands))
-	seenCand := make(map[string]struct{}, len(rawCands))
-	addDirCand := func(tok string) {
-		if budgetExceeded && len(dirCands) >= maxFallbackDirCandidates {
-			return
-		}
-		tok = strings.TrimSpace(tok)
-		if tok == "" {
-			return
-		}
-		if _, ok := seenCand[tok]; ok {
-			return
-		}
-		if len(dirCands) >= maxFallbackDirCandidates {
-			budgetExceeded = true
-			return
-		}
-		seenCand[tok] = struct{}{}
-		dirCands = append(dirCands, tok)
-	}
-	for _, cand := range rawCands {
-		if stripped, ok := stripAttachedEnvChdirPrefix(cand); ok {
-			addDirCand(stripped)
-			if runtime.GOOS != "windows" && !isWinStylePath(stripped) && strings.ContainsRune(stripped, '\\') {
-				addDirCand(strings.Trim(stripped, "\\"))
-			}
-		}
-		addDirCand(cand)
-	}
-	for _, text := range dirTexts {
-		if text != "" {
-			extractQuotedDirSpans(text, addDirCand)
-		}
-	}
-
-	seenResolved := make(map[string]struct{})
-	bases := make([]string, 0, 2+maxFallbackExistingDirs)
-	for _, b := range []string{activeCwd, origCwd} {
-		if b == "" {
-			continue
-		}
-		if _, ok := seenResolved[b]; ok {
-			continue
-		}
-		seenResolved[b] = struct{}{}
-		bases = append(bases, b)
-	}
-
-	var dirs []string
-	seenStat := make(map[string]struct{})
-	for _, cand := range dirCands {
-		if budgetExceeded && len(dirs) >= maxFallbackExistingDirs {
-			break
-		}
-		cleanTarget := expandShellDumpPath(rt, cand)
-		if cleanTarget == "" {
-			continue
-		}
-		for i := 0; i < len(bases); i++ {
-			absPath, err := pathutil.Resolve(bases[i], cleanTarget)
-			if err != nil {
-				continue
-			}
-			absStr := string(absPath)
-			if _, ok := seenResolved[absStr]; ok {
-				continue
-			}
-			if _, ok := seenStat[absStr]; ok {
-				continue
-			}
-			seenStat[absStr] = struct{}{}
-			if fi, sErr := os.Stat(absStr); sErr == nil && fi.IsDir() {
-				if len(dirs) >= maxFallbackExistingDirs {
-					return dirs, true
-				}
-				seenResolved[absStr] = struct{}{}
-				bases = append(bases, absStr)
-				dirs = append(dirs, absStr)
-			}
-		}
-	}
-	return dirs, budgetExceeded
-}
-
-func checkFallbackBudgetVerdict(rt *Runtime, sessionID string, confirmScope pathutil.Abs, trigger string, db *store.DB) shellDumpResult {
+func checkInspectionCapVerdict(rt *Runtime, sessionID string, confirmScope pathutil.Abs, db *store.DB) shellDumpResult {
 	guard := strings.ToLower(strings.TrimSpace(rt.Config.SensitiveFileGuard))
 	if guard != "deny" && guard != "warn" {
 		return shellDumpResult{}
@@ -2171,14 +1994,14 @@ func checkFallbackBudgetVerdict(rt *Runtime, sessionID string, confirmScope path
 			_ = store.SetMeta(db.Q, confirmKey, store.Timed[int]{V: 1, Ts: rt.Now()})
 			return shellDumpResult{
 				blocked: true,
-				verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Sensitive file guard warning: fallback directory/candidate inspection limit exceeded via %s. Re-run the exact same command to confirm.", trigger)),
+				verdict: Deny("[agy-dart sensitive-file] Sensitive file guard warning: Command exceeds wrapper/shell inspection depth limit and cannot be verified. Re-run the exact same command to confirm."),
 			}
 		}
 		return shellDumpResult{}
 	}
 	return shellDumpResult{
 		blocked: true,
-		verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command uses %s and exceeds fallback directory/candidate inspection limit, blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", trigger)),
+		verdict: Deny("[agy-dart sensitive-file] Command exceeds wrapper/shell inspection depth limit and cannot be verified, blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny."),
 	}
 }
 
@@ -2202,136 +2025,6 @@ func sensitiveGuardVerdict(rt *Runtime, sessionID string, confirmScope pathutil.
 		blocked: true,
 		verdict: Deny(fmt.Sprintf("[agy-dart sensitive-file] Command uses %s referencing sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", trigger, cand, reason)),
 	}
-}
-
-func collectFallbackEnvChdirs(texts ...string) []string {
-	type textItem struct {
-		raw   string
-		depth int
-	}
-	seen := make(map[string]bool)
-	seenTexts := make(map[string]bool)
-	var out []string
-	queue := make([]textItem, 0, len(texts))
-	enqueue := func(raw string, depth int) {
-		if raw == "" || depth > 4 || seenTexts[raw] {
-			return
-		}
-		seenTexts[raw] = true
-		queue = append(queue, textItem{raw: raw, depth: depth})
-	}
-	add := func(dir string) {
-		dir = strings.TrimSpace(dir)
-		if dir == "" || seen[dir] {
-			return
-		}
-		seen[dir] = true
-		out = append(out, dir)
-	}
-	for _, raw := range texts {
-		enqueue(raw, 0)
-	}
-	for qi := 0; qi < len(queue); qi++ {
-		item := queue[qi]
-		raw := item.raw
-		pos := 0
-		for pos < len(raw) {
-			tok, end := readShellToken(raw, pos)
-			if end <= pos {
-				pos++
-				continue
-			}
-			pos = end
-			if tok == "" {
-				continue
-			}
-			if strings.HasPrefix(tok, "--") && len(tok) > 2 {
-				optName, optVal, hasEq := strings.Cut(tok[2:], "=")
-				if matchGNUEnvLongOpt(optName, "chdir", "c") {
-					dir := optVal
-					if !hasEq {
-						dir, pos = readShellToken(raw, pos)
-					}
-					add(dir)
-				} else if matchGNUEnvLongOpt(optName, "split-string", "s") {
-					splitArg := optVal
-					if !hasEq {
-						splitArg, pos = readShellToken(raw, pos)
-					}
-					if dec := decodeEnvSplitArg(splitArg); dec != "" {
-						enqueue(dec, item.depth+1)
-					}
-				}
-				continue
-			}
-			if strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--") && len(tok) > 1 {
-				for i := 1; i < len(tok); i++ {
-					ch := tok[i]
-					if ch == 'i' || ch == '0' || ch == 'v' {
-						continue
-					}
-					if ch == 'C' {
-						dir := ""
-						if i+1 < len(tok) {
-							dir = tok[i+1:]
-						} else {
-							dir, pos = readShellToken(raw, pos)
-						}
-						add(dir)
-						break
-					}
-					if ch == 'S' {
-						splitArg := ""
-						if i+1 < len(tok) {
-							splitArg = tok[i+1:]
-						} else {
-							splitArg, pos = readShellToken(raw, pos)
-						}
-						if dec := decodeEnvSplitArg(splitArg); dec != "" {
-							enqueue(dec, item.depth+1)
-						}
-						break
-					}
-					break
-				}
-			}
-		}
-	}
-	return out
-}
-
-func fallbackCwds(rt *Runtime, cwdRaw, activeCwd string, hitLimit bool, dirTexts ...string) ([]string, bool) {
-	seen := make(map[string]bool)
-	var out []string
-	add := func(dir string) {
-		dir = strings.TrimSpace(dir)
-		if dir == "" || seen[dir] {
-			return
-		}
-		seen[dir] = true
-		out = append(out, dir)
-	}
-	add(activeCwd)
-	if !hitLimit {
-		return out, false
-	}
-	add(cwdRaw)
-	for _, rawDir := range collectFallbackEnvChdirs(dirTexts...) {
-		dir := expandShellDumpPath(rt, rawDir)
-		if dir == "" {
-			continue
-		}
-		for _, base := range []string{cwdRaw, activeCwd} {
-			if resolved, err := pathutil.Resolve(base, dir); err == nil {
-				add(string(resolved))
-			}
-		}
-	}
-	extraDirs, budgetExceeded := collectFallbackExistingDirs(rt, cwdRaw, activeCwd, dirTexts...)
-	for _, existingDir := range extraDirs {
-		add(existingDir)
-	}
-	return out, budgetExceeded
 }
 
 func checkFailClosedSensitiveFallback(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, trigger string, db *store.DB, texts ...string) shellDumpResult {
