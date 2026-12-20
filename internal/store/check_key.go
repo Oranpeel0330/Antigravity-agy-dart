@@ -677,10 +677,10 @@ func extractCheckIdentity(kind, name, cmd, dirKey string, legacySelection, legac
 				tool = "go"
 			}
 			opts := baseOpts
-			opts.filterValueFlags = cloneBoolMapWith(defaultFilterValueFlags, "-tags")
+			opts.filterValueFlags = cloneBoolMapWith(defaultFilterValueFlags, "-tags", "--tags", "--run")
 			opts.selectorValueFlags = cloneBoolMapWithout(defaultSelectorValueFlags, "-p")
 			opts.ignoredValueFlags = cloneBoolMapWith(defaultIgnoredValueFlags, "-timeout", "-count", "-p")
-			opts.narrowingBoolFlags = cloneBoolMapWith(defaultNarrowingBoolFlags, "-short")
+			opts.narrowingBoolFlags = cloneBoolMapWith(defaultNarrowingBoolFlags, "-short", "--short")
 			pathTargets, scopeSelectors, filters = collectCheckArgs(after, opts)
 			isBroad = len(pathTargets) == 0 && len(scopeSelectors) == 0 && len(filters) == 0
 

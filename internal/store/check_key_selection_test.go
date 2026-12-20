@@ -385,3 +385,73 @@ func TestCheckKeyInterrogateB1FlagsSyntheticNameAndLongCmd(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckKeyGoDoubleDashFlagsAndVitestRun(t *testing.T) {
+	ws := t.TempDir()
+	dirKey := checkDirectoryKey(ws, ws)
+	db := openTestDB(t)
+	fail1, pass0, passed, failed := 1, 0, true, false
+
+	goCases := []struct {
+		name       string
+		fail       string
+		pass       string
+		wantFilter string
+	}{
+		{"run_eq_dotdotdot", "go test ./...", "go test --run=TestOnlyOne ./...", `["--run","TestOnlyOne"]`},
+		{"run_space_dot", "go test .", "go test --run TestOnlyOne .", `["--run","TestOnlyOne"]`},
+		{"tags_eq_dotdotdot", "go test ./...", "go test --tags=unit ./...", `["--tags","unit"]`},
+		{"short_dotdotdot", "go test ./...", "go test --short ./...", "narrow:--short"},
+	}
+	for _, tc := range goCases {
+		t.Run(tc.name, func(t *testing.T) {
+			id := extractCheckIdentity("test", "", tc.pass, dirKey, false, false)
+			if id.isBroad {
+				t.Fatalf("%q parsed as broad: %+v", tc.pass, id)
+			}
+			if len(id.pathTargets) != 0 {
+				t.Fatalf("%q misparsed pathTargets: %+v", tc.pass, id)
+			}
+			if len(id.filters) != 1 || id.filters[0] != tc.wantFilter {
+				t.Fatalf("%q filters = %v, want [%s]", tc.pass, id.filters, tc.wantFilter)
+			}
+			s := identity.SessionID("go-dd-" + tc.name)
+			_, _ = db.RecordVerification(s, Verification{
+				Kind: "test", Command: tc.fail, RuleID: "run_checks", ExitCode: &fail1, Passed: &failed, Outcome: "fail",
+				Cwd: ws, Worktree: ws, BatchCommands: []BatchCheckItem{{Name: "t", Command: tc.fail, Cwd: ws}},
+				FailedCommands: []BatchCheckItem{{Name: "t", Command: tc.fail, Cwd: ws, ExitCode: &fail1}},
+			})
+			cp, err := db.RecordVerification(s, Verification{
+				Kind: "test", Command: tc.pass, RuleID: "run_checks", ExitCode: &pass0, Passed: &passed, Outcome: "pass",
+				Cwd: ws, Worktree: ws, BatchCommands: []BatchCheckItem{{Name: "t", Command: tc.pass, Cwd: ws}},
+				PassedCommands: []BatchCheckItem{{Name: "t", Command: tc.pass, Cwd: ws}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cp.LastTest == nil || cp.LastTest.UnresolvedCount != 1 {
+				t.Fatalf("%q falsely cleared %q: lastTest=%+v", tc.pass, tc.fail, cp.LastTest)
+			}
+		})
+	}
+
+	t.Run("vitest_double_dash_run_remains_broad", func(t *testing.T) {
+		id := extractCheckIdentity("test", "", "vitest --run", dirKey, false, false)
+		if !id.isBroad || len(id.filters) != 0 || len(id.pathTargets) != 0 {
+			t.Fatalf("vitest --run expected broad with no filters/targets, got %+v", id)
+		}
+		s := identity.SessionID("vitest-dd-run")
+		_, _ = db.RecordVerification(s, Verification{
+			Kind: "test", Command: "vitest run", ExitCode: &fail1, Passed: &failed, Outcome: "fail", Cwd: ws, Worktree: ws,
+		})
+		cp, err := db.RecordVerification(s, Verification{
+			Kind: "test", Command: "vitest --run", ExitCode: &pass0, Passed: &passed, Outcome: "pass", Cwd: ws, Worktree: ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cp.LastTest == nil || cp.LastTest.UnresolvedCount != 0 {
+			t.Fatalf("vitest --run failed to clear vitest run failure: %+v", cp.LastTest)
+		}
+	})
+}
