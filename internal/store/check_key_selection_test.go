@@ -385,3 +385,59 @@ func TestCheckKeyInterrogateB1FlagsSyntheticNameAndLongCmd(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckKeyGoDoubleDashFlagsPreserveSelection(t *testing.T) {
+	ws := t.TempDir()
+	dirKey := checkDirectoryKey(ws, ws)
+	db := openTestDB(t)
+	fail1, pass0, passed, failed := 1, 0, true, false
+
+	narrowCmds := []string{
+		"go test --run=TestOther ./...",
+		"go test --run TestOther .",
+		"go test --tags=unit ./...",
+		"go test --short ./...",
+	}
+	for _, cmd := range narrowCmds {
+		id := extractCheckIdentity("test", "", cmd, dirKey, false, false)
+		if id.isBroad {
+			t.Errorf("%q parsed as isBroad=true, want false (key=%q)", cmd, id.checkKey)
+		}
+		if !isSelectionKey(id.checkKey) {
+			t.Errorf("%q expected selection key, got %q", cmd, id.checkKey)
+		}
+	}
+	vitestRun := extractCheckIdentity("test", "", "vitest --run", dirKey, false, false)
+	if !vitestRun.isBroad {
+		t.Fatalf("vitest --run parsed as isBroad=false, want true (key=%q)", vitestRun.checkKey)
+	}
+
+	baseFailures := []struct {
+		name string
+		cmd  string
+	}{
+		{"broad_go_test", "go test ./..."},
+		{"filtered_go_test", "go test -run=TestBad ./..."},
+	}
+	for _, bf := range baseFailures {
+		for _, passCmd := range narrowCmds {
+			t.Run(bf.name+"_vs_"+strings.ReplaceAll(passCmd, " ", "_"), func(t *testing.T) {
+				s := identity.SessionID("dd-" + bf.name + "-" + passCmd)
+				if _, err := db.RecordVerification(s, Verification{
+					Kind: "test", Command: bf.cmd, ExitCode: &fail1, Passed: &failed, Outcome: "fail", Cwd: ws, Worktree: ws,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				cp, err := db.RecordVerification(s, Verification{
+					Kind: "test", Command: passCmd, ExitCode: &pass0, Passed: &passed, Outcome: "pass", Cwd: ws, Worktree: ws,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if cp.LastTest == nil || cp.LastTest.UnresolvedCount != 1 {
+					t.Fatalf("pass %q falsely cleared failure %q: %+v", passCmd, bf.cmd, cp.LastTest)
+				}
+			})
+		}
+	}
+}
