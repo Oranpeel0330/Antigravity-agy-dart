@@ -175,16 +175,17 @@ type pwshRunSink struct {
 }
 
 type pwshWorker struct {
-	key           pwshPoolKey
-	cmd           *exec.Cmd
-	ctrl          net.Conn
-	bootstrapFile string
-	killFn        func()
-	waitCh        chan struct{}
-	outReaderDone chan struct{}
-	errReaderDone chan struct{}
-	dead          atomic.Bool
-	lastUsed      time.Time
+	key            pwshPoolKey
+	cmd            *exec.Cmd
+	ctrl           net.Conn
+	bootstrapFile  string
+	killFn         func()
+	waitCh         chan struct{}
+	outReaderDone  chan struct{}
+	errReaderDone  chan struct{}
+	readersStarted bool
+	dead           atomic.Bool
+	lastUsed       time.Time
 
 	sinkMu sync.Mutex
 	sink   *pwshRunSink
@@ -421,6 +422,7 @@ func spawnPwshWorker(ctx context.Context, key pwshPoolKey, env []string) (*pwshW
 		close(w.waitCh)
 	}()
 
+	w.readersStarted = true
 	go w.readStdout(outR)
 	go w.readStderr(errR)
 
@@ -531,6 +533,22 @@ func (w *pwshWorker) close() {
 	select {
 	case <-w.waitCh:
 	case <-time.After(500 * time.Millisecond):
+	}
+	if w.readersStarted {
+		drainCtx, drainCancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		if w.outReaderDone != nil {
+			select {
+			case <-w.outReaderDone:
+			case <-drainCtx.Done():
+			}
+		}
+		if w.errReaderDone != nil {
+			select {
+			case <-w.errReaderDone:
+			case <-drainCtx.Done():
+			}
+		}
+		drainCancel()
 	}
 	if w.bootstrapFile != "" {
 		_ = os.Remove(w.bootstrapFile)
@@ -824,16 +842,6 @@ func RunPowerShellPooled(ctx context.Context, opts PowerShellPoolOptions) (Resul
 			// Kill the process tree FIRST while sink is still attached so readStdout/readStderr
 			// flush any buffered tail bytes held back for sentinel framing on pipe EOF.
 			w.close()
-			drainCtx, drainCancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-			select {
-			case <-w.outReaderDone:
-			case <-drainCtx.Done():
-			}
-			select {
-			case <-w.errReaderDone:
-			case <-drainCtx.Done():
-			}
-			drainCancel()
 			clearSink()
 			timedOut := errors.Is(execCtx.Err(), context.DeadlineExceeded)
 			return Result{

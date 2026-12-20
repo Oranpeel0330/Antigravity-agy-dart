@@ -483,12 +483,19 @@ func TestPowerShellPoolRunspaceIsolationErrorsWarningsAndBreak(t *testing.T) {
 }
 
 func TestPwshWorkerPipeHelperProcess(t *testing.T) {
-	if os.Getenv("AGY_PWSH_PIPE_HELPER") != "1" {
-		return
+	mode := os.Getenv("AGY_PWSH_PIPE_HELPER")
+	switch mode {
+	case "1":
+		payload := "early-failure\nWARNING: early-warn\n" + strings.Repeat("Z", 16*1024) + "\n"
+		_, _ = os.Stderr.WriteString(payload)
+		os.Exit(0)
+	case "kill":
+		payload := "early-failure\nWARNING: early-warn\n" + strings.Repeat("Z", 16*1024) + "\n"
+		_, _ = os.Stderr.WriteString(payload)
+		_, _ = os.Stdout.WriteString("READY\n" + strings.Repeat(".", 32) + "\n")
+		time.Sleep(30 * time.Second)
+		os.Exit(0)
 	}
-	payload := "early-failure\nWARNING: early-warn\n" + strings.Repeat("Z", 16*1024) + "\n"
-	_, _ = os.Stderr.WriteString(payload)
-	os.Exit(0)
 }
 
 func TestPwshWorkerPipesDrainBufferedStderrOnWait(t *testing.T) {
@@ -521,11 +528,12 @@ func TestPwshWorkerPipesDrainBufferedStderrOnWait(t *testing.T) {
 		outCap := newCaptureWriter(Capture{})
 		errCap := newCaptureWriter(Capture{})
 		w := &pwshWorker{
-			cmd:           cmd,
-			killFn:        killFn,
-			waitCh:        make(chan struct{}),
-			outReaderDone: make(chan struct{}),
-			errReaderDone: make(chan struct{}),
+			cmd:            cmd,
+			killFn:         killFn,
+			waitCh:         make(chan struct{}),
+			outReaderDone:  make(chan struct{}),
+			errReaderDone:  make(chan struct{}),
+			readersStarted: true,
 			sink: &pwshRunSink{
 				outCap:      outCap,
 				errCap:      errCap,
@@ -554,6 +562,102 @@ func TestPwshWorkerPipesDrainBufferedStderrOnWait(t *testing.T) {
 		}
 		if wantTail := strings.Repeat("Z", 16*1024); !strings.Contains(gotErr, wantTail) {
 			t.Fatalf("iter %d: stderr tail truncated across Wait: len=%d", i, len(gotErr))
+		}
+	}
+}
+
+func TestPwshWorkerPipesDrainBufferedStderrOnKill(t *testing.T) {
+	for i := 0; i < 10; i++ {
+		outR, outW, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("stdout os.Pipe: %v", err)
+		}
+		errR, errW, err := os.Pipe()
+		if err != nil {
+			_ = outR.Close()
+			_ = outW.Close()
+			t.Fatalf("stderr os.Pipe: %v", err)
+		}
+
+		cmd := exec.Command(os.Args[0], "-test.run=^TestPwshWorkerPipeHelperProcess$")
+		cmd.Env = append(os.Environ(), "AGY_PWSH_PIPE_HELPER=kill")
+		cmd.Stdout = outW
+		cmd.Stderr = errW
+
+		killFn, err := startPersistentProcess(cmd)
+		_ = outW.Close()
+		_ = errW.Close()
+		if err != nil {
+			_ = outR.Close()
+			_ = errR.Close()
+			t.Fatalf("startPersistentProcess: %v", err)
+		}
+
+		readyCh := make(chan struct{})
+		var readyOnce sync.Once
+		var outMu sync.Mutex
+		var outSeen strings.Builder
+		outCap := newCaptureWriterWithHook(Capture{}, func(p []byte) {
+			outMu.Lock()
+			outSeen.Write(p)
+			hasReady := strings.Contains(outSeen.String(), "READY")
+			outMu.Unlock()
+			if hasReady {
+				readyOnce.Do(func() { close(readyCh) })
+			}
+		})
+		errCap := newCaptureWriter(Capture{})
+		w := &pwshWorker{
+			cmd:            cmd,
+			killFn:         killFn,
+			waitCh:         make(chan struct{}),
+			outReaderDone:  make(chan struct{}),
+			errReaderDone:  make(chan struct{}),
+			readersStarted: true,
+			sink: &pwshRunSink{
+				outCap:      outCap,
+				errCap:      errCap,
+				outSentinel: []byte("__AGY_OUT_NEVER__"),
+				errSentinel: []byte("__AGY_ERR_NEVER__"),
+				outDone:     make(chan int, 1),
+				errDone:     make(chan struct{}, 1),
+			},
+		}
+
+		go func() {
+			_ = cmd.Wait()
+			w.dead.Store(true)
+			close(w.waitCh)
+		}()
+		go w.readStdout(outR)
+		go w.readStderr(errR)
+
+		select {
+		case <-readyCh:
+		case <-time.After(5 * time.Second):
+			w.close()
+			t.Fatalf("iter %d: timed out waiting for helper READY", i)
+		}
+
+		w.close()
+
+		select {
+		case <-w.outReaderDone:
+		default:
+			t.Fatalf("iter %d: outReaderDone not closed immediately after close()", i)
+		}
+		select {
+		case <-w.errReaderDone:
+		default:
+			t.Fatalf("iter %d: errReaderDone not closed immediately after close()", i)
+		}
+
+		gotErr := errCap.snapshot().String()
+		if !strings.Contains(gotErr, "early-failure") || !strings.Contains(gotErr, "WARNING: early-warn") {
+			t.Fatalf("iter %d: buffered stderr lost across kill close(): len=%d", i, len(gotErr))
+		}
+		if wantTail := strings.Repeat("Z", 16*1024); !strings.Contains(gotErr, wantTail) {
+			t.Fatalf("iter %d: stderr tail truncated across kill close(): len=%d", i, len(gotErr))
 		}
 	}
 }
