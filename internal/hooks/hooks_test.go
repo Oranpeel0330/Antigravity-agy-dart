@@ -1628,6 +1628,9 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 			})
 		}
 
+		if err := os.WriteFile(filepath.Join(ws, "big.log"), bytes.Repeat([]byte("line\n"), 50000), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		directWSDenyCmds := []string{
 			`env --block-signal=INT cat .env`,
 			`env --default-signal=INT cat .env`,
@@ -1637,6 +1640,12 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 			`env --u FOO cat .env`,
 			`env --un=FOO cat .env`,
 			`env --b=INT --def=INT --ignore-s=PIPE --deb --ignore-e --l cat .env`,
+			`env - cat .env`,
+			`env - FOO=1 cat .env`,
+			`env - cat .env | head -n 50`,
+			`env -i - cat .env`,
+			`env --ignore-signal=PIPE - cat .env`,
+			`env - cat big.log`,
 		}
 		for _, cmd := range directWSDenyCmds {
 			t.Run("direct_ws_deny_"+cmd, func(t *testing.T) {
@@ -1675,6 +1684,7 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 			`env -C dir1 -S '-C\_dir2\_cat\_sym.txt'`,
 			`env -C dir1 --c=dir2 cat sym.txt | head -n 50`,
 			`env -C dir1 --chd dir2 cat sym.txt | head -n 50`,
+			`env -C dir2 - cat sym.txt | head -n 50`,
 			`env -C dir2 -S '-i\_cat\_sym.txt'`,
 		}
 		for _, cmd := range sibDenyCmds {
@@ -1713,6 +1723,7 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 			`env -C dir2 -C dir1 cat sym.txt | head -n 50`,
 			`env -C dir2 -S '-C\_dir1\_cat\_sym.txt'`,
 			`env -C dir1 -S '-i\_cat\_sym.txt'`,
+			`env - -C dir2 cat sym.txt`,
 		}
 		for _, cmd := range sibAllowCmds {
 			t.Run("sibling_allow_"+cmd, func(t *testing.T) {
@@ -1770,6 +1781,7 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 		"command -v cat",
 		"echo ok | head -n 50",
 		"echo ok | cat " + filepath.Join(benignWS, "AGENTS.md") + " | head -n 50",
+		"env - echo hello",
 		"env -S 'echo benign'",
 		"env -S 'echo hello'",
 		"env -S 'command -v cat'",

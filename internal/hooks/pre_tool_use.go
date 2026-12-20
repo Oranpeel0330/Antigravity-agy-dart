@@ -747,7 +747,7 @@ func scanShellCommandPrefixesFrom(s, initChdir string, depth int) (shellPrefixSc
 				if fStart == fEnd {
 					return res, false
 				}
-				if fUnq == "--" {
+				if fUnq == "--" || fUnq == "-" {
 					pos = fEnd
 					break
 				}
