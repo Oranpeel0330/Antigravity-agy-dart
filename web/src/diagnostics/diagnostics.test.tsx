@@ -268,6 +268,8 @@ describe('MCP App Diagnostics UI', () => {
       { source: fakeParent, origin: 'null', data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { kind: 'ctx_doctor', doctor: { ok: false, status: 'SPOOF_NULL_ORIGIN' } } } } },
       { source: fakeParent, origin: '', data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { kind: 'ctx_doctor', doctor: { ok: false, status: 'SPOOF_EMPTY_ORIGIN' } } } } },
       { source: fakeParent, origin: 'not-an-origin', data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { kind: 'ctx_doctor', doctor: { ok: false, status: 'SPOOF_BAD_ORIGIN' } } } } },
+      { source: fakeParent, origin: 'http://evil.com ', data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { kind: 'ctx_doctor', doctor: { ok: false, status: 'SPOOF_TRAILING_WS' } } } } },
+      { source: fakeParent, origin: ' https://good.local', data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { kind: 'ctx_doctor', doctor: { ok: false, status: 'SPOOF_LEADING_WS' } } } } },
     ];
     for (const init of spoofEvents) {
       window.dispatchEvent(new MessageEvent('message', init));
@@ -312,20 +314,26 @@ describe('MCP App Diagnostics UI', () => {
     expect(container.textContent).not.toContain('vv3');
     expect(container.textContent).toContain('cutoff 16.0 KB (config)');
 
-    // Cross-origin message after lock must be dropped.
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        source: fakeParent,
-        origin: 'https://evil.example',
-        data: {
-          jsonrpc: '2.0',
-          method: 'ui/notifications/tool-result',
-          params: { structuredContent: { kind: 'ctx_doctor', doctor: { ok: false, status: 'EVIL_ORIGIN' } } },
-        },
-      })
-    );
-    await flushMicrotasks();
-    expect(container.textContent).not.toContain('EVIL_ORIGIN');
+    // Cross-origin and whitespace/slash-tainted origins after lock must be dropped.
+    for (const [badOrigin, marker] of [
+      ['https://evil.example', 'EVIL_ORIGIN'],
+      ['https://good.local ', 'EVIL_TRAILING_WS_LOCKED'],
+      ['https://good.local/', 'EVIL_TRAILING_SLASH_LOCKED'],
+    ] as const) {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeParent,
+          origin: badOrigin,
+          data: {
+            jsonrpc: '2.0',
+            method: 'ui/notifications/tool-result',
+            params: { structuredContent: { kind: 'ctx_doctor', doctor: { ok: false, status: marker } } },
+          },
+        })
+      );
+      await flushMicrotasks();
+      expect(container.textContent).not.toContain(marker);
+    }
 
     // Ping reply must target the locked host origin instead of '*'.
     window.dispatchEvent(

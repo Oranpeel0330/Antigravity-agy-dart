@@ -209,14 +209,14 @@ export function createMcpAppClient(options: McpAppClientOptions): McpAppClientCo
   let lockedHostOrigin: string | null = null;
 
   const normalizeHostOrigin = (raw: unknown): string | null => {
-    if (typeof raw !== 'string') return null;
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.toLowerCase() === 'null') return null;
+    if (typeof raw !== 'string' || !raw || raw !== raw.trim()) return null;
+    if (raw.toLowerCase() === 'null') return null;
     try {
-      const parsed = new URL(trimmed);
+      const parsed = new URL(raw);
       if (!parsed.origin || parsed.origin === 'null') return null;
       if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
       if (parsed.pathname !== '' && parsed.pathname !== '/') return null;
+      if (parsed.origin !== raw) return null;
       return parsed.origin;
     } catch {
       return null;
