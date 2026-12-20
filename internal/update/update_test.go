@@ -437,6 +437,9 @@ func TestBuildDownloadCandidatesCaseInsensitiveGitHubPrefix(t *testing.T) {
 		"HTTPS://github.com/" + tail,
 		"https://GitHub.com/" + tail,
 		"HTTPS://GITHUB.COM/" + tail,
+		CNMirrorPrefixes[0] + "https://github.com/" + tail,
+		CNMirrorPrefixes[1] + "https://github.com/" + tail,
+		"HTTPS://GHFAST.TOP/HTTPS://GITHUB.COM/" + tail,
 	} {
 		cn := BuildDownloadCandidates(raw, SourceCN, "zh")
 		if len(cn) != len(CNMirrorPrefixes)+1 || cn[0] != wantMirror || cn[len(cn)-1] != wantCanonical {
@@ -454,6 +457,16 @@ func TestBuildDownloadCandidatesCaseInsensitiveGitHubPrefix(t *testing.T) {
 		"https://github.com/" + tail + "#frag",
 		"https://github.com/" + tail + "%5cx",
 		"https://github.com/" + tail + "/../evil",
+		"http://github.com/" + tail,
+		"javascript:alert(1)",
+		CNMirrorPrefixes[0] + CNMirrorPrefixes[0] + wantCanonical,
+		CNMirrorPrefixes[0] + CNMirrorPrefixes[1] + wantCanonical,
+		CNMirrorPrefixes[0] + "https://github.com/evil/repo/releases/download/v1.22.2/Agy-Dart-1.22.2.tgz",
+		CNMirrorPrefixes[0] + wantCanonical + "?x=1",
+		CNMirrorPrefixes[0] + wantCanonical + "#frag",
+		CNMirrorPrefixes[0] + wantCanonical + "%5cx",
+		CNMirrorPrefixes[0] + wantCanonical + "/../evil",
+		CNMirrorPrefixes[0] + " " + wantCanonical,
 	} {
 		for _, tc := range []struct {
 			src  Source
@@ -463,8 +476,8 @@ func TestBuildDownloadCandidatesCaseInsensitiveGitHubPrefix(t *testing.T) {
 			{SourceOfficial, "en"},
 		} {
 			got := BuildDownloadCandidates(bad, tc.src, tc.lang)
-			if len(got) != 1 || got[0] != bad {
-				t.Fatalf("BuildDownloadCandidates(%q, %v) = %v, want [%q] with no mirrors", bad, tc.src, got, bad)
+			if len(got) != 0 {
+				t.Fatalf("BuildDownloadCandidates(%q, %v) = %v, want nil", bad, tc.src, got)
 			}
 		}
 	}

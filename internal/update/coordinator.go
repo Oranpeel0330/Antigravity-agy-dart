@@ -479,11 +479,29 @@ func (c *Coordinator) manifestCandidates(source Source) []string {
 	}
 }
 
+func stripCNMirrorPrefix(clean string) (string, bool) {
+	lower := strings.ToLower(clean)
+	for _, pfx := range CNMirrorPrefixes {
+		if strings.HasPrefix(lower, strings.ToLower(pfx)) {
+			return clean[len(pfx):], true
+		}
+	}
+	return clean, false
+}
+
 func BuildDownloadCandidates(assetURL string, source Source, lang string) []string {
 	clean := strings.TrimSpace(assetURL)
 	if clean == "" {
 		return nil
 	}
+	inner, mirrored := stripCNMirrorPrefix(clean)
+	if mirrored && strings.TrimSpace(inner) != inner {
+		return nil
+	}
+	if _, err := ValidateCanonicalAssetURL(inner); err != nil {
+		return nil
+	}
+	canonical := "https://github.com/" + inner[len("https://github.com/"):]
 	effective := source
 	if effective == SourceAuto || effective == "" {
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "en") {
@@ -492,13 +510,9 @@ func BuildDownloadCandidates(assetURL string, source Source, lang string) []stri
 			effective = SourceCN
 		}
 	}
-	canonical := clean
-	var mirrors []string
-	if _, err := ValidateCanonicalAssetURL(clean); err == nil && strings.HasPrefix(strings.ToLower(clean), strings.ToLower("https://github.com/"+Repo+"/releases/download/")) {
-		canonical = "https://github.com/" + clean[len("https://github.com/"):]
-		for _, pfx := range CNMirrorPrefixes {
-			mirrors = append(mirrors, pfx+canonical)
-		}
+	mirrors := make([]string, 0, len(CNMirrorPrefixes))
+	for _, pfx := range CNMirrorPrefixes {
+		mirrors = append(mirrors, pfx+canonical)
 	}
 	if effective == SourceCN {
 		return append(mirrors, canonical)
