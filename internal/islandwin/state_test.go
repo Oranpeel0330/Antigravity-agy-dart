@@ -760,3 +760,45 @@ func BenchmarkApplySnapshot(b *testing.B) {
 		}
 	}
 }
+
+func TestApplySnapshotClearsTitleOnInvalidConvIDAndClampsFloats(t *testing.T) {
+	st := newTestState(defaultConfig(), testNowMs)
+	st.ApplySnapshotJSON(`{"ok":true,"activeConversationId":"conv-valid","activeConversationTitle":"Valid Title"}`, testNowMs)
+	if st.ActiveConvID != "conv-valid" || st.ActiveConvTitle != "Valid Title" {
+		t.Fatalf("seed failed: id=%q title=%q", st.ActiveConvID, st.ActiveConvTitle)
+	}
+	st.ApplySnapshotJSON(`{"ok":true,"activeConversationId":"../bad","activeConversationTitle":"Spoofed"}`, testNowMs+1000)
+	if st.ActiveConvID != "" || st.ActiveConvTitle != "" {
+		t.Fatalf("invalid activeConversationId left stale/spoofed title: id=%q title=%q", st.ActiveConvID, st.ActiveConvTitle)
+	}
+
+	pct5h, _, _ := quotaBucket(map[string]any{"remainingPct": float64(2147483648)})
+	pctWk, _, _ := quotaBucket(map[string]any{"remainingPct": float64(1e20)})
+	pctNeg, _, _ := quotaBucket(map[string]any{"remainingPct": float64(-1e20)})
+	if pct5h != 100 || pctWk != 100 || pctNeg != 0 {
+		t.Fatalf("quotaBucket overflow clamp: 2^31=%d 1e20=%d -1e20=%d, want 100/100/0", pct5h, pctWk, pctNeg)
+	}
+
+	merged := st.BuildLegacyMergedSnapshot(nil, WatchdogPickResult{BestID: "c1"}, map[string]any{
+		"transcriptFound":      true,
+		"turnsWithUsage":       1,
+		"currentContextTokens": float64(21474837),
+		"modelProfile":         map[string]any{"windowTokens": float64(1)},
+		"ttlRemainingSec":      float64(1e20),
+	})
+	if got := merged["contextPct"]; got != 100 {
+		t.Fatalf("BuildLegacyMergedSnapshot contextPct=%v, want 100", got)
+	}
+	if got := merged["ttlRemainingSec"]; got != 2147483647 {
+		t.Fatalf("BuildLegacyMergedSnapshot ttlRemainingSec=%v, want 2147483647", got)
+	}
+	mergedHuge := st.BuildLegacyMergedSnapshot(nil, WatchdogPickResult{BestID: "c1"}, map[string]any{
+		"transcriptFound":      true,
+		"turnsWithUsage":       1,
+		"currentContextTokens": float64(2147483648),
+		"modelProfile":         map[string]any{"windowTokens": float64(200000)},
+	})
+	if got := mergedHuge["contextPct"]; got != 100 {
+		t.Fatalf("BuildLegacyMergedSnapshot huge currentContextTokens contextPct=%v, want 100", got)
+	}
+}

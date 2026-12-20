@@ -624,12 +624,41 @@ func nativeWindowsIslandSupported(goos, goarch string) bool {
 	return goos == "windows" && (goarch == "amd64" || goarch == "arm64")
 }
 
+var ambientIslandEnvStripKeys = map[string]bool{
+	"AGY_DART_ISLAND_DEMO":          true,
+	"AGY_DART_ISLAND_DEMO_DUMP_DIR": true,
+	"AGY_DART_ISLAND_SMOKE_EXIT_MS": true,
+	"AGY_DART_ISLAND_CONV_ID":       true,
+}
+
+func mergeWindowsIslandEnv(baseEnv, islandEnv []string) []string {
+	overrides := make(map[string]bool, len(islandEnv))
+	for _, kv := range islandEnv {
+		if k, _, ok := strings.Cut(kv, "="); ok && k != "" {
+			overrides[strings.ToUpper(k)] = true
+		}
+	}
+	out := make([]string, 0, len(baseEnv)+len(islandEnv))
+	for _, kv := range baseEnv {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok || k == "" {
+			continue
+		}
+		upper := strings.ToUpper(k)
+		if ambientIslandEnvStripKeys[upper] || overrides[upper] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, islandEnv...)
+}
+
 // windowsIslandCommand runs the island built into exe without a console
 // window. The API URL and token stay in islandEnv because argv is readable by
 // other processes.
 func windowsIslandCommand(exe string, islandEnv []string) *exec.Cmd {
 	cmd := exec.Command(exe, "island")
-	cmd.Env = append(os.Environ(), islandEnv...)
+	cmd.Env = mergeWindowsIslandEnv(os.Environ(), islandEnv)
 	hideConsoleWindow(cmd)
 	return cmd
 }
