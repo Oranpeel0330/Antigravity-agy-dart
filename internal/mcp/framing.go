@@ -142,9 +142,23 @@ func (f *framer) readNDJSONLine() ([]byte, error) {
 	var buf bytes.Buffer
 	oversized := false
 	isHeader := false
+	seenNonSpace := false
+	leadingWS := 0
 	for {
 		frag, err := f.r.ReadSlice('\n')
 		if !oversized {
+			if !seenNonSpace {
+				nonWS := bytes.TrimLeft(frag, " \t")
+				if len(nonWS) > 0 {
+					leadingWS += len(frag) - len(nonWS)
+					seenNonSpace = true
+				} else {
+					leadingWS += len(frag)
+				}
+				if leadingWS > maxHeaderBytes {
+					return nil, &framingErr{code: -32600, message: "Invalid Request: oversized header", useContentLength: true, fatal: true}
+				}
+			}
 			if buf.Len()+len(frag) > maxFrameBytes {
 				oversized = true
 				buf.Reset()

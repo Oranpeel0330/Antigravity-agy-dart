@@ -616,7 +616,7 @@ func TestFramingShortFrameAndOversizedNDJSONDrain(t *testing.T) {
 	<-done
 
 	followUp := `{"jsonrpc":"2.0","id":100,"method":"ping"}` + "\n"
-	smuggled := strings.Repeat(" ", maxFrameBytes+65536) + `{"jsonrpc":"2.0","id":99,"method":"ping"}` + "\n" + followUp
+	smuggled := `{"jsonrpc":"2.0","id":99,"method":"ping","params":{"pad":"` + strings.Repeat("x", maxFrameBytes+65536) + `"}}` + "\n" + followUp
 	var outBuf bytes.Buffer
 	if rc := srv.ServeStream(context.Background(), strings.NewReader(smuggled), &outBuf); rc != 0 {
 		t.Fatalf("oversized NDJSON ServeStream rc = %d, want 0", rc)
@@ -718,6 +718,31 @@ func TestFramingShortFrameAndOversizedNDJSONDrain(t *testing.T) {
 		{
 			name:    "oversized_leading_ws_cl_line",
 			payload: fmt.Sprintf("%sContent-Length: 42%s\r\n\r\n%s%s", strings.Repeat(" \t", maxHeaderBytes/2), strings.Repeat(" ", 1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "16mb_leading_spaces_before_cl_42",
+			payload: fmt.Sprintf("%sContent-Length: 42\r\n\r\n%s%s", strings.Repeat(" ", maxFrameBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "16mb_leading_tabs_before_cl_42",
+			payload: fmt.Sprintf("%sContent-Length: 42\r\n\r\n%s%s", strings.Repeat("\t", maxFrameBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "16mb_leading_spaces_before_ct",
+			payload: fmt.Sprintf("%sContent-Type: application/json\r\n\r\n%s%s", strings.Repeat(" ", maxFrameBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "leading_spaces_exact_max_header_plus_one",
+			payload: fmt.Sprintf("%sContent-Length: 42\r\n\r\n%s%s", strings.Repeat(" ", maxHeaderBytes+1), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "id1_cl_then_16mb_leading_spaces_cl_42",
+			payload: fmt.Sprintf("Content-Length: 60\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\r\n%sContent-Length: 42\r\n\r\n%s%s", strings.Repeat(" ", maxFrameBytes+1024), smuggledBody, followUp),
 			wantMsg: "oversized header",
 		},
 	}
