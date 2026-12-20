@@ -371,7 +371,18 @@ export function createMcpAppClient(options: McpAppClientOptions): McpAppClientCo
   const onHostMessage = (event: MessageEvent) => {
     if (tornDown) return;
     if (win.parent && win.parent !== win && event.source !== win.parent) return;
-    const msgOrigin = typeof event.origin === 'string' && event.origin && event.origin !== 'null' ? event.origin : null;
+    const rawOrigin = typeof event.origin === 'string' ? event.origin.trim() : '';
+    let msgOrigin: string | null = null;
+    if (rawOrigin && rawOrigin !== 'null') {
+      try {
+        const parsed = new URL(rawOrigin);
+        if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.origin === rawOrigin) {
+          msgOrigin = parsed.origin;
+        }
+      } catch {
+        msgOrigin = null;
+      }
+    }
     if (!msgOrigin) return;
     if (lockedHostOrigin) {
       if (msgOrigin !== lockedHostOrigin) return;

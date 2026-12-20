@@ -418,6 +418,13 @@ describe('MCP App Diagnostics UI', () => {
     window.dispatchEvent(
       new MessageEvent('message', {
         source: fakeParent,
+        origin: '   ',
+        data: { jsonrpc: '2.0', id: 603, method: 'ping', params: {} },
+      })
+    );
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
         origin: 'null',
         data: { jsonrpc: '2.0', id: initReq.id, result: { hostCapabilities: { serverTools: true } } },
       })
@@ -425,6 +432,7 @@ describe('MCP App Diagnostics UI', () => {
     await flushMicrotasks();
     expect(posted.find((m) => m.id === 601)).toBeUndefined();
     expect(posted.find((m) => m.id === 602)).toBeUndefined();
+    expect(posted.find((m) => m.id === 603)).toBeUndefined();
     expect(posted.find((m) => m.method === 'ui/notifications/initialized')).toBeUndefined();
 
     // First legitimate origin can still lock and complete handshake.
