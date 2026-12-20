@@ -109,6 +109,12 @@ func VerifyManifestSignature(r Release, pubKeyPEM string, expectedKeyID string) 
 	if err != nil || len(sig) != ed25519.SignatureSize {
 		return ErrSignature
 	}
+	if _, err := ValidateCanonicalAssetURL(r.AssetURL); err != nil {
+		return err
+	}
+	if err := ValidateCanonicalReleaseURL(r.ReleaseURL); err != nil {
+		return err
+	}
 	payload, err := BuildManifestSigningPayload(r)
 	if err != nil {
 		return err
@@ -156,6 +162,40 @@ func ValidateDownloadURL(rawURL string) (*url.URL, error) {
 		return nil, fmt.Errorf("%w: %s", ErrDisallowedURL, host)
 	}
 	return u, nil
+}
+
+func ValidateCanonicalAssetURL(rawURL string) (*url.URL, error) {
+	u, err := ValidateDownloadURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	if strings.ToLower(u.Hostname()) != "github.com" {
+		return nil, fmt.Errorf("%w: assetUrl must use github.com canonical repo", ErrDisallowedURL)
+	}
+	prefix := "/" + Repo + "/releases/download/"
+	if !strings.HasPrefix(u.Path, prefix) || strings.Contains(u.Path, "..") || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("%w: assetUrl outside canonical repo %s", ErrDisallowedURL, Repo)
+	}
+	return u, nil
+}
+
+func ValidateCanonicalReleaseURL(rawURL string) error {
+	clean := strings.TrimSpace(rawURL)
+	if clean == "" {
+		return nil
+	}
+	u, err := url.Parse(clean)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
+		return ErrDisallowedURL
+	}
+	if strings.ToLower(u.Hostname()) != "github.com" {
+		return ErrDisallowedURL
+	}
+	prefix := "/" + Repo + "/releases/"
+	if !strings.HasPrefix(u.Path, prefix) || strings.Contains(u.Path, "..") {
+		return ErrDisallowedURL
+	}
+	return nil
 }
 
 func ExtractTarGz(compressed []byte, maxUncompressedBytes int64) (map[string][]byte, error) {

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -96,9 +97,19 @@ func TestVerifyIslandSignature_RejectsDomainConfusionAndTampering(t *testing.T) 
 	}
 }
 
+func makeMinimalPE64(extra int) []byte {
+	buf := make([]byte, 0x46+extra)
+	buf[0] = 'M'
+	buf[1] = 'Z'
+	binary.LittleEndian.PutUint32(buf[0x3c:0x40], 0x40)
+	copy(buf[0x40:0x44], []byte{'P', 'E', 0, 0})
+	binary.LittleEndian.PutUint16(buf[0x44:0x46], 0x8664)
+	return buf
+}
+
 func TestEnsureIslandWinX64_SignedDownloadRejectsTamperAndCaches(t *testing.T) {
 	priv, pubPEM := genTestEd25519Keypair(t)
-	peBytes := append([]byte("MZ"), make([]byte, 256)...)
+	peBytes := makeMinimalPE64(256)
 	sum := sha256.Sum256(peBytes)
 	shaHex := hex.EncodeToString(sum[:])
 
@@ -123,6 +134,7 @@ func TestEnsureIslandWinX64_SignedDownloadRejectsTamperAndCaches(t *testing.T) {
 	tamperedPE[len(tamperedPE)-1] ^= 0xFF
 	badDst := filepath.Join(t.TempDir(), "bin", IslandWinX64AssetName)
 	badCoord := NewCoordinator(
+		WithCurrentVersion("1.22.0"),
 		WithPublicKeyPEM(pubPEM),
 		WithFetcher(func(_ context.Context, rawURL string, _ int64) ([]byte, error) {
 			if rawURL == LatestManifestRawURL || rawURL == LatestManifestJsdelivr {
@@ -138,10 +150,11 @@ func TestEnsureIslandWinX64_SignedDownloadRejectsTamperAndCaches(t *testing.T) {
 		t.Fatalf("tampered island binary must not be written to disk")
 	}
 
-	// 2. Valid signed download writes binary atomically; second call reuses cache without network.
+	// 2. Valid signed download writes binary and verified sidecar; second call reuses cache without network.
 	fetchCount := 0
 	goodDst := filepath.Join(t.TempDir(), "bin", IslandWinX64AssetName)
 	goodCoord := NewCoordinator(
+		WithCurrentVersion("1.22.0"),
 		WithPublicKeyPEM(pubPEM),
 		WithFetcher(func(_ context.Context, rawURL string, _ int64) ([]byte, error) {
 			fetchCount++
@@ -166,5 +179,50 @@ func TestEnsureIslandWinX64_SignedDownloadRejectsTamperAndCaches(t *testing.T) {
 	}
 	if fetchCount != 2 {
 		t.Fatalf("expected cached reuse with 0 extra fetches, got total %d", fetchCount)
+	}
+
+	// 3. Forged 64-byte MZ stub must not be trusted from cache.
+	forgedDst := filepath.Join(t.TempDir(), IslandWinX64AssetName)
+	if err := os.WriteFile(forgedDst, append([]byte("MZ"), make([]byte, 62)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	noNetCoord := NewCoordinator(
+		WithCurrentVersion("1.22.0"),
+		WithPublicKeyPEM(pubPEM),
+		WithFetcher(func(_ context.Context, _ string, _ int64) ([]byte, error) {
+			return nil, errors.New("network unavailable")
+		}),
+	)
+	if _, err := noNetCoord.EnsureIslandWinX64(context.Background(), forgedDst, SourceOfficial); err == nil {
+		t.Fatalf("expected forged 64-byte MZ cache to be rejected")
+	}
+
+	// 4. Signed binary older than currentVersion must be rejected (anti-rollback).
+	rollbackDst := filepath.Join(t.TempDir(), "rollback", IslandWinX64AssetName)
+	rollbackCoord := NewCoordinator(
+		WithCurrentVersion("9.9.9"),
+		WithPublicKeyPEM(pubPEM),
+		WithFetcher(func(_ context.Context, rawURL string, _ int64) ([]byte, error) {
+			if rawURL == LatestManifestRawURL || rawURL == LatestManifestJsdelivr {
+				return manifestBytes, nil
+			}
+			return peBytes, nil
+		}),
+	)
+	if _, err := rollbackCoord.EnsureIslandWinX64(context.Background(), rollbackDst, SourceOfficial); !errors.Is(err, ErrRollbackRejected) {
+		t.Fatalf("expected ErrRollbackRejected for v1.22.0 with current 9.9.9, got %v", err)
+	}
+	if _, err := rollbackCoord.EnsureIslandWinX64(context.Background(), goodDst, SourceOfficial); !errors.Is(err, ErrRollbackRejected) {
+		t.Fatalf("expected cached v1.22.0 to be rejected when current is 9.9.9, got %v", err)
+	}
+
+	// 5. Tampering 1 byte of cached executable invalidates cache reuse.
+	tamperedCache := append([]byte(nil), peBytes...)
+	tamperedCache[len(tamperedCache)-1] ^= 0x01
+	if err := os.WriteFile(goodDst, tamperedCache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := noNetCoord.EnsureIslandWinX64(context.Background(), goodDst, SourceOfficial); err == nil {
+		t.Fatalf("expected tampered cached executable to be rejected")
 	}
 }

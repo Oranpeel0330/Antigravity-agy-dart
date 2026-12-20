@@ -326,11 +326,70 @@ func TestApplyRefusesNonSingleBinaryForGoExecutable(t *testing.T) {
 	)
 	err := coord.Apply(context.Background(), Release{
 		Version:      "2.0.0",
-		AssetURL:     "https://github.com/example/repo/releases/download/v2.0.0/node.tar.gz",
+		AssetURL:     "https://github.com/" + Repo + "/releases/download/v2.0.0/node.tar.gz",
 		AssetSHA256:  hex.EncodeToString(sum[:]),
 		SingleBinary: false,
 	})
 	if !errors.Is(err, ErrNonSingleBinaryRelease) {
 		t.Fatalf("expected ErrNonSingleBinaryRelease, got %v", err)
+	}
+}
+
+func TestDefaultCoordinatorRequiresSignatureAndCanonicalURLs(t *testing.T) {
+	priv, pubPEM := genTestEd25519Keypair(t)
+	payload := []byte("evil-binary")
+	sum := sha256.Sum256(payload)
+	shaHex := hex.EncodeToString(sum[:])
+
+	unsignedManifest, _ := json.Marshal(Release{
+		Version:      "99.0.0",
+		Tag:          "v99.0.0",
+		AssetName:    "agy-dart.exe",
+		AssetURL:     "https://github.com/" + Repo + "/releases/download/v99.0.0/agy-dart.exe",
+		AssetSHA256:  shaHex,
+		SingleBinary: true,
+	})
+	coord := NewCoordinator(
+		WithCurrentVersion("1.22.2"),
+		WithPublicKeyPEM(pubPEM),
+		WithFetcher(func(context.Context, string, int64) ([]byte, error) {
+			return unsignedManifest, nil
+		}),
+	)
+	if _, err := coord.Check(context.Background(), SourceOfficial); !errors.Is(err, ErrSignature) {
+		t.Fatalf("expected default coordinator to reject unsigned manifest with ErrSignature, got %v", err)
+	}
+
+	rel := Release{
+		Version:        "1.22.2",
+		Tag:            "v1.22.2",
+		AssetName:      "agy-dart-1.22.2.tgz",
+		AssetURL:       "https://github.com/" + Repo + "/releases/download/v1.22.2/agy-dart-1.22.2.tgz",
+		AssetSHA256:    shaHex,
+		SignatureAlg:   ManifestSignatureAlg,
+		SignatureKeyID: ManifestKeyID,
+		ReleaseURL:     "https://github.com/" + Repo + "/releases/tag/v1.22.2",
+	}
+	sigPayload, err := BuildManifestSigningPayload(rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(sigPayload)))
+	if err := VerifyManifestSignature(rel, pubPEM, ManifestKeyID); err != nil {
+		t.Fatalf("expected valid canonical manifest signature, got %v", err)
+	}
+
+	badReleaseURL := rel
+	badReleaseURL.ReleaseURL = "javascript:alert(1)"
+	if err := VerifyManifestSignature(badReleaseURL, pubPEM, ManifestKeyID); !errors.Is(err, ErrDisallowedURL) {
+		t.Fatalf("expected ErrDisallowedURL for javascript: releaseUrl, got %v", err)
+	}
+
+	attackerAsset := rel
+	attackerAsset.AssetURL = "https://github.com/attacker/evil/releases/download/v1.22.2/agy-dart.exe"
+	ap, _ := BuildManifestSigningPayload(attackerAsset)
+	attackerAsset.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(ap)))
+	if err := VerifyManifestSignature(attackerAsset, pubPEM, ManifestKeyID); !errors.Is(err, ErrDisallowedURL) {
+		t.Fatalf("expected ErrDisallowedURL for non-canonical assetUrl, got %v", err)
 	}
 }

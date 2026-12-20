@@ -99,6 +99,7 @@ func Main(ctx context.Context, stdio proc.Stdio, env config.Env, opts Options) i
 	updOpts := []update.Option{
 		update.WithCurrentVersion(buildinfo.Version),
 		update.WithStore(db),
+		update.WithRequireSignature(true),
 	}
 	if exe, err := os.Executable(); err == nil && exe != "" {
 		updOpts = append(updOpts, update.WithExecutablePath(exe))
