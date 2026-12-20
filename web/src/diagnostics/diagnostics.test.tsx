@@ -238,4 +238,85 @@ describe('MCP App Diagnostics UI', () => {
       result: {},
     });
   });
+
+  it('rejects null source, ignores whitespace origin lock, and renders Go ctx_doctor fields', async () => {
+    container = document.createElement('div');
+    container.id = 'root';
+    document.body.appendChild(container);
+
+    const fakeParent = { postMessage: vi.fn() } as unknown as Window;
+    Object.defineProperty(window, 'parent', { value: fakeParent, configurable: true });
+
+    render(<App win={window} doc={document} />, container);
+    await vi.waitFor(() => {
+      expect(fakeParent.postMessage).toHaveBeenCalled();
+    });
+
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: null,
+        origin: 'https://evil.example',
+        data: {
+          jsonrpc: '2.0',
+          method: 'ui/notifications/tool-result',
+          params: { structuredContent: { kind: 'ctx_doctor', doctor: { status: 'SPOOFED' } } },
+        },
+      })
+    );
+    await flushMicrotasks();
+    expect(container.textContent).not.toContain('SPOOFED');
+
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
+        origin: '   ',
+        data: { jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: { theme: 'dark' } },
+      })
+    );
+    await flushMicrotasks();
+
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
+        origin: 'https://host.example',
+        data: {
+          jsonrpc: '2.0',
+          method: 'ui/notifications/tool-result',
+          params: {
+            structuredContent: {
+              kind: 'ctx_doctor',
+              doctor: {
+                ok: true,
+                status: 'HEALTHY',
+                schemaVersion: 'v3',
+                integrity: 'ok',
+                health: { dbSizeBytes: 524288, walSizeBytes: 65536 },
+              },
+              readGuard: { mode: 'soft', modeSource: 'config', noiseMaxReadBytes: 16384 },
+              runtimes: { go: 'go1.27.5', platform: 'linux', arch: 'amd64' },
+            },
+          },
+        },
+      })
+    );
+    await flushMicrotasks();
+    expect(container.textContent).toContain('go1.27.5 · linux · amd64');
+    expect(container.textContent).toContain('512.0 KB');
+    expect(container.textContent).toContain('integrity ok · WAL 64.0 KB · schema v3');
+    expect(container.textContent).toContain('cutoff 16.0 KB (config)');
+
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
+        origin: 'https://other.example',
+        data: {
+          jsonrpc: '2.0',
+          method: 'ui/notifications/tool-result',
+          params: { structuredContent: { kind: 'ctx_doctor', doctor: { status: 'CROSS_ORIGIN' } } },
+        },
+      })
+    );
+    await flushMicrotasks();
+    expect(container.textContent).not.toContain('CROSS_ORIGIN');
+  });
 });

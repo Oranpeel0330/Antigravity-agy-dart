@@ -199,6 +199,7 @@ export function createMcpAppClient(options: McpAppClientOptions): McpAppClientCo
   let activeTool = '';
   let lastToolArgs: Record<string, unknown> = {};
   let lastRenderedPayload: Record<string, unknown> | null = null;
+  let lockedHostOrigin: string | null = null;
   let view: DiagnosticsViewState = { kind: 'connecting' };
   let isRefreshing = false;
   let tornDown = false;
@@ -358,7 +359,13 @@ export function createMcpAppClient(options: McpAppClientOptions): McpAppClientCo
 
   const onHostMessage = (event: MessageEvent) => {
     if (tornDown) return;
-    if (win.parent && win.parent !== win && event.source && event.source !== win.parent) return;
+    if (win.parent && win.parent !== win && event.source !== win.parent) return;
+    const rawOrigin = typeof event.origin === 'string' ? event.origin.trim() : '';
+    if (lockedHostOrigin !== null) {
+      if (rawOrigin !== lockedHostOrigin) return;
+    } else if (rawOrigin) {
+      lockedHostOrigin = rawOrigin;
+    }
     const msg = event?.data as Record<string, unknown> | null;
     if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
 

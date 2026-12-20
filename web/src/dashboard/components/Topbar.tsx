@@ -54,6 +54,18 @@ function quotaFillClass(pct: number): string {
   return 'quota-mini-fill';
 }
 
+function safeReleaseUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' && parsed.hostname ? parsed.href : '';
+  } catch {
+    return '';
+  }
+}
+
 export function Topbar({ state, store }: TopbarProps): JSX.Element {
   const { locale } = state;
   const jumpStripRef = useRef<HTMLElement | null>(null);
@@ -94,12 +106,15 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
 
   const verInfo = state.versionStatus;
   const verIsStatus = Boolean(verInfo && verInfo.ok && !('error' in verInfo));
-  const updateAvailable =
+  const updateAvailable = Boolean(
     verIsStatus &&
-    verInfo &&
-    'latestVersion' in verInfo &&
-    Boolean(verInfo.latestVersion) &&
-    verInfo.latestVersion !== verInfo.currentVersion;
+      verInfo &&
+      verInfo.status === 'update' &&
+      'latestVersion' in verInfo &&
+      verInfo.latestVersion
+  );
+  const releaseHref =
+    verInfo && verInfo.ok && 'releaseUrl' in verInfo ? safeReleaseUrl(verInfo.releaseUrl) : '';
   const verError = verInfo && 'error' in verInfo ? verInfo.error : '';
 
   const showBanner =
@@ -391,7 +406,7 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
           <a
             id="github-star-link"
             class="btn btn-sm"
-            href="https://github.com/Oranpeel/agy-dart"
+            href="https://github.com/zou172866/Antigravity-agy-dart"
             target="_blank"
             rel="noopener noreferrer"
             title={t(locale, 'starHeaderTip')}
@@ -519,10 +534,10 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
                 {t(locale, state.versionInstalling ? 'versionUpdatingBtn' : 'versionUpdateBtn')}
               </button>
             )}
-            {verInfo && verInfo.ok && 'releaseUrl' in verInfo && verInfo.releaseUrl && (
+            {releaseHref && (
               <a
                 class="btn btn-sm"
-                href={verInfo.releaseUrl}
+                href={releaseHref}
                 target="_blank"
                 rel="noopener noreferrer"
               >

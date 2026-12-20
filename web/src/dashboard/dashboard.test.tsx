@@ -249,10 +249,10 @@ function createMockBackend(recorded: CallRecord[]): FetchLike {
         if (init?.method === 'POST') {
           return jsonResp({
             ok: true,
-            status: 'update_available',
+            status: 'update',
             currentVersion: '2.5.0',
             latestVersion: '2.6.0',
-            releaseUrl: 'https://github.com/Oranpeel/agy-dart/releases/tag/v2.6.0',
+            releaseUrl: 'https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.6.0',
           });
         }
         return jsonResp({
