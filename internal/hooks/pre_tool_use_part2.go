@@ -42,6 +42,9 @@ func isAgentInstructionFile(filePath, absPath string) bool {
 }
 
 func stripQuotedLiterals(cmd string) string {
+	if !strings.ContainsAny(cmd, "\"'") {
+		return cmd
+	}
 	var b strings.Builder
 	b.Grow(len(cmd))
 	for i := 0; i < len(cmd); {
