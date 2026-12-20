@@ -431,19 +431,41 @@ func TestDefaultCoordinatorRequiresSignatureAndCanonicalURLs(t *testing.T) {
 
 func TestBuildDownloadCandidatesCaseInsensitiveGitHubPrefix(t *testing.T) {
 	tail := Repo + "/releases/download/v1.22.2/Agy-Dart-1.22.2.tgz"
-	wantMirror := CNMirrorPrefixes[0] + "https://github.com/" + tail
+	wantCanonical := "https://github.com/" + tail
+	wantMirror := CNMirrorPrefixes[0] + wantCanonical
 	for _, raw := range []string{
 		"HTTPS://github.com/" + tail,
 		"https://GitHub.com/" + tail,
 		"HTTPS://GITHUB.COM/" + tail,
 	} {
 		cn := BuildDownloadCandidates(raw, SourceCN, "zh")
-		if len(cn) != len(CNMirrorPrefixes)+1 || cn[0] != wantMirror || cn[len(cn)-1] != raw {
-			t.Fatalf("BuildDownloadCandidates(%q, SourceCN) = %v, want first=%q last=%q", raw, cn, wantMirror, raw)
+		if len(cn) != len(CNMirrorPrefixes)+1 || cn[0] != wantMirror || cn[len(cn)-1] != wantCanonical {
+			t.Fatalf("BuildDownloadCandidates(%q, SourceCN) = %v, want first=%q last=%q", raw, cn, wantMirror, wantCanonical)
 		}
 		official := BuildDownloadCandidates(raw, SourceOfficial, "en")
-		if len(official) != len(CNMirrorPrefixes)+1 || official[0] != raw || official[1] != wantMirror {
-			t.Fatalf("BuildDownloadCandidates(%q, SourceOfficial) = %v, want first=%q second=%q", raw, official, raw, wantMirror)
+		if len(official) != len(CNMirrorPrefixes)+1 || official[0] != wantCanonical || official[1] != wantMirror {
+			t.Fatalf("BuildDownloadCandidates(%q, SourceOfficial) = %v, want first=%q second=%q", raw, official, wantCanonical, wantMirror)
+		}
+	}
+	for _, bad := range []string{
+		"https://github.com/evil/repo/releases/download/v1.22.2/Agy-Dart-1.22.2.tgz",
+		"https://GITHUB.COM/evil/repo/releases/download/v1.22.2/Agy-Dart-1.22.2.tgz",
+		"https://github.com/" + tail + "?x=1",
+		"https://github.com/" + tail + "#frag",
+		"https://github.com/" + tail + "%5cx",
+		"https://github.com/" + tail + "/../evil",
+	} {
+		for _, tc := range []struct {
+			src  Source
+			lang string
+		}{
+			{SourceCN, "zh"},
+			{SourceOfficial, "en"},
+		} {
+			got := BuildDownloadCandidates(bad, tc.src, tc.lang)
+			if len(got) != 1 || got[0] != bad {
+				t.Fatalf("BuildDownloadCandidates(%q, %v) = %v, want [%q] with no mirrors", bad, tc.src, got, bad)
+			}
 		}
 	}
 }

@@ -492,18 +492,18 @@ func BuildDownloadCandidates(assetURL string, source Source, lang string) []stri
 			effective = SourceCN
 		}
 	}
-	const ghPrefix = "https://github.com/"
+	canonical := clean
 	var mirrors []string
-	if strings.HasPrefix(strings.ToLower(clean), ghPrefix) {
-		canonical := ghPrefix + clean[len(ghPrefix):]
+	if _, err := ValidateCanonicalAssetURL(clean); err == nil && strings.HasPrefix(strings.ToLower(clean), strings.ToLower("https://github.com/"+Repo+"/releases/download/")) {
+		canonical = "https://github.com/" + clean[len("https://github.com/"):]
 		for _, pfx := range CNMirrorPrefixes {
 			mirrors = append(mirrors, pfx+canonical)
 		}
 	}
 	if effective == SourceCN {
-		return append(mirrors, clean)
+		return append(mirrors, canonical)
 	}
-	return append([]string{clean}, mirrors...)
+	return append([]string{canonical}, mirrors...)
 }
 
 func (c *Coordinator) persistState(status string) {
