@@ -1108,27 +1108,31 @@ func TestKeepaliveSiblingActionsConvIDValidation(t *testing.T) {
 	}
 
 	actions := []struct {
-		name    string
-		allowed []string
-		extra   string
+		name     string
+		rejected []string
+		allowed  []string
+		extra    string
 	}{
 		{
-			name:    "resetTtlKeepalive",
-			allowed: []string{"", "default", " DEFAULT ", "__unbound__", " __UNBOUND__ ", "conv-123"},
+			name:     "resetTtlKeepalive",
+			rejected: rejected,
+			allowed:  []string{"", "default", " DEFAULT ", "__unbound__", " __UNBOUND__ ", "conv-123"},
 		},
 		{
-			name:    "resetTtlKeepaliveOverride",
-			allowed: []string{"", "default", " DEFAULT ", "__unbound__", " __UNBOUND__ ", "conv-123"},
+			name:     "resetTtlKeepaliveOverride",
+			rejected: rejected,
+			allowed:  []string{"", "default", " DEFAULT ", "__unbound__", " __UNBOUND__ ", "conv-123"},
 		},
 		{
-			name:    "setConvKeepalive",
-			allowed: []string{"__unbound__", " __UNBOUND__ ", "conv-123"},
-			extra:   `,"enabled":true`,
+			name:     "setConvKeepalive",
+			rejected: append([]string{"", "   ", "default", "DEFAULT", " default "}, rejected...),
+			allowed:  []string{"__unbound__", " __UNBOUND__ ", "conv-123"},
+			extra:    `,"enabled":true`,
 		},
 	}
 
 	for _, tc := range actions {
-		for _, bad := range rejected {
+		for _, bad := range tc.rejected {
 			body := fmt.Sprintf(`{"action":%q,"conversationId":%q%s}`, tc.name, bad, tc.extra)
 			rec := postAction(body)
 			if rec.Code != http.StatusBadRequest {

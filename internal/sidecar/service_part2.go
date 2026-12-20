@@ -281,7 +281,7 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 
 	case watchdog.ActionSetConvKeepalive:
 		rawConv := strField(data, "conversationId")
-		if !isAllowedKeepaliveConvID(rawConv) {
+		if ua.ConversationID.IsDefaultOrEmpty() || !isAllowedKeepaliveConvID(rawConv) {
 			return nil, badRequest("Invalid 'conversationId' value")
 		}
 		if rawEnabled, exists := data["enabled"]; exists {
