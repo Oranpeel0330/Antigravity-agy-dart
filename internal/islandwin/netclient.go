@@ -333,12 +333,16 @@ type NetClient struct {
 	sseLogAt        time.Time
 	sseLoggedDrops  int64
 	sseLoggedTruncs int64
+	sseLogPending   atomic.Bool
 }
 
 func (c *NetClient) logSSEAnomaly(force bool) {
 	c.sseLogMu.Lock()
 	defer c.sseLogMu.Unlock()
 	if !force && c.sseLogStarted && time.Since(c.sseLogAt) < sseAnomalyLogInterval {
+		if c.droppedEvents.Load() > c.sseLoggedDrops || c.truncatedEvents.Load() > c.sseLoggedTruncs {
+			c.sseLogPending.Store(true)
+		}
 		return
 	}
 	totalDrops := c.droppedEvents.Load()
@@ -346,12 +350,14 @@ func (c *NetClient) logSSEAnomaly(force bool) {
 	dDrop := totalDrops - c.sseLoggedDrops
 	dTrunc := totalTruncs - c.sseLoggedTruncs
 	if dDrop == 0 && dTrunc == 0 {
+		c.sseLogPending.Store(false)
 		return
 	}
 	c.sseLogStarted = true
 	c.sseLogAt = time.Now()
 	c.sseLoggedDrops = totalDrops
 	c.sseLoggedTruncs = totalTruncs
+	c.sseLogPending.Store(false)
 
 	var b strings.Builder
 	b.Grow(64)
@@ -840,6 +846,9 @@ func (c *NetClient) runStream(ctx context.Context, cancel context.CancelFunc, my
 		if n > 0 {
 			events := parser.FeedBytes(buf[:n])
 			syncParserCounters()
+			if c.sseLogPending.Load() {
+				c.logSSEAnomaly(false)
+			}
 			for _, ev := range events {
 				if !live() {
 					break

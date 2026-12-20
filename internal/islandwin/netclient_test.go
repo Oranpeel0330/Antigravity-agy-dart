@@ -1409,3 +1409,87 @@ func TestNetClientFlushesSSEAnomalyOnEOF(t *testing.T) {
 		t.Fatalf("second log line = %q, want flushed +1 drop", lines[1])
 	}
 }
+
+func TestNetClientFlushesSuppressedSSEAnomalyOnPing(t *testing.T) {
+	origPath := GetCrashLogPath()
+	t.Cleanup(func() {
+		defaultCrashLog.mu.Lock()
+		defaultCrashLog.path = origPath
+		defaultCrashLog.mu.Unlock()
+	})
+	logPath := filepath.Join(t.TempDir(), "crash.log")
+	ConfigureCrashLog(logPath)
+
+	oversized := "data: " + strings.Repeat("x", MaxSSELineBytes+16) + "\n\n"
+	sendPing := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/island-stream" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fl, _ := w.(http.Flusher)
+		_, _ = io.WriteString(w, oversized)
+		_, _ = io.WriteString(w, oversized)
+		if fl != nil {
+			fl.Flush()
+		}
+		select {
+		case <-sendPing:
+			_, _ = io.WriteString(w, ": ping\n\n")
+			if fl != nil {
+				fl.Flush()
+			}
+		case <-r.Context().Done():
+			return
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	host, port := hostPort(t, srv.URL)
+	c := NewNetClient(host, port, "", nil)
+	defer c.Stop()
+	c.StartStream(true, "")
+
+	deadline := time.Now().Add(2 * time.Second)
+	for c.DroppedEvents() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := c.DroppedEvents(); got != 2 {
+		t.Fatalf("DroppedEvents() = %d, want 2", got)
+	}
+
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read initial crash log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("expected 1 initial crash log line during cooldown, got %d:\n%s", len(lines), string(raw))
+	}
+
+	c.sseLogMu.Lock()
+	c.sseLogAt = time.Now().Add(-sseAnomalyLogInterval - time.Second)
+	c.sseLogMu.Unlock()
+	close(sendPing)
+
+	var lines2 []string
+	flushDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(flushDeadline) {
+		if raw2, rErr := os.ReadFile(logPath); rErr == nil {
+			lines2 = strings.Split(strings.TrimSpace(string(raw2)), "\n")
+			if len(lines2) >= 2 {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(lines2) != 2 {
+		t.Fatalf("expected suppressed SSE anomaly to flush on keepalive ping while stream stays open, got %d line(s): %v", len(lines2), lines2)
+	}
+	if !strings.Contains(lines2[1], "dropped=2 truncated=0 (+dropped=1 +truncated=0)") {
+		t.Fatalf("second log line = %q, want flushed +1 drop", lines2[1])
+	}
+}
