@@ -1093,15 +1093,15 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
 
     if (watchdogRes.status === 'fulfilled') {
       next.watchdog = watchdogRes.value;
-      next.globalKeepaliveHydrated = true;
       const rawGlobalMax = watchdogRes.value.globalTtlKeepaliveMaxCount;
-      if (
-        typeof rawGlobalMax === 'number' &&
-        Number.isFinite(rawGlobalMax) &&
-        inFlightGlobalKeepaliveCount === 0 &&
-        globalKeepaliveActionSeq === reqGlobalKeepaliveSeq
-      ) {
-        next.globalKeepaliveMax = Math.max(0, Math.min(20, Math.floor(rawGlobalMax)));
+      if (typeof rawGlobalMax === 'number' && Number.isFinite(rawGlobalMax)) {
+        next.globalKeepaliveHydrated = true;
+        if (
+          inFlightGlobalKeepaliveCount === 0 &&
+          globalKeepaliveActionSeq === reqGlobalKeepaliveSeq
+        ) {
+          next.globalKeepaliveMax = Math.max(0, Math.min(20, Math.floor(rawGlobalMax)));
+        }
       }
       anySuccess = true;
     }
@@ -1526,17 +1526,33 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       if (!state.globalKeepaliveHydrated) return;
       const clamped = Math.max(0, Math.min(20, Math.round(maxCount)));
       if (clamped === state.globalKeepaliveMax) return;
-      globalKeepaliveActionSeq += 1;
+      const prevMax = state.globalKeepaliveMax;
+      const mySeq = ++globalKeepaliveActionSeq;
       inFlightGlobalKeepaliveCount += 1;
       patch({ globalKeepaliveMax: clamped });
       try {
-        await Promise.allSettled([
-          api.request('/api/watchdog/action', {
-            action: 'setGlobalKeepalive' as WatchdogAction,
-            maxCount: clamped,
-            enabled: clamped > 0,
-          }),
-        ]);
+        const res = await api.request('/api/watchdog/action', {
+          action: 'setGlobalKeepalive' as WatchdogAction,
+          maxCount: clamped,
+          enabled: clamped > 0,
+        });
+        if (
+          globalKeepaliveActionSeq === mySeq &&
+          'globalTtlKeepaliveMaxCount' in res &&
+          typeof res.globalTtlKeepaliveMaxCount === 'number' &&
+          Number.isFinite(res.globalTtlKeepaliveMaxCount)
+        ) {
+          patch({
+            globalKeepaliveMax: Math.max(0, Math.min(20, Math.floor(res.globalTtlKeepaliveMaxCount))),
+          });
+        }
+      } catch (err) {
+        if (globalKeepaliveActionSeq === mySeq) {
+          patch({
+            globalKeepaliveMax: prevMax,
+            lastError: err instanceof Error ? err.message : String(err),
+          });
+        }
       } finally {
         inFlightGlobalKeepaliveCount = Math.max(0, inFlightGlobalKeepaliveCount - 1);
       }

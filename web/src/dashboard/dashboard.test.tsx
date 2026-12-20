@@ -249,10 +249,10 @@ function createMockBackend(recorded: CallRecord[]): FetchLike {
         if (init?.method === 'POST') {
           return jsonResp({
             ok: true,
-            status: 'update_available',
+            status: 'update',
             currentVersion: '2.5.0',
             latestVersion: '2.6.0',
-            releaseUrl: 'https://github.com/Oranpeel/agy-dart/releases/tag/v2.6.0',
+            releaseUrl: 'https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.6.0',
           });
         }
         return jsonResp({
@@ -805,5 +805,88 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
     resolveDelayedAction();
     await inflight;
     expect(store.getState().globalKeepaliveMax).toBe(10);
+  });
+
+  it('handles Go watermark/safety statuses, validates releaseUrl/status, and rolls back Global Warm HTTP 500', async () => {
+    const calls: CallRecord[] = [];
+    const baseFetch = createMockBackend(calls);
+    const wrappedFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const path = new URL(url, 'http://127.0.0.1').pathname;
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+      if (path === '/api/island-state') {
+        return jsonResp({
+          ok: true,
+          status: { ok: true, alwaysOnTop: false, alwaysOnTopSupported: false, popoutUrl: '', windowTitle: 'x', showQuota: true, hostOnly: true, autoLaunch: false, prefsSeq: 0, focusSeq: 0 },
+          autoFollow: true, activeConversationId: 'c1', activeConversationTitle: 'c1', activePhase: 'IDLE', isBusy: false,
+          hasUsage: true, contextTokens: 140000, windowTokens: 200000, contextPct: 70, watermark: 'warn',
+          ttlRemainingSec: 120, ttlMaxSec: 300, keepalive: { enabled: false, usedCount: 0, maxCount: 1 }, quota: {}, sessions: [],
+        });
+      }
+      if (path === '/api/safety-audit') {
+        return jsonResp({
+          ok: true,
+          status: '429_avalanche',
+          audit: { status: '429_avalanche', parseStatus: 'recognized', recognizedLines: 10, oversizedLinesSkipped: 0, bytesScanned: 1024, truncatedRestart: false, stage1Total: 5, precheckCalls: 4, heavyCalls: 3, heavyCharsTotal: 9000, rateLimit429Count: 2, fallbackEscalationCount: 1, nextCursor: { offset: 1024, size: 1024, modTimeUnix: 1 } },
+        });
+      }
+      if (path === '/api/watchdog') {
+        return jsonResp({ ok: true, enabled: true, sessions: [] });
+      }
+      if (path === '/api/version') {
+        return jsonResp({
+          ok: true,
+          status: 'current',
+          currentVersion: '2.0.0',
+          latestVersion: '1.22.2',
+          releaseUrl: 'javascript:alert(1)',
+        });
+      }
+      if (path === '/api/watchdog/action' && body?.action === 'setGlobalKeepalive') {
+        return new Response(JSON.stringify({ ok: false, error: 'boom' }), { status: 500 });
+      }
+      return baseFetch(input, init);
+    };
+
+    const client = new ApiClient({ fetchImpl: wrappedFetch, doc: document });
+    const store = createDashboardStore({ api: client, doc: document, storage: localStorage, pollIntervalMs: 60_000 });
+    const container = document.createElement('div');
+    container.id = 'app';
+    document.body.appendChild(container);
+    root = container;
+    activeStore = store;
+    render(<App store={store} />, container);
+    store.start();
+    await flushUi();
+
+    expect(document.getElementById('kv-watermark-badge')?.className).toContain('is-warn');
+    expect(document.getElementById('safety-status-badge')?.className).toContain('is-danger');
+    expect(document.getElementById('github-star-link')?.getAttribute('href')).toBe(
+      'https://github.com/zou172866/Antigravity-agy-dart'
+    );
+    expect(document.getElementById('version-update')).toBeNull();
+    expect(document.querySelector('#version-update-banner a')).toBeNull();
+    expect(store.getState().globalKeepaliveHydrated).toBe(false);
+    expect((document.getElementById('kv-global-keepalive-select') as HTMLSelectElement).disabled).toBe(true);
+
+    // Hydrate with a real number, then verify HTTP 500 rolls back optimistic update.
+    const api500 = new ApiClient({
+      fetchImpl: async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const path = new URL(url, 'http://127.0.0.1').pathname;
+        if (path === '/api/watchdog') {
+          return jsonResp({ ok: true, enabled: true, globalTtlKeepaliveMaxCount: 3, sessions: [] });
+        }
+        return wrappedFetch(input, init);
+      },
+      doc: document,
+    });
+    const store2 = createDashboardStore({ api: api500, doc: document, storage: localStorage, pollIntervalMs: 60_000 });
+    await store2.refreshAll(false);
+    expect(store2.getState().globalKeepaliveHydrated).toBe(true);
+    expect(store2.getState().globalKeepaliveMax).toBe(3);
+    await store2.setGlobalKeepalive(7);
+    expect(store2.getState().globalKeepaliveMax).toBe(3);
+    store2.stop();
   });
 });

@@ -100,6 +100,9 @@ func TestBuildMacOSIslandEnv_MatchesJXAContract(t *testing.T) {
 	if !strings.HasPrefix(u, "http://127.0.0.1:54321/?") || !strings.Contains(u, "frameless=1") || !strings.Contains(u, "popout=1") {
 		t.Errorf("unexpected macOS AGY_DART_ISLAND_URL = %q", u)
 	}
+	if strings.Contains(u, "token=") {
+		t.Errorf("macOS standalone AGY_DART_ISLAND_URL must not leak token query param: %q", u)
+	}
 	if emitted["AGY_DART_ISLAND_HOST_ONLY"] != "0" {
 		t.Errorf("AGY_DART_ISLAND_HOST_ONLY = %q, want 0", emitted["AGY_DART_ISLAND_HOST_ONLY"])
 	}

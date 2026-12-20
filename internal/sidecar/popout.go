@@ -570,7 +570,7 @@ func buildWindowsIslandEnv(baseURL, token string, st PopoutStatus, req PopoutReq
 
 // buildMacOSIslandEnv produces the exact environment contract read by sidecars/dashboard/popout-island-mac.js.
 // Target URL and preferences are passed strictly via process environment, never CLI argv.
-func buildMacOSIslandEnv(baseURL, token string, st PopoutStatus, req PopoutRequest, parentPID int) []string {
+func buildMacOSIslandEnv(baseURL, _ string, st PopoutStatus, req PopoutRequest, parentPID int) []string {
 	theme := st.Theme
 	if t := strings.ToLower(strings.TrimSpace(req.Theme)); validEffectiveThemes[t] {
 		theme = t
@@ -603,9 +603,6 @@ func buildMacOSIslandEnv(baseURL, token string, st PopoutStatus, req PopoutReque
 	}
 	if lang != "" {
 		q.Set("lang", lang)
-	}
-	if token != "" {
-		q.Set("token", token)
 	}
 	islandURL := strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/?" + q.Encode()
 
