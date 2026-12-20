@@ -966,10 +966,10 @@ func ExtractCheckIdentityWithOptions(kind, name, cmd string, opts ExtractOptions
 				id.Tool = "go"
 			}
 			cfg := baseCfg
-			cfg.filterValueFlags = cloneMapWith(defaultFilterValueFlags, "-tags")
+			cfg.filterValueFlags = cloneMapWith(defaultFilterValueFlags, "-tags", "--tags", "--run")
 			cfg.selectorValueFlags = cloneMapWithout(defaultSelectorValueFlags, "-p")
 			cfg.ignoredValueFlags = cloneMapWith(defaultIgnoredValueFlags, "-p", "-count", "--count", "-timeout", "--timeout")
-			cfg.narrowingBoolFlags = cloneMapWith(defaultNarrowingBoolFlags, "-short")
+			cfg.narrowingBoolFlags = cloneMapWith(defaultNarrowingBoolFlags, "-short", "--short")
 			if sub == "run" {
 				preserveTargetOrder = true
 				cfg.sortAll = false

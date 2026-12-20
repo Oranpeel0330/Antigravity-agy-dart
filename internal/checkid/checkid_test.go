@@ -470,3 +470,36 @@ func TestFlagParsingAndTrailingEchoSelection(t *testing.T) {
 		t.Fatalf("trailing echo collision: a=%q b=%q", eA.CheckKey, eB.CheckKey)
 	}
 }
+
+func TestGoDoubleDashFlagsStayNarrowAndVitestRunStaysBroad(t *testing.T) {
+	broadGo := ExtractCheckIdentity("test", "", "go test ./...")
+	narrowFail := ExtractCheckIdentity("test", "", "go test -run=TestBad ./...")
+	if !broadGo.IsBroad {
+		t.Fatalf("expected go test ./... to be broad, got %+v", broadGo)
+	}
+
+	narrowCmds := []string{
+		"go test --run=TestOther ./...",
+		"go test --run TestOther .",
+		"go test --tags=unit ./...",
+		"go test --tags unit ./...",
+		"go test --short ./...",
+	}
+	for _, cmd := range narrowCmds {
+		id := ExtractCheckIdentity("test", "", cmd)
+		if id.IsBroad {
+			t.Fatalf("expected %q to stay narrow (IsBroad=false), got %+v", cmd, id)
+		}
+		if DoesPassResolveFailure(id, broadGo) {
+			t.Fatalf("narrow pass %q must NOT resolve broad failure %q", cmd, "go test ./...")
+		}
+		if DoesPassResolveFailure(id, narrowFail) {
+			t.Fatalf("narrow pass %q must NOT resolve distinct failure %q", cmd, "go test -run=TestBad ./...")
+		}
+	}
+
+	vitestRun := ExtractCheckIdentity("test", "", "vitest --run")
+	if !vitestRun.IsBroad {
+		t.Fatalf("expected vitest --run to stay broad (IsBroad=true), got %+v", vitestRun)
+	}
+}
