@@ -411,6 +411,10 @@ func TestValidateReadOnlyGitArgs(t *testing.T) {
 		{"ls-files", "--others", "--exclude-from=/tmp/secret_pat.txt"},
 		{"ls-files", "--others", "--exclude-from", "/tmp/secret_pat.txt"},
 		{"ls-files", "--exclude-f=/tmp/secret_pat.txt"},
+		{"ls-files", "--others", "--ignored", "--exclude-per-directory", "/tmp/secret_pat.txt"},
+		{"ls-files", "--others", "--ignored", "--exclude-per-directory=/tmp/secret_pat.txt"},
+		{"ls-files", "--others", "--ignored", "--exclude-p=/tmp/secret_pat.txt"},
+		{"ls-files", "--others", "--ignored", "--exclude-p", "/tmp/secret_pat.txt"},
 	} {
 		if _, err := ValidateReadOnlyGitArgs(bad); err == nil {
 			t.Errorf("ValidateReadOnlyGitArgs(%v) unexpectedly succeeded", bad)
@@ -439,6 +443,7 @@ func TestValidateReadOnlyGitArgs(t *testing.T) {
 		{"rev-list", "-n", "5", "HEAD"},
 		{"rev-list", "--count", "--first-parent", "HEAD"},
 		{"ls-files", "--others", "--exclude-standard"},
+		{"ls-files", "--others", "--no-exclude-per-directory"},
 		{"ls-files", "-o", "-x", "*.X"},
 		{"ls-files", "--", "-X"},
 	} {
