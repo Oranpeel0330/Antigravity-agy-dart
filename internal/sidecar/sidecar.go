@@ -98,6 +98,7 @@ func Main(ctx context.Context, stdio proc.Stdio, env config.Env, opts Options) i
 	wd := watchdog.New(buildWatchdogDeps(env, cfgProv, db, hostClient, opts))
 	updOpts := []update.Option{
 		update.WithCurrentVersion(buildinfo.Version),
+		update.WithRequireSignature(true),
 		update.WithStore(db),
 	}
 	if exe, err := os.Executable(); err == nil && exe != "" {

@@ -10,7 +10,12 @@ import (
 	"agy-dart/internal/watchdog"
 	"bufio"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -306,11 +311,38 @@ func TestWatchdogCamelCaseAndSetTTLKeepalive(t *testing.T) {
 
 func TestVersionEndpointCamelCase(t *testing.T) {
 	const tok = "version-camel-token-123"
-	relJSON := `{"version":"99.0.0","tag":"v99.0.0","assetName":"agy-dart-99.0.0.tar.gz","assetUrl":"https://github.com/zou172866/Antigravity-agy-dart/releases/download/v99.0.0/agy-dart-99.0.0.tar.gz","assetSha256":"` + strings.Repeat("a", 64) + `"}`
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	rel := update.Release{
+		Version:        "99.0.0",
+		Tag:            "v99.0.0",
+		AssetName:      "agy-dart-99.0.0.tar.gz",
+		AssetURL:       "https://github.com/" + update.Repo + "/releases/download/v99.0.0/agy-dart-99.0.0.tar.gz",
+		AssetSHA256:    strings.Repeat("a", 64),
+		SignatureAlg:   update.ManifestSignatureAlg,
+		SignatureKeyID: update.ManifestKeyID,
+	}
+	sigPayload, err := update.BuildManifestSigningPayload(rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(sigPayload)))
+	relJSON, err := json.Marshal(rel)
+	if err != nil {
+		t.Fatal(err)
+	}
 	coord := update.NewCoordinator(
 		update.WithCurrentVersion("1.0.0"),
+		update.WithPublicKeyPEM(pubPEM),
 		update.WithFetcher(func(_ context.Context, _ string, _ int64) ([]byte, error) {
-			return []byte(relJSON), nil
+			return relJSON, nil
 		}),
 	)
 	svc := NewService(ServiceDeps{Update: coord})
