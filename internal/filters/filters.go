@@ -75,7 +75,7 @@ func hasCommandChainingOrSubshell(cmd string) bool {
 		if ch == '"' {
 			i++
 			for i < len(s) && s[i] != '"' {
-				if (s[i] == '\\' || s[i] == '`') && i+1 < len(s) {
+				if s[i] == '\\' && i+1 < len(s) {
 					i++
 					continue
 				}

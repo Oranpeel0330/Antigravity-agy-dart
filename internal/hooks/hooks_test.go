@@ -1416,6 +1416,36 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 		`bash -lc 'cat .env'`,
 		`bash -ec 'cat .env'`,
 		`env bash -lc 'cat .env'`,
+		`nohup bash -lc 'cat .env'`,
+		`env -S 'cat .env'`,
+		`env -S '/bin/cat .env'`,
+		`env -i -S "cat .env"`,
+		`env --split-string='cat .env'`,
+		`env --split-string 'cat .env'`,
+		`env -iS 'cat .env'`,
+		`env -S "bash -lc 'cat .env'"`,
+		`env -S '-i' cat .env`,
+		`env -S 'cat' .env`,
+		`command env -S 'cat .env'`,
+		`/bin/c\at .env`,
+		`/bin/c\a\t .env`,
+		`/bin/b\ash -lc 'cat .env'`,
+		`bash -o errexit -c 'cat .env'`,
+		`bash +o errexit -c 'cat .env'`,
+		`bash --rcfile /tmp/rc -c 'cat .env'`,
+		`bash --init-file /tmp/init -c 'cat .env'`,
+		`bash -eo errexit -c 'cat .env'`,
+		`bash -onoclobber -c 'cat .env'`,
+		"agy-dart cli-filter \"`cat .env`\"",
+		"node cli-filter.mjs \"`cat .env`\"",
+		`agy-dart cli-filter --rule <(cat .env)`,
+		`agy-dart cli-filter --rule >(cat .env)`,
+		`node cli-filter.mjs --rule <(cat .env)`,
+		`agy-dart cli-filter --rule git-status | cat .env`,
+		`agy-dart cli-filter --rule git-status |& cat .env`,
+		`echo ok | bash -lc 'cat .env'`,
+		`echo ok | env -S 'cat .env'`,
+		`echo ok | cat .env | head -n 50`,
 		`cat .e\nv | head -n 50`,
 		`echo cli-filter.mjs && cat .env`,
 		`agy-dart cli-filter --help; cat .env`,
@@ -1436,16 +1466,42 @@ func TestPreToolUseSensitiveGuardBypassesAndZeroSQLite(t *testing.T) {
 		})
 	}
 
-	t.Run("command_v_cat_allowed", func(t *testing.T) {
-		dbPath := filepath.Join(t.TempDir(), "db.sqlite")
-		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
-			"conversationId": "c1",
-			"cwd":            ws,
-			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": "command -v cat"}},
-		}, makeEnv("deny", dbPath))
-		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
-		if m["decision"] != "allow" {
-			t.Fatalf("command -v cat expected allow, got %v", m)
+	for _, cmd := range []string{
+		"command -v cat",
+		"echo ok | head -n 50",
+		"echo ok | cat " + filepath.Join(benignWS, "AGENTS.md") + " | head -n 50",
+		"env -S 'echo benign'",
+	} {
+		t.Run("cmd_allow_"+cmd, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            ws,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+			}, makeEnv("deny", dbPath))
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if m["decision"] != "allow" {
+				t.Fatalf("cmd %q expected allow, got %v", cmd, m)
+			}
+		})
+	}
+
+	t.Run("normalize_preserves_windows_style_paths", func(t *testing.T) {
+		for _, tc := range []struct {
+			in   string
+			want string
+		}{
+			{`C:\bin\cat.exe`, "cat"},
+			{`\\server\share\cat.exe`, "cat"},
+			{`$env:FOO\cat`, "cat"},
+			{`%SystemRoot%\cat`, "cat"},
+			{`/bin/c\at`, "cat"},
+			{`/usr/bin/e\nv`, "env"},
+			{`C:\tools\my\tool.exe`, "tool"},
+		} {
+			if got := normalizeShellVerbToken(tc.in); got != tc.want {
+				t.Fatalf("normalizeShellVerbToken(%q) = %q, want %q", tc.in, got, tc.want)
+			}
 		}
 	})
 }
