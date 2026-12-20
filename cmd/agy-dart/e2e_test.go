@@ -726,6 +726,11 @@ func TestE2EBinary(t *testing.T) {
 			close(waitDone)
 		}()
 		t.Cleanup(func() {
+			select {
+			case <-waitDone:
+				return
+			default:
+			}
 			if cmd.Process != nil {
 				_ = cmd.Process.Kill()
 			}
