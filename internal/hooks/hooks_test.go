@@ -515,8 +515,8 @@ func TestPostToolUseReceiptInvalidationAndVerification(t *testing.T) {
 	if cp.ModifiedFileCount == 0 {
 		t.Fatalf("expected modified file recorded in checkpoint, got %+v", cp)
 	}
-	if cp.LastBuild == nil || !cp.LastBuild.OK {
-		t.Fatalf("expected passing LastBuild verification, got %+v", cp.LastBuild)
+	if cp.LastTest == nil || !cp.LastTest.OK {
+		t.Fatalf("expected passing LastTest verification for go test verify, got %+v (lastBuild=%+v)", cp.LastTest, cp.LastBuild)
 	}
 }
 

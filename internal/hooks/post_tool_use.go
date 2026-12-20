@@ -17,7 +17,7 @@ import (
 var (
 	applyPatchPathRE          = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
 	runChecksHeaderRE         = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
-	runChecksBlockRE          = regexp.MustCompile(`(?m)^(?:##|-)[ \t]+\[(PASS|FAIL|ERROR|TIMEOUT|SKIPPED|CANCELLED)\b[^\]]*\][ \t]+(.+?)\s*$`)
+	runChecksBlockRE          = regexp.MustCompile(`(?m)^(?:##[ \t]+\[(PASS|FAIL|ERROR|TIMEOUT|SKIPPED|CANCELLED)\b[^\]]*\][ \t]+(.+?)|-[ \t]+\[(PASS)[ \t]+\d+(?:\.\d+)?(?:ms|s)\][ \t]+(.+?))\s*$`)
 	runChecksExitRE           = regexp.MustCompile(`(?i)\bexit\s+(\d+)\b`)
 	runChecksCompactTailRE    = regexp.MustCompile("^(.+?)\\s+\\(`([^`]+)`\\):(?:\\s|$)")
 	runChecksDurationSuffixRE = regexp.MustCompile(`(?i)\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)$`)
@@ -132,6 +132,14 @@ func (postToolUseHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PostTo
 	return Emit(PostToolVerdict{})
 }
 
+func inferApplyEditsVerifyKind(cmd string) string {
+	lower := strings.ToLower(cmd)
+	if strings.Contains(lower, "build") || strings.Contains(lower, "tsc") || strings.Contains(lower, "compile") {
+		return "build"
+	}
+	return "test"
+}
+
 func recordToolVerification(db *store.DB, c Call, bare string) {
 	passed := !c.Result.IsError
 	if c.Result.ExitCode != nil {
@@ -218,13 +226,21 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 			}
 			blockMatches := runChecksBlockRE.FindAllStringSubmatchIndex(c.Result.Output, -1)
 			for idx, loc := range blockMatches {
-				status := strings.ToUpper(c.Result.Output[loc[2]:loc[3]])
-				rawTail := strings.TrimSpace(c.Result.Output[loc[4]:loc[5]])
+				statusStart, statusEnd, tailStart, tailEnd := loc[2], loc[3], loc[4], loc[5]
+				isCompactPass := false
+				if statusStart < 0 {
+					statusStart, statusEnd, tailStart, tailEnd = loc[6], loc[7], loc[8], loc[9]
+					isCompactPass = true
+				}
+				status := strings.ToUpper(c.Result.Output[statusStart:statusEnd])
+				rawTail := strings.TrimSpace(c.Result.Output[tailStart:tailEnd])
 				bName := rawTail
 				bCmd := ""
 				if cm := runChecksCompactTailRE.FindStringSubmatch(rawTail); len(cm) == 3 {
 					bName = strings.TrimSpace(cm[1])
 					bCmd = strings.TrimSpace(cm[2])
+				} else if isCompactPass {
+					continue
 				} else {
 					bName = strings.TrimSpace(runChecksDurationSuffixRE.ReplaceAllString(rawTail, ""))
 				}
@@ -246,9 +262,11 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 					blockEnd = blockMatches[idx+1][0]
 				}
 				body := ""
+				hasDollarLine := false
 				if blockEnd > loc[1] {
 					body = strings.TrimSpace(c.Result.Output[loc[1]:blockEnd])
 					if strings.HasPrefix(body, "$ ") {
+						hasDollarLine = true
 						cmdLine := body[2:]
 						if nl := strings.IndexByte(body, '\n'); nl >= 0 {
 							cmdLine = body[2:nl]
@@ -261,11 +279,14 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 						}
 					}
 				}
+				if !isCompactPass && !hasDollarLine {
+					continue
+				}
 				switch status {
 				case "PASS":
 					passedCmds = append(passedCmds, item)
 				case "FAIL", "ERROR":
-					headerLine := c.Result.Output[loc[0]:loc[4]]
+					headerLine := c.Result.Output[loc[0]:tailStart]
 					if em := runChecksExitRE.FindStringSubmatch(headerLine); len(em) == 2 {
 						if code, err := strconv.Atoi(em[1]); err == nil {
 							item.ExitCode = &code
@@ -315,7 +336,7 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 	nameStr := ""
 	if isApplyEdits {
 		cmdStr, _ = strVal(toolArgs["verify"])
-		kind = "build"
+		kind = inferApplyEditsVerifyKind(cmdStr)
 		matchedBanner := false
 		if c.Result.Output != "" {
 			if loc := applyEditsVerifyBannerRE.FindStringSubmatchIndex(c.Result.Output); len(loc) >= 4 {

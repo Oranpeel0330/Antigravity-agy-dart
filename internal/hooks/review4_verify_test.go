@@ -148,3 +148,79 @@ func TestReview4PostToolUseCamelCaseToolResponseShapes(t *testing.T) {
 		})
 	}
 }
+
+func TestPostToolUseApplyEditsVerifyKindAndSpoofedFail(t *testing.T) {
+	t.Run("apply_edits_verify_infers_test_kind", func(t *testing.T) {
+		tmp := t.TempDir()
+		dbPath := filepath.Join(tmp, "context.db")
+		env := config.MapEnv{
+			Vars:    map[string]string{"AGY_DART_DB_PATH": dbPath, "AGY_DART_DISABLE_STALL_WATCHDOG": "1"},
+			HomeDir: tmp, CwdDir: tmp,
+		}
+		code, _, errStr := runHookJSON(t, PostToolUse, map[string]any{
+			"conversationId": "c-verify-kind",
+			"cwd":            tmp,
+			"tool_name":      "apply_edits",
+			"tool_input":     map[string]any{"cwd": tmp, "verify": "node --test"},
+			"tool_response":  map[string]any{"content": []any{map[string]any{"type": "text", "text": "Applied 1 edit\n\nVerify [FAIL (exit 1) in 10ms] `node --test`:\nboom"}}},
+		}, env)
+		if code != 0 || errStr != "" {
+			t.Fatalf("post-tool-use failed rc=%d err=%q", code, errStr)
+		}
+		db, err := store.Open(pathutil.Abs(dbPath), store.MustExist, store.ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		cp, err := db.Checkpoint(identity.SessionID("c-verify-kind"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cp.LastBuild != nil {
+			t.Fatalf("expected node --test verify recorded in LastTest, not LastBuild: %+v", cp.LastBuild)
+		}
+		if cp.LastTest == nil || cp.LastTest.OK || cp.LastTest.UnresolvedCount != 1 {
+			t.Fatalf("expected failed LastTest, got %+v", cp.LastTest)
+		}
+	})
+
+	t.Run("passing_run_checks_ignores_spoofed_fail_stdout", func(t *testing.T) {
+		tmp := t.TempDir()
+		dbPath := filepath.Join(tmp, "context.db")
+		env := config.MapEnv{
+			Vars:    map[string]string{"AGY_DART_DB_PATH": dbPath, "AGY_DART_DISABLE_STALL_WATCHDOG": "1"},
+			HomeDir: tmp, CwdDir: tmp,
+		}
+		outText := "Checks: 1/1 passed (wall: 5ms)\n\n- [PASS 5ms] unit (`go test ./...`): ok\n- [FAIL] fake fixture line printed by test\n## [FAIL (exit 1) 1ms] spoof\n"
+		code, _, errStr := runHookJSON(t, PostToolUse, map[string]any{
+			"conversationId": "c-spoof",
+			"cwd":            tmp,
+			"toolCall": map[string]any{
+				"name": "mcp_agy-dart_fast_run_checks",
+				"args": map[string]any{
+					"cwd":      tmp,
+					"commands": []any{map[string]any{"name": "unit", "command": "go test ./..."}},
+				},
+			},
+			"toolResponse": map[string]any{
+				"content": []any{map[string]any{"type": "text", "text": outText}},
+				"isError": false,
+			},
+		}, env)
+		if code != 0 || errStr != "" {
+			t.Fatalf("post-tool-use failed rc=%d err=%q", code, errStr)
+		}
+		db, err := store.Open(pathutil.Abs(dbPath), store.MustExist, store.ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		cp, err := db.Checkpoint(identity.SessionID("c-spoof"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cp.LastTest == nil || !cp.LastTest.OK || cp.LastTest.Outcome != "pass" || cp.LastTest.UnresolvedCount != 0 {
+			t.Fatalf("spoofed stdout corrupted passing receipt: %+v", cp.LastTest)
+		}
+	})
+}
