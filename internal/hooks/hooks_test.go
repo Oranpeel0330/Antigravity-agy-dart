@@ -2144,3 +2144,97 @@ func TestPostToolUseApplyEditsVerifyKindAndSpoofedDashFail(t *testing.T) {
 		}
 	}
 }
+
+func TestPreToolUseLinearEnvWrapperCap(t *testing.T) {
+	cwd := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cwd, ".env"), []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, meta := skipEnvWrapperArgs(strings.Repeat("-i ", 520) + "echo ok"); !meta.hitDepthCap {
+		t.Fatalf("expected hitDepthCap=true for 520 -i flags")
+	}
+	if _, meta := skipEnvWrapperArgs(strings.Repeat("-i ", 510) + "echo ok"); meta.hitDepthCap {
+		t.Fatalf("expected hitDepthCap=false for 510 -i flags")
+	}
+
+	denyDB := filepath.Join(cwd, "deny.db")
+	envDeny := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                denyDB,
+			"AGY_DART_SENSITIVE_FILE_GUARD":   "deny",
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: cwd,
+		CwdDir:  cwd,
+	}
+	warnDB := filepath.Join(cwd, "warn.db")
+	envWarn := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                warnDB,
+			"AGY_DART_SENSITIVE_FILE_GUARD":   "warn",
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: cwd,
+		CwdDir:  cwd,
+	}
+
+	for _, tc := range []struct {
+		name string
+		cmd  string
+	}{
+		{"linear_env_flags", "env " + strings.Repeat("-i ", 520) + "cat .env"},
+		{"repeated_env_wrappers", strings.Repeat("env -i ", 520) + "cat .env"},
+	} {
+		code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-cap-deny-" + tc.name,
+			"cwd":            cwd,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+		}, envDeny)
+		if code != 0 || !strings.Contains(out, `"decision":"deny"`) || !strings.Contains(out, "[agy-dart sensitive-file]") {
+			t.Fatalf("%s deny: code=%d out=%s", tc.name, code, out)
+		}
+		code1, out1, _ := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-cap-warn-" + tc.name,
+			"cwd":            cwd,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+		}, envWarn)
+		if code1 != 0 || !strings.Contains(out1, `"decision":"deny"`) || !strings.Contains(out1, "Re-run") {
+			t.Fatalf("%s warn strike 1: code=%d out=%s", tc.name, code1, out1)
+		}
+		code2, out2, _ := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-cap-warn-" + tc.name,
+			"cwd":            cwd,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+		}, envWarn)
+		if code2 != 0 || !strings.Contains(out2, `"decision":"allow"`) {
+			t.Fatalf("%s warn strike 2: code=%d out=%s", tc.name, code2, out2)
+		}
+	}
+
+	benignDB := filepath.Join(cwd, "benign.db")
+	envBenign := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                benignDB,
+			"AGY_DART_SENSITIVE_FILE_GUARD":   "deny",
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: cwd,
+		CwdDir:  cwd,
+	}
+	for _, cmd := range []string{
+		"env " + strings.Repeat("-i ", 520) + "echo ok",
+		strings.Repeat("env -i ", 520) + "echo ok",
+	} {
+		code, out, _ := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-cap-benign",
+			"cwd":            cwd,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, envBenign)
+		if code != 0 || !strings.Contains(out, `"decision":"allow"`) {
+			t.Fatalf("benign %q: code=%d out=%s", cmd, code, out)
+		}
+	}
+	if _, err := os.Stat(benignDB); !os.IsNotExist(err) {
+		t.Fatalf("benign 520x env created SQLite DB at %s", benignDB)
+	}
+}

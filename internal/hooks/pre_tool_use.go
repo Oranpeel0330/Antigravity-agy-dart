@@ -527,6 +527,9 @@ func stripShellCommandWrappers(cmd string) (string, shellWrapperMeta) {
 			if next == "" || next == s {
 				return "", meta
 			}
+			if envMeta.hitDepthCap {
+				return next, meta
+			}
 			s = next
 		case "command":
 			next, inspectOnly := skipCommandWrapperArgs(rest)
@@ -873,6 +876,8 @@ func matchGNUEnvLongOpt(name, full, minPrefix string) bool {
 	return len(name) >= len(minPrefix) && strings.HasPrefix(full, name) && strings.HasPrefix(name, minPrefix)
 }
 
+const maxLinearEnvSteps = 512
+
 func skipEnvWrapperArgs(rest string) (out string, meta shellWrapperMeta) {
 	s := rest
 	afterDash := false
@@ -882,7 +887,13 @@ func skipEnvWrapperArgs(rest string) (out string, meta shellWrapperMeta) {
 			meta.chdirs = []string{lastChdir}
 		}
 	}()
+	steps := 0
 	for s != "" {
+		steps++
+		if steps > maxLinearEnvSteps {
+			meta.hitDepthCap = true
+			return s, meta
+		}
 		tok, nextPos := readShellLeadToken(s)
 		if tok == "" {
 			return "", meta
