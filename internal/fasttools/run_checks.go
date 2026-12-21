@@ -279,22 +279,24 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 		if i < 3 {
 			summaryNames = append(summaryNames, o.spec.name)
 		}
+		safeName := sanitizeCheckMeta(o.spec.name)
+		safeCmd := sanitizeCheckMeta(o.spec.command)
 		if o.skippedByFailFast {
 			line := fmt.Sprintf("- [SKIPPED] %s (`%s`): skipped (failFast)", o.spec.name, o.spec.command)
 			blocks[i] = line
-			archiveBlocks[i] = line
+			archiveBlocks[i] = fmt.Sprintf("- [SKIPPED] %s (`%s`): skipped (failFast)", safeName, safeCmd)
 			continue
 		}
 		if o.cancelledByFailFast {
 			line := fmt.Sprintf("- [CANCELLED %dms] %s (`%s`): cancelled (failFast)", o.output.Elapsed.Milliseconds(), o.spec.name, o.spec.command)
 			blocks[i] = line
-			archiveBlocks[i] = line
+			archiveBlocks[i] = fmt.Sprintf("- [CANCELLED %dms] %s (`%s`): cancelled (failFast)", o.output.Elapsed.Milliseconds(), safeName, safeCmd)
 			continue
 		}
 		if o.skippedForBudget {
 			line := fmt.Sprintf("## [SKIPPED] %s\n$ %s\n[NOT RUN: %ds MCP call budget exhausted]", o.spec.name, o.spec.command, budgetSecDisplay)
 			blocks[i] = line
-			archiveBlocks[i] = line
+			archiveBlocks[i] = fmt.Sprintf("## [SKIPPED] %s\n$ %s\n[NOT RUN: %ds MCP call budget exhausted]", safeName, safeCmd, budgetSecDisplay)
 			continue
 		}
 
@@ -445,11 +447,11 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 
 		archBody := redactedArchive
 		if isSpawnErr {
-			archBody = fmt.Sprintf("spawn error: %v", o.err)
+			archBody = sanitizeCheckMeta(fmt.Sprintf("spawn error: %v", o.err))
 		} else if strings.TrimSpace(archBody) == "" {
 			archBody = "(no output)"
 		}
-		archiveBlocks[i] = fmt.Sprintf("## [%s %dms] %s\n$ %s\n%s", badge, o.output.Elapsed.Milliseconds(), o.spec.name, o.spec.command, archBody)
+		archiveBlocks[i] = fmt.Sprintf("## [%s %dms] %s\n$ %s\n%s", badge, o.output.Elapsed.Milliseconds(), safeName, safeCmd, archBody)
 
 		if !o.passed && !o.skippedForBudget && !o.skippedByFailFast && !o.cancelledByFailFast && (firstFailCmd == "" || (firstFailTimedOut && !o.output.TimedOut)) {
 			firstFailCmd = o.spec.command
@@ -553,7 +555,7 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 		needArchive := anyOutputTruncated || utf8cap.EscapedLen(fullJoinedInline) > avail
 		if needArchive && d.Store != nil {
 			fullRaw := summaryHeader + "\n\n" + strings.Join(archiveBlocks, "\n\n")
-			if f, ok := archiveOverflowToStoreWithMode(ctx, d, root, sessID, "run_checks", fullRaw, anyOutputPartial); ok {
+			if f, ok := archivePreRedactedOverflowToStoreWithMode(ctx, d, root, sessID, "run_checks", fullRaw, anyOutputPartial); ok {
 				if cLen := utf8cap.EscapedLen(f); avail > cLen+200 {
 					archiveFooter = f
 					footerCost = cLen
@@ -603,4 +605,10 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 		})
 		return mcp.Payload{Text: text}
 	}), allPassed
+}
+
+func sanitizeCheckMeta(s string) string {
+	clean := filters.StripANSIAndProgress(s)
+	redacted, _ := security.Redact(clean)
+	return redacted
 }

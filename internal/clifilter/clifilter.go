@@ -240,21 +240,29 @@ func Main(args []string, ioStreams proc.Stdio, env config.Env) int {
 	}
 
 	safeOrig, _ := security.Redact(inv.Original)
-	safeOut, redOut := redactCaptured(res.Stdout, res.StdoutCut)
-	safeErr, redErr := redactCaptured(res.Stderr, res.StderrCut)
-
-	totalRedacted := redOut + redErr
-	var rawCombined string
+	var safeOut, safeErr, rawCombined string
+	var totalRedacted int
+	var streamsRedacted bool
 	if mergeStderr {
-		var redMerged int
-		rawCombined, redMerged = redactCaptured(merged, drainTimedOut)
+		rawCombined, totalRedacted = redactCaptured(merged, drainTimedOut)
 		if rawCombined == "" {
+			var redOut, redErr int
+			safeOut, redOut = redactCaptured(res.Stdout, res.StdoutCut)
+			safeErr, redErr = redactCaptured(res.Stderr, res.StderrCut)
+			streamsRedacted = true
 			rawCombined = combineStreams(safeOut, safeErr)
-		} else {
-			totalRedacted = redMerged
+			totalRedacted = redOut + redErr
+		} else if !hasCapturedData(res.Stderr) && res.StdoutCut == drainTimedOut && res.Stdout.Truncated == merged.Truncated {
+			safeOut = rawCombined
+			streamsRedacted = true
 		}
 	} else {
+		var redOut, redErr int
+		safeOut, redOut = redactCaptured(res.Stdout, res.StdoutCut)
+		safeErr, redErr = redactCaptured(res.Stderr, res.StderrCut)
+		streamsRedacted = true
 		rawCombined = combineStreams(safeOut, safeErr)
+		totalRedacted = redOut + redErr
 	}
 	rawBytes := len(rawCombined)
 
@@ -303,7 +311,7 @@ func Main(args []string, ioStreams proc.Stdio, env config.Env) int {
 		filtered = utf8cap.Truncate(filtered, int(budget))
 	}
 
-	recordTelemetry(db, cfg, env, inv, safeOrig, execCwd, rawCombined, rawBytes, filtered, safeOut, safeErr, res, sourceID, capturePrefix)
+	recordTelemetry(db, cfg, env, inv, safeOrig, execCwd, rawCombined, rawBytes, filtered, safeOut, safeErr, streamsRedacted, res, sourceID, capturePrefix)
 
 	if filtered != "" {
 		if !strings.HasSuffix(filtered, "\n") {
@@ -441,8 +449,12 @@ func appendFooterWithinBudget(body, footer string, limit int) string {
 	return utf8cap.Truncate(body, limit-len(footer)) + footer
 }
 
+func hasCapturedData(c proc.Captured) bool {
+	return c.TotalBytes != 0 || len(c.Head) != 0 || len(c.Tail) != 0
+}
+
 func redactCaptured(c proc.Captured, cut bool) (string, int) {
-	if c.TotalBytes == 0 && len(c.Head) == 0 && len(c.Tail) == 0 {
+	if !hasCapturedData(c) {
 		return "", 0
 	}
 	headBytes := c.Head
@@ -615,6 +627,7 @@ func recordTelemetry(
 	filtered string,
 	safeOut string,
 	safeErr string,
+	streamsRedacted bool,
 	res proc.Result,
 	sourceID string,
 	capturePrefix string,
@@ -662,6 +675,10 @@ func recordTelemetry(
 	}
 
 	if needVerify {
+		if !streamsRedacted {
+			safeOut, _ = redactCaptured(res.Stdout, res.StdoutCut)
+			safeErr, _ = redactCaptured(res.Stderr, res.StderrCut)
+		}
 		ec := res.ExitCode
 		passed := res.ExitCode == 0
 		outcome := "failed"
@@ -702,35 +719,38 @@ func recordTelemetry(
 }
 
 func compactVerdict(filtered string, exitCode int) string {
-	lines := strings.Split(strings.ReplaceAll(filtered, "\r\n", "\n"), "\n")
-	var clean []string
-	for _, l := range lines {
-		t := strings.TrimSpace(l)
+	lastClean := ""
+	end := len(filtered)
+	for end > 0 {
+		idx := strings.LastIndexByte(filtered[:end], '\n')
+		line := filtered[idx+1 : end]
+		if idx < 0 {
+			end = 0
+		} else {
+			end = idx
+		}
+		t := strings.TrimSpace(line)
 		if t == "" || strings.HasPrefix(t, "[agy-dart cli-filter:") {
 			continue
 		}
-		clean = append(clean, t)
+		if lastClean == "" {
+			lastClean = t
+		}
+		if exitCode != 0 {
+			if filters.IsFailureAnchorLine(t, true) {
+				return utf8cap.Truncate(t, 200)
+			}
+		} else if passPriorityRE.MatchString(t) {
+			return utf8cap.Truncate(t, 200)
+		}
 	}
-	if len(clean) == 0 {
+	if lastClean == "" {
 		if exitCode == 0 {
 			return "passed (exit 0)"
 		}
 		return fmt.Sprintf("failed (exit %d)", exitCode)
 	}
-	if exitCode != 0 {
-		for i := len(clean) - 1; i >= 0; i-- {
-			if filters.IsFailureAnchorLine(clean[i], true) {
-				return utf8cap.Truncate(clean[i], 200)
-			}
-		}
-		return utf8cap.Truncate(clean[len(clean)-1], 200)
-	}
-	for i := len(clean) - 1; i >= 0; i-- {
-		if passPriorityRE.MatchString(clean[i]) {
-			return utf8cap.Truncate(clean[i], 200)
-		}
-	}
-	return utf8cap.Truncate(clean[len(clean)-1], 200)
+	return utf8cap.Truncate(lastClean, 200)
 }
 
 func orDefault(s, d string) string {

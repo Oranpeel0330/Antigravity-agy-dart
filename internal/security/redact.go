@@ -7,11 +7,31 @@ import (
 
 type secretRule struct {
 	kind       string
+	hint       uint32
 	mayMatch   func(string) bool
 	re         *lazyre.Regexp
 	matchGroup int
 	replace    func(match string, sub []string, fullText string, matchEnd int) string
 }
+
+const (
+	hintPEM uint32 = 1 << iota
+	hintAnthropicKey
+	hintOpenAIKey
+	hintStripeKey
+	hintGitHubToken
+	hintGoogleAPIKey
+	hintAWSAccessKey
+	hintSlackToken
+	hintHFToken
+	hintNPMToken
+	hintPyPIToken
+	hintBearerToken
+	hintJWT
+	hintDBURLPassword
+	hintURLPassword
+	hintEnvSecret
+)
 
 func containsASCIIFold(s, lowerNeedle string) bool {
 	n := len(lowerNeedle)
@@ -66,6 +86,19 @@ func equalASCIIFold(s, lowerNeedle string) bool {
 	return true
 }
 
+func hasStemBefore(s string, idx int, lowerStems []string) bool {
+	end := idx
+	if end > 0 && (s[end-1] == '_' || s[end-1] == '-') {
+		end--
+	}
+	for _, stem := range lowerStems {
+		if end >= len(stem) && equalASCIIFold(s[end-len(stem):end], stem) {
+			return true
+		}
+	}
+	return false
+}
+
 func hasStemBeforeASCIIFold(s, lowerSuffix string, lowerStems []string) bool {
 	n := len(lowerSuffix)
 	if n == 0 || len(s) < n {
@@ -85,17 +118,132 @@ func hasStemBeforeASCIIFold(s, lowerSuffix string, lowerStems []string) bool {
 		if !equalASCIIFold(s[i:i+n], lowerSuffix) {
 			continue
 		}
-		end := i
-		if end > 0 && (s[end-1] == '_' || s[end-1] == '-') {
-			end--
-		}
-		for _, stem := range lowerStems {
-			if end >= len(stem) && equalASCIIFold(s[end-len(stem):end], stem) {
-				return true
-			}
+		if hasStemBefore(s, i, lowerStems) {
+			return true
 		}
 	}
 	return false
+}
+
+func scanSecretHints(s string) uint32 {
+	n := len(s)
+	if n == 0 {
+		return 0
+	}
+	var mask uint32
+	var hasSchemeSep, hasAt, hasEnvSep, hasEnvStem bool
+	for i := 0; i < n; i++ {
+		switch s[i] {
+		case '-':
+			if mask&hintPEM == 0 && i+10 < n && s[i+1] == '-' && s[i+2] == '-' && s[i+3] == '-' && s[i+4] == '-' &&
+				s[i+5] == 'B' && s[i+6] == 'E' && s[i+7] == 'G' && s[i+8] == 'I' && s[i+9] == 'N' && s[i+10] == ' ' {
+				mask |= hintPEM
+			}
+		case 's':
+			if i+2 < n && s[i+1] == 'k' && s[i+2] == '-' {
+				mask |= hintOpenAIKey
+				if i+6 < n && s[i+3] == 'a' && s[i+4] == 'n' && s[i+5] == 't' && s[i+6] == '-' {
+					mask |= hintAnthropicKey
+				}
+			}
+			if !hasEnvStem && i+5 < n && (s[i+1]|0x20) == 'e' && (s[i+2]|0x20) == 'c' &&
+				(s[i+3]|0x20) == 'r' && (s[i+4]|0x20) == 'e' && (s[i+5]|0x20) == 't' &&
+				hasStemBefore(s, i, envSecretSecretStems) {
+				hasEnvStem = true
+			}
+		case 'S':
+			if !hasEnvStem && i+5 < n && (s[i+1]|0x20) == 'e' && (s[i+2]|0x20) == 'c' &&
+				(s[i+3]|0x20) == 'r' && (s[i+4]|0x20) == 'e' && (s[i+5]|0x20) == 't' &&
+				hasStemBefore(s, i, envSecretSecretStems) {
+				hasEnvStem = true
+			}
+		case '_':
+			if mask&hintStripeKey == 0 && i+5 < n && s[i+1] == 'l' && s[i+2] == 'i' && s[i+3] == 'v' && s[i+4] == 'e' && s[i+5] == '_' {
+				mask |= hintStripeKey
+			}
+		case 'g':
+			if mask&hintGitHubToken == 0 {
+				if i+3 < n && s[i+1] == 'h' && s[i+3] == '_' {
+					switch s[i+2] {
+					case 'p', 'o', 'u', 's', 'r':
+						mask |= hintGitHubToken
+					}
+				} else if i+10 < n && s[i+1] == 'i' && s[i+2] == 't' && s[i+3] == 'h' && s[i+4] == 'u' && s[i+5] == 'b' &&
+					s[i+6] == '_' && s[i+7] == 'p' && s[i+8] == 'a' && s[i+9] == 't' && s[i+10] == '_' {
+					mask |= hintGitHubToken
+				}
+			}
+		case 'A':
+			if i+3 < n {
+				if s[i+1] == 'I' && s[i+2] == 'z' && s[i+3] == 'a' {
+					mask |= hintGoogleAPIKey
+				} else if s[i+2] == 'I' && s[i+3] == 'A' && (s[i+1] == 'K' || s[i+1] == 'S') {
+					mask |= hintAWSAccessKey
+				}
+			}
+		case 'x':
+			if mask&hintSlackToken == 0 && i+2 < n && s[i+1] == 'o' && s[i+2] == 'x' {
+				mask |= hintSlackToken
+			}
+		case 'h':
+			if mask&hintHFToken == 0 && i+2 < n && s[i+1] == 'f' && s[i+2] == '_' {
+				mask |= hintHFToken
+			}
+		case 'n':
+			if mask&hintNPMToken == 0 && i+3 < n && s[i+1] == 'p' && s[i+2] == 'm' && s[i+3] == '_' {
+				mask |= hintNPMToken
+			}
+		case 'p':
+			if mask&hintPyPIToken == 0 && i+4 < n && s[i+1] == 'y' && s[i+2] == 'p' && s[i+3] == 'i' && s[i+4] == '-' {
+				mask |= hintPyPIToken
+			}
+			if !hasEnvStem && i+3 < n && (s[i+1]|0x20) == 'a' && (s[i+2]|0x20) == 's' && (s[i+3]|0x20) == 's' &&
+				hasStemBefore(s, i, envSecretPassStems) {
+				hasEnvStem = true
+			}
+		case 'P':
+			if !hasEnvStem && i+3 < n && (s[i+1]|0x20) == 'a' && (s[i+2]|0x20) == 's' && (s[i+3]|0x20) == 's' &&
+				hasStemBefore(s, i, envSecretPassStems) {
+				hasEnvStem = true
+			}
+		case 'b', 'B':
+			if mask&hintBearerToken == 0 && i+5 < n && (s[i+1]|0x20) == 'e' && (s[i+2]|0x20) == 'a' &&
+				(s[i+3]|0x20) == 'r' && (s[i+4]|0x20) == 'e' && (s[i+5]|0x20) == 'r' {
+				mask |= hintBearerToken
+			}
+		case 'e':
+			if mask&hintJWT == 0 && i+2 < n && s[i+1] == 'y' && s[i+2] == 'J' {
+				mask |= hintJWT
+			}
+		case 'k', 'K':
+			if !hasEnvStem && i+2 < n && (s[i+1]|0x20) == 'e' && (s[i+2]|0x20) == 'y' &&
+				hasStemBefore(s, i, envSecretKeyStems) {
+				hasEnvStem = true
+			}
+		case 't', 'T':
+			if !hasEnvStem && i+4 < n && (s[i+1]|0x20) == 'o' && (s[i+2]|0x20) == 'k' &&
+				(s[i+3]|0x20) == 'e' && (s[i+4]|0x20) == 'n' &&
+				hasStemBefore(s, i, envSecretTokenStems) {
+				hasEnvStem = true
+			}
+		case ':':
+			hasEnvSep = true
+			if !hasSchemeSep && i+2 < n && s[i+1] == '/' && s[i+2] == '/' {
+				hasSchemeSep = true
+			}
+		case '=':
+			hasEnvSep = true
+		case '@':
+			hasAt = true
+		}
+	}
+	if hasSchemeSep && hasAt {
+		mask |= hintDBURLPassword | hintURLPassword
+	}
+	if hasEnvSep && hasEnvStem {
+		mask |= hintEnvSecret
+	}
+	return mask
 }
 
 var (
@@ -347,6 +495,7 @@ func redactPrivateKeyBlocks(text string) (string, int) {
 var secretRules = []secretRule{
 	{
 		kind:       "ANTHROPIC_KEY",
+		hint:       hintAnthropicKey,
 		mayMatch:   func(s string) bool { return strings.Contains(s, "sk-ant-") },
 		re:         lazyre.New(`(?:^|[^A-Za-z0-9])(sk-ant-[A-Za-z0-9_-]{20,})\b`),
 		matchGroup: 1,
@@ -354,6 +503,7 @@ var secretRules = []secretRule{
 	},
 	{
 		kind:       "OPENAI_KEY",
+		hint:       hintOpenAIKey,
 		mayMatch:   func(s string) bool { return strings.Contains(s, "sk-") },
 		re:         lazyre.New(`(?:^|[^A-Za-z0-9])(sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,})\b`),
 		matchGroup: 1,
@@ -361,6 +511,7 @@ var secretRules = []secretRule{
 	},
 	{
 		kind:       "STRIPE_KEY",
+		hint:       hintStripeKey,
 		mayMatch:   func(s string) bool { return strings.Contains(s, "_live_") },
 		re:         lazyre.New(`(?:^|[^A-Za-z0-9])((?:sk|rk)_live_[A-Za-z0-9]{16,})\b`),
 		matchGroup: 1,
@@ -368,6 +519,7 @@ var secretRules = []secretRule{
 	},
 	{
 		kind: "GITHUB_TOKEN",
+		hint: hintGitHubToken,
 		mayMatch: func(s string) bool {
 			return strings.Contains(s, "ghp_") ||
 				strings.Contains(s, "gho_") ||
@@ -382,6 +534,7 @@ var secretRules = []secretRule{
 	},
 	{
 		kind:       "GOOGLE_API_KEY",
+		hint:       hintGoogleAPIKey,
 		mayMatch:   func(s string) bool { return strings.Contains(s, "AIza") },
 		re:         lazyre.New(`(?:^|[^A-Za-z0-9])(AIza[0-9A-Za-z_-]{30,})\b`),
 		matchGroup: 1,
@@ -389,6 +542,7 @@ var secretRules = []secretRule{
 	},
 	{
 		kind:       "AWS_ACCESS_KEY",
+		hint:       hintAWSAccessKey,
 		mayMatch:   func(s string) bool { return strings.Contains(s, "AKIA") || strings.Contains(s, "ASIA") },
 		re:         lazyre.New(`(?:^|[^A-Za-z0-9])((?:AKIA|ASIA)[0-9A-Z]{16})\b`),
 		matchGroup: 1,
@@ -396,6 +550,7 @@ var secretRules = []secretRule{
 	},
 	{
 		kind:       "SLACK_TOKEN",
+		hint:       hintSlackToken,
 		mayMatch:   func(s string) bool { return strings.Contains(s, "xox") },
 		re:         lazyre.New(`(?:^|[^A-Za-z0-9])(xox[baprs]-[0-9A-Za-z-]{10,})\b`),
 		matchGroup: 1,
@@ -403,6 +558,7 @@ var secretRules = []secretRule{
 	},
 	{
 		kind:       "HF_TOKEN",
+		hint:       hintHFToken,
 		mayMatch:   func(s string) bool { return strings.Contains(s, "hf_") },
 		re:         lazyre.New(`(?:^|[^A-Za-z0-9])(hf_[A-Za-z0-9]{25,})\b`),
 		matchGroup: 1,
@@ -410,6 +566,7 @@ var secretRules = []secretRule{
 	},
 	{
 		kind:       "NPM_TOKEN",
+		hint:       hintNPMToken,
 		mayMatch:   func(s string) bool { return strings.Contains(s, "npm_") },
 		re:         lazyre.New(`(?:^|[^A-Za-z0-9])(npm_[A-Za-z0-9]{30,})\b`),
 		matchGroup: 1,
@@ -417,6 +574,7 @@ var secretRules = []secretRule{
 	},
 	{
 		kind:       "PYPI_TOKEN",
+		hint:       hintPyPIToken,
 		mayMatch:   func(s string) bool { return strings.Contains(s, "pypi-") },
 		re:         lazyre.New(`(?:^|[^A-Za-z0-9])(pypi-[A-Za-z0-9_-]{30,})\b`),
 		matchGroup: 1,
@@ -424,6 +582,7 @@ var secretRules = []secretRule{
 	},
 	{
 		kind:     "BEARER_TOKEN",
+		hint:     hintBearerToken,
 		mayMatch: func(s string) bool { return containsASCIIFold(s, "bearer") },
 		re:       lazyre.New(`(?i)(\bAuthorization\s*:\s*Bearer\s+)([A-Za-z0-9._~+/-]{20,}=*)`),
 		replace: func(match string, sub []string, _ string, _ int) string {
@@ -435,12 +594,14 @@ var secretRules = []secretRule{
 	},
 	{
 		kind:     "JWT",
+		hint:     hintJWT,
 		mayMatch: func(s string) bool { return strings.Contains(s, "eyJ") },
 		re:       lazyre.New(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{16,}\b`),
 		replace:  func(string, []string, string, int) string { return "[REDACTED:JWT]" },
 	},
 	{
 		kind:     "DB_URL_PASSWORD",
+		hint:     hintDBURLPassword,
 		mayMatch: func(s string) bool { return strings.Contains(s, "://") && strings.Contains(s, "@") },
 		re:       lazyre.New(`(?i)(\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?):\/\/[^:\s/@]{1,64}:)([^@\s/]{4,})(@)`),
 		replace: func(match string, sub []string, _ string, _ int) string {
@@ -452,6 +613,7 @@ var secretRules = []secretRule{
 	},
 	{
 		kind:     "URL_PASSWORD",
+		hint:     hintURLPassword,
 		mayMatch: func(s string) bool { return strings.Contains(s, "://") && strings.Contains(s, "@") },
 		re:       lazyre.New(`(?i)(\b(?:https?|socks(?:4a?|5h?)?):\/\/[^:\s/@"'\x60]{0,64}:)([^@\s/"'\x60]+)(@[^\s/"'\x60,;)\]])`),
 		replace: func(match string, sub []string, _ string, _ int) string {
@@ -463,6 +625,7 @@ var secretRules = []secretRule{
 	},
 	{
 		kind:     "ENV_SECRET",
+		hint:     hintEnvSecret,
 		mayMatch: hasEnvSecretHint,
 		re:       lazyre.New(`(?im)((?:^|[\s,{(:])["']?(?:[A-Za-z][A-Za-z0-9_-]{0,40}[_-])?(?:api[_-]?key|secret[_-]?key|access[_-]?key|auth[_-]?key|auth[_-]?token|private[_-]?key|client[_-]?secret|api[_-]?secret|signing[_-]?secret|jwt[_-]?secret|webhook[_-]?secret|session[_-]?secret|cookie[_-]?secret|app[_-]?secret|token[_-]?secret|encryption[_-]?key|master[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|bearer[_-]?token|api[_-]?token|secret[_-]?token|(?:db|database|redis|mysql|postgres(?:ql)?|mongo(?:db)?|smtp|admin|root|auth|app|master)[_-]?pass(?:word|wd)?)["']?\s*[:=]\s*["']?)([^\s"'\x60,;}\r\n]{12,})(["']?)`),
 		replace: func(match string, sub []string, fullText string, matchEnd int) string {
@@ -600,8 +763,19 @@ func Redact(s string) (out string, hits int) {
 		return s, 0
 	}
 	if !strings.ContainsRune(s, '\x1b') {
-		out, hits = redactPrivateKeyBlocks(s)
+		mask := scanSecretHints(s)
+		if mask == 0 {
+			return s, 0
+		}
+		if mask&hintPEM != 0 {
+			out, hits = redactPrivateKeyBlocks(s)
+		} else {
+			out = s
+		}
 		for _, rule := range secretRules {
+			if mask&rule.hint == 0 {
+				continue
+			}
 			nextOut, ruleHits, _ := applyRulePlain(out, rule)
 			out = nextOut
 			hits += ruleHits
@@ -612,105 +786,134 @@ func Redact(s string) (out string, hits int) {
 	plain, plainToRaw := stripANSIWithMap(s)
 	out = s
 	if len(plain) >= 11 {
-		if pemSpans := findPrivateKeySpans(plain); len(pemSpans) > 0 {
-			var b strings.Builder
-			b.Grow(len(out))
-			last := 0
-			changed := false
-			for _, sp := range pemSpans {
-				if sp[0] < 0 || sp[1] <= sp[0] {
-					continue
-				}
-				rawStart := plainToRaw[sp[0]]
-				rawEnd := plainToRaw[sp[1]-1] + 1
-				if rawEnd > len(out) || rawEnd <= rawStart {
-					continue
-				}
-				if rawStart < last {
-					rawStart = last
-				}
-				if rawEnd <= rawStart {
-					continue
-				}
-				b.WriteString(out[last:rawStart])
-				b.WriteString("[REDACTED:PRIVATE_KEY]")
-				last = rawEnd
-				hits++
-				changed = true
-			}
-			if changed {
-				b.WriteString(out[last:])
-				out = b.String()
-				if strings.ContainsRune(out, '\x1b') {
-					plain, plainToRaw = stripANSIWithMap(out)
-				}
-			}
-		}
-		for _, rule := range secretRules {
-			if !strings.ContainsRune(out, '\x1b') {
-				nextOut, ruleHits, _ := applyRulePlain(out, rule)
-				out = nextOut
-				hits += ruleHits
-				continue
-			}
-			if rule.mayMatch != nil && !rule.mayMatch(plain) {
-				continue
-			}
-			matches := rule.re.FindAllStringSubmatchIndex(plain, -1)
-			if len(matches) == 0 {
-				continue
-			}
-			var b strings.Builder
-			b.Grow(len(out))
-			last := 0
-			changed := false
-			for _, idx := range matches {
-				g := rule.matchGroup
-				startIdx, endIdx := idx[2*g], idx[2*g+1]
-				if startIdx < 0 || endIdx <= startIdx {
-					continue
-				}
-				full := plain[startIdx:endIdx]
-				sub := make([]string, len(idx)/2)
-				for i := 0; i < len(idx)/2; i++ {
-					if idx[2*i] >= 0 {
-						sub[i] = plain[idx[2*i]:idx[2*i+1]]
+		plainMask := scanSecretHints(plain)
+		if plainMask != 0 {
+			outHasESC := true
+			var outMask uint32
+			if plainMask&hintPEM != 0 {
+				if pemSpans := findPrivateKeySpans(plain); len(pemSpans) > 0 {
+					var b strings.Builder
+					b.Grow(len(out))
+					last := 0
+					changed := false
+					for _, sp := range pemSpans {
+						if sp[0] < 0 || sp[1] <= sp[0] {
+							continue
+						}
+						rawStart := plainToRaw[sp[0]]
+						rawEnd := plainToRaw[sp[1]-1] + 1
+						if rawEnd > len(out) || rawEnd <= rawStart {
+							continue
+						}
+						if rawStart < last {
+							rawStart = last
+						}
+						if rawEnd <= rawStart {
+							continue
+						}
+						b.WriteString(out[last:rawStart])
+						b.WriteString("[REDACTED:PRIVATE_KEY]")
+						last = rawEnd
+						hits++
+						changed = true
+					}
+					if changed {
+						b.WriteString(out[last:])
+						out = b.String()
+						outHasESC = strings.ContainsRune(out, '\x1b')
+						if outHasESC {
+							plain, plainToRaw = stripANSIWithMap(out)
+							plainMask = scanSecretHints(plain)
+						} else {
+							outMask = scanSecretHints(out)
+						}
 					}
 				}
-				rep := rule.replace(full, sub, plain, endIdx)
-				if rep == full {
+			}
+			for _, rule := range secretRules {
+				if !outHasESC {
+					if outMask&rule.hint == 0 {
+						continue
+					}
+					nextOut, ruleHits, _ := applyRulePlain(out, rule)
+					out = nextOut
+					hits += ruleHits
 					continue
 				}
-				rawStart := plainToRaw[startIdx]
-				rawEnd := plainToRaw[endIdx-1] + 1
-				if rawStart < last || rawEnd > len(out) || rawEnd <= rawStart {
+				if plainMask&rule.hint == 0 {
 					continue
 				}
-				b.WriteString(out[last:rawStart])
-				b.WriteString(rep)
-				last = rawEnd
-				hits++
-				changed = true
-			}
-			if !changed {
-				continue
-			}
-			b.WriteString(out[last:])
-			out = b.String()
-			if strings.ContainsRune(out, '\x1b') {
-				plain, plainToRaw = stripANSIWithMap(out)
+				if rule.mayMatch != nil && !rule.mayMatch(plain) {
+					continue
+				}
+				matches := rule.re.FindAllStringSubmatchIndex(plain, -1)
+				if len(matches) == 0 {
+					continue
+				}
+				var b strings.Builder
+				b.Grow(len(out))
+				last := 0
+				changed := false
+				for _, idx := range matches {
+					g := rule.matchGroup
+					startIdx, endIdx := idx[2*g], idx[2*g+1]
+					if startIdx < 0 || endIdx <= startIdx {
+						continue
+					}
+					full := plain[startIdx:endIdx]
+					sub := make([]string, len(idx)/2)
+					for i := 0; i < len(idx)/2; i++ {
+						if idx[2*i] >= 0 {
+							sub[i] = plain[idx[2*i]:idx[2*i+1]]
+						}
+					}
+					rep := rule.replace(full, sub, plain, endIdx)
+					if rep == full {
+						continue
+					}
+					rawStart := plainToRaw[startIdx]
+					rawEnd := plainToRaw[endIdx-1] + 1
+					if rawStart < last || rawEnd > len(out) || rawEnd <= rawStart {
+						continue
+					}
+					b.WriteString(out[last:rawStart])
+					b.WriteString(rep)
+					last = rawEnd
+					hits++
+					changed = true
+				}
+				if !changed {
+					continue
+				}
+				b.WriteString(out[last:])
+				out = b.String()
+				outHasESC = strings.ContainsRune(out, '\x1b')
+				if outHasESC {
+					plain, plainToRaw = stripANSIWithMap(out)
+					plainMask = scanSecretHints(plain)
+				} else {
+					outMask = scanSecretHints(out)
+				}
 			}
 		}
 	}
 	// Second pass directly on raw text catches secrets embedded inside OSC payloads
 	// (e.g. OSC 8 hyperlinks or OSC 0 titles) or immediately following an unrecognized ESC.
-	nextOut, pemHits := redactPrivateKeyBlocks(out)
-	out = nextOut
-	hits += pemHits
-	for _, rule := range secretRules {
-		nextOut, ruleHits, _ := applyRulePlain(out, rule)
-		out = nextOut
-		hits += ruleHits
+	rawMask := scanSecretHints(out)
+	if rawMask != 0 {
+		if rawMask&hintPEM != 0 {
+			nextOut, pemHits := redactPrivateKeyBlocks(out)
+			out = nextOut
+			hits += pemHits
+		}
+		for _, rule := range secretRules {
+			if rawMask&rule.hint == 0 {
+				continue
+			}
+			nextOut, ruleHits, _ := applyRulePlain(out, rule)
+			out = nextOut
+			hits += ruleHits
+		}
 	}
 	if hits == 0 {
 		return s, 0

@@ -171,6 +171,18 @@ func archiveOverflowToStore(
 	return archiveOverflowToStoreWithMode(ctx, d, root, sessID, label, rawContent, false)
 }
 
+func archivePreRedactedOverflowToStoreWithMode(
+	ctx context.Context,
+	d Deps,
+	root pathutil.ConfirmedRoot,
+	sessID identity.SessionID,
+	label string,
+	content string,
+	partialCapture bool,
+) (footer string, ok bool) {
+	return storeOverflowContent(ctx, d, root, sessID, label, content, partialCapture)
+}
+
 func archiveOverflowToStoreWithMode(
 	ctx context.Context,
 	d Deps,
@@ -183,16 +195,28 @@ func archiveOverflowToStoreWithMode(
 	if d.Store == nil || strings.TrimSpace(rawContent) == "" {
 		return "", false
 	}
-	db, err := d.Store()
-	if err != nil || db == nil {
-		return "", false
-	}
 	cleaned := filters.StripANSIAndProgress(rawContent)
 	if strings.TrimSpace(cleaned) == "" {
 		return "", false
 	}
 	redacted, _ := security.Redact(cleaned)
-	if strings.TrimSpace(redacted) == "" {
+	return storeOverflowContent(ctx, d, root, sessID, label, redacted, partialCapture)
+}
+
+func storeOverflowContent(
+	ctx context.Context,
+	d Deps,
+	root pathutil.ConfirmedRoot,
+	sessID identity.SessionID,
+	label string,
+	redacted string,
+	partialCapture bool,
+) (footer string, ok bool) {
+	if d.Store == nil || strings.TrimSpace(redacted) == "" {
+		return "", false
+	}
+	db, err := d.Store()
+	if err != nil || db == nil {
 		return "", false
 	}
 
