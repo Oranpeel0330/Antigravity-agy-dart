@@ -260,10 +260,10 @@ func TestReview5PostToolUseApplyEditsPlaceholderPreservesFailure(t *testing.T) {
 		"tool_name":       "apply_edits",
 		"tool_input": map[string]any{
 			"edits":  []any{map[string]any{"path": "app.go"}},
-			"verify": "go test ./...",
+			"verify": "go build ./...",
 		},
 		"tool_response": map[string]any{
-			"output":   "Verify [FAIL in 12ms] `go test ./...`:\nError: PLUM_BUILD_FAIL",
+			"output":   "Verify [FAIL in 12ms] `go build ./...`:\nError: PLUM_BUILD_FAIL",
 			"is_error": false,
 		},
 	}, env)
@@ -281,7 +281,7 @@ func TestReview5PostToolUseApplyEditsPlaceholderPreservesFailure(t *testing.T) {
 			"tool_name":       "apply_edits",
 			"tool_input": map[string]any{
 				"edits":  []any{map[string]any{"path": "app.go"}},
-				"verify": "go test ./...",
+				"verify": "go build ./...",
 			},
 			"tool_response": resp,
 		}, env)

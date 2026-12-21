@@ -17,7 +17,7 @@ import (
 var (
 	applyPatchPathRE          = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
 	runChecksHeaderRE         = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
-	runChecksBlockRE          = regexp.MustCompile(`(?m)^(?:##|-)[ \t]+\[(PASS|FAIL|ERROR|TIMEOUT|SKIPPED|CANCELLED)\b[^\]]*\][ \t]+(.+?)\s*$`)
+	runChecksBlockRE          = regexp.MustCompile(`(?m)^(?:##|-)[ \t]+\[(PASS|FAIL|ERROR|TIMEOUT|SKIPPED|CANCELLED)\b[^\]]*\][ \t]+(.+?)[ \t]*\r?$`)
 	runChecksExitRE           = regexp.MustCompile(`(?i)\bexit\s+(\d+)\b`)
 	runChecksCompactTailRE    = regexp.MustCompile("^(.+?)\\s+\\(`([^`]+)`\\):(?:\\s|$)")
 	runChecksDurationSuffixRE = regexp.MustCompile(`(?i)\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)$`)
@@ -209,17 +209,23 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 				}
 			}
 			byName := make(map[string][]store.BatchCheckItem, len(batchCmds))
+			knownNames := make(map[string]bool, len(batchCmds))
 			for i, bc := range batchCmds {
 				name := strings.TrimSpace(bc.Name)
 				if name == "" {
 					name = fmt.Sprintf("check-%d", i+1)
 				}
 				byName[name] = append(byName[name], bc)
+				knownNames[name] = true
 			}
 			blockMatches := runChecksBlockRE.FindAllStringSubmatchIndex(c.Result.Output, -1)
 			for idx, loc := range blockMatches {
+				isDashLine := strings.HasPrefix(c.Result.Output[loc[0]:loc[1]], "-")
 				status := strings.ToUpper(c.Result.Output[loc[2]:loc[3]])
 				rawTail := strings.TrimSpace(c.Result.Output[loc[4]:loc[5]])
+				if isDashLine && (status != "PASS" || !runChecksCompactTailRE.MatchString(rawTail)) {
+					continue
+				}
 				bName := rawTail
 				bCmd := ""
 				if cm := runChecksCompactTailRE.FindStringSubmatch(rawTail); len(cm) == 3 {
@@ -227,6 +233,9 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 					bCmd = strings.TrimSpace(cm[2])
 				} else {
 					bName = strings.TrimSpace(runChecksDurationSuffixRE.ReplaceAllString(rawTail, ""))
+				}
+				if len(knownNames) > 0 && !knownNames[bName] {
+					continue
 				}
 				var item store.BatchCheckItem
 				if q := byName[bName]; len(q) > 0 {
@@ -245,9 +254,13 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 				if idx+1 < len(blockMatches) {
 					blockEnd = blockMatches[idx+1][0]
 				}
+				afterHeader := c.Result.Output[loc[1]:blockEnd]
+				if !isDashLine && !strings.HasPrefix(afterHeader, "\n$ ") {
+					continue
+				}
 				body := ""
 				if blockEnd > loc[1] {
-					body = strings.TrimSpace(c.Result.Output[loc[1]:blockEnd])
+					body = strings.TrimSpace(afterHeader)
 					if strings.HasPrefix(body, "$ ") {
 						cmdLine := body[2:]
 						if nl := strings.IndexByte(body, '\n'); nl >= 0 {
@@ -315,7 +328,7 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 	nameStr := ""
 	if isApplyEdits {
 		cmdStr, _ = strVal(toolArgs["verify"])
-		kind = "build"
+		kind = inferApplyEditsVerifyKind(cmdStr)
 		matchedBanner := false
 		if c.Result.Output != "" {
 			if loc := applyEditsVerifyBannerRE.FindStringSubmatchIndex(c.Result.Output); len(loc) >= 4 {
@@ -402,6 +415,14 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 		FailedCommands:  failedCmds,
 		BatchTotalCount: batchTotalCount,
 	})
+}
+
+func inferApplyEditsVerifyKind(cmd string) string {
+	lower := strings.ToLower(cmd)
+	if strings.Contains(lower, "build") || strings.Contains(lower, "tsc") || strings.Contains(lower, "compile") {
+		return "build"
+	}
+	return "test"
 }
 
 func extractRunChecksCommands(args map[string]any) []store.BatchCheckItem {

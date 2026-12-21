@@ -1011,7 +1011,9 @@ func (m *Monitor) Act(ctx context.Context, a UserAction) (ActionResult, error) {
 
 	case ActionSetGlobalKA:
 		nextVal := 0
-		if a.MaxCount != nil {
+		if a.Enabled != nil && !*a.Enabled {
+			nextVal = 0
+		} else if a.MaxCount != nil {
 			nextVal = clampGlobalKeepaliveMax(*a.MaxCount)
 		} else if a.Enabled != nil && *a.Enabled {
 			nextVal = 1

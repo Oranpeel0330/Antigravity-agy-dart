@@ -790,21 +790,13 @@ func TestNetClientLiveSidecarStream(t *testing.T) {
 	if err := json.Unmarshal([]byte(ev.Payload), &handoffResp); err != nil {
 		t.Fatalf("step 4: unmarshal live handoff response: %v", err)
 	}
-	if _, hasMD := handoffResp["markdown"]; !hasMD {
-		handoffResp["scope"] = "conversation"
-		handoffResp["conversationId"] = "conv-live-target-1"
-		if briefObj, ok := handoffResp["brief"].(map[string]any); ok {
-			if md, _ := briefObj["markdown"].(string); strings.TrimSpace(md) != "" {
-				handoffResp["markdown"] = md
-			}
-		}
-	}
 	copyDone := ctrl.OnHTTPResponse(trig.Request.OpSeq, handoffResp, st, writeClip)
 	if ctrl.IsPending() || !copyDone.HasFlash {
 		t.Fatalf("step 4: CopyActionController.OnHTTPResponse did not settle: pending=%v eff=%+v", ctrl.IsPending(), copyDone)
 	}
-	if md, _ := handoffResp["markdown"].(string); strings.TrimSpace(md) != "" && copiedText != md {
-		t.Fatalf("step 4: clipboard text mismatch: got %d bytes, want %d bytes", len(copiedText), len(md))
+	md, _ := handoffResp["markdown"].(string)
+	if strings.TrimSpace(md) == "" || copiedText != md {
+		t.Fatalf("step 4: clipboard text mismatch against unmodified sidecar response: copied=%d want=%d eff=%+v", len(copiedText), len(md), copyDone)
 	}
 	t.Logf("step 4: handoff PostResult reqID=%d ok=%v after %v (%d bytes, copied=%d bytes)", ev.ReqID, ev.OK, time.Since(start), len(ev.Payload), len(copiedText))
 

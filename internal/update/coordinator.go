@@ -120,11 +120,12 @@ type checkCall struct {
 
 func NewCoordinator(opts ...Option) *Coordinator {
 	c := &Coordinator{
-		currentVersion: buildinfo.Version,
-		publicKeyPEM:   DefaultPublicKeyPEM,
-		lang:           "zh",
-		nowFn:          time.Now,
-		status:         "idle",
+		currentVersion:   buildinfo.Version,
+		publicKeyPEM:     DefaultPublicKeyPEM,
+		lang:             "zh",
+		nowFn:            time.Now,
+		status:           "idle",
+		requireSignature: true,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -216,6 +217,14 @@ func (c *Coordinator) doCheck(ctx context.Context, source Source) (Release, erro
 			}
 			rel.SignatureVerified = true
 		}
+		if _, err := ValidateAssetURL(rel.AssetURL); err != nil {
+			lastErr = err
+			continue
+		}
+		if err := ValidateReleaseURL(rel.ReleaseURL); err != nil {
+			lastErr = err
+			continue
+		}
 
 		curVer, err := ParseSemVer(c.currentVersion)
 		if err == nil {
@@ -290,6 +299,12 @@ func (c *Coordinator) doApply(ctx context.Context, release Release) error {
 			return err
 		}
 	}
+	if _, err := ValidateAssetURL(release.AssetURL); err != nil {
+		return err
+	}
+	if err := ValidateReleaseURL(release.ReleaseURL); err != nil {
+		return err
+	}
 
 	candidates := BuildDownloadCandidates(release.AssetURL, SourceAuto, c.lang)
 	if len(candidates) == 0 {
@@ -299,7 +314,7 @@ func (c *Coordinator) doApply(ctx context.Context, release Release) error {
 	var payload []byte
 	var dlErr error
 	for _, u := range candidates {
-		if _, err := ValidateDownloadURL(u); err != nil {
+		if _, err := ValidateAssetURL(u); err != nil {
 			dlErr = err
 			continue
 		}
@@ -468,6 +483,17 @@ func BuildDownloadCandidates(assetURL string, source Source, lang string) []stri
 	if clean == "" {
 		return nil
 	}
+	if _, err := ValidateAssetURL(clean); err != nil {
+		return nil
+	}
+	canonical := clean
+	lowerClean := strings.ToLower(clean)
+	for _, pfx := range CNMirrorPrefixes {
+		if strings.HasPrefix(lowerClean, strings.ToLower(pfx)) {
+			canonical = clean[len(pfx):]
+			break
+		}
+	}
 	effective := source
 	if effective == SourceAuto || effective == "" {
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "en") {
@@ -477,15 +503,16 @@ func BuildDownloadCandidates(assetURL string, source Source, lang string) []stri
 		}
 	}
 	var mirrors []string
-	if strings.HasPrefix(clean, "https://github.com/") {
+	if strings.HasPrefix(strings.ToLower(canonical), strings.ToLower("https://github.com/"+Repo+"/releases/download/")) {
+		canonical = "https://github.com/" + canonical[len("https://github.com/"):]
 		for _, pfx := range CNMirrorPrefixes {
-			mirrors = append(mirrors, pfx+clean)
+			mirrors = append(mirrors, pfx+canonical)
 		}
 	}
 	if effective == SourceCN {
-		return append(mirrors, clean)
+		return append(mirrors, canonical)
 	}
-	return append([]string{clean}, mirrors...)
+	return append([]string{canonical}, mirrors...)
 }
 
 func (c *Coordinator) persistState(status string) {

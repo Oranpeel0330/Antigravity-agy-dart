@@ -331,6 +331,10 @@ func (m *PopoutManager) Close() {
 	srv := m.companionSv
 	m.companionSv = nil
 	m.companionLn = nil
+	if srv != nil {
+		m.baseURL = ""
+		m.token = ""
+	}
 	m.mu.Unlock()
 	if srv != nil {
 		_ = srv.Close()
@@ -342,13 +346,13 @@ func (m *PopoutManager) Handle(_ context.Context, req PopoutRequest) PopoutStatu
 	if action == "" {
 		action = "status"
 	}
-	if req.AlwaysOnTop != nil {
-		m.mu.Lock()
-		m.alwaysOnTop = *req.AlwaysOnTop
-		m.mu.Unlock()
-	}
 	switch action {
 	case "status", "pin":
+		if req.AlwaysOnTop != nil {
+			m.mu.Lock()
+			m.alwaysOnTop = *req.AlwaysOnTop
+			m.mu.Unlock()
+		}
 		return m.Status()
 	case "setalwaysontop":
 		if req.Enabled == nil {
@@ -441,6 +445,25 @@ func (m *PopoutManager) Handle(_ context.Context, req PopoutRequest) PopoutStatu
 		m.Close()
 		return m.Status()
 	case "open":
+		if req.AlwaysOnTop != nil || req.FocusOnly != nil || req.ShowQuota != nil || req.AutoLaunch != nil {
+			m.mu.Lock()
+			if req.AlwaysOnTop != nil {
+				m.alwaysOnTop = *req.AlwaysOnTop
+			}
+			if req.FocusOnly != nil {
+				v := *req.FocusOnly
+				m.hostOnly = &v
+			}
+			if req.ShowQuota != nil {
+				v := *req.ShowQuota
+				m.showQuota = &v
+			}
+			if req.AutoLaunch != nil {
+				v := *req.AutoLaunch
+				m.autoLaunch = &v
+			}
+			m.mu.Unlock()
+		}
 		baseURL, token, err := m.EnsureCompanion()
 		if err != nil {
 			return PopoutStatus{OK: false, Error: err.Error()}
@@ -547,7 +570,7 @@ func buildWindowsIslandEnv(baseURL, token string, st PopoutStatus, req PopoutReq
 
 // buildMacOSIslandEnv produces the exact environment contract read by sidecars/dashboard/popout-island-mac.js.
 // Target URL and preferences are passed strictly via process environment, never CLI argv.
-func buildMacOSIslandEnv(baseURL, token string, st PopoutStatus, req PopoutRequest, parentPID int) []string {
+func buildMacOSIslandEnv(baseURL, _ string, st PopoutStatus, req PopoutRequest, parentPID int) []string {
 	theme := st.Theme
 	if t := strings.ToLower(strings.TrimSpace(req.Theme)); validEffectiveThemes[t] {
 		theme = t
@@ -581,9 +604,6 @@ func buildMacOSIslandEnv(baseURL, token string, st PopoutStatus, req PopoutReque
 	if lang != "" {
 		q.Set("lang", lang)
 	}
-	if token != "" {
-		q.Set("token", token)
-	}
 	islandURL := strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/?" + q.Encode()
 
 	env := []string{
@@ -604,12 +624,39 @@ func nativeWindowsIslandSupported(goos, goarch string) bool {
 	return goos == "windows" && (goarch == "amd64" || goarch == "arm64")
 }
 
+var strippedInheritedIslandEnvKeys = map[string]bool{
+	"AGY_DART_ISLAND_DEMO":          true,
+	"AGY_DART_ISLAND_DEMO_DUMP_DIR": true,
+	"AGY_DART_ISLAND_SMOKE_EXIT_MS": true,
+	"AGY_DART_ISLAND_CONV_ID":       true,
+}
+
+func filterIslandParentEnv(parentEnv, islandEnv []string) []string {
+	overrideKeys := make(map[string]bool, len(islandEnv))
+	for _, kv := range islandEnv {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			overrideKeys[strings.ToUpper(k)] = true
+		}
+	}
+	out := make([]string, 0, len(parentEnv)+len(islandEnv))
+	for _, kv := range parentEnv {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			upper := strings.ToUpper(k)
+			if strippedInheritedIslandEnvKeys[upper] || overrideKeys[upper] {
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	return append(out, islandEnv...)
+}
+
 // windowsIslandCommand runs the island built into exe without a console
 // window. The API URL and token stay in islandEnv because argv is readable by
 // other processes.
 func windowsIslandCommand(exe string, islandEnv []string) *exec.Cmd {
 	cmd := exec.Command(exe, "island")
-	cmd.Env = append(os.Environ(), islandEnv...)
+	cmd.Env = filterIslandParentEnv(os.Environ(), islandEnv)
 	hideConsoleWindow(cmd)
 	return cmd
 }

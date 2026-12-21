@@ -329,17 +329,92 @@ type IdleWakeupResult struct {
 	PendingUndelivered bool
 }
 
+func splitNonEmptyTrimmedLines(s string) []string {
+	norm := strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+	raw := strings.Split(norm, "\n")
+	out := make([]string, 0, len(raw))
+	for _, line := range raw {
+		if t := strings.TrimSpace(line); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func isContiguousSubsequence(needle, haystack []string) bool {
+	if len(needle) == 0 || len(needle) > len(haystack) {
+		return false
+	}
+	for i := 0; i <= len(haystack)-len(needle); i++ {
+		matched := true
+		for j := range needle {
+			if haystack[i+j] != needle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	reMergeGrantLine = regexp.MustCompile(`(?i)^(?:[-*+]\s+)?(?:(?:you\s+(?:may|can)\s+(?:now\s+)?|you\s+are\s+(?:now\s+)?(?:allowed|authorized)\s+to\s+)(?:only\s+)?(?:edit|modify|read|view)\b|(?:only\s+)?(?:edit|modify)\s+only\b|(?:现在|现已|目前)?(?:只|仅)?(?:允许|可以)(?:编辑|修改|改动|改|读取|查看))`)
+	reMergeBanLine   = regexp.MustCompile(`(?i)(?:do\s+not|don't|never|must\s+not|no\s+longer|not\s+allowed|revoke|withdraw|rescind|read[- ]only|only\s+edit|禁止|严禁|不要|不得|切勿|请勿|不能|不再允许|不允许|不可以|不可|撤销|撤回|收回|取消|只读|只允许|仅允许)`)
+)
+
 func MergeUserInputText(topText, itemsText string) string {
-	if topText == "" {
+	topLines := splitNonEmptyTrimmedLines(topText)
+	itemLines := splitNonEmptyTrimmedLines(itemsText)
+	if len(topLines) == 0 {
 		return itemsText
 	}
-	if itemsText == "" {
+	if len(itemLines) == 0 {
 		return topText
 	}
-	if strings.Contains(itemsText, strings.TrimSpace(topText)) {
-		return itemsText
+	if len(topLines) == len(itemLines) && isContiguousSubsequence(topLines, itemLines) {
+		return topText
 	}
-	return topText + "\n" + itemsText
+
+	topHasRestriction := false
+	topSet := make(map[string]bool, len(topLines))
+	seen := make(map[string]bool, len(topLines)+len(itemLines))
+	for _, line := range topLines {
+		topSet[line] = true
+		seen[line] = true
+		if reMergeBanLine.MatchString(line) {
+			topHasRestriction = true
+		}
+	}
+	lastTopMatchIdx := -1
+	for i, line := range itemLines {
+		if topSet[line] {
+			lastTopMatchIdx = i
+		}
+	}
+	var preGrants []string
+	var extraLines []string
+	for i, line := range itemLines {
+		if seen[line] {
+			continue
+		}
+		seen[line] = true
+		if i < lastTopMatchIdx || (topHasRestriction && (reMergeGrantLine.MatchString(line) || ClassifyInstructionKind(line) == InstructionGrant)) {
+			preGrants = append(preGrants, line)
+		} else {
+			extraLines = append(extraLines, line)
+		}
+	}
+	if len(preGrants) == 0 && len(extraLines) == 0 {
+		return topText
+	}
+	merged := make([]string, 0, len(preGrants)+len(topLines)+len(extraLines))
+	merged = append(merged, preGrants...)
+	merged = append(merged, topLines...)
+	merged = append(merged, extraLines...)
+	return strings.Join(merged, "\n")
 }
 
 func extractTrailingStepText(st map[string]any) string {

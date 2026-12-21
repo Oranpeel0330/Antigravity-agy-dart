@@ -97,7 +97,7 @@ func IsValidTargetConvID(raw string) bool {
 		}
 	}
 	switch toLowerASCII(s) {
-	case "default", "app", "all", "lifetime", "session", "__unbound__", "null", "undefined":
+	case "default", "app", "all", "global", "lifetime", "session", "__unbound__", "null", "undefined":
 		return false
 	}
 	for i := 0; i < len(s); i++ {
@@ -387,6 +387,16 @@ func (s *IslandState) ApplyQuotaJSON(q map[string]any) {
 	s.QuotaWkPct, s.QuotaWkResetAtMs, s.QuotaWkLevel = -1, 0, "ok"
 }
 
+func clampFloatToInt(val float64, lo, hi int) int {
+	if math.IsNaN(val) || val <= float64(lo) {
+		return lo
+	}
+	if val >= float64(hi) {
+		return hi
+	}
+	return int(val)
+}
+
 func quotaBucket(v any) (pct int, resetAtMs int64, level string) {
 	b, ok := jsonObject(v)
 	if !ok || jAsBool(b["disabled"], false) {
@@ -396,7 +406,7 @@ func quotaBucket(v any) (pct int, resetAtMs int64, level string) {
 	if !ok {
 		return -1, 0, "ok"
 	}
-	pct = min(max(int(int32(int64(math.Round(rp)))), 0), 100)
+	pct = clampFloatToInt(math.Round(rp), 0, 100)
 	resetAtMs = jAsInt64(b["resetAtMs"], 0)
 	level = "ok"
 	if l, present := b["level"]; present {
@@ -454,18 +464,22 @@ func (s *IslandState) ApplySnapshotJSON(rawJSON string, nowMs int64) SnapshotApp
 	if cid, ok := jsonString(cidVal); ok {
 		snapConvID = trimASCII(cid)
 	}
+	invalidSnapConv := hasSnapConvField && !IsValidTargetConvID(snapConvID)
 	if hasSnapConvField && s.AutoFollow {
 		if IsValidTargetConvID(snapConvID) {
 			s.ActiveConvID = snapConvID
 		} else {
 			s.ActiveConvID = ""
+			s.ActiveConvTitle = ""
 		}
 	}
-	if titleVal, present := snap["activeConversationTitle"]; present {
+	if titleVal, present := snap["activeConversationTitle"]; present && !invalidSnapConv {
 		if s.AutoFollow || s.LockedConvID == "" || snapConvID == s.LockedConvID {
 			title, _ := jsonString(titleVal)
 			s.ActiveConvTitle = trimASCII(title)
 		}
+	} else if invalidSnapConv && (s.AutoFollow || s.LockedConvID == "") {
+		s.ActiveConvTitle = ""
 	} else if hasSnapConvField && s.AutoFollow && s.ActiveConvID == "" {
 		s.ActiveConvTitle = ""
 	}
@@ -590,7 +604,9 @@ func (s *IslandState) applyStatusPrefs(status map[string]any, out *SnapshotApply
 				}
 			}
 		}
-		s.LastPrefsSeq = pSeq
+		if pSeq > s.LastPrefsSeq {
+			s.LastPrefsSeq = pSeq
+		}
 	}
 
 	if fs := status["focusSeq"]; jsonIsNumber(fs) {
@@ -598,7 +614,9 @@ func (s *IslandState) applyStatusPrefs(status map[string]any, out *SnapshotApply
 		if s.LastFocusSeq >= 0 && fSeq > s.LastFocusSeq {
 			out.FocusRequested = true
 		}
-		s.LastFocusSeq = fSeq
+		if fSeq > s.LastFocusSeq {
+			s.LastFocusSeq = fSeq
+		}
 	}
 }
 
@@ -717,7 +735,7 @@ func (s *IslandState) BuildLegacyMergedSnapshot(status map[string]any, pick Watc
 	}
 	pctVal := 0
 	if hasU {
-		pctVal = min(max(int(int32(int64(math.Round(float64(curTok)*100.0/float64(winTok))))), 0), 100)
+		pctVal = clampFloatToInt(math.Round(float64(curTok)*100.0/float64(winTok)), 0, 100)
 	}
 	wmVal := "ok"
 	if wm, ok := jsonString(kv["watermark"]); hasU && ok {
@@ -731,7 +749,7 @@ func (s *IslandState) BuildLegacyMergedSnapshot(status map[string]any, pick Watc
 	}
 	ttlRemVal := -1
 	if tr := kv["ttlRemainingSec"]; hasU && jsonIsNumber(tr) {
-		ttlRemVal = max(0, int(int32(int64(math.Floor(jAsDouble(tr, 0))))))
+		ttlRemVal = clampFloatToInt(math.Floor(jAsDouble(tr, 0)), 0, math.MaxInt32)
 	}
 
 	tk, tkOK := jsonObject(kv["ttlKeepalive"])

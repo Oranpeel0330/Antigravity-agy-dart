@@ -161,18 +161,32 @@ export interface HandoffBriefDTO {
   truncated: boolean;
 }
 
+export interface HandoffLocalizedTextDTO {
+  zh: string;
+  en: string;
+}
+
 export interface HandoffRequest {
   scope?: SearchScope;
   conversationId?: string;
   sessionId?: string;
   cwd?: string;
   mode?: string;
+  conversationConfirmed?: boolean | null;
+  includeHandoffPrompt?: boolean | null;
 }
 
 export interface HandoffResponse {
   ok: boolean;
+  scope: string;
+  conversationId?: string;
   sessionId: string;
   mode: string;
+  confirmedConversation: boolean;
+  markdown: string;
+  anchors?: PromptAnchors | null;
+  handoffPrompt?: HandoffLocalizedTextDTO | null;
+  compactCommand?: HandoffLocalizedTextDTO | null;
   brief: HandoffBriefDTO;
 }
 
@@ -330,6 +344,46 @@ export interface PopoutStatus {
   error?: string;
 }
 
+export interface PromptAnchors {
+  confirmed: boolean;
+  conversationId?: string;
+  sessionId?: string;
+  workspace?: string;
+  branch?: string;
+  sampledAt?: string;
+  gitHeadStatus?: string;
+  gitHead?: string;
+  gitDirtyEntries?: number | null;
+  artifacts?: PromptArtifact[];
+  nextTasks?: string[];
+  modifiedFiles?: string[];
+  modifiedFileCount?: number | null;
+  failingChecks?: PromptCheck[];
+  passingChecks?: PromptCheck[];
+  recentSources?: PromptSource[];
+  stallSummary?: string;
+  resumeSameWindow?: string;
+  resumeCrossWindow?: string;
+}
+
+export interface PromptArtifact {
+  name: string;
+  path: string;
+}
+
+export interface PromptCheck {
+  kind: string;
+  command?: string;
+  firstErrorLine?: string;
+  summary?: string;
+  sourceId?: string;
+}
+
+export interface PromptSource {
+  id: string;
+  label: string;
+}
+
 export interface PurgeRequest {
   scope?: string;
   conversationId?: string;
@@ -391,9 +445,11 @@ export interface ROIReport {
 
 export interface RemoteNotifyRequest {
   action?: string;
+  enabled?: boolean | null;
   channel?: RemoteNotifyChannel;
   webhook?: string;
   url?: string;
+  cooldownSec?: number | null;
 }
 
 export interface RemoteNotifyResponse {
@@ -685,6 +741,9 @@ export interface WatchdogActionRequest {
   action: WatchdogAction;
   conversationId?: string;
   snoozeSec?: number | null;
+  reason?: string;
+  source?: string;
+  skipOSFocus?: boolean | null;
   themeMode?: UIThemeMode;
   theme?: UIThemeMode;
   palette?: UIPalette;
@@ -710,6 +769,12 @@ export interface WatchdogActionResult {
 export interface WatchdogFallbackActionResponse {
   ok: boolean;
   action: string;
+}
+
+export interface WatchdogGlobalKeepaliveResponse {
+  ok: boolean;
+  action: string;
+  globalTtlKeepaliveMaxCount: number;
 }
 
 export interface WatchdogKeepaliveResponse {
@@ -775,7 +840,7 @@ export type MaintenanceResponse = MaintenanceResult | MaintenanceUIAppearanceRes
 export type QuotaResponse = QuotaDisabledResponse | QuotaSnapshotResponse;
 export type UpdateResponse = UpdateAppliedResponse | UpdateUnavailableResponse;
 export type VersionResponse = VersionErrorResponse | VersionStatusResponse;
-export type WatchdogActionResponse = WatchdogActionResult | WatchdogFallbackActionResponse | WatchdogKeepaliveResponse | WatchdogUIAppearanceResponse | WatchdogUILangResponse;
+export type WatchdogActionResponse = WatchdogActionResult | WatchdogFallbackActionResponse | WatchdogGlobalKeepaliveResponse | WatchdogKeepaliveResponse | WatchdogUIAppearanceResponse | WatchdogUILangResponse;
 
 export interface MaintenanceActionOverloads {
   "": { request: MaintenanceRequest; response: MaintenanceResult };
@@ -804,7 +869,7 @@ export interface WatchdogActionOverloads {
   "resetTtlKeepaliveOverride": { request: WatchdogActionRequest; response: WatchdogKeepaliveResponse };
   "setConvKeepalive": { request: WatchdogActionRequest; response: WatchdogActionResult | WatchdogFallbackActionResponse };
   "setDesktopNotify": { request: WatchdogActionRequest; response: WatchdogActionResult | WatchdogFallbackActionResponse };
-  "setGlobalKeepalive": { request: WatchdogActionRequest; response: WatchdogActionResult | WatchdogFallbackActionResponse };
+  "setGlobalKeepalive": { request: WatchdogActionRequest; response: WatchdogGlobalKeepaliveResponse };
   "setTtlKeepalive": { request: WatchdogActionRequest; response: WatchdogKeepaliveResponse };
   "setUiAppearance": { request: WatchdogActionRequest; response: WatchdogUIAppearanceResponse };
   "setUiLang": { request: WatchdogActionRequest; response: WatchdogUILangResponse };

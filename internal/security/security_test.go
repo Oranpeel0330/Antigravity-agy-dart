@@ -294,3 +294,43 @@ func TestSSRFIPsAndFetch(t *testing.T) {
 		t.Errorf("expected MaxBodyBytes error")
 	}
 }
+
+func TestValidateReadOnlyGitArgsBlocksGrepAndLsFilesFileReadAndPager(t *testing.T) {
+	blocked := [][]string{
+		{"grep", "-O/bin/sh", "needle"},
+		{"grep", "-nO", "/bin/sh", "needle"},
+		{"grep", "--open-files-in-pager=/bin/sh", "needle"},
+		{"grep", "--open=/bin/sh", "needle"},
+		{"grep", "-f", "/etc/passwd"},
+		{"grep", "-nf/etc/passwd"},
+		{"grep", "--file=/etc/passwd"},
+		{"grep", "--fil=/etc/passwd"},
+		{"ls-files", "-X", "/etc/passwd"},
+		{"ls-files", "-cX/etc/passwd"},
+		{"ls-files", "--exclude-from=/etc/passwd"},
+		{"ls-files", "--exclude-f=/etc/passwd"},
+		{"ls-files", "--exclude-per-directory", "/etc/passwd"},
+		{"ls-files", "--exclude-per-directory=/etc/passwd"},
+		{"ls-files", "--exclude-p=/etc/passwd"},
+	}
+	for _, args := range blocked {
+		if _, err := ValidateReadOnlyGitArgs(args); err == nil {
+			t.Errorf("expected ValidateReadOnlyGitArgs(%v) to fail", args)
+		}
+	}
+
+	allowed := [][]string{
+		{"grep", "-e", "-O", "needle"},
+		{"grep", "--fixed-strings", "needle"},
+		{"grep", "--files-with-matches", "needle"},
+		{"ls-files", "-x", "*.log"},
+		{"ls-files", "--exclude=*.log"},
+		{"ls-files", "--exclude-standard"},
+		{"grep", "--", "-O"},
+	}
+	for _, args := range allowed {
+		if _, err := ValidateReadOnlyGitArgs(args); err != nil {
+			t.Errorf("expected ValidateReadOnlyGitArgs(%v) to succeed, got %v", args, err)
+		}
+	}
+}

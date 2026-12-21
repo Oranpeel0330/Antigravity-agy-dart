@@ -475,7 +475,7 @@ export function buildSemanticHandoffPrompt(
       recentSources: brief.recentSources?.slice(0, 6).map((s) => ({ id: s.id, label: s.label })),
       nextTasks: brief.openTasks?.slice(0, 5),
       resumeSameWindow: brief.sessionId ? `ctx_resume(sessionId='${brief.sessionId}')` : undefined,
-      resumeCrossWindow: brief.sessionId ? `agy-dart resume ${brief.sessionId}` : undefined,
+      resumeCrossWindow: undefined,
     },
   });
 }

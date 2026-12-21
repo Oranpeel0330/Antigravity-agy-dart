@@ -496,11 +496,11 @@ func TestPostToolUseReceiptInvalidationAndVerification(t *testing.T) {
 			"args": map[string]any{
 				"cwd":    tmp,
 				"edits":  []any{map[string]any{"path": "app.go"}},
-				"verify": "go test ./...",
+				"verify": "go build ./...",
 			},
 		},
 		"toolResult": map[string]any{
-			"output":   rec.Markdown() + "\nVerify [PASS] go test ./...: ok",
+			"output":   rec.Markdown() + "\nVerify [PASS] go build ./...: ok",
 			"exitCode": 0,
 		},
 	}, env)

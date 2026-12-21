@@ -222,6 +222,7 @@ interface DoctorViewProps {
 
 function DoctorView({ data, canRefresh, isRefreshing, onRefresh }: DoctorViewProps) {
   const doc = asRecord(data.doctor);
+  const dh = asRecord(doc.health);
   const feat = asRecord(data.features);
   const rg = asRecord(data.readGuard);
   const rd = asRecord(data.readDedup);
@@ -233,18 +234,22 @@ function DoctorView({ data, canRefresh, isRefreshing, onRefresh }: DoctorViewPro
   const isHealthy = Boolean(
     doc.allOk === true || doc.ok === true || String(doc.status || '').toUpperCase() === 'HEALTHY'
   );
-  const runtimeLabel = [rt.node, rt.platform, rt.arch].filter(Boolean).join(' · ');
+  const runtimeLabel = [rt.node || rt.go, rt.platform, rt.arch].filter(Boolean).join(' · ');
+  const schemaVer = String(doc.schemaVersion || '?').replace(/^v/i, '');
+  const sqliteLabel = doc.sqliteVersion
+    ? `SQLite ${doc.sqliteVersion}`
+    : `integrity ${String(doc.integrity || '?')}`;
 
   const cards = [
     {
       label: 'SQLite Store',
-      val: fmtBytes(doc.dbSizeBytes || 0),
-      sub: `SQLite ${doc.sqliteVersion || '?'} · WAL ${fmtBytes(doc.walSizeBytes || 0)} · schema v${doc.schemaVersion || '?'}`,
+      val: fmtBytes(doc.dbSizeBytes ?? dh.dbSizeBytes ?? 0),
+      sub: `${sqliteLabel} · WAL ${fmtBytes(doc.walSizeBytes ?? dh.walSizeBytes ?? 0)} · schema v${schemaVer}`,
     },
     {
       label: 'Read Guard',
       val: String(rg.mode || 'soft'),
-      sub: `cutoff ${fmtBytes(rg.sourceCutoffBytes || 0)} (${rg.sourceCutoffSource || 'default'})`,
+      sub: `cutoff ${fmtBytes(rg.sourceCutoffBytes ?? rg.noiseMaxReadBytes ?? 0)} (${rg.sourceCutoffSource || rg.modeSource || 'default'})`,
     },
     {
       label: 'Indexed Data',

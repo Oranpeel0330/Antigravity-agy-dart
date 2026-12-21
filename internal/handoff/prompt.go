@@ -25,11 +25,36 @@ var handoffGreetingPresets = map[string]greetingPreset{
 	"wingman": {zh: "战友", en: "Wingman"},
 }
 
-var (
-	reEdgePunct = regexp.MustCompile(`^[\s,，、:：!！?？。.\-—~～]+|[\s,，、:：!！?？。.\-—~～]+$`)
-	reMultiWS   = regexp.MustCompile(`\s+`)
-	reRedacted  = regexp.MustCompile(`\[REDACTED:[A-Z0-9_]+\]`)
-)
+var reRedacted = regexp.MustCompile(`\[REDACTED:[A-Z0-9_]+\]`)
+
+func isGreetingEdgePunct(r rune) bool {
+	if unicode.IsSpace(r) {
+		return true
+	}
+	switch r {
+	case ',', '，', '、', ':', '：', '!', '！', '?', '？', '。', '.', '-', '—', '~', '～':
+		return true
+	}
+	return false
+}
+
+func collapseUnicodeWS(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	inWS := false
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			if !inWS {
+				b.WriteByte(' ')
+				inWS = true
+			}
+			continue
+		}
+		inWS = false
+		b.WriteRune(r)
+	}
+	return b.String()
+}
 
 type convIDSecretRule struct {
 	re          *regexp.Regexp
@@ -122,8 +147,8 @@ func SanitizeGreetingCustom(raw string) string {
 		}
 		b.WriteRune(r)
 	}
-	collapsed := reMultiWS.ReplaceAllString(b.String(), " ")
-	cleaned := reEdgePunct.ReplaceAllString(collapsed, "")
+	collapsed := collapseUnicodeWS(b.String())
+	cleaned := strings.TrimFunc(collapsed, isGreetingEdgePunct)
 	if cleaned == "" {
 		return ""
 	}
@@ -131,7 +156,7 @@ func SanitizeGreetingCustom(raw string) string {
 	if len(runes) > HandoffGreetingCustomMaxChars {
 		runes = runes[:HandoffGreetingCustomMaxChars]
 	}
-	return reEdgePunct.ReplaceAllString(string(runes), "")
+	return strings.TrimFunc(string(runes), isGreetingEdgePunct)
 }
 
 func NormalizeGreetingPref(raw GreetingPref) GreetingPref {
