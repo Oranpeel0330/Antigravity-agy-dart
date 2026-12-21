@@ -297,3 +297,70 @@ func TestFastSearchKelvinUnicodeCJKCRLFAndRegexNarrowing(t *testing.T) {
 		t.Fatalf("expected plain.txt for concat regex, got %+v err=%v", resConcat, err)
 	}
 }
+
+func TestSearchLineAnchoredRegexUnicodeFoldMultilineCRLF(t *testing.T) {
+	cases := []struct {
+		name     string
+		file     string
+		content  string
+		pattern  string
+		wantText string
+	}{
+		{"kelvin_lf", "kelvin_lf.txt", "line1\n\u212aelvin\nline3\n", `^kelvin$`, "\u212aelvin"},
+		{"socks_lf", "socks_lf.txt", "line1\n\u017focks\nline3\n", `^socks$`, "\u017focks"},
+		{"kelvin_crlf", "kelvin_crlf.txt", "line1\r\n\u212aelvin\r\nline3\r\n", `^kelvin$`, "\u212aelvin"},
+		{"socks_crlf", "socks_crlf.txt", "line1\r\n\u017focks\r\nline3\r\n", `^socks$`, "\u017focks"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			ws, err := index.BuildWorkspace(pathutil.Abs(dir), 32<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := Query{Kind: KindRegex, Pattern: tc.pattern, CaseSensitive: false, Multiline: false}
+			for _, run := range []struct {
+				mode string
+				fn   func(Query) (Result, error)
+			}{
+				{"indexed", func(q Query) (Result, error) { return RunIndexed(ws, q) }},
+				{"cold", func(q Query) (Result, error) { return ColdSearch(dir, q) }},
+			} {
+				res, err := run.fn(q)
+				if err != nil {
+					t.Fatalf("%s: search %q failed: %v", run.mode, tc.pattern, err)
+				}
+				if len(res.Files) != 1 || res.Files[0].File != tc.file || len(res.Files[0].Lines) != 1 {
+					t.Fatalf("%s: expected 1 hit in %s, got %+v", run.mode, tc.file, res.Files)
+				}
+				got := res.Files[0].Lines[0]
+				if got.LineNumber != 2 || got.Text != tc.wantText || !got.IsMatch {
+					t.Fatalf("%s: expected line 2 %q (IsMatch=true), got %+v", run.mode, tc.wantText, got)
+				}
+			}
+		})
+	}
+	t.Run("no_false_positive_literal_branch", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "nonmatch.txt"), []byte("300\u212a\r\n\u017foup\r\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ws, err := index.BuildWorkspace(pathutil.Abs(dir), 32<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pat := range []string{"kelvin", "socks", "^kelvin$", "^socks$"} {
+			q := Query{Kind: KindRegex, Pattern: pat, CaseSensitive: false, Multiline: false}
+			res, err := RunIndexed(ws, q)
+			if err != nil {
+				t.Fatalf("search %q failed: %v", pat, err)
+			}
+			if res.TotalMatches != 0 || len(res.Files) != 0 {
+				t.Fatalf("expected 0 matches for %q on non-matching unicode-fold lines, got %+v", pat, res)
+			}
+		}
+	})
+}
