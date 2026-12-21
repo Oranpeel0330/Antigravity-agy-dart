@@ -2697,8 +2697,8 @@
       if (cachedStats) {
         updateCutoffDropdown(cachedStats);
         updateExemptionsList(cachedStats);
-        updateFeaturePill('toggle-cli-filter-btn', t('cliFilterLabel'), cachedStats.cliFilterEnabled !== false);
-        updateFeaturePill('toggle-read-dedup-btn', t('readDedupLabel'), cachedStats.readDedupEnabled !== false);
+        updateFeaturePill('toggle-cli-filter-btn', t('cliFilterLabel'), (cachedStats.cliFilter ?? cachedStats.cliFilterEnabled) !== false);
+        updateFeaturePill('toggle-read-dedup-btn', t('readDedupLabel'), (cachedStats.readDedup ?? cachedStats.readDedupEnabled) !== false);
         renderCoreSettingsOverrides(cachedStats);
         renderStorageHealth(cachedDoctor?.storageHealth || cachedStats.storageHealth);
         renderGhostEfficiency(cachedStats.ghost);
@@ -2984,8 +2984,9 @@
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         if (mySeq !== activeToggleSeq || hostSwitchEpoch !== reqHostEpoch) return;
-        if (currentScope === mutScope && data && data.isPaused !== undefined) {
-          updateActiveBadge(data.isPaused);
+        const nextPausedVal = data?.paused ?? data?.isPaused;
+        if (currentScope === mutScope && nextPausedVal !== undefined) {
+          updateActiveBadge(nextPausedVal);
         }
       } catch (e) {
         console.error('Failed to toggle active state', e);
@@ -3628,7 +3629,7 @@
         for (const ev of guardEvents) {
           const displayPath = escapeHtml(formatItemPath(ev.path || ev.tool));
           const rawTitle = escapeHtml(`${ev.path || ev.tool}`);
-          const saved = Math.max(0, Number(ev.sandbox_bytes || 0) - Number(ev.returned_bytes || 0));
+          const saved = Math.max(0, Number(ev.sandbox_bytes ?? ev.sandboxBytes ?? 0) - Number(ev.returned_bytes ?? ev.returnedBytes ?? 0));
           const safeAgent = escapeHtml(ev.agent || '');
           const agentBadge = (ev.agent && ev.agent !== 'antigravity' && ev.agent !== 'primary')
             ? `<span class="agent-tag" title="${escapeHtml(t('triggeredBySubagent', { agent: ev.agent }))}">${safeAgent}</span>`
@@ -3667,8 +3668,8 @@
         for (const src of r.recentSources) {
           const safeId = escapeHtml(src.id);
           const safeLabel = escapeHtml(src.label);
-          const chunkCount = Number(src.chunk_count) || 0;
-          const bytesTotal = Number(src.bytes_total) || 0;
+          const chunkCount = Number(src.chunk_count ?? src.chunkCount) || 0;
+          const bytesTotal = Number(src.bytes_total ?? src.bytesTotal) || 0;
           const chunkWord = chunkCount === 1 ? t('chunkOne') : t('chunkMany');
           items.push(`
             <div data-source-id="${safeId}" data-source-label="${safeLabel}" onclick="inspectSourceEl(this)"
@@ -3996,18 +3997,22 @@
 
             updateCutoffDropdown(s);
             updateExemptionsList(s);
-            if (s.isPaused !== undefined) {
-              updateActiveBadge(s.isPaused);
+            const srvPaused = s.paused ?? s.isPaused;
+            if (srvPaused !== undefined) {
+              updateActiveBadge(srvPaused);
             }
-            updateFeaturePill('toggle-cli-filter-btn', t('cliFilterLabel'), s.cliFilterEnabled !== false);
-            updateFeaturePill('toggle-read-dedup-btn', t('readDedupLabel'), s.readDedupEnabled !== false);
+            updateFeaturePill('toggle-cli-filter-btn', t('cliFilterLabel'), (s.cliFilter ?? s.cliFilterEnabled) !== false);
+            updateFeaturePill('toggle-read-dedup-btn', t('readDedupLabel'), (s.readDedup ?? s.readDedupEnabled) !== false);
             renderCoreSettingsOverrides(s);
-            if (s.storageHealth) {
-              renderStorageHealth(s.storageHealth);
+            const statsBody = (s && typeof s.stats === 'object' && s.stats) ? s.stats : s;
+            const breakdown = s.breakdown || statsBody.breakdown;
+            const storageHealth = s.storageHealth || statsBody.storageHealth;
+            if (storageHealth) {
+              renderStorageHealth(storageHealth);
             }
-            if (s.breakdown) {
+            if (breakdown) {
               const cdEl = document.getElementById('cli-dedup-counts');
-              if (cdEl) cdEl.innerText = `${Number(s.breakdown.cliFilters) || 0} / ${Number(s.breakdown.dedups) || 0}`;
+              if (cdEl) cdEl.innerText = `${Number(breakdown.cliFilters) || 0} / ${Number(breakdown.dedups) || 0}`;
             }
             renderGhostEfficiency(s.ghost);
             if (s.version) {
@@ -4019,14 +4024,16 @@
               document.getElementById('sandbox-cap').innerText = t('capFormat', { size: formatBytes(s.sandboxCapBytes) });
             }
 
-            const totalRaw = Number(s.totalRawBytes || 0);
-            const totalRet = Number(s.totalReturnedBytes || 0);
-            const keptOut = Number(s.keptOutBytes !== undefined ? s.keptOutBytes : Math.max(0, totalRaw - totalRet));
-            const rawRate = totalRaw > 0 ? ((keptOut / totalRaw) * 100) : Number(s.savingsPercent || 0);
+            const totalRaw = Number(s.totalRawBytes ?? statsBody.totalRawBytes ?? 0);
+            const totalRet = Number(s.totalReturnedBytes ?? statsBody.totalReturnedBytes ?? 0);
+            const keptRaw = s.keptOutBytes ?? statsBody.keptOutBytes;
+            const keptOut = Number(keptRaw !== undefined ? keptRaw : Math.max(0, totalRaw - totalRet));
+            const rawRate = totalRaw > 0 ? ((keptOut / totalRaw) * 100) : Number(s.savingsPercent ?? statsBody.savingsPercent ?? 0);
             const rateStr = rawRate.toFixed(1) + "%";
-            const tokensPreserved = Number(s.tokensKeptOut !== undefined ? s.tokensKeptOut : Math.round(keptOut / 4));
-            const chunks = Number(s.chunksCount || 0);
-            const sources = Number(s.sourcesCount || 0);
+            const tokensRaw = s.tokensKeptOut ?? statsBody.tokensKeptOut;
+            const tokensPreserved = Number(tokensRaw !== undefined ? tokensRaw : Math.round(keptOut / 4));
+            const chunks = Number(s.chunksCount ?? statsBody.chunksCount ?? 0);
+            const sources = Number(s.sourcesCount ?? statsBody.sourcesCount ?? 0);
 
             document.getElementById('reduction-rate').innerText = rateStr;
             document.getElementById('tokens-preserved').innerText = "~" + tokensPreserved.toLocaleString();
@@ -4083,16 +4090,21 @@
                   if (isStale() || statsFailed) return;
                   cachedDoctor = d;
                   lastDoctorFetchMs = Date.now();
-                  if (d.status) {
-                    document.getElementById('doctor-status').innerText = d.status === 'HEALTHY' ? t('statusHealthy') : d.status;
+                  const docObj = (d && typeof d.doctor === 'object' && d.doctor) ? d.doctor : d;
+                  const docHealth = (docObj && typeof docObj.health === 'object' && docObj.health) ? docObj.health : d.storageHealth || d;
+                  const docStatus = d.status ?? docObj.status;
+                  if (docStatus) {
+                    document.getElementById('doctor-status').innerText = docStatus === 'HEALTHY' ? t('statusHealthy') : docStatus;
                   }
                   const dbSizeEl = document.getElementById('db-size-label');
-                  if (dbSizeEl && d.dbSizeBytes !== undefined) {
-                    const totalDb = Number(d.dbSizeBytes || 0) + Number(d.walSizeBytes || 0);
+                  const dbSizeBytes = d.dbSizeBytes ?? docHealth.dbSizeBytes;
+                  const walSizeBytes = d.walSizeBytes ?? docHealth.walSizeBytes;
+                  if (dbSizeEl && dbSizeBytes !== undefined) {
+                    const totalDb = Number(dbSizeBytes || 0) + Number(walSizeBytes || 0);
                     dbSizeEl.innerText = `SQLite (${formatBytes(totalDb)})`;
                   }
-                  if (d.storageHealth || d.reclaimableBytes !== undefined) {
-                    renderStorageHealth(d.storageHealth || d);
+                  if (d.storageHealth || docObj.health || d.reclaimableBytes !== undefined) {
+                    renderStorageHealth(d.storageHealth || docObj.health || d);
                   }
                 }
               } catch {}
@@ -4747,9 +4759,13 @@
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json().catch(() => null);
         if (mySeq !== cliFilterToggleSeq || hostSwitchEpoch !== reqHostEpoch) return;
-        if (currentScope === mutScope && data && typeof data.cliFilterEnabled === 'boolean') {
-          updateFeaturePill('toggle-cli-filter-btn', t('cliFilterLabel'), data.cliFilterEnabled);
-          if (cachedStats) cachedStats.cliFilterEnabled = data.cliFilterEnabled;
+        const cliEnabled = typeof data?.enabled === 'boolean' ? data.enabled : data?.cliFilterEnabled;
+        if (currentScope === mutScope && typeof cliEnabled === 'boolean') {
+          updateFeaturePill('toggle-cli-filter-btn', t('cliFilterLabel'), cliEnabled);
+          if (cachedStats) {
+            cachedStats.cliFilter = cliEnabled;
+            cachedStats.cliFilterEnabled = cliEnabled;
+          }
         }
         refreshData(false);
       } catch (e) {
@@ -4778,9 +4794,13 @@
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json().catch(() => null);
         if (mySeq !== readDedupToggleSeq || hostSwitchEpoch !== reqHostEpoch) return;
-        if (currentScope === mutScope && data && typeof data.readDedupEnabled === 'boolean') {
-          updateFeaturePill('toggle-read-dedup-btn', t('readDedupLabel'), data.readDedupEnabled);
-          if (cachedStats) cachedStats.readDedupEnabled = data.readDedupEnabled;
+        const dedupEnabled = typeof data?.enabled === 'boolean' ? data.enabled : data?.readDedupEnabled;
+        if (currentScope === mutScope && typeof dedupEnabled === 'boolean') {
+          updateFeaturePill('toggle-read-dedup-btn', t('readDedupLabel'), dedupEnabled);
+          if (cachedStats) {
+            cachedStats.readDedup = dedupEnabled;
+            cachedStats.readDedupEnabled = dedupEnabled;
+          }
         }
         refreshData(false);
       } catch (e) {
