@@ -126,25 +126,69 @@ func containsFoldASCII(s, lowerNeedle string) bool {
 	return false
 }
 
-func hasFailureLineHint(s string, includeTimeout bool) bool {
-	if containsFoldASCII(s, "err") ||
-		containsFoldASCII(s, "fail") ||
-		containsFoldASCII(s, "fatal") ||
-		containsFoldASCII(s, "panic") ||
-		containsFoldASCII(s, "except") ||
-		containsFoldASCII(s, "trace") ||
-		containsFoldASCII(s, "enoent") ||
-		containsFoldASCII(s, "eacces") ||
-		containsFoldASCII(s, "econnrefused") ||
-		containsFoldASCII(s, "segfault") ||
-		containsFoldASCII(s, "segmentation") ||
-		containsFoldASCII(s, "not") ||
-		strings.Contains(s, "e:") ||
-		strings.Contains(s, "✖") ||
-		strings.Contains(s, "✗") {
-		return true
+func matchFoldAt(s string, i int, lower string) bool {
+	if i+len(lower) > len(s) {
+		return false
 	}
-	return includeTimeout && containsFoldASCII(s, "timed")
+	for j := 1; j < len(lower); j++ {
+		c := s[i+j]
+		if c >= 'A' && c <= 'Z' {
+			c += 32
+		}
+		if c != lower[j] {
+			return false
+		}
+	}
+	return true
+}
+
+func hasFailureLineHint(s string, includeTimeout bool) bool {
+	n := len(s)
+	for i := 0; i < n; i++ {
+		raw := s[i]
+		c := raw
+		if c >= 'A' && c <= 'Z' {
+			c += 32
+		}
+		switch c {
+		case 'e':
+			if raw == 'e' && i+1 < n && s[i+1] == ':' {
+				return true
+			}
+			if matchFoldAt(s, i, "err") ||
+				matchFoldAt(s, i, "except") ||
+				matchFoldAt(s, i, "enoent") ||
+				matchFoldAt(s, i, "eacces") ||
+				matchFoldAt(s, i, "econnrefused") {
+				return true
+			}
+		case 'f':
+			if matchFoldAt(s, i, "fail") || matchFoldAt(s, i, "fatal") {
+				return true
+			}
+		case 'p':
+			if matchFoldAt(s, i, "panic") {
+				return true
+			}
+		case 't':
+			if matchFoldAt(s, i, "trace") || (includeTimeout && matchFoldAt(s, i, "timed")) {
+				return true
+			}
+		case 's':
+			if matchFoldAt(s, i, "segfault") || matchFoldAt(s, i, "segmentation") {
+				return true
+			}
+		case 'n':
+			if matchFoldAt(s, i, "not") {
+				return true
+			}
+		case 0xE2:
+			if i+2 < n && s[i+1] == 0x9C && (s[i+2] == 0x96 || s[i+2] == 0x97) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func StripANSIAndProgress(text string) string {

@@ -2,8 +2,10 @@ package filters
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"agy-dart/internal/utf8cap"
 )
@@ -93,5 +95,287 @@ func TestApplyWithOptionsTemplateFoldJSONCrushAndRounding(t *testing.T) {
 	outRound := ApplyWithOptions(rule, []byte(raw), 1, utf8cap.Budget(8799), FilterOptions{})
 	if !strings.Contains(outRound, "(-75%)") {
 		t.Fatalf("expected rounded (-75%%) in footer, got:\n%s", outRound)
+	}
+}
+
+func TestNormalizeLogTemplateLineParity(t *testing.T) {
+	refISO := regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b`)
+	refClock := regexp.MustCompile(`\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b`)
+	refUUID := regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+	refHex := regexp.MustCompile(`(?i)\b0x[0-9a-f]+\b`)
+	refDur := regexp.MustCompile(`(?i)\b\d+(?:\.\d+)?\s*(?:ms|µs|us|ns|s)\b`)
+	refNum := regexp.MustCompile(`\b\d+(?:\.\d+)?\b`)
+	refSpaces := regexp.MustCompile(`\s+`)
+
+	refNormalize := func(line string, isAnchor bool) string {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			return ""
+		}
+		s := refISO.ReplaceAllString(trimmed, "<TS>")
+		s = refClock.ReplaceAllString(s, "<TIME>")
+		s = refUUID.ReplaceAllString(s, "<UUID>")
+		s = refHex.ReplaceAllString(s, "<HEX>")
+		s = refDur.ReplaceAllString(s, "<DUR>")
+		if !isAnchor {
+			s = refNum.ReplaceAllString(s, "<NUM>")
+		}
+		return refSpaces.ReplaceAllString(s, " ")
+	}
+
+	cases := []string{
+		"",
+		"   \t\r\n  ",
+		"PASS",
+		"ok plain line",
+		"no digits single space",
+		"two  spaces   and\ttabs\fhere",
+		"  leading and trailing   spaces  ",
+		"\u00a0nbsp\u00a0kept\u00a0here  double",
+		"2026-01-02T03:04:05Z",
+		"2026-01-02T03:04:05z",
+		"2026-01-02T03:04:05.123456Z",
+		"2026-01-02 03:04:05+08:00",
+		"2026-01-02 03:04:05-0500",
+		"2026-01-02T03:04:05",
+		"2026-01-02T03:04:05.123",
+		"2026-01-02T03:04:05Zfoo",
+		"2026-01-02T03:04:05.123foo",
+		"2026-01-02T03:04:05+08:00foo",
+		"2026-01-02T03:04:05+0800x",
+		"2026-01-02T03:04:05.12+08:00x",
+		"2026-01-02T03:04:05.12Zfoo",
+		"2026-01-02T03:04:05+08:00.1",
+		"2026-01-02T03:04:05.123ms",
+		"2026-01-02 03:04:05ms",
+		"2026-01-02\t03:04:05",
+		"2026-01-02   03:04:05",
+		"a2026-01-02T03:04:05Z",
+		"_2026-01-02T03:04:05Z",
+		"03:04:05",
+		"03:04:05.123",
+		"12:34:56.123ms",
+		"12:34:56.123s",
+		"12:34:56.123foo",
+		"12:34:56.123 000",
+		"12:34:56.12:34:56",
+		"12:34:56.2026-01-02T03:04:05",
+		"12:34:56.2026-01-02T03:04:05Z",
+		"12:34:56.12345678-1234-1234-1234-123456789012",
+		"12:34:56a",
+		"a12:34:56",
+		"12345678-1234-1234-1234-123456789012",
+		"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+		"AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+		"deadbeef-cafe-babe-0123-456789abcdef",
+		"12345678-1234-1234-1234-12345678901g",
+		"12345678-1234-1234-1234-123456789012x",
+		"x12345678-1234-1234-1234-123456789012",
+		"1234-56789012-1234-1234-1234-123456789012",
+		"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee extra",
+		"prefix-deadbeef-1234-5678-9abc-def012345678-suffix",
+		"not-a-uuid-at-all-just-hyphens-here-today",
+		"0x0",
+		"0xdeadbeef",
+		"0XDEADBEEF",
+		"0x1234ms",
+		"0x1234g",
+		"0x",
+		"foo0x1234",
+		"ptr=0x7fff5fbff8c0, len=42",
+		"12.0xabc",
+		"0.00s",
+		"12ms",
+		"12MS",
+		"12 ms",
+		"12\tms",
+		"12   ms",
+		"3µs",
+		"3 µs",
+		"3Μs",
+		"4us",
+		"4US",
+		"5ns",
+		"5NS",
+		"6s",
+		"6S",
+		"12.345s",
+		"12.345 ms",
+		"12.345msx",
+		"12.345 mx",
+		"12.34\t12ms",
+		"12.34.56ms",
+		"12.34.56 ms",
+		"1.123ms",
+		"=== RUN   TestRoutineWorker_00001",
+		"--- PASS: TestRoutineWorker_00001 (0.00s)",
+		"--- FAIL: TestRoutineWorker_00002 (1.23ms)",
+		"127.0.0.1",
+		"127.0.0.1:8080",
+		"foo-123",
+		"bar_456",
+		"baz456",
+		"456baz",
+		"go1.22.0-rc1",
+		"1.2-beta",
+		"1.2026-01-02T03:04:05",
+		"1.2026-01-02T03:04:05+08:00",
+		"1.12:34:56",
+		"1.12345678-1234-1234-1234-123456789012",
+		"1234.56789012-1234-1234-1234-123456789012",
+		"1.2345abcd-1234-1234-1234-123456789012",
+		"12.34_foo",
+		"12.34.56",
+		"1.2026",
+		"123",
+		"123.456",
+		"123.",
+		".456",
+		"100%",
+		"中文測試 123 與 0xab 耗時 45ms 於 2026-12-21T00:00:00Z",
+		"日本語ログ\t12:34:56.789  abcdef01-2345-6789-abcd-ef0123456789  3µs",
+		"ERROR: failed after 12.34ms at 2026-01-02T03:04:05Z code=500 addr=0xbeef",
+		"warn 00:01:02.500 retry=3 uuid=01234567-89ab-cdef-0123-456789abcdef wait=10 ms",
+		"multi\nline\r\nwith\fws 99",
+		"2026-01-02T03:04:05.999-07:30 2026-01-02 03:04:05 03:04:05.1 0x1A 7ns 8",
+	}
+
+	for _, isAnchor := range []bool{false, true} {
+		for idx, in := range cases {
+			want := refNormalize(in, isAnchor)
+			got := normalizeLogTemplateLine(in, isAnchor)
+			if got != want {
+				t.Errorf("case[%d] isAnchor=%v in=%q: got=%q want=%q", idx, isAnchor, in, got, want)
+			}
+		}
+	}
+}
+
+func TestHasFailureLineHintParity(t *testing.T) {
+	refHasHint := func(s string, includeTimeout bool) bool {
+		if containsFoldASCII(s, "err") ||
+			containsFoldASCII(s, "fail") ||
+			containsFoldASCII(s, "fatal") ||
+			containsFoldASCII(s, "panic") ||
+			containsFoldASCII(s, "except") ||
+			containsFoldASCII(s, "trace") ||
+			containsFoldASCII(s, "enoent") ||
+			containsFoldASCII(s, "eacces") ||
+			containsFoldASCII(s, "econnrefused") ||
+			containsFoldASCII(s, "segfault") ||
+			containsFoldASCII(s, "segmentation") ||
+			containsFoldASCII(s, "not") ||
+			strings.Contains(s, "e:") ||
+			strings.Contains(s, "✖") ||
+			strings.Contains(s, "✗") {
+			return true
+		}
+		return includeTimeout && containsFoldASCII(s, "timed")
+	}
+
+	cases := []string{
+		"",
+		"ok",
+		"PASS",
+		"=== RUN   TestRoutineWorker_00001",
+		"--- PASS: TestRoutineWorker_00001 (0.00s)",
+		"error",
+		"ERR",
+		"ErR",
+		"failure",
+		"FAIL",
+		"fatal",
+		"FATAL",
+		"panic",
+		"PaNiC",
+		"exception",
+		"EXCEPT",
+		"traceback",
+		"TRACE",
+		"enoent",
+		"ENOENT",
+		"eacces",
+		"EACCES",
+		"econnrefused",
+		"ECONNREFUSED",
+		"segfault",
+		"SEGFAULT",
+		"segmentation",
+		"SEGMENTATION",
+		"not ok",
+		"NOT",
+		"e: file:///foo.kt:1:2",
+		"E: uppercase colon is not kotlin hint",
+		"✖ test failed",
+		"✗ bad",
+		"✔ ok",
+		"timed out",
+		"TIMED OUT",
+		"time",
+		"tim",
+		"e",
+		"f",
+		"p",
+		"t",
+		"s",
+		"n",
+		"\xe2",
+		"\xe2\x9c",
+		"\xe2\x9c\x95",
+		"\xe2\x9c\x96",
+		"\xe2\x9c\x97",
+		"中文輸出無錯誤關鍵字",
+		"econnrefuse",
+		"segmentatio",
+		"excep",
+	}
+
+	for _, includeTimeout := range []bool{false, true} {
+		for _, in := range cases {
+			want := refHasHint(in, includeTimeout)
+			got := hasFailureLineHint(in, includeTimeout)
+			if got != want {
+				t.Errorf("includeTimeout=%v in=%q: got=%v want=%v", includeTimeout, in, got, want)
+			}
+		}
+	}
+}
+
+func TestCollapseRepetitiveLogTemplates64KLines(t *testing.T) {
+	const pairs = 32000
+	var sbFold, sbUnique strings.Builder
+	sbFold.Grow(pairs * 80)
+	sbUnique.Grow(pairs * 80)
+	for i := 0; i < pairs; i++ {
+		fmt.Fprintf(&sbFold, "=== RUN   TestRoutineWorker %05d\n--- PASS: TestRoutineWorker %05d (0.00s)\n", i, i)
+		fmt.Fprintf(&sbUnique, "=== RUN   TestRoutineWorker_%05d\n--- PASS: TestRoutineWorker_%05d (0.00s)\n", i, i)
+	}
+
+	foldInput := sbFold.String()
+	start := time.Now()
+	res := CollapseRepetitiveLogTemplates(foldInput)
+	foldElapsed := time.Since(start)
+	t.Logf("CollapseRepetitiveLogTemplates 64k foldable lines: %v (folded=%v blocks=%d lines=%d foldedLines=%d saved=%d)",
+		foldElapsed, res.Folded, res.BlockGroupsFolded, res.LineGroupsFolded, res.FoldedLines, res.SavedBytes)
+	if !res.Folded {
+		t.Fatalf("expected 64k repetitive go test output to fold")
+	}
+	if res.BlockGroupsFolded != 1 {
+		t.Fatalf("BlockGroupsFolded = %d, want 1", res.BlockGroupsFolded)
+	}
+	if res.FoldedLines != (pairs-1)*2 {
+		t.Fatalf("FoldedLines = %d, want %d", res.FoldedLines, (pairs-1)*2)
+	}
+	if !strings.Contains(res.Text, "... [similar block repeated ×32000 total;") {
+		t.Fatalf("missing block repeat marker in output: %q", res.Text)
+	}
+
+	uniqueInput := sbUnique.String()
+	start = time.Now()
+	uniq := CollapseRepetitiveLogTemplates(uniqueInput)
+	uniqElapsed := time.Since(start)
+	t.Logf("CollapseRepetitiveLogTemplates 64k underscore-unique lines: %v (folded=%v)", uniqElapsed, uniq.Folded)
+	if uniq.Folded {
+		t.Fatalf("expected underscore-joined unique test names not to fold")
 	}
 }

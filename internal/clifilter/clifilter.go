@@ -654,9 +654,10 @@ func recordTelemetry(
 		db = opened
 	}
 
+	var ev store.Event
 	if needEvent {
 		ec := res.ExitCode
-		_, _ = db.RecordEvent(store.Event{
+		ev = store.Event{
 			SessionID:     inv.Session,
 			Worktree:      cwd,
 			Agent:         "antigravity",
@@ -671,9 +672,10 @@ func recordTelemetry(
 			SandboxBytes:  rawBytes,
 			ReturnedBytes: len(filtered),
 			SourceID:      sourceID,
-		})
+		}
 	}
 
+	var ver store.Verification
 	if needVerify {
 		if !streamsRedacted {
 			safeOut, _ = redactCaptured(res.Stdout, res.StdoutCut)
@@ -702,7 +704,7 @@ func recordTelemetry(
 				excerpt = utf8cap.Truncate(verdictSource, 1000)
 			}
 		}
-		_, _ = db.RecordVerification(inv.Session, store.Verification{
+		ver = store.Verification{
 			Kind:           vKind,
 			Command:        safeOrig,
 			RuleID:         inv.Rule,
@@ -714,7 +716,25 @@ func recordTelemetry(
 			FailureExcerpt: excerpt,
 			SourceID:       sourceID,
 			Worktree:       cwd,
+		}
+	}
+
+	if needEvent && needVerify {
+		_ = db.Update(context.Background(), func(tx *store.Tx) error {
+			_, errEv := tx.RecordEvent(ev)
+			_, errVer := tx.RecordVerification(inv.Session, ver)
+			if errEv != nil {
+				return errEv
+			}
+			return errVer
 		})
+		return
+	}
+	if needEvent {
+		_, _ = db.RecordEvent(ev)
+	}
+	if needVerify {
+		_, _ = db.RecordVerification(inv.Session, ver)
 	}
 }
 
