@@ -2581,3 +2581,285 @@ func strconvQuoteDoublePOSIX(s string) string {
 	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`")
 	return `"` + r.Replace(s) + `"`
 }
+
+func TestPhase5FinalAlignment(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".env"), []byte("SECRET_KEY=dummy\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	benignWS := t.TempDir()
+	if err := os.WriteFile(filepath.Join(benignWS, "AGENTS.md"), []byte("# Agents\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	makeEnv := func(cwd, mode, dbPath string) config.MapEnv {
+		return config.MapEnv{
+			Vars: map[string]string{
+				"AGY_DART_DB_PATH":                    dbPath,
+				"AGY_DART_SENSITIVE_FILE_GUARD":       mode,
+				"AGY_DART_DISABLE_STALL_WATCHDOG":     "1",
+				"AGY_DART_DISABLE_CLI_FILTER":         "1",
+				"AGY_DART_DISABLE_TTL_DESKTOP_NOTIFY": "1",
+			},
+			HomeDir: cwd,
+			CwdDir:  cwd,
+		}
+	}
+
+	const wantCapDeny = "[agy-dart sensitive-file] Command exceeds wrapper/shell inspection depth limit and cannot be verified, blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny."
+	const wantCapWarn = "[agy-dart sensitive-file] Warning: command exceeds wrapper/shell inspection depth limit and cannot be verified. Re-run the exact same command to confirm."
+
+	wrapSingleSh := func(inner string, levels int) string {
+		cmd := inner
+		for i := 0; i < levels; i++ {
+			cmd = "sh -c " + strconvQuotePOSIX(cmd)
+		}
+		return cmd
+	}
+	wrapNestedEnvS := func(inner string, levels int) string {
+		cmd := inner
+		for i := 0; i < levels; i++ {
+			cmd = "env -S " + strconvQuotePOSIX(cmd)
+		}
+		return cmd
+	}
+	wrapNestedDashS := func(inner string, levels int) string {
+		cmd := inner
+		for i := 0; i < levels; i++ {
+			cmd = "-S " + strconvQuoteDoublePOSIX(cmd)
+		}
+		return "env " + cmd
+	}
+	wrapAlternating := func(inner string, levels int, startWithEnvS bool) string {
+		cmd := inner
+		for i := levels - 1; i >= 0; i-- {
+			if (i%2 == 0) == startWithEnvS {
+				cmd = "env -S " + strconvQuotePOSIX(cmd)
+			} else {
+				cmd = "sh -c " + strconvQuotePOSIX(cmd)
+			}
+		}
+		return cmd
+	}
+
+	sh6Echo := wrapSingleSh("echo ok", 6)
+
+	for _, tc := range []struct {
+		name string
+		cmd  string
+		want string
+	}{
+		{"bg_cat_env", "echo ok & cat .env", "sensitive"},
+		{"bg_sh_cat_env", "echo ok & sh -c 'cat .env'", "sensitive"},
+		{"bg_sh6_echo", "echo ok & " + sh6Echo, "cap"},
+		{"esc_pipe_bg_cat_env", `echo ok \|& cat .env`, "sensitive"},
+		{"esc_gt_bg_cat_env", `echo ok \>& cat .env`, "sensitive"},
+		{"esc_lt_bg_cat_env", `echo ok \<& cat .env`, "sensitive"},
+		{"esc_pipe_bg_sh_cat_env", `echo ok \|& sh -c 'cat .env'`, "sensitive"},
+		{"esc_pipe_bg_sh6_echo", `echo ok \|& ` + sh6Echo, "cap"},
+		{"double_bs_pipe_bg_sh_cat_env", `echo ok \\|& sh -c 'cat .env'`, "sensitive"},
+		{"stderr_dup_allow", "echo ok 2>&1", "allow"},
+		{"redir_both_allow", "echo ok &> /dev/null", "allow"},
+		{"esc_pipe_bg_echo_allow", `echo ok \|& echo hi`, "allow"},
+	} {
+		t.Run("amp_"+tc.name, func(t *testing.T) {
+			cwd := ws
+			if tc.want == "allow" || tc.want == "cap" {
+				cwd = benignWS
+			}
+			dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            cwd,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+			}, makeEnv(cwd, "deny", dbPath))
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			reason, _ := m["reason"].(string)
+			switch tc.want {
+			case "allow":
+				if m["decision"] != "allow" {
+					t.Fatalf("%q expected allow, got %v", tc.cmd, m)
+				}
+			case "cap":
+				if m["decision"] != "deny" || reason != wantCapDeny {
+					t.Fatalf("%q expected cap deny %q, got %v", tc.cmd, wantCapDeny, m)
+				}
+			case "sensitive":
+				if m["decision"] != "deny" || !strings.Contains(reason, "AGY_DART_SENSITIVE_FILE_GUARD=deny") || strings.Contains(reason, "inspection depth limit") {
+					t.Fatalf("%q expected direct sensitive deny, got %v", tc.cmd, m)
+				}
+			}
+			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+				t.Fatalf("%q created SQLite DB: err=%v", tc.cmd, err)
+			}
+		})
+	}
+
+	t.Run("amp_warn_2strike_bg_cat_env", func(t *testing.T) {
+		cmd := "echo ok & cat .env"
+		dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, makeEnv(ws, "warn", dbPath))
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		reason, _ := m["reason"].(string)
+		if m["decision"] != "deny" || !strings.Contains(strings.ToLower(reason), "warning") || !strings.Contains(reason, "Re-run the exact same command to confirm.") {
+			t.Fatalf("strike 1 expected warning deny, got %v", m)
+		}
+		if _, err := os.Stat(dbPath); err != nil {
+			t.Fatalf("strike 1 expected SQLite DB created, stat err=%v", err)
+		}
+		code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            ws,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, makeEnv(ws, "warn", dbPath))
+		m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "allow" {
+			t.Fatalf("strike 2 expected allow, got %v", m)
+		}
+	})
+
+	for _, startEnv := range []bool{true, false} {
+		label := "start_sh"
+		if startEnv {
+			label = "start_envS"
+		}
+		t.Run("alt5_allow_"+label, func(t *testing.T) {
+			cmd := wrapAlternating("echo ok", 5, startEnv)
+			dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            benignWS,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+			}, makeEnv(benignWS, "deny", dbPath))
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if m["decision"] != "allow" {
+				t.Fatalf("5x alternating (%s) expected allow, got %v (cmd=%s)", label, m, cmd)
+			}
+			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+				t.Fatalf("5x alternating (%s) created SQLite DB: err=%v", label, err)
+			}
+		})
+
+		t.Run("alt5_cat_env_sensitive_deny_"+label, func(t *testing.T) {
+			cmd := wrapAlternating("cat .env", 5, startEnv)
+			dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            ws,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+			}, makeEnv(ws, "deny", dbPath))
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			reason, _ := m["reason"].(string)
+			if m["decision"] != "deny" || !strings.Contains(reason, "AGY_DART_SENSITIVE_FILE_GUARD=deny") || strings.Contains(reason, "inspection depth limit") {
+				t.Fatalf("5x alternating cat .env (%s) expected direct sensitive deny, got %v (cmd=%s)", label, m, cmd)
+			}
+			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+				t.Fatalf("5x alternating cat .env (%s) created SQLite DB: err=%v", label, err)
+			}
+		})
+
+		t.Run("alt6_cap_deny_"+label, func(t *testing.T) {
+			cmd := wrapAlternating("echo ok", 6, startEnv)
+			dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            benignWS,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+			}, makeEnv(benignWS, "deny", dbPath))
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if m["decision"] != "deny" || m["reason"] != wantCapDeny {
+				t.Fatalf("6x alternating (%s) deny expected %q, got %v (cmd=%s)", label, wantCapDeny, m, cmd)
+			}
+			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+				t.Fatalf("6x alternating (%s) deny created SQLite DB: err=%v", label, err)
+			}
+		})
+
+		t.Run("alt6_cap_warn_2strike_"+label, func(t *testing.T) {
+			cmd := wrapAlternating("echo ok", 6, startEnv)
+			dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            benignWS,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+			}, makeEnv(benignWS, "warn", dbPath))
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if m["decision"] != "deny" || m["reason"] != wantCapWarn {
+				t.Fatalf("6x alternating (%s) warn strike 1 expected %q, got %v", label, wantCapWarn, m)
+			}
+			if _, err := os.Stat(dbPath); err != nil {
+				t.Fatalf("6x alternating (%s) warn strike 1 expected SQLite DB created, err=%v", label, err)
+			}
+			code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            benignWS,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+			}, makeEnv(benignWS, "warn", dbPath))
+			m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if m["decision"] != "allow" {
+				t.Fatalf("6x alternating (%s) warn strike 2 expected allow, got %v", label, m)
+			}
+		})
+
+		t.Run("alt6_cap_off_"+label, func(t *testing.T) {
+			cmd := wrapAlternating("echo ok", 6, startEnv)
+			dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            benignWS,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+			}, makeEnv(benignWS, "off", dbPath))
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if m["decision"] != "allow" {
+				t.Fatalf("6x alternating (%s) off expected allow, got %v", label, m)
+			}
+			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+				t.Fatalf("6x alternating (%s) off created SQLite DB: err=%v", label, err)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		cmd  string
+		want string
+	}{
+		{"env_S_5x_allow", wrapNestedEnvS("echo ok", 5), "allow"},
+		{"env_S_6x_cap", wrapNestedEnvS("echo ok", 6), "cap"},
+		{"sh_c_5x_allow", wrapSingleSh("echo ok", 5), "allow"},
+		{"sh_c_6x_cap", wrapSingleSh("echo ok", 6), "cap"},
+		{"sh3_then_dashS2_allow", wrapSingleSh(wrapNestedDashS("echo ok", 2), 3), "allow"},
+		{"sh4_then_dashS2_cap", wrapSingleSh(wrapNestedDashS("echo ok", 2), 4), "cap"},
+		{"dashS2_then_sh3_allow", wrapNestedDashS(wrapSingleSh("echo ok", 3), 2), "allow"},
+		{"dashS2_then_sh4_cap", wrapNestedDashS(wrapSingleSh("echo ok", 4), 2), "cap"},
+		{"sh4_then_dashS5_cap", wrapSingleSh(wrapNestedDashS("echo ok", 5), 4), "cap"},
+		{"dashS5_then_sh4_cap", wrapNestedDashS(wrapSingleSh("echo ok", 4), 5), "cap"},
+		{"linear_511_i_allow", "env " + strings.Repeat("-i ", 511) + "echo ok", "allow"},
+		{"linear_512_i_cap", "env " + strings.Repeat("-i ", 512) + "echo ok", "cap"},
+		{"assign_8_echo_ok_allow", "A=1 B=2 C=3 D=4 E=5 F=6 G=7 H=8 echo ok", "allow"},
+		{"env_4x_echo_ok_allow", "env env env env echo ok", "allow"},
+	} {
+		t.Run("boundary_"+tc.name, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            benignWS,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+			}, makeEnv(benignWS, "deny", dbPath))
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if tc.want == "allow" {
+				if m["decision"] != "allow" {
+					t.Fatalf("%s expected allow, got %v", tc.name, m)
+				}
+			} else if m["decision"] != "deny" || m["reason"] != wantCapDeny {
+				t.Fatalf("%s expected cap deny %q, got %v", tc.name, wantCapDeny, m)
+			}
+			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+				t.Fatalf("%s created SQLite DB: err=%v", tc.name, err)
+			}
+		})
+	}
+}

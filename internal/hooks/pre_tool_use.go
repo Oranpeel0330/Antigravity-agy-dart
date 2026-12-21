@@ -258,9 +258,10 @@ type shellDumpContext struct {
 }
 
 type nestedShellCmd struct {
-	command string
-	ctx     shellDumpContext
-	envDirs []string
+	command   string
+	ctx       shellDumpContext
+	envDirs   []string
+	envSplits int
 }
 
 type shellPrefixScan struct {
@@ -269,6 +270,7 @@ type shellPrefixScan struct {
 	verbEnd   int
 	splitCmds []string
 	envDirs   []string
+	envSplits int
 	hitCap    bool
 }
 
@@ -324,27 +326,27 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmSco
 		if len(stages) > 0 {
 			firstStage = stages[0]
 		}
-		if res := inspectEnvSplitFallback(rt, activeCwd, sessionID, confirmScope, firstStage, db); res.blocked || res.needDBForWarn {
+		if res := inspectEnvSplitFallback(rt, activeCwd, sessionID, confirmScope, firstStage, depth, db); res.blocked || res.needDBForWarn {
 			return res
 		}
 		firstStageCtx := segCtx
 		if len(stages) > 0 {
 			firstStageCtx = stageDumpContext(segCtx, stages, 0)
 		}
-		if res := inspectSingleShellDumpSegment(rt, activeCwd, sessionID, confirmScope, seg, firstStageCtx, db); res.blocked || res.needDBForWarn {
+		if res := inspectSingleShellDumpSegment(rt, activeCwd, sessionID, confirmScope, seg, firstStageCtx, depth, db); res.blocked || res.needDBForWarn {
 			return res
 		}
 
 		for idx := 1; idx < len(stages); idx++ {
-			if res := inspectEnvSplitFallback(rt, activeCwd, sessionID, confirmScope, stages[idx], db); res.blocked || res.needDBForWarn {
+			if res := inspectEnvSplitFallback(rt, activeCwd, sessionID, confirmScope, stages[idx], depth, db); res.blocked || res.needDBForWarn {
 				return res
 			}
 			stageCtx := stageDumpContext(segCtx, stages, idx)
 			subPipe := strings.Join(stages[idx:], " | ")
-			if res := inspectSingleShellDumpSegment(rt, activeCwd, sessionID, confirmScope, subPipe, stageCtx, db); res.blocked || res.needDBForWarn {
+			if res := inspectSingleShellDumpSegment(rt, activeCwd, sessionID, confirmScope, subPipe, stageCtx, depth, db); res.blocked || res.needDBForWarn {
 				return res
 			}
-			for _, nestedItem := range extractNestedShellCommands(stages[idx]) {
+			for _, nestedItem := range extractNestedShellCommands(stages[idx], depth) {
 				mergedCtx := shellDumpContext{
 					isScalarOutput:         nestedItem.ctx.isScalarOutput || stageCtx.isScalarOutput,
 					isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || stageCtx.isOuterLimitedPipe,
@@ -352,13 +354,13 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmSco
 					hasOuterSummaryLimiter: stageCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
 				}
 				nestedCwd := resolveChdirSequence(rt, activeCwd, nestedItem.envDirs)
-				if res := inspectShellDumpRecursive(rt, nestedCwd, sessionID, confirmScope, nestedItem.command, depth+1, mergedCtx, db); res.blocked || res.needDBForWarn {
+				if res := inspectShellDumpRecursive(rt, nestedCwd, sessionID, confirmScope, nestedItem.command, depth+nestedItem.envSplits+1, mergedCtx, db); res.blocked || res.needDBForWarn {
 					return res
 				}
 			}
 		}
 
-		for _, nestedItem := range extractNestedShellCommands(firstStage) {
+		for _, nestedItem := range extractNestedShellCommands(firstStage, depth) {
 			mergedCtx := shellDumpContext{
 				isScalarOutput:         nestedItem.ctx.isScalarOutput || firstStageCtx.isScalarOutput,
 				isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || firstStageCtx.isOuterLimitedPipe,
@@ -366,7 +368,7 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmSco
 				hasOuterSummaryLimiter: firstStageCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
 			}
 			nestedCwd := resolveChdirSequence(rt, activeCwd, nestedItem.envDirs)
-			if res := inspectShellDumpRecursive(rt, nestedCwd, sessionID, confirmScope, nestedItem.command, depth+1, mergedCtx, db); res.blocked || res.needDBForWarn {
+			if res := inspectShellDumpRecursive(rt, nestedCwd, sessionID, confirmScope, nestedItem.command, depth+nestedItem.envSplits+1, mergedCtx, db); res.blocked || res.needDBForWarn {
 				return res
 			}
 		}
@@ -774,6 +776,7 @@ func scanShellCommandPrefixesFrom(s, initChdir string, depth int, envSteps *int)
 						res.hitCap = true
 						return res, false
 					}
+					res.envSplits = 1 + inner.envSplits
 					res.envDirs = append(res.envDirs, inner.envDirs...)
 					if len(inner.splitCmds) > 0 {
 						res.splitCmds = append(res.splitCmds, inner.splitCmds...)
@@ -785,6 +788,7 @@ func scanShellCommandPrefixesFrom(s, initChdir string, depth int, envSteps *int)
 					return res, false
 				}
 				flushChdir()
+				res.envSplits = 1
 				res.splitCmds = append(res.splitCmds, formatEnvSplitCommand(splitVal, s[valEnd:]))
 				return res, false
 			}
@@ -1270,8 +1274,9 @@ func checkSensitiveFallback(rt *Runtime, cwdRaw, effCwd, sessionID string, confi
 	return shellDumpResult{}
 }
 
-func inspectEnvSplitFallback(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, seg string, db *store.DB) shellDumpResult {
-	res, _ := scanShellCommandPrefixes(seg)
+func inspectEnvSplitFallback(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, seg string, depth int, db *store.DB) shellDumpResult {
+	steps := 0
+	res, _ := scanShellCommandPrefixesFrom(seg, "", depth, &steps)
 	if res.hitCap {
 		return inspectionLimitVerdict(rt, sessionID, confirmScope, db)
 	}
@@ -1284,7 +1289,8 @@ func inspectEnvSplitFallback(rt *Runtime, cwdRaw, sessionID string, confirmScope
 	}
 	for _, sc := range res.splitCmds {
 		scCwd := effCwd
-		if scRes, _ := scanShellCommandPrefixes(sc); scRes.hitCap {
+		scSteps := 0
+		if scRes, _ := scanShellCommandPrefixesFrom(sc, "", depth+res.envSplits, &scSteps); scRes.hitCap {
 			return inspectionLimitVerdict(rt, sessionID, confirmScope, db)
 		} else if len(scRes.envDirs) > 0 {
 			scCwd = resolveChdirSequence(rt, effCwd, scRes.envDirs)
@@ -1328,14 +1334,15 @@ func normalizeShellVerbToken(unq string) string {
 	return strings.TrimSuffix(s, ".exe")
 }
 
-func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, seg string, parentCtx shellDumpContext, db *store.DB) shellDumpResult {
+func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, seg string, parentCtx shellDumpContext, depth int, db *store.DB) shellDumpResult {
 	cleanCmd := strings.TrimSpace(seg)
 	if cleanCmd == "" {
 		return shellDumpResult{}
 	}
 
 	cmdNoStderr := stderrRedirRE.ReplaceAllString(cleanCmd, " ")
-	prefixRes, hasVerb := scanShellCommandPrefixes(cmdNoStderr)
+	steps := 0
+	prefixRes, hasVerb := scanShellCommandPrefixesFrom(cmdNoStderr, "", depth, &steps)
 	if prefixRes.hitCap {
 		return inspectionLimitVerdict(rt, sessionID, confirmScope, db)
 	}
@@ -1558,24 +1565,35 @@ func findBalancedDelimiterEnd(s string, start int, open, close byte) int {
 }
 
 func splitTopLevelCommandSegments(cmd string) []string {
+	if !strings.ContainsAny(cmd, ";\n\r&|") {
+		if t := strings.TrimSpace(cmd); t != "" {
+			return []string{t}
+		}
+		return nil
+	}
 	var segments []string
 	start := 0
 	n := len(cmd)
+	prevWasEscaped := false
 	for i := 0; i < n; {
 		ch := cmd[i]
-		if ch == '$' && i+1 < n && cmd[i+1] == '\'' {
-			i = scanANSICQuotedEnd(cmd, i)
-			continue
-		}
 		if ch == '"' {
+			prevWasEscaped = false
 			i = scanDoubleQuotedEnd(cmd, i)
 			continue
 		}
+		if ch == '$' && i+1 < n && cmd[i+1] == '\'' {
+			prevWasEscaped = false
+			i = scanANSICQuotedEnd(cmd, i)
+			continue
+		}
 		if ch == '\'' {
+			prevWasEscaped = false
 			i = scanSingleQuotedEnd(cmd, i)
 			continue
 		}
 		if ch == '\\' && i+1 < n {
+			prevWasEscaped = true
 			i += 2
 			continue
 		}
@@ -1589,11 +1607,13 @@ func splitTopLevelCommandSegments(cmd string) []string {
 				end++
 			}
 			if end < n {
+				prevWasEscaped = false
 				i = end + 1
 				continue
 			}
 		}
 		if ch == '(' {
+			prevWasEscaped = false
 			if closeEnd := findBalancedDelimiterEnd(cmd, i, '(', ')'); closeEnd != -1 {
 				i = closeEnd
 				continue
@@ -1602,6 +1622,7 @@ func splitTopLevelCommandSegments(cmd string) []string {
 			continue
 		}
 		if ch == '{' {
+			prevWasEscaped = false
 			if closeEnd := findBalancedDelimiterEnd(cmd, i, '{', '}'); closeEnd != -1 {
 				i = closeEnd
 				continue
@@ -1610,6 +1631,7 @@ func splitTopLevelCommandSegments(cmd string) []string {
 			continue
 		}
 		if ch == ';' || ch == '\n' || ch == '\r' {
+			prevWasEscaped = false
 			if seg := strings.TrimSpace(cmd[start:i]); seg != "" {
 				segments = append(segments, seg)
 			}
@@ -1622,6 +1644,7 @@ func splitTopLevelCommandSegments(cmd string) []string {
 			continue
 		}
 		if i+1 < n && ((ch == '&' && cmd[i+1] == '&') || (ch == '|' && cmd[i+1] == '|')) {
+			prevWasEscaped = false
 			if seg := strings.TrimSpace(cmd[start:i]); seg != "" {
 				segments = append(segments, seg)
 			}
@@ -1629,6 +1652,16 @@ func splitTopLevelCommandSegments(cmd string) []string {
 			start = i
 			continue
 		}
+		if ch == '&' && (i == 0 || prevWasEscaped || (cmd[i-1] != '>' && cmd[i-1] != '<' && cmd[i-1] != '|')) && (i+1 >= n || (cmd[i+1] != '&' && cmd[i+1] != '>')) {
+			prevWasEscaped = false
+			if seg := strings.TrimSpace(cmd[start:i]); seg != "" {
+				segments = append(segments, seg)
+			}
+			i++
+			start = i
+			continue
+		}
+		prevWasEscaped = false
 		i++
 	}
 	if tail := strings.TrimSpace(cmd[start:]); tail != "" {
@@ -1863,24 +1896,26 @@ func parsePowerShellHashtableEntries(inner string) ([]string, bool) {
 	return values, true
 }
 
-func extractNestedShellCommands(seg string) []nestedShellCmd {
+func extractNestedShellCommands(seg string, depth int) []nestedShellCmd {
 	var nested []nestedShellCmd
-	pushNested := func(inner string, ctx shellDumpContext, envDirs []string) {
+	pushNested := func(inner string, ctx shellDumpContext, envDirs []string, envSplits int) {
 		trimmed := strings.TrimSpace(inner)
 		if trimmed != "" && trimmed != seg {
-			nested = append(nested, nestedShellCmd{command: trimmed, ctx: ctx, envDirs: envDirs})
+			nested = append(nested, nestedShellCmd{command: trimmed, ctx: ctx, envDirs: envDirs, envSplits: envSplits})
 		}
 	}
 
 	if m := cmdExeSlashCRE.FindStringSubmatch(seg); m != nil {
-		pushNested(unquoteShellScriptArg(m[1]), shellDumpContext{}, nil)
+		pushNested(unquoteShellScriptArg(m[1]), shellDumpContext{}, nil, 0)
 	}
 
 	leadSeg := seg
 	var leadEnvDirs []string
-	if res, ok := scanShellCommandPrefixes(seg); len(res.splitCmds) > 0 {
+	steps := 0
+	if res, ok := scanShellCommandPrefixesFrom(seg, "", depth, &steps); len(res.splitCmds) > 0 {
+		extraSplits := max(res.envSplits-1, 0)
 		for _, sc := range res.splitCmds {
-			pushNested(sc, shellDumpContext{}, res.envDirs)
+			pushNested(sc, shellDumpContext{}, res.envDirs, extraSplits)
 		}
 	} else if ok && res.cmdStart > 0 && res.cmdStart < len(seg) {
 		leadSeg = seg[res.cmdStart:]
@@ -1931,7 +1966,7 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 			lowerTok := strings.ToLower(tok)
 			if isPs {
 				if lowerTok == "-command" || lowerTok == "-c" {
-					pushNested(unquoteShellScriptArg(leadSeg[pos:]), shellDumpContext{}, leadEnvDirs)
+					pushNested(unquoteShellScriptArg(leadSeg[pos:]), shellDumpContext{}, leadEnvDirs, 0)
 					break
 				}
 				if psValFlags[lowerTok] {
@@ -1976,7 +2011,7 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 							script = unq
 						}
 					}
-					pushNested(script, shellDumpContext{}, leadEnvDirs)
+					pushNested(script, shellDumpContext{}, leadEnvDirs, 0)
 					break
 				}
 				continue
@@ -2009,7 +2044,7 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 				}
 				if seg[j] == '$' && j+1 < innerEnd && seg[j+1] == '(' {
 					if closeParen := findBalancedDelimiterEnd(seg, j+1, '(', ')'); closeParen != -1 && closeParen <= innerEnd {
-						pushNested(seg[j+2:closeParen-1], shellDumpContext{}, nil)
+						pushNested(seg[j+2:closeParen-1], shellDumpContext{}, nil, 0)
 						j = closeParen
 						continue
 					}
@@ -2024,7 +2059,7 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 						endTick++
 					}
 					if endTick < innerEnd {
-						pushNested(seg[j+1:endTick], shellDumpContext{}, nil)
+						pushNested(seg[j+1:endTick], shellDumpContext{}, nil, 0)
 						j = endTick + 1
 						continue
 					}
@@ -2036,7 +2071,7 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 		}
 		if ch == '$' && i+1 < n && seg[i+1] == '(' {
 			if closeParen := findBalancedDelimiterEnd(seg, i+1, '(', ')'); closeParen != -1 {
-				pushNested(seg[i+2:closeParen-1], shellDumpContext{}, nil)
+				pushNested(seg[i+2:closeParen-1], shellDumpContext{}, nil, 0)
 				i = closeParen
 				continue
 			}
@@ -2051,7 +2086,7 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 				endTick++
 			}
 			if endTick < n {
-				pushNested(seg[i+1:endTick], shellDumpContext{}, nil)
+				pushNested(seg[i+1:endTick], shellDumpContext{}, nil, 0)
 				i = endTick + 1
 				continue
 			}
@@ -2077,13 +2112,13 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 						if braceKind == "hashtable" {
 							if values, valid := parsePowerShellHashtableEntries(inner); valid {
 								for _, rhs := range values {
-									pushNested(rhs, braceCtx, nil)
+									pushNested(rhs, braceCtx, nil, 0)
 								}
 							} else {
-								pushNested(inner, braceCtx, nil)
+								pushNested(inner, braceCtx, nil, 0)
 							}
 						} else {
-							pushNested(inner, braceCtx, nil)
+							pushNested(inner, braceCtx, nil, 0)
 						}
 					}
 					i = closeBrace
@@ -2108,7 +2143,7 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 						isScalarOutput:     isScalarOutput,
 						isOuterLimitedPipe: isOuterLimitedPipe,
 						isCapturedExpr:     isCapturedExpr,
-					}, nil)
+					}, nil, 0)
 				}
 				i = closeParen
 				continue
