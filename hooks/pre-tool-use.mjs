@@ -2093,6 +2093,17 @@ function parseLeadingLooseGitSubcommand(cmd) {
 const PS_LOOP_VAR_TARGET_RE =
   /^\$(?:env:[A-Za-z_][A-Za-z0-9_]*|_|[A-Za-z_][A-Za-z0-9_]*|\([^()]*\)|\{[^{}]+\})(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?:[\\/][^\s"'`<>|*?]+)*$/i;
 
+// Missing files produce no dump only when the target is known before execution.
+// Keep dynamic paths, arrays and PowerShell wildcard expressions guarded.
+function isConcretePowerShellPath(raw, expanded) {
+  if (!path.isAbsolute(expanded) || /^[\\/]{2}/.test(expanded)) return false;
+  // cleanFilePath also supports assumed defaults (e.g. TMP and TEMP can differ).
+  // Accept ENOENT only for the path the shell variable actually names.
+  const literal = raw.replace(/^\$(?:env:(\w+)|\{env:(\w+)\})(?=[\\/])/i,
+    (ref, name, braced) => process.env[name || braced] || ref);
+  return !/[$%\x60,?#*[\]]/.test(literal) && path.normalize(literal.replaceAll("\\", "/")) === expanded;
+}
+
 function inspectSingleCommandSegment({
   commandLine,
   cwd,
@@ -2100,6 +2111,7 @@ function inspectSingleCommandSegment({
   shellDumpMaxBytes,
   sensitiveGuardMode,
   secMod,
+  standalone,
   parentContext = null
 }) {
   const rawCleanCmd = cleanStringArg(commandLine);
@@ -2311,37 +2323,39 @@ function inspectSingleCommandSegment({
       const cleanTarget = cleanFilePath(rawTarget);
       const candidateAbsPaths = resolveDumpTargetCandidates(cleanTarget);
       let checked = false;
-      try {
-        let maxNonExemptSize = 0;
-        let sawNonExempt = false;
-        for (const absPath of candidateAbsPaths) {
-          if (!fs.existsSync(absPath)) continue;
-          checked = true;
-          let realAbsPath = absPath;
-          try {
-            realAbsPath = fs.realpathSync(absPath);
-          } catch {}
-          if (isAgentInstructionFile(rawTarget, absPath) && isAgentInstructionFile(realAbsPath, realAbsPath)) continue;
-          const stat = fs.statSync(absPath);
-          sawNonExempt = true;
-          if (stat.size > maxNonExemptSize) maxNonExemptSize = stat.size;
-        }
-        if (sawNonExempt) {
-          cumulativeNonExemptBytes += maxNonExemptSize;
-          if (shellDumpMaxBytes > 0 && (maxNonExemptSize > shellDumpMaxBytes || cumulativeNonExemptBytes > shellDumpMaxBytes)) {
-            const reportSize = Math.max(maxNonExemptSize, cumulativeNonExemptBytes);
-            return {
-              shouldDeny: true,
-              reason:
-                `[agy-dart protection] Command attempts an un-paged dump of '${cleanTarget}' (${formatBytes(reportSize)}), ` +
-                `exceeding the ${formatBytes(shellDumpMaxBytes)} shell dump limit. ` +
-                `Use call_mcp_tool(ServerName:"${CTX_SERVER}", ToolName:"ctx_execute") or append '| Select-Object -First 50' / '-Head 50'.`,
-              size: reportSize,
-              targetPath: cleanTarget
-            };
+      let maxNonExemptSize = 0;
+      for (const absPath of candidateAbsPaths) {
+        let stat;
+        try {
+          stat = fs.statSync(absPath);
+        } catch (err) {
+          if (err.code === "ENOENT" && standalone && isPowerShellDumpVerb &&
+              rawTargets.length === 1 && candidateAbsPaths.length === 1 &&
+              isConcretePowerShellPath(rawTarget, cleanTarget)) {
+            return { shouldDeny: false };
           }
+          continue;
         }
-      } catch {}
+        checked = true;
+        let realAbsPath = absPath;
+        try {
+          realAbsPath = fs.realpathSync(absPath);
+        } catch {}
+        if (isAgentInstructionFile(rawTarget, absPath) && isAgentInstructionFile(realAbsPath, realAbsPath)) continue;
+        maxNonExemptSize = Math.max(maxNonExemptSize, stat.size);
+      }
+      cumulativeNonExemptBytes += maxNonExemptSize;
+      if (shellDumpMaxBytes > 0 && cumulativeNonExemptBytes > shellDumpMaxBytes) {
+        return {
+          shouldDeny: true,
+          reason:
+            `[agy-dart protection] Command attempts an un-paged dump of '${cleanTarget}' (${formatBytes(cumulativeNonExemptBytes)}), ` +
+            `exceeding the ${formatBytes(shellDumpMaxBytes)} shell dump limit. ` +
+            `Use call_mcp_tool(ServerName:"${CTX_SERVER}", ToolName:"ctx_execute") or append '| Select-Object -First 50' / '-Head 50'.`,
+          size: cumulativeNonExemptBytes,
+          targetPath: cleanTarget
+        };
+      }
 
       if (!checked) {
         if (
@@ -2640,6 +2654,7 @@ function inspectCommandRecursive({
         shellDumpMaxBytes,
         sensitiveGuardMode: effSensMode,
         secMod,
+        standalone: depth === 0 && segments.length === 1 && stagesToInspect.length === 1,
         parentContext: segContext
       });
       if (res.shouldDeny) return res;
@@ -3345,7 +3360,7 @@ export async function evaluatePreToolPayload(rawPayload) {
                   if (!caMod) caMod = await ensureCacheAnalyzer();
                   const readState =
                     typeof caMod.inspectTranscriptReadState === "function"
-                      ? caMod.inspectTranscriptReadState(txPath, { maxBytes: 131072 })
+                      ? caMod.inspectTranscriptReadState(txPath, { maxBytes: 131072, conversationId: directConvId })
                       : { compactionEvent: caMod.inspectTranscriptCompaction(txPath, { maxBytes: 131072 }), latestContextTokens: 0 };
                   const event = readState?.compactionEvent || null;
                   const latestCtxTok =
@@ -4320,7 +4335,7 @@ export async function evaluatePreToolPayload(rawPayload) {
                         const caMod = await ensureCacheAnalyzer();
                         const readState =
                           typeof caMod.inspectTranscriptReadState === "function"
-                            ? caMod.inspectTranscriptReadState(explicitTxPath, { maxBytes: 131072 })
+                            ? caMod.inspectTranscriptReadState(explicitTxPath, { maxBytes: 131072, conversationId: directConvId })
                             : { latestContextTokens: 0 };
                         transcriptReadStateScanned = true;
                         store.setTimedMeta(ctxTxStatKey, statSig);

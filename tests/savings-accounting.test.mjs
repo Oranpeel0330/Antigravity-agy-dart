@@ -217,3 +217,44 @@ test("9. Unmeasured legacy rows are readable without silently crediting them or 
     assert.equal(st.getStats("app", { sinceTs: Date.now() - 60000 }).breakdown.legacyCalls, 0);
   } finally { st.close(); }
 });
+
+test("#47: a standalone PowerShell read of a resolved missing file has no guard event", t => {
+  const { hook, cwd, stats } = fixture(t);
+  const missing = path.join(cwd, "pending", "update-info.json");
+  const read = CommandLine => hook("run_command", { CommandLine }).decision;
+  const probe = 'Get-Content "$env:LOCALAPPDATA\\pending\\update-info.json" -ErrorAction SilentlyContinue';
+  assert.equal(read(probe), "allow");
+  fs.mkdirSync(path.dirname(missing));
+  assert.equal(read('gc -LiteralPath "' + missing + '" -ea SilentlyContinue'), "allow");
+  assert.equal(read('Get-Content "' + missing + '"'), "allow");
+  assert.equal(stats().breakdown.unknownRequests, 0);
+  fs.writeFileSync(missing, "{}");
+  assert.equal(read(probe), "allow");
+  fs.writeFileSync(missing, "x".repeat(70000));
+  assert.equal(read(probe), "deny");
+});
+
+test("#47: ambiguous, compound and multi-target reads retain dump protection", t => {
+  const { file, cwd, hook } = fixture(t);
+  const missing = '"' + path.join(cwd, "absent.json") + '"';
+  const large = '"' + file("big.json", "x".repeat(70000)) + '"';
+  for (const CommandLine of [
+    'Set-Content ' + missing + ' -Value ("x" * 70000); Get-Content ' + missing,
+    'Get-Content ' + missing + ',' + large, 'Get-Content ' + missing + ' ' + large,
+    'Get-Content "' + path.join(cwd, "$name.json") + '"',
+    'Get-Content "' + path.join(cwd, "[ab]ig.json") + '"',
+    'Get-Content "' + path.join(cwd, "*.json") + '"',
+    'Get-Content $cfg', 'Get-Content absent.json', 'cat ' + missing
+  ]) {
+    assert.equal(hook("run_command", { CommandLine }).decision, "deny", CommandLine);
+  }
+});
+
+test("#47: a different shell temp directory cannot prove a file is missing", t => {
+  const { cwd, env, file, hook } = fixture(t);
+  env.TMP = cwd;
+  env.TEMP = env.TMPDIR = path.join(cwd, "other-temp");
+  fs.mkdirSync(env.TEMP);
+  file("big.log", "x".repeat(70000));
+  assert.equal(hook("run_command", { CommandLine: 'Get-Content "$env:TMP\\big.log"' }).decision, "deny");
+});

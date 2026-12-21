@@ -841,3 +841,82 @@ test("v1.15.4-9: pruneByTtl cleans expired conv_ctx_tokens/ctx_tx_stat keys and 
   const txtOff = collectText(rootEl);
   assert.ok(txtOff.includes("max 40 steps / 12 turns / tok off"), `Expected tok off in doctor UI, got:\n${txtOff}`);
 });
+
+test("#46: Swarm round trip preserves read and diff caches until an actual primary compact", (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "agy-swarm-"));
+  let db;
+  t.after(() => {
+    db?.close();
+    fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const dbPath = path.join(cwd, "context.db");
+  const transcriptPath = path.join(cwd, "transcript.jsonl");
+  const file = path.join(cwd, "sample.js");
+  const body = makeMediumSource("swarm", 180);
+  fs.writeFileSync(file, body);
+  const conversationId = "swarm-read-cache";
+  const payload = { cwd, conversationId, transcriptPath };
+  const env = { AGY_DART_ENABLE_DIFF_READ: "1", AGY_DART_WATCHDOG_ENABLED: "0" };
+  const rows = [{ type: "PLANNER_RESPONSE", step_index: 1, model: "gemini-4-neon", input_tokens: 260000 }];
+  writeJsonl(transcriptPath, rows);
+  const read = runHook(PRE_HOOK, {
+    ...payload, stepIdx: 1, toolCall: { name: "read_file", args: { Path: file } }
+  }, dbPath, env);
+  assert.equal(read.decision, "allow");
+  db = new DatabaseSync(dbPath, { readOnly: true });
+  const counts = () => ["file_reads", "file_snapshots"].map(table =>
+    db.prepare("SELECT COUNT(*) AS n FROM " + table + " WHERE session_id = ?").get(conversationId).n);
+  const advance = (step) => {
+    rows.push({ step_index: rows.length + 1, ...step });
+    writeJsonl(transcriptPath, rows);
+    runHook(PRE_INV_HOOK, { ...payload, invocationNum: rows.length - 1 }, dbPath, env);
+    return counts();
+  };
+  assert.deepEqual(counts(), [1, 1]);
+  assert.deepEqual(advance({ type: "PLANNER_RESPONSE", model: "gemini-4-helium", isSwarmWorker: true, input_tokens: 470000 }), [1, 1]);
+  assert.deepEqual(advance({ type: "PLANNER_RESPONSE", model: "gemini-4-neon", input_tokens: 262000 }), [1, 1]);
+  // A large output pushes the earlier primary turn outside the first 128 KiB.
+  rows.push(
+    { type: "GENERIC", step_index: 4, content: "x".repeat(150000) },
+    { type: "PLANNER_RESPONSE", step_index: 5, subagent_id: "worker-a", input_tokens: 32000 }
+  );
+  assert.deepEqual(advance({ type: "PLANNER_RESPONSE", isSwarmWorker: true, input_tokens: 16000 }), [1, 1]);
+  rows.push({ type: "PLANNER_RESPONSE", step_index: 7, input_tokens: 264000 });
+  assert.deepEqual(advance({ type: "PLANNER_RESPONSE", input_tokens: 266000 }), [1, 1]);
+  assert.deepEqual(advance({ type: "USER_INPUT", content: "/compact" }), [0, 0]);
+  assert.equal(fs.readFileSync(file, "utf8"), body);
+
+  const solo = { isSwarmWorker: true, conversationId };
+  writeJsonl(transcriptPath, [
+    { type: "GENERIC", content: "x".repeat(2 * 1024 * 1024) },
+    { type: "PLANNER_RESPONSE", input_tokens: 30000, ...solo },
+    { type: "CHECKPOINT", ...solo },
+    { type: "PLANNER_RESPONSE", input_tokens: 5000, ...solo }
+  ]);
+  assert.equal(inspectTranscriptReadState(transcriptPath, { conversationId }).latestContextTokens, 5000);
+  assert.equal(inspectTranscriptReadState(transcriptPath, { conversationId: "other" }).compactionEvent, null);
+});
+
+test("#46: Swarm accounting markers do not revoke the session's own pre-compact read history", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-worker-history-"));
+  const sid = "worker-history";
+  const brain = path.join(root, "brain");
+  const logs = path.join(brain, sid, ".system_generated", "logs");
+  fs.mkdirSync(logs, { recursive: true });
+  const store = new ContextModeStore({ dbPath: path.join(root, "store.db") });
+  t.after(() => {
+    store.close();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const body = "invoice-review = A";
+  writeJsonl(path.join(logs, "transcript.jsonl"), [
+    { type: "PLANNER_RESPONSE", tool_calls: [{ id: "r", name: "read_file", args: { Path: "ledger.txt" } }] },
+    { type: "GENERIC", tool_call_id: "r", content: body },
+    { type: "CHECKPOINT" }
+  ].map(step => ({ ...step, conversationId: sid, isSwarmWorker: true })));
+  const api = createTools({ store, getCwd: () => root, getSessionId: () => sid,
+    getDirectConversationId: () => sid, recoveryBrainRoots: [brain], includeDefaultBrainRoots: false });
+  await api.ctx_resume();
+  const { hits } = await api.ctx_search({ queries: ["invoice-review"] });
+  assert.deepEqual(hits.map(hit => hit.snippet), [body]);
+});

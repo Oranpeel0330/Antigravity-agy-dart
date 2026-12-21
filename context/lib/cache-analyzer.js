@@ -56,6 +56,7 @@ import {
   extractStepTokenUsage,
   firstNonNeg,
   firstPosOrNonNeg,
+  isContextWorker,
   isSubagentStep,
   parseExplicitStepIndex,
   parsePositiveTokenLimit,
@@ -209,15 +210,13 @@ export function readTranscriptTail(filePath, maxBytes = 131072, options = {}) {
         const u = extractStepTokenUsage(s);
         if (u.contextTokens > 0 || u.outputTokens > 0) {
           totalUsageSteps += 1;
-          if (u.contextTokens > 0 && !isSubagentStep(s)) {
+          if (u.contextTokens > 0 && !isContextWorker(s)) {
             primaryCtxSteps += 1;
           }
         }
       }
-      const hasEnoughUsage =
-        minUsageSteps <= 1
-          ? totalUsageSteps >= 1
-          : primaryCtxSteps >= minUsageSteps || (primaryCtxSteps === 0 && totalUsageSteps >= minUsageSteps);
+      // A worker-only tail can hide the primary turn just outside this window.
+      const hasEnoughUsage = minUsageSteps <= 1 ? totalUsageSteps >= 1 : primaryCtxSteps >= minUsageSteps;
       if (hasEnoughUsage || offset === 0 || windowBytes >= HARD_CAP_BYTES) {
         if (offset > 0) {
           TAIL_TRUNCATED_STEP_ARRAYS.add(steps);
@@ -3306,8 +3305,28 @@ function buildCompactionEvent({
   };
 }
 
+// Select once for the whole window. A primary planner owns its checks even
+// without usage. A truncated tail needs positive evidence of worker ownership.
+function selectContextOwner(steps, truncated, conversationId) {
+  const primaryOnly = (_step, worker) => !worker;
+  const rowId = step => step.conversationId || step.conversation_id;
+  let owner = conversationId;
+  for (const step of steps) {
+    if (step?.type !== "PLANNER_RESPONSE" && step?.type !== "assistant") continue;
+    if (!isContextWorker(step)) return primaryOnly;
+    const id = rowId(step);
+    if (!conversationId && owner && id && id !== owner) return primaryOnly;
+    owner ||= id;
+  }
+  return (step, worker) => {
+    if (!worker) return true;
+    const id = rowId(step);
+    return truncated ? Boolean(conversationId && id === conversationId) : !id || id === owner;
+  };
+}
+
 /**
- * Single-pass linear scan over transcript steps extracting both:
+ * Linear scan over transcript steps extracting both:
  * - `compactionEvent`: latest compaction/pruning event across all 4 signals
  *   (matching `analyzeTranscriptCache().latestCompactionEvent`), and
  * - `latestContextTokens`: latest post-compaction positive context token count
@@ -3315,32 +3334,25 @@ function buildCompactionEvent({
  *   (reset on `slash_compact` and usage-less `explicit_compaction_step` so stale
  *   pre-compaction token totals never cross a compaction boundary).
  */
-export function extractTranscriptReadState(steps) {
+export function extractTranscriptReadState(steps, conversationId = "") {
   if (!Array.isArray(steps) || steps.length === 0) {
     return { compactionEvent: null, latestContextTokens: 0 };
   }
   const { steps: normalizedSteps } = deduplicateTranscriptSteps(steps);
+  const ownsStep = selectContextOwner(normalizedSteps, TAIL_TRUNCATED_STEP_ARRAYS.has(steps), conversationId);
   let latest = null;
-  let prevPrimaryCtx = 0;
-  let prevSubCtx = 0;
-  let seenPrimaryTurn = false;
+  let refPrevCtx = 0;
   let prevModel = "";
-  let hasAnyPrimaryCtx = false;
-  let latestPrimaryCtxTokens = 0;
-  let latestSubCtxTokens = 0;
+  let latestContextTokens = 0;
 
   for (let i = 0; i < normalizedSteps.length; i++) {
     const step = normalizedSteps[i];
     if (!step || typeof step !== "object") continue;
-
-    const stepIsSubagent = isSubagentStep(step);
-    const refPrevCtx = stepIsSubagent
-      ? (!seenPrimaryTurn ? prevSubCtx : 0)
-      : prevPrimaryCtx;
+    if (!ownsStep(step, isContextWorker(step))) continue;
 
     if (step.type === "USER_INPUT") {
       const userText = extractStepText(step.content ?? step.text);
-      if ((!stepIsSubagent || !seenPrimaryTurn) && isSlashCompactText(userText)) {
+      if (isSlashCompactText(userText)) {
         latest = buildCompactionEvent({
           kind: "slash_compact",
           step,
@@ -3348,18 +3360,13 @@ export function extractTranscriptReadState(steps) {
           prevCtxTokens: refPrevCtx,
           detailText: userText
         });
-        if (!stepIsSubagent) {
-          latestPrimaryCtxTokens = 0;
-          latestSubCtxTokens = 0;
-        } else if (!hasAnyPrimaryCtx) {
-          latestSubCtxTokens = 0;
-        }
+        latestContextTokens = 0;
       }
       continue;
     }
 
     const isExplicitCompact = detectExplicitCompactionStep(step);
-    if (isExplicitCompact && (!stepIsSubagent || !seenPrimaryTurn)) {
+    if (isExplicitCompact) {
       const isPlannerCompact = step.type === "PLANNER_RESPONSE";
       const rawExplicitUsage = extractStepTokenUsage(step);
       const explicitUsage = isPlannerCompact ? rawExplicitUsage : null;
@@ -3379,76 +3386,36 @@ export function extractTranscriptReadState(steps) {
         currCtxTokens: explicitCurrCtx,
         detailText: extractStepText(step.content ?? step.text ?? step.summary)
       });
-      if (!explicitCurrCtx) {
-        if (!stepIsSubagent) {
-          latestPrimaryCtxTokens = 0;
-          latestSubCtxTokens = 0;
-        } else if (!hasAnyPrimaryCtx) {
-          latestSubCtxTokens = 0;
-        }
-      }
+      if (!explicitCurrCtx) latestContextTokens = 0;
     }
 
-    if (step.type === "assistant") {
-      const assistantUsage = extractStepTokenUsage(step);
-      const assistantCtxTok = assistantUsage.contextTokens;
-      if (assistantCtxTok > 0) {
-        if (!stepIsSubagent) {
-          hasAnyPrimaryCtx = true;
-          latestPrimaryCtxTokens = assistantCtxTok;
-        } else if (!hasAnyPrimaryCtx) {
-          latestSubCtxTokens = assistantCtxTok;
-        }
-      }
-      continue;
-    }
-
-    if (step.type !== "PLANNER_RESPONSE") continue;
-
+    if (step.type !== "PLANNER_RESPONSE" && step.type !== "assistant") continue;
     const usage = extractStepTokenUsage(step);
     const ctxTok = usage.contextTokens;
+    if (!(ctxTok > 0)) continue;
+    latestContextTokens = ctxTok;
+    if (step.type === "assistant") continue;
     const model = typeof step.model === "string" ? step.model : "";
-    if (ctxTok > 0) {
-      if (!stepIsSubagent) {
-        hasAnyPrimaryCtx = true;
-        latestPrimaryCtxTokens = ctxTok;
-      } else if (!hasAnyPrimaryCtx) {
-        latestSubCtxTokens = ctxTok;
-      }
-      if (!stepIsSubagent || !seenPrimaryTurn) {
-        if (refPrevCtx > 0) {
-          const shrink = detectContextShrink(refPrevCtx, ctxTok);
-          if (shrink.shrunk) {
-            const isModelSwitch = Boolean(prevModel && model && model !== prevModel);
-            const retainedRatio = refPrevCtx > 0 ? usage.cacheReadTokens / refPrevCtx : 1;
-            const isBust =
-              Boolean(usage.cacheReadReported) &&
-              (retainedRatio < BUST_DROP_RATIO || (refPrevCtx >= 10000 && usage.cacheReadTokens === 0));
-            const kind = shrink.severe && isBust && !isModelSwitch ? "compaction_bust" : "context_shrink";
-            latest = buildCompactionEvent({
-              kind,
-              step,
-              index: i,
-              prevCtxTokens: refPrevCtx,
-              currCtxTokens: ctxTok
-            });
-          }
-        }
-        if (!stepIsSubagent) {
-          prevPrimaryCtx = ctxTok;
-          seenPrimaryTurn = true;
-        } else {
-          prevSubCtx = ctxTok;
-        }
-      }
-      if (model && (!stepIsSubagent || !seenPrimaryTurn)) prevModel = model;
+    const shrink = detectContextShrink(refPrevCtx, ctxTok);
+    if (shrink.shrunk) {
+      const isModelSwitch = Boolean(prevModel && model && model !== prevModel);
+      const retainedRatio = usage.cacheReadTokens / refPrevCtx;
+      const isBust =
+        Boolean(usage.cacheReadReported) &&
+        (retainedRatio < BUST_DROP_RATIO || (refPrevCtx >= 10000 && usage.cacheReadTokens === 0));
+      latest = buildCompactionEvent({
+        kind: shrink.severe && isBust && !isModelSwitch ? "compaction_bust" : "context_shrink",
+        step,
+        index: i,
+        prevCtxTokens: refPrevCtx,
+        currCtxTokens: ctxTok
+      });
     }
+    refPrevCtx = ctxTok;
+    if (model) prevModel = model;
   }
 
-  return {
-    compactionEvent: latest,
-    latestContextTokens: hasAnyPrimaryCtx ? latestPrimaryCtxTokens : latestSubCtxTokens
-  };
+  return { compactionEvent: latest, latestContextTokens };
 }
 
 /**
@@ -3477,7 +3444,7 @@ export function inspectTranscriptReadState(transcriptPath, options = {}) {
   if (steps.length === 0) {
     return { compactionEvent: null, latestContextTokens: 0 };
   }
-  return extractTranscriptReadState(steps);
+  return extractTranscriptReadState(steps, options.conversationId);
 }
 
 /**
@@ -3708,10 +3675,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
   let postCompactRetentionRatio = null;
   let ctxResumeCalledAfterCompact = false;
   let ctxResumeDeliveredAfterCompact = false;
-  let prevCompactPrimaryCtx = 0;
-  let prevCompactSubCtx = 0;
+  let prevCompactCtx = 0;
   let prevCompactModel = "";
-  let seenPrimaryCompactTurn = false;
   let pendingTurn = null;
   const completedTurns = [];
 
@@ -4210,11 +4175,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
   const pendingCallsById = new Map();
 
   const { steps: normalizedSteps, duplicateStepCount } = deduplicateTranscriptSteps(steps);
-  // A worker-only transcript has its own context. In a mixed transcript,
-  // even an earlier worker can carry a different limit for the same model.
-  const hasPrimaryUsage = normalizedSteps.some(step =>
-    step?.type === "PLANNER_RESPONSE" && !isSubagentStep(step) && extractStepTokenUsage(step).contextTokens > 0
-  );
+  const ownsStep = selectContextOwner(normalizedSteps, isTailTruncated, optionConvId);
 
   // Per-call and per-step memoization caches scoped to this analyzeTranscriptCache pass
   const callDescCache = new WeakMap();
@@ -4303,8 +4264,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
     const step = normalizedSteps[i];
     if (!step || typeof step !== "object") continue;
 
-    const stepIsSubagent = isSubagentStep(step);
-    const ownsContext = !stepIsSubagent || !hasPrimaryUsage;
+    const stepIsSubagent = isContextWorker(step);
+    const ownsContext = ownsStep(step, stepIsSubagent);
     const stepModel = extractStepModel(step);
     const stepModelKey = ownsContext ? normalizeModelConfigKey(stepModel) : "";
     if (stepModelKey) {
@@ -4400,11 +4361,9 @@ export function analyzeTranscriptCache(steps, options = {}) {
         pendingTurn = start != null && userText.trim() && !isSlashCompactText(userText) && !TTL_KEEPALIVE_STEP_RE.test(userText)
           ? { index: i, start } : null;
       }
-      if (turnMeta.length > 0 && isSlashCompactText(userText)) {
-        compactionSincePrevUsage = true;
-      }
-      if ((!stepIsSubagent || !seenPrimaryCompactTurn) && isSlashCompactText(userText)) {
-        const refPrevUserCompact = stepIsSubagent ? prevCompactSubCtx : prevCompactPrimaryCtx;
+      if (ownsContext && isSlashCompactText(userText)) {
+        if (turnMeta.length > 0) compactionSincePrevUsage = true;
+        const refPrevUserCompact = prevCompactCtx;
         seenReadSignatures.clear();
         latestCompactionEvent = buildCompactionEvent({
           kind: "slash_compact",
@@ -4439,20 +4398,19 @@ export function analyzeTranscriptCache(steps, options = {}) {
       continue;
     }
 
-    const isExplicitCompactStep = detectExplicitCompactionStep(step);
+    const isExplicitCompactStep = ownsContext && detectExplicitCompactionStep(step);
     let countedExplicitCompactOnThisStep = false;
     if (turnMeta.length > 0 && isExplicitCompactStep) {
       compactionSincePrevUsage = true;
     }
-    if (isExplicitCompactStep && (!stepIsSubagent || !seenPrimaryCompactTurn)) {
+    if (isExplicitCompactStep) {
       const isPlannerCompactStep = step.type === "PLANNER_RESPONSE";
       const rawExplicitUsage = extractStepTokenUsage(step);
       const explicitUsage = isPlannerCompactStep ? rawExplicitUsage : null;
       const isCheckpointStep = /^CHECKPOINT$/i.test(String(step.type || ""));
-      const refPrevCompactCtxRaw = stepIsSubagent ? prevCompactSubCtx : prevCompactPrimaryCtx;
       const refPrevCompactCtx =
-        refPrevCompactCtxRaw > 0
-          ? refPrevCompactCtxRaw
+        prevCompactCtx > 0
+          ? prevCompactCtx
           : isCheckpointStep && rawExplicitUsage.contextTokens > (rawExplicitUsage.outputTokens || 0)
             ? rawExplicitUsage.contextTokens
             : 0;
@@ -4518,7 +4476,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           systemMsgSincePrev = true;
         }
       }
-      if (!stepIsSubagent && msgText.length > 0 && pendingBgChecks.size > 0) {
+      if (ownsContext && msgText.length > 0 && pendingBgChecks.size > 0) {
         const bgCompletions = parseBackgroundTaskCompletions(msgText);
         for (const bgDone of bgCompletions) {
           if (bgDone && pendingBgChecks.has(bgDone.taskId)) {
@@ -4658,13 +4616,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
     }
     hostIdleWakeupSincePrev = false;
     mixedIdleTraffic = false;
-    const refPrevCompactCtx = stepIsSubagent
-      ? (!seenPrimaryCompactTurn ? prevCompactSubCtx : 0)
-      : prevCompactPrimaryCtx;
-    const turnShrink =
-      (!stepIsSubagent || !seenPrimaryCompactTurn) && refPrevCompactCtx > 0 && turnUsage.contextTokens > 0
-        ? detectContextShrink(refPrevCompactCtx, turnUsage.contextTokens)
-        : { shrunk: false, severe: false };
+    const refPrevCompactCtx = ownsContext ? prevCompactCtx : 0;
+    const turnShrink = detectContextShrink(refPrevCompactCtx, turnUsage.contextTokens);
     if (turnShrink.shrunk) {
       seenReadSignatures.clear();
     }
@@ -4769,7 +4722,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
                 isTimeoutOnly: memoIsStepTimeoutOnly(matchedResult, desc.bareTool)
               })
             : null;
-        if (!stepIsSubagent && !isTurnAborted && !callCanceled && edited.length > 0) {
+        if (ownsContext && !isTurnAborted && !callCanceled && edited.length > 0) {
           if (isApplyEditsCall && applyEditsEval) {
             if (applyEditsEval.appliedPaths.length > 0) {
               for (const ep of applyEditsEval.appliedPaths) {
@@ -4818,14 +4771,14 @@ export function analyzeTranscriptCache(steps, options = {}) {
           edited
         });
       }
-      if (!stepIsSubagent && !isTurnAborted && turnEditedFiles.length > 0) {
+      if (ownsContext && !isTurnAborted && turnEditedFiles.length > 0) {
         for (const ep of turnEditedFiles) {
           fileLastEditEpoch.set(ep, editEpoch);
         }
       }
     }
 
-    const staticCandidateFiles = !stepIsSubagent && !isTurnAborted
+    const staticCandidateFiles = ownsContext && !isTurnAborted
       ? new Set([...turnEditedFiles, ...pendingEditFiles, ...fileOscState.keys(), ...sessionEditedFiles])
       : null;
 
@@ -4957,7 +4910,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           });
         }
 
-        if (!stepIsSubagent && !isTurnAborted && !callCanceled) {
+        if (ownsContext && !isTurnAborted && !callCanceled) {
           if (isCheckCall) {
             if (callIsBgLaunch) {
               if (!isDaemon) {
@@ -5079,8 +5032,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
       }
     }
 
-    // Update edit<->fail oscillation state and active tool-loop state from primary conversation turns only
-    if (!stepIsSubagent) {
+    // Only the active conversation can settle its checks.
+    if (ownsContext) {
       const hasActiveToolCalls = callBareTools.some((t) => t && t !== "finish");
       inToolLoop = !isTurnAborted && (hasActiveToolCalls || followingResults.length > 0);
       if (!isTurnAborted) {
@@ -5807,7 +5760,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           ctxResumeCalledAfterCompact = false;
           ctxResumeDeliveredAfterCompact = false;
         }
-      } else if (pendingCompactEpisodeOpen && (!stepIsSubagent || !seenPrimaryCompactTurn)) {
+      } else if (pendingCompactEpisodeOpen && ownsContext) {
         pendingCompactEpisodeOpen = false;
         postCompactRetentionRatio = pendingCompactPreCtx > 0 ? Number((ctxTok / pendingCompactPreCtx).toFixed(4)) : null;
       }
@@ -5817,14 +5770,9 @@ export function analyzeTranscriptCache(steps, options = {}) {
         if (turnDeliveredCtxResume) ctxResumeDeliveredAfterCompact = true;
       }
 
-      if (!stepIsSubagent) {
-        prevCompactPrimaryCtx = ctxTok;
-        seenPrimaryCompactTurn = true;
-      } else if (!seenPrimaryCompactTurn) {
-        prevCompactSubCtx = ctxTok;
-      }
-      if (model && (!stepIsSubagent || !seenPrimaryCompactTurn)) {
-        prevCompactModel = model;
+      if (ownsContext) {
+        prevCompactCtx = ctxTok;
+        if (model) prevCompactModel = model;
       }
 
       prevCtxTokens = ctxTok;

@@ -77,3 +77,104 @@ test("Orchestrator: a worker cannot end or mask a real primary compaction", () =
     assert.equal(result.latestCompactionEvent.currCtxTokens, 4500);
   }
 });
+
+test("#46: Swarm usage is counted without replacing the primary context or inventing a compaction", () => {
+  const root = main(260000, { agent: "orchestrator", maxTokenLimit: 512000 });
+  const next = main(262000);
+  for (const marker of [
+    { isSwarmWorker: true }, { common: { swarmWorker: true } }, { metadata: { is_swarm_worker: true } },
+    { swarm: { isWorker: true } }, { swarm: { role: "worker" } }, { role: "swarm-worker" },
+    { swarmRole: "worker" }, { agentName: "worker" }
+  ]) {
+    for (const tokens of [8100, 470000]) {
+      const child = main(tokens, { ...marker, model: "gemini-4-helium" });
+      const during = analyze(root, child);
+      assert.equal(during.currentContextTokens, 260000, JSON.stringify(marker));
+      assert.equal(during.watermark, "ok");
+      assert.equal(during.currentModel, root.model);
+      assert.equal(during.uncachedInputTokensTotal, 260000 + tokens);
+      assert.equal(during.subagentBreakdown.subagentTurns, 1);
+      assert.equal(extractTranscriptReadState([root, child]).latestContextTokens, 260000);
+      assert.equal(analyze(root, child, next).compactionCount, 0);
+      assert.equal(extractTranscriptReadState([root, child, next]).compactionEvent, null);
+    }
+  }
+});
+
+test("#46: equal step numbers preserve both owners, and a worker alone keeps its context", () => {
+  const parent = main(260000, { step_index: 1, swarm: { role: "coordinator" } });
+  const child = main(470000, { step_index: 1, isSwarmWorker: true });
+  for (const rows of [[parent, child], [child, parent]]) {
+    const result = analyze(...rows);
+    assert.equal(result.currentContextTokens, 260000);
+    assert.equal(result.uncachedInputTokensTotal, 730000);
+    assert.equal(result.turnsWithUsage, 2);
+  }
+  assert.equal(analyze(child).currentContextTokens, 470000);
+  assert.equal(isSubagentStep(main(1, { role: "coordinator", isSwarmWorker: false })), false);
+  assert.equal(isSubagentStep(main(1, { model: "gemini-flash-worker-agy", content: "isSwarmWorker" })), false);
+});
+
+test("#46: the first visible workers never define a mixed transcript's compaction boundary", () => {
+  const a = worker(32000, { subagent_id: "worker-a" });
+  const b = main(16000, { isSwarmWorker: true });
+  const parent = [main(44000), main(46000)];
+  for (const childStep of [b, { type: "CHECKPOINT", isSwarmWorker: true },
+    { type: "USER_INPUT", content: "/compact", isSwarmWorker: true }]) {
+    const rows = [a, childStep, ...parent];
+    const diag = analyze(...rows);
+    assert.equal(diag.compactionCount, 0);
+    assert.equal(diag.latestCompactionEvent, null);
+    assert.deepEqual(extractTranscriptReadState(rows), { compactionEvent: null, latestContextTokens: 46000 });
+    const compacted = [...rows, main(6000)];
+    assert.equal(analyze(...compacted).compactionCount, 1);
+    assert.equal(extractTranscriptReadState(compacted).compactionEvent.prevCtxTokens, 46000);
+  }
+  const solo = [main(32000, { isSwarmWorker: true }), b];
+  assert.equal(analyze(...solo).compactionCount, 1);
+  assert.equal(extractTranscriptReadState(solo).compactionEvent.prevCtxTokens, 32000);
+});
+
+test("#46: an independent Swarm worker keeps its failure without settling another session's check", () => {
+  const check = (id, tokens, exit, marker = {}) => [
+    main(tokens, { ...marker, tool_calls: [{ id, name: "run_command",
+      args: { CommandLine: "node --test tests/payments.test.js" } }] }),
+    { ...marker, type: "TOOL_RESULT", tool_call_id: id, exit_code: exit,
+      content: exit ? "AssertionError: balance mismatch\n1 failed" : "1 passed" }
+  ];
+  const child = { isSwarmWorker: true, conversationId: "worker" };
+  const failed = check("w", 30000, 1, child);
+  const solo = analyze(...failed);
+  assert.equal(solo.checkStatus.latestCheck?.outcome, "fail");
+  assert.equal(solo.checkStatus.unresolvedFailures.length, 1);
+  assert.equal(solo.subagentBreakdown.subagentTurns, 1);
+  const unrelated = check("b", 12000, 0, { ...child, conversationId: "other" });
+  const scoped = analyzeTranscriptCache([...failed, ...unrelated], { nowMs, conversationId: "worker" });
+  assert.equal(scoped.compactionCount, 0);
+  assert.equal(scoped.checkStatus.latestCheck?.outcome, "fail");
+  assert.equal(analyze(...failed, ...check("retry", 31000, 0, child)).checkStatus.unresolvedFailures.length, 0);
+  assert.equal(analyze(...failed, ...check("p", 40000, 0)).checkStatus.latestCheck.outcome, "pass");
+  for (const tokens of [40000, 0]) {
+    const mixed = analyze(...check("p", tokens, 1), ...check("w", 30000, 0, child));
+    assert.equal(mixed.checkStatus.latestCheck.outcome, "fail");
+    assert.equal(mixed.checkStatus.unresolvedFailures.length, 1);
+  }
+});
+
+test("#46: a sampled worker needs matching session evidence before it can clear caches or settle a check", () => {
+  const marker = { isSwarmWorker: true, conversationId: "job-a" };
+  const rows = [
+    main(30000, marker),
+    { type: "CHECKPOINT", ...marker },
+    main(5000, { ...marker, tool_calls: [{ id: "a", name: "run_command", args: { CommandLine: "node --test" } }] }),
+    { type: "TOOL_RESULT", tool_call_id: "a", exit_code: 1, content: "AssertionError: balance mismatch", ...marker }
+  ];
+  const inspect = conversationId => analyzeTranscriptCache(rows, { nowMs, isTailSlice: true, conversationId });
+  const self = inspect("job-a");
+  assert.equal(self.currentContextTokens, 5000);
+  assert.equal(self.compactionCount, 1);
+  assert.equal(self.checkStatus.latestCheck?.outcome, "fail");
+  const other = inspect("job-b");
+  assert.equal(other.compactionCount, 0);
+  assert.equal(other.checkStatus.latestCheck, null);
+});

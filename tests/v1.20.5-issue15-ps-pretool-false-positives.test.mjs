@@ -151,6 +151,17 @@ test("Issue #15 security: scriptblocks, hashtables, unbalanced braces, GNU cat s
   fs.writeFileSync(envFile, "API_KEY=super_secret_token\n", "utf8");
   fs.writeFileSync(nestedEnvFile, "NESTED_SECRET=super_secret_token\n", "utf8");
 
+  // The USERPROFILE command below must exercise the actual large fixture, not a missing file.
+  for (const key of ["USERPROFILE", "HOME"]) {
+    const previous = process.env[key];
+    process.env[key] = cwd;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  assert.equal(path.join(os.homedir(), "big.log"), bigFile);
+
   const mustDenyBigCommands = [
     // Scriptblocks & Bash command groups hiding un-paged big file dumps
     '& { Write-Host "ok"; Get-Content big.log }',

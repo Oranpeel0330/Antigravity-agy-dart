@@ -1111,7 +1111,7 @@ async function main() {
         compactionEpisodeStale = Boolean(diag.compactionEpisodeStale);
         ctxResumeDeliveredAfterCompact = Boolean(diag.ctxResumeDeliveredAfterCompact);
         const txReadState =
-          typeof extractTranscriptReadState === "function" ? extractTranscriptReadState(steps) : null;
+          typeof extractTranscriptReadState === "function" ? extractTranscriptReadState(steps, diagOpts.conversationId) : null;
         postCompactLatestCtxTokens =
           txReadState && Number.isFinite(txReadState.latestContextTokens) && txReadState.latestContextTokens > 0
             ? Math.floor(txReadState.latestContextTokens)

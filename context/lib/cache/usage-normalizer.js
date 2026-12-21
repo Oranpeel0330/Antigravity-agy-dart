@@ -682,7 +682,7 @@ export function parseExplicitStepIndex(step) {
   return null;
 }
 
-function getStepDedupAgentScope(step) {
+function getStepAgentScope(step) {
   if (!step || typeof step !== "object") return "main";
   const subId =
     typeof step.subagent_id === "string" && step.subagent_id.trim()
@@ -721,7 +721,30 @@ function getStepDedupAgentScope(step) {
 }
 
 export function isSubagentStep(step) {
-  return getStepDedupAgentScope(step) !== "main";
+  return getStepAgentScope(step) !== "main";
+}
+
+// A transcript may mix several agents. Use the row's own markers, never the
+// current process environment, the model name, or a mention in message text.
+function hasSwarmWorkerMarker(bag) {
+  if (!bag) return false;
+  if (bag.isSwarmWorker === true || bag.is_swarm_worker === true || bag.swarmWorker === true ||
+      bag.swarm?.isWorker === true || bag.swarm?.is_worker === true) return true;
+  return [bag.swarm?.role, bag.swarmRole, bag.swarm_role, bag.role, bag.agentName]
+    .some(role => typeof role === "string" && /^(?:swarm[-_ ]?)?worker$/i.test(role.trim()));
+}
+
+// A Swarm role separates usage and step numbers in mixed transcripts.
+// It does not establish ownership of a conversation's files or user messages.
+function getUsageScope(step) {
+  const scope = getStepAgentScope(step);
+  if (scope === "main" && (hasSwarmWorkerMarker(step) || hasSwarmWorkerMarker(step?.common) ||
+      hasSwarmWorkerMarker(step?.metadata))) return null;
+  return scope;
+}
+
+export function isContextWorker(step) {
+  return getUsageScope(step) !== "main";
 }
 
 const PLANNER_USAGE_KEYS = Object.freeze([
@@ -763,7 +786,7 @@ export function deduplicateTranscriptSteps(steps) {
       out.push(step);
       continue;
     }
-    const agentScope = getStepDedupAgentScope(step);
+    const agentScope = getUsageScope(step);
     if (agentScope === null) {
       out.push(step);
       continue;
