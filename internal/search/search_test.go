@@ -287,3 +287,65 @@ func TestFastNarrowingUnicodeCRLFAndContextParity(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchLineAnchoredRegexUnicodeFoldMultilineCRLF(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"kelvin_lf.txt":   "header\n\u212aelvin\nfooter\n",
+		"kelvin_crlf.txt": "header\r\n\u212aelvin\r\nfooter\r\n",
+		"socks_lf.txt":    "header\n\u017focks\nfooter\n",
+		"socks_crlf.txt":  "header\r\n\u017focks\r\nfooter\r\n",
+	}
+	for rel, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws, err := index.BuildWorkspace(pathutil.Abs(dir), 32<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		pattern string
+		want    []string
+	}{
+		{pattern: `^kelvin$`, want: []string{"kelvin_crlf.txt", "kelvin_lf.txt"}},
+		{pattern: `^socks$`, want: []string{"socks_crlf.txt", "socks_lf.txt"}},
+	}
+
+	for _, tc := range cases {
+		q := Query{
+			Kind:          KindRegex,
+			Pattern:       tc.pattern,
+			CaseSensitive: false,
+			Multiline:     false,
+		}
+		for _, runner := range []struct {
+			name string
+			run  func() (Result, error)
+		}{
+			{name: "indexed", run: func() (Result, error) { return RunIndexed(ws, q) }},
+			{name: "cold", run: func() (Result, error) { return ColdSearch(dir, q) }},
+		} {
+			t.Run(tc.pattern+"/"+runner.name, func(t *testing.T) {
+				res, err := runner.run()
+				if err != nil {
+					t.Fatalf("search failed: %v", err)
+				}
+				if len(res.Files) != len(tc.want) {
+					t.Fatalf("expected %d files (%v), got %d (%+v)", len(tc.want), tc.want, len(res.Files), res.Files)
+				}
+				for i, wantFile := range tc.want {
+					fm := res.Files[i]
+					if fm.File != wantFile {
+						t.Fatalf("file[%d]: got %q, want %q", i, fm.File, wantFile)
+					}
+					if len(fm.Lines) != 1 || fm.Lines[0].LineNumber != 2 || !fm.Lines[0].IsMatch {
+						t.Fatalf("file %q: expected single match on line 2, got %+v", wantFile, fm.Lines)
+					}
+				}
+			})
+		}
+	}
+}
