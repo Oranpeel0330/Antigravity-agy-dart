@@ -390,3 +390,92 @@ func TestNonPlannerStepsDoNotOverwriteModelOrUsage(t *testing.T) {
 		})
 	}
 }
+
+func TestOrchestratorAssistantRoleAndCortexPrefixIsolation(t *testing.T) {
+	worker := map[string]any{
+		"type":          "PLANNER_RESPONSE",
+		"source":        "SUBAGENT",
+		"agent_name":    "worker",
+		"model":         "claude-sonnet-4-5",
+		"input_tokens":  180000,
+		"output_tokens": 30,
+	}
+	cases := []struct {
+		name    string
+		primary map[string]any
+	}{
+		{
+			name: "role_assistant",
+			primary: map[string]any{
+				"role":          "assistant",
+				"model":         "gemini-pro-orchestrator",
+				"maxTokenLimit": 512000,
+				"input_tokens":  6000,
+				"output_tokens": 20,
+			},
+		},
+		{
+			name: "type_assistant",
+			primary: map[string]any{
+				"type":          "ASSISTANT",
+				"model":         "gemini-pro-orchestrator",
+				"maxTokenLimit": 512000,
+				"input_tokens":  6000,
+				"output_tokens": 20,
+			},
+		},
+		{
+			name: "cortex_step_type_planner_response",
+			primary: map[string]any{
+				"type":          "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+				"agent":         "orchestrator",
+				"model":         "gemini-pro-orchestrator",
+				"maxTokenLimit": 512000,
+				"input_tokens":  6000,
+				"output_tokens": 20,
+			},
+		},
+	}
+
+	if IsSubagentStepMap(cases[2].primary) {
+		t.Fatal("IsSubagentStepMap misclassified orchestrator CORTEX_STEP_TYPE_PLANNER_RESPONSE as subagent")
+	}
+	if (&rawStepLine{Type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE", Agent: "orchestrator"}).isSubagent() {
+		t.Fatal("rawStepLine.isSubagent misclassified orchestrator CORTEX_STEP_TYPE_PLANNER_RESPONSE as subagent")
+	}
+
+	dir := t.TempDir()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := []map[string]any{tc.primary, worker}
+			diag := orchAnalyze(t, rows...)
+			if diag.CurrentModel != "gemini-pro-orchestrator" || diag.CurrentContextTokens != 6000 || diag.ModelProfile.WindowTokens != 512000 {
+				t.Fatalf("AnalyzeSteps got model=%q ctx=%d win=%d, want gemini-pro-orchestrator/6000/512000",
+					diag.CurrentModel, diag.CurrentContextTokens, diag.ModelProfile.WindowTokens)
+			}
+			path := filepath.Join(dir, tc.name+".jsonl")
+			var sb strings.Builder
+			for i, r := range rows {
+				cp := make(map[string]any, len(r)+1)
+				cp["step_index"] = i
+				for k, v := range r {
+					cp[k] = v
+				}
+				b, _ := json.Marshal(cp)
+				sb.Write(b)
+				sb.WriteByte('\n')
+			}
+			if err := os.WriteFile(path, []byte(sb.String()), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			tail, err := ReadTail(pathutil.Abs(path), 4096)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tail.Model != "gemini-pro-orchestrator" || tail.Usage.ContextTokens != 6000 {
+				t.Fatalf("ReadTail got model=%q ctx=%d, want gemini-pro-orchestrator/6000",
+					tail.Model, tail.Usage.ContextTokens)
+			}
+		})
+	}
+}

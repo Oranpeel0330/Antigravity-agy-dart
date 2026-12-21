@@ -131,12 +131,20 @@ func resolveClauseCwds(cmd, cwd, base string) ([]ClauseWithCwd, string) {
 // transitions across chained clauses up to the selected check command, relative to cwd/base.
 func ResolveCommandCwd(cmd, cwd, base string) string {
 	resolved, finalEff := resolveClauseCwds(cmd, cwd, base)
-	chosenIdx := -1
+	lastVerifyIdx := -1
+	lastNonSetupIdx := -1
 	for i, item := range resolved {
 		if item.Stage == "" || isSetupClause(item.Stage) {
 			continue
 		}
-		chosenIdx = i
+		lastNonSetupIdx = i
+		if IsRealVerifyCommand(item.Stage) {
+			lastVerifyIdx = i
+		}
+	}
+	chosenIdx := lastNonSetupIdx
+	if lastVerifyIdx >= 0 {
+		chosenIdx = lastVerifyIdx
 	}
 	if chosenIdx >= 0 && chosenIdx < len(resolved) {
 		return resolved[chosenIdx].Cwd
@@ -722,6 +730,56 @@ func CheckResolution(passes []Identity, batch bool) func(FailureRef) bool {
 			kind = "test"
 		}
 		id := ExtractCheckIdentityWithOptions(kind, f.Name, f.Command, ExtractOptions{CwdKey: cwdKey})
-		return CoversIdentity(passes, StoredFailureKey(f, id), id)
+		storedKey := StoredFailureKey(f, id)
+		if storedKey != "" && id.CheckKey != storedKey && isTruncatedKeyResolvedByBroadPass(passes, kind, f) {
+			return true
+		}
+		return CoversIdentity(passes, storedKey, id)
 	}
+}
+
+// isTruncatedKeyResolvedByBroadPass handles commands shortened by redactAndPreviewCmd
+// (marked with "…<sha256(checkKey)[:8]>…") so an unfiltered broad pass for the same
+// directory/kind/tool still clears them when no scope-boundary selector is present.
+func isTruncatedKeyResolvedByBroadPass(passes []Identity, kind string, f FailureRef) bool {
+	if f.MissingDetails || f.CheckKey == "" || LossyLegacyKey(f.CheckKey) {
+		return false
+	}
+	if !strings.Contains(f.Command, "…"+sha256Hex(f.CheckKey)[:8]+"…") {
+		return false
+	}
+	rest := strings.TrimPrefix(f.CheckKey, CheckDirectory(f.CheckKey))
+	parts := strings.SplitN(rest, ":", 3)
+	if len(parts) < 3 {
+		return false
+	}
+	keyKind, keyTool, keyTarget := parts[0], parts[1], parts[2]
+	if keyTool == "" || strings.HasPrefix(keyTarget, "selection:") {
+		return false
+	}
+	for _, seg := range strings.Split(keyTarget, "|") {
+		if scopeBoundaryPrefixRE.MatchString(seg) {
+			return false
+		}
+	}
+	failStub := Identity{Kind: keyKind, Tool: keyTool}
+	if failStub.Kind == "" {
+		failStub.Kind = kind
+	}
+	dir := CheckDirectory(f.CheckKey)
+	for _, p := range passes {
+		if !p.IsBroad {
+			continue
+		}
+		if p.Kind != "" && failStub.Kind != "" && p.Kind != failStub.Kind {
+			continue
+		}
+		if CheckDirectory(p.CheckKey) != dir {
+			continue
+		}
+		if areCheckToolsCompatibleForBroadPass(p, failStub) {
+			return true
+		}
+	}
+	return false
 }

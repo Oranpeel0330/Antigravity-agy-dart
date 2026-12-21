@@ -123,11 +123,9 @@ func AnalyzeSteps(steps []json.RawMessage, opts AnalyzeOptions) Diagnosis {
 		if json.Unmarshal(raw, &m) != nil || m == nil {
 			continue
 		}
-		if strings.EqualFold(strField(m, "type"), "PLANNER_RESPONSE") && !isSubagentStepMap(m) {
-			if extractStepUsageMap(m, "").ContextTokens > 0 {
-				hasPrimaryUsage = true
-				break
-			}
+		if isPrimaryTurnStep(m) && extractStepUsageMap(m, "").ContextTokens > 0 {
+			hasPrimaryUsage = true
+			break
 		}
 	}
 
@@ -138,7 +136,7 @@ func AnalyzeSteps(steps []json.RawMessage, opts AnalyzeOptions) Diagnosis {
 		}
 		stepIsSubagent := isSubagentStepMap(m)
 		ownsContext := !stepIsSubagent || !hasPrimaryUsage
-		typeUpper := strings.ToUpper(strField(m, "type"))
+		typeUpper := normalizeStepType(strField(m, "type"))
 		role := strings.ToLower(strField(m, "role"))
 		isPlanner := typeUpper == "PLANNER_RESPONSE" || role == "assistant" || typeUpper == "ASSISTANT"
 		stepModel := firstNonEmptyStr(strField(m, "model"), strField(m, "model_name"), strField(mapField(m, "message"), "model"))

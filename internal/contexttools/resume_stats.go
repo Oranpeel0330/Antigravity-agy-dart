@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"agy-dart/internal/coexist"
@@ -317,7 +318,26 @@ func (d Deps) callStats(ctx context.Context, c mcp.Call) mcp.Reply {
 	if snap.SourceOf("toolLoading") != config.SourceDefault && strings.TrimSpace(snap.ToolLoading) != "" {
 		toolLoading = snap.ToolLoading
 	} else {
-		pluginDirs := coexist.DiscoverPluginDirs(discoverOptionsFromDeps(d, string(cr.Logical())))
+		env := d.env()
+		wsDir := strings.TrimSpace(string(cr.Logical()))
+		cfgDir := ""
+		explicitCfg := false
+		if v, ok := env.Lookup("ANTIGRAVITY_CONFIG_DIR"); ok && strings.TrimSpace(v) != "" {
+			cfgDir = strings.TrimSpace(v)
+			explicitCfg = true
+		} else if v, ok := env.Lookup("GEMINI_CONFIG_DIR"); ok && strings.TrimSpace(v) != "" {
+			cfgDir = strings.TrimSpace(v)
+			explicitCfg = true
+		}
+		var pluginDirs []string
+		if explicitCfg {
+			pluginDirs = append(pluginDirs, filepath.Join(cfgDir, "plugins"))
+			if wsDir != "" {
+				pluginDirs = append(pluginDirs, filepath.Join(wsDir, ".agents", "plugins"))
+			}
+		} else {
+			pluginDirs = coexist.DiscoverPluginDirs(discoverOptionsFromDeps(d, wsDir))
+		}
 		if detected, ok := coexist.DetectToolLoadingFromMCPConfigs(pluginDirs); ok {
 			toolLoading = detected
 		}

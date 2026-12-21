@@ -58,7 +58,7 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
 
   const watermark = island?.watermark ?? diag?.watermark ?? 'ok';
   const wmIsCritical = watermark === 'critical';
-  const wmIsHigh = watermark === 'high';
+  const wmIsHigh = watermark === 'warn' || watermark === 'high';
   const wmClass = wmIsCritical ? 'is-critical' : wmIsHigh ? 'is-warn' : '';
   const wmHighK = Math.round((windowTokens * 0.7) / 1000);
   const wmCritK = Math.round((windowTokens * 0.9) / 1000);

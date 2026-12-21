@@ -393,3 +393,74 @@ func TestBoundedStderrBuffer(t *testing.T) {
 		t.Fatalf("zero-limit Write() = (%d, %v) str=%q", n, err, zero.String())
 	}
 }
+
+func TestMergeWindowsIslandEnvStripsDemoAndDeduplicates(t *testing.T) {
+	base := []string{
+		"PATH=/usr/bin",
+		"AGY_DART_ISLAND_DEMO=1",
+		"agy_dart_island_demo_dump_dir=/tmp/dump",
+		"AGY_DART_ISLAND_SMOKE_EXIT_MS=200",
+		"AGY_DART_ISLAND_CONV_ID=stale-conv",
+		"agy_dart_island_token=old-token",
+		"AGY_DART_ISLAND_MUTEX_SUFFIX=-e2e-123",
+		"AGY_DART_ISLAND_LOG_PATH=/tmp/island.log",
+	}
+	override := []string{
+		"AGY_DART_ISLAND_API_BASE=http://127.0.0.1:1234",
+		"AGY_DART_ISLAND_TOKEN=new-token",
+	}
+	got := mergeWindowsIslandEnv(base, override)
+	m := envSliceToMap(got)
+	for _, stripped := range []string{
+		"AGY_DART_ISLAND_DEMO",
+		"agy_dart_island_demo_dump_dir",
+		"AGY_DART_ISLAND_SMOKE_EXIT_MS",
+		"AGY_DART_ISLAND_CONV_ID",
+		"agy_dart_island_token",
+	} {
+		if _, exists := m[stripped]; exists {
+			t.Fatalf("expected %q to be stripped/replaced, got env=%v", stripped, got)
+		}
+	}
+	if m["AGY_DART_ISLAND_TOKEN"] != "new-token" || m["AGY_DART_ISLAND_API_BASE"] != "http://127.0.0.1:1234" {
+		t.Fatalf("override missing: %v", m)
+	}
+	if m["AGY_DART_ISLAND_MUTEX_SUFFIX"] != "-e2e-123" || m["AGY_DART_ISLAND_LOG_PATH"] != "/tmp/island.log" {
+		t.Fatalf("E2E isolation vars must be preserved: %v", m)
+	}
+	tokenCount := 0
+	for _, kv := range got {
+		if k, _, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, "AGY_DART_ISLAND_TOKEN") {
+			tokenCount++
+		}
+	}
+	if tokenCount != 1 {
+		t.Fatalf("expected 1 AGY_DART_ISLAND_TOKEN entry, got %d in %v", tokenCount, got)
+	}
+}
+
+func TestPopoutCloseClearsSidecarAppStateAndUnknownActionNoMutation(t *testing.T) {
+	pm := NewPopoutManager(config.MapEnv{Vars: map[string]string{"AGY_DART_DISABLE_POPOUT_SPAWN": "1"}}, ModeSidecarApp, "", "", func(tok string) http.Handler {
+		return http.NewServeMux()
+	})
+	st1 := pm.Handle(t.Context(), PopoutRequest{Action: "open"})
+	if !st1.OK || st1.PopoutURL == "" {
+		t.Fatalf("first open failed: %+v", st1)
+	}
+	pm.Close()
+	stClosed := pm.Status()
+	if stClosed.PopoutURL != "" {
+		t.Fatalf("Close() in sidecar-app mode left stale PopoutURL=%q", stClosed.PopoutURL)
+	}
+	st2 := pm.Handle(t.Context(), PopoutRequest{Action: "open"})
+	if !st2.OK || st2.PopoutURL == "" {
+		t.Fatalf("reopen after Close() failed: %+v", st2)
+	}
+	pm.Close()
+
+	tru := true
+	bad := pm.Handle(t.Context(), PopoutRequest{Action: "bogus", AlwaysOnTop: &tru})
+	if bad.OK || pm.Status().AlwaysOnTop {
+		t.Fatalf("unknown action must fail without mutating AlwaysOnTop: bad=%+v status=%+v", bad, pm.Status())
+	}
+}

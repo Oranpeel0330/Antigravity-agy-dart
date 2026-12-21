@@ -1493,3 +1493,66 @@ func TestNetClientFlushesSuppressedSSEAnomalyOnPing(t *testing.T) {
 		t.Fatalf("second log line = %q, want flushed +1 drop", lines2[1])
 	}
 }
+
+func TestFetchSnapshotNowAsyncDropsStaleRetargetedSnapshot(t *testing.T) {
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
+	defer closeRelease()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/island-stream" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+			return
+		}
+		if r.URL.Path == "/api/island-state" && r.URL.Query().Get("conversationId") == "conv-old" {
+			close(started)
+			select {
+			case <-r.Context().Done():
+				close(canceled)
+			case <-release:
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"ok":true,"activeConversationId":"conv-old","activeConversationTitle":"Stale"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"ok":true,"activeConversationId":"conv-new","activeConversationTitle":"Fresh"}`)
+	}))
+	defer srv.Close()
+
+	host, port := hostPort(t, srv.URL)
+	c := NewNetClient(host, port, "tok", nil)
+	defer c.Stop()
+	c.StartStream(false, "conv-old")
+	c.FetchSnapshotNowAsync(false)
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stale snapshot request did not start")
+	}
+
+	c.UpdateStreamTarget(false, "conv-new")
+
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected UpdateStreamTarget to cancel in-flight stale snapshot request")
+	}
+	closeRelease()
+	c.Stop()
+
+	for _, ev := range c.DrainEvents() {
+		if ev.Kind == NetEventSnapshot && strings.Contains(ev.Payload, `"conv-old"`) {
+			t.Fatalf("stale snapshot leaked after retarget: %+v", ev)
+		}
+	}
+}

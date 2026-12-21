@@ -232,22 +232,24 @@ func uniqueSorted(in []string) []string {
 	return out
 }
 
-func cloneMapWithout(base map[string]bool, omit string) map[string]bool {
+func cloneMapWithout(base map[string]bool, omit ...string) map[string]bool {
 	out := make(map[string]bool, len(base))
 	for k, v := range base {
-		if k != omit {
+		if !slices.Contains(omit, k) {
 			out[k] = v
 		}
 	}
 	return out
 }
 
-func cloneMapWith(base map[string]bool, add string) map[string]bool {
-	out := make(map[string]bool, len(base)+1)
+func cloneMapWith(base map[string]bool, add ...string) map[string]bool {
+	out := make(map[string]bool, len(base)+len(add))
 	for k, v := range base {
 		out[k] = v
 	}
-	out[add] = true
+	for _, k := range add {
+		out[k] = true
+	}
 	return out
 }
 
@@ -944,6 +946,10 @@ func ExtractCheckIdentityWithOptions(kind, name, cmd string, opts ExtractOptions
 			cfg.parseFlagsAfterDoubleDash = isCargoTest
 			cfg.positionalAsFilter = isCargoTest
 			cfg.cargoTestMode = isCargoTest
+			if isCargoTest {
+				cfg.filterValueFlags = cloneMapWith(defaultFilterValueFlags, "--features")
+				cfg.selectorValueFlags = cloneMapWithout(defaultSelectorValueFlags, "--workspace", "-w")
+			}
 			id.PathTargets, id.ScopeSelectors, id.Filters, _ = collectArgsV2(subRest, cfg)
 
 		case head == "go":
@@ -960,7 +966,10 @@ func ExtractCheckIdentityWithOptions(kind, name, cmd string, opts ExtractOptions
 				id.Tool = "go"
 			}
 			cfg := baseCfg
-			cfg.narrowingBoolFlags = cloneMapWith(defaultNarrowingBoolFlags, "-short")
+			cfg.filterValueFlags = cloneMapWith(defaultFilterValueFlags, "-tags", "--tags", "--run")
+			cfg.selectorValueFlags = cloneMapWithout(defaultSelectorValueFlags, "-p")
+			cfg.ignoredValueFlags = cloneMapWith(defaultIgnoredValueFlags, "-p", "-count", "--count", "-timeout", "--timeout")
+			cfg.narrowingBoolFlags = cloneMapWith(defaultNarrowingBoolFlags, "-short", "--short")
 			if sub == "run" {
 				preserveTargetOrder = true
 				cfg.sortAll = false
@@ -998,6 +1007,19 @@ func ExtractCheckIdentityWithOptions(kind, name, cmd string, opts ExtractOptions
 			cfg.parseFlagsAfterDoubleDash = true
 			if head == "vitest" || head == "playwright" || head == "cypress" {
 				cfg.skipSubcommands = map[string]bool{"run": true, "test": true}
+			}
+			switch head {
+			case "vitest":
+				cfg.filterValueFlags = cloneMapWith(cloneMapWithout(defaultFilterValueFlags, "--run"), "--exclude")
+			case "pytest":
+				cfg.filterValueFlags = cloneMapWith(defaultFilterValueFlags, "--deselect", "--ignore")
+				cfg.narrowingBoolFlags = cloneMapWith(defaultNarrowingBoolFlags, "--collect-only")
+			case "jest":
+				cfg.filterValueFlags = cloneMapWith(defaultFilterValueFlags, "--testpathpattern", "--testpathignorepatterns")
+				cfg.selectorValueFlags = cloneMapWith(defaultSelectorValueFlags, "--selectprojects")
+			case "mocha":
+				cfg.filterValueFlags = cloneMapWith(defaultFilterValueFlags, "--exclude")
+				cfg.narrowingBoolFlags = cloneMapWith(defaultNarrowingBoolFlags, "--invert")
 			}
 			if jestLike {
 				cfg.narrowingBoolFlags = cloneMapWith(defaultNarrowingBoolFlags, "-o")
@@ -1259,15 +1281,22 @@ func stripSubshellParens(stage string) string {
 }
 
 func selectCheckClauseIndex(clauses []string) int {
-	chosenIdx := -1
+	lastVerifyIdx := -1
+	lastNonSetupIdx := -1
 	for i, c := range clauses {
 		stage := stripSubshellParens(stripEnvPrefix(firstPipeStage(c)))
 		if stage == "" || isSetupClause(stage) {
 			continue
 		}
-		chosenIdx = i
+		lastNonSetupIdx = i
+		if IsRealVerifyCommand(stage) {
+			lastVerifyIdx = i
+		}
 	}
-	return chosenIdx
+	if lastVerifyIdx >= 0 {
+		return lastVerifyIdx
+	}
+	return lastNonSetupIdx
 }
 
 // ClauseWithCwd pairs a shell clause with its normalized stage and the effective

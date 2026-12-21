@@ -7,7 +7,7 @@ import { ApiClient } from '../shared/api-client';
 import { LANG_STORAGE_KEY, t } from '../shared/i18n';
 import { PALETTE_STORAGE_KEY, THEME_STORAGE_KEY } from '../shared/theme';
 import { App } from './components/App';
-import { HANDOFF_GREETING_STORAGE_KEY } from './handoff-prompt';
+import { buildSemanticHandoffPrompt, HANDOFF_GREETING_STORAGE_KEY } from './handoff-prompt';
 import { mountDashboard } from './main';
 import { createDashboardStore, type DashboardStore } from './store';
 
@@ -1050,5 +1050,124 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
     expect(store.getState().lastError).toBe(
       t('zh', 'partialRefreshError', { endpoints: 'stats', err: 'stats boom' })
     );
+  });
+
+  it('maps Go backend watermark, safety statuses, update availability, keepalive hydration/rollback, and cross-window resume', async () => {
+    const calls: CallRecord[] = [];
+    let omitGlobalMax = true;
+    let failSetGlobal = false;
+    const baseFetch = createMockBackend(calls);
+    const wrappedFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/watchdog/action') && failSetGlobal) {
+        return jsonResp({ ok: false, error: 'boom' }, 500);
+      }
+      if (url.includes('/api/watchdog') && !url.includes('/action')) {
+        const res = await baseFetch(input, init);
+        const body = (await res.json()) as Record<string, unknown>;
+        if (omitGlobalMax) {
+          delete body.globalTtlKeepaliveMaxCount;
+        } else {
+          body.globalTtlKeepaliveMaxCount = 5;
+        }
+        return jsonResp(body);
+      }
+      if (url.includes('/api/version')) {
+        return jsonResp({
+          ok: true,
+          status: 'current',
+          currentVersion: '2.6.0',
+          latestVersion: '2.5.0',
+        });
+      }
+      if (url.includes('/api/safety-audit')) {
+        return jsonResp({
+          ok: true,
+          status: '429_avalanche',
+          audit: { status: '429_avalanche', precheckCalls: 10, heavyCalls: 3, rateLimit429Count: 2, fallbackEscalationCount: 1 },
+        });
+      }
+      if (url.includes('/api/cache-diag')) {
+        const res = await baseFetch(input, init);
+        const body = (await res.json()) as Record<string, unknown>;
+        body.watermark = 'warn';
+        return jsonResp(body);
+      }
+      if (url.includes('/api/island-state')) {
+        const res = await baseFetch(input, init);
+        const body = (await res.json()) as Record<string, unknown>;
+        body.watermark = 'warn';
+        return jsonResp(body);
+      }
+      return baseFetch(input, init);
+    };
+
+    const api = new ApiClient({
+      locationSearch: '',
+      doc: document,
+      fetchImpl: wrappedFetch,
+    });
+    const store = createDashboardStore({ api, doc: document, storage: localStorage, pollIntervalMs: 60_000 });
+    const container = document.createElement('div');
+    container.id = 'app';
+    document.body.appendChild(container);
+    root = container;
+    activeStore = store;
+    render(<App store={store} />, container);
+    store.start();
+    await flushUi();
+
+    // globalKeepaliveHydrated stays false when field omitted.
+    expect(store.getState().globalKeepaliveHydrated).toBe(false);
+    omitGlobalMax = false;
+    await store.refreshAll(false);
+    await flushUi();
+    expect(store.getState().globalKeepaliveHydrated).toBe(true);
+    expect(store.getState().globalKeepaliveMax).toBe(5);
+
+    // HTTP 500 rolls back optimistic globalKeepaliveMax.
+    failSetGlobal = true;
+    await store.setGlobalKeepalive(10);
+    expect(store.getState().globalKeepaliveMax).toBe(5);
+
+    // Watermark 'warn' renders warning state, not OK.
+    expect(document.getElementById('kv-cache-card')?.className).toContain('is-warn');
+    expect(document.getElementById('kv-watermark-badge')?.className).toContain('is-warn');
+
+    // Safety audit '429_avalanche' renders danger badge.
+    expect(document.getElementById('safety-status-badge')?.className).toContain('is-danger');
+
+    // status === 'current' never offers a downgrade banner.
+    expect(document.querySelector('.update-banner')).toBeNull();
+
+    // buildSemanticHandoffPrompt uses ctx_resume, never nonexistent agy-dart resume.
+    const prompt = buildSemanticHandoffPrompt(
+      {
+        sessionId: 'sess-123',
+        workspace: '/ws',
+        branch: 'main',
+        gitDiffStat: '',
+        stallContext: null,
+        checkpoint: {
+          worktree: '/ws',
+          modifiedFiles: [],
+          modifiedFileCount: 0,
+          lastTest: null,
+          lastBuild: null,
+          updatedAt: '',
+        },
+        recentSources: [],
+        userConstraints: [],
+        openTasks: [],
+        summary: 's',
+        markdown: 'm',
+        redactedSecrets: 0,
+        truncated: false,
+      },
+      'en',
+      { mode: 'none', custom: '' }
+    );
+    expect(prompt).not.toContain('agy-dart resume');
+    expect(prompt).toContain('ctx_resume({"sessionId":"sess-123"})');
   });
 });

@@ -1149,16 +1149,18 @@ func rhDeliveredBody(step map[string]any, target *rhTarget, cwd string, plainOnl
 }
 
 type rhBatch struct {
-	plannerOffset int64
-	plannerLen    int
-	plannerRaw    []byte
-	planner       map[string]any
-	calls         []map[string]any
-	pending       map[int]bool
-	grouped       bool
-	requireID     bool
-	receipts      []*rhPair
-	stepsSeen     map[int]bool
+	plannerOffset     int64
+	plannerLen        int
+	plannerRaw        []byte
+	planner           map[string]any
+	calls             []map[string]any
+	pending           map[int]bool
+	grouped           bool
+	requireID         bool
+	receipts          []*rhPair
+	groupReplies      int
+	countedUnfinished bool
+	stepsSeen         map[int]bool
 }
 
 func newRHBatch(offset int64, raw []byte, planner map[string]any) *rhBatch {

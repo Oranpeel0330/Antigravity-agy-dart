@@ -1581,6 +1581,128 @@ func TestCrossSlotClearingHeadGuard(t *testing.T) {
 		if cp.LastTest.OK || cp.LastTest.Outcome != "timeout" || cp.LastTest.Command != headCmd || cp.LastTest.CheckKey != "head:timeout-outcome" {
 			t.Fatalf("expected outcome=timeout slot to block full clear to pass, got %+v", cp.LastTest)
 		}
+		if cp.LastTest.PreviousFailure != nil {
+			t.Fatalf("expected timeout full clear to clear PreviousFailure, got %+v", cp.LastTest.PreviousFailure)
+		}
+	})
+
+	t.Run("missing_details_blocks_full_clear", func(t *testing.T) {
+		db, err := Open(pathutil.Abs(filepath.Join(t.TempDir(), "s.db")), CreateIfMissing, ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		sess := identity.SessionID("cross-full-clear-missing")
+		seedSlot(t, db, sess, VerificationSlot{
+			Command:            "run_checks",
+			Name:               "head-missing",
+			CheckKey:           "head:missing",
+			OK:                 false,
+			Outcome:            "fail",
+			MissingDetails:     true,
+			ExitCode:           &failCode,
+			Summary:            "missing summary",
+			UnresolvedCount:    1,
+			UnresolvedFailures: makeFailures()[:1],
+			At:                 "2026-12-17T00:00:10Z",
+		})
+		cp, err := db.RecordVerification(sess, Verification{
+			Kind:           "build",
+			RuleID:         "run_checks",
+			Command:        buildCmd,
+			CheckKey:       buildID.CheckKey,
+			ExitCode:       &zero,
+			Passed:         &passedTrue,
+			Outcome:        "pass",
+			PassedCommands: []BatchCheckItem{{Name: "alpha", Command: testFailCmd}},
+			Worktree:       ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cp.LastTest.OK || cp.LastTest.Outcome == "pass" {
+			t.Fatalf("MissingDetails slot must not flip to pass on cross-slot full clear: %+v", cp.LastTest)
+		}
+	})
+
+	t.Run("head_advance_clears_stale_batch_metadata", func(t *testing.T) {
+		db, err := Open(pathutil.Abs(filepath.Join(t.TempDir(), "s.db")), CreateIfMissing, ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		sess := identity.SessionID("cross-head-batch-meta")
+		if _, err := db.RecordVerification(sess, Verification{
+			Kind:            "test",
+			RuleID:          "run_checks",
+			Command:         testFailCmd,
+			ExitCode:        &failCode,
+			Passed:          &passedFalse,
+			Outcome:         "fail",
+			BatchTotalCount: 2,
+			BatchCommands:   []BatchCheckItem{{Name: "alpha", Command: testFailCmd}, {Name: "beta", Command: testKeepCmd}},
+			FailedCommands: []BatchCheckItem{
+				{Name: "alpha", Command: testFailCmd, ExitCode: &failCode, FailureExcerpt: "FAIL alpha"},
+				{Name: "beta", Command: testKeepCmd, ExitCode: &failCode, FailureExcerpt: "FAIL beta"},
+			},
+			Worktree: ws,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		cp, err := db.RecordVerification(sess, Verification{
+			Kind:           "build",
+			RuleID:         "run_checks",
+			Command:        buildCmd,
+			ExitCode:       &zero,
+			Passed:         &passedTrue,
+			Outcome:        "pass",
+			PassedCommands: []BatchCheckItem{{Name: "b", Command: buildCmd}, {Name: "alpha", Command: testFailCmd}},
+			Worktree:       ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cp.LastTest.BatchTotalCount != 0 || len(cp.LastTest.BatchKeys) > 0 || len(cp.LastTest.BatchCommands) > 0 {
+			t.Fatalf("head advance left stale batch metadata: total=%d keys=%v cmds=%v",
+				cp.LastTest.BatchTotalCount, cp.LastTest.BatchKeys, cp.LastTest.BatchCommands)
+		}
+	})
+
+	t.Run("long_command_over_140_bytes_resolved_by_broad_pass", func(t *testing.T) {
+		db, err := Open(pathutil.Abs(filepath.Join(t.TempDir(), "s.db")), CreateIfMissing, ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		sess := identity.SessionID("long-cmd-140")
+		longCmd := "go test ./pkg/" + strings.Repeat("a", 160)
+		if _, err := db.RecordVerification(sess, Verification{
+			Kind:           "test",
+			RuleID:         "run_checks",
+			Command:        longCmd,
+			ExitCode:       &failCode,
+			Passed:         &passedFalse,
+			Outcome:        "fail",
+			FailureExcerpt: "FAIL long",
+			Worktree:       ws,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		cp, err := db.RecordVerification(sess, Verification{
+			Kind:     "test",
+			RuleID:   "test-runner",
+			Command:  "go test ./...",
+			ExitCode: &zero,
+			Passed:   &passedTrue,
+			Outcome:  "pass",
+			Worktree: ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cp.LastTest.UnresolvedCount != 0 {
+			t.Fatalf("broad pass failed to resolve >140B failed command: unresolved=%d slot=%+v", cp.LastTest.UnresolvedCount, cp.LastTest)
+		}
 	})
 
 	_ = passedFalse

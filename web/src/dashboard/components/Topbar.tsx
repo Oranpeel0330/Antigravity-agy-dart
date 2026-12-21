@@ -112,9 +112,10 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
   const updateAvailable =
     verIsStatus &&
     verInfo &&
+    'status' in verInfo &&
+    (verInfo.status === 'update' || verInfo.status === 'update_available') &&
     'latestVersion' in verInfo &&
-    Boolean(verInfo.latestVersion) &&
-    verInfo.latestVersion !== verInfo.currentVersion;
+    Boolean(verInfo.latestVersion);
   const verError = verInfo && 'error' in verInfo ? verInfo.error : '';
 
   const showBanner =

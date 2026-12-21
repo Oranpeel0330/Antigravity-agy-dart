@@ -140,6 +140,55 @@ func parseEd25519PublicKeyPEM(pemText string) (ed25519.PublicKey, error) {
 }
 
 func ValidateDownloadURL(rawURL string) (*url.URL, error) {
+	return validateDownloadURLInternal(rawURL, true, 0)
+}
+
+func ValidateAssetURL(rawURL string) (*url.URL, error) {
+	return validateDownloadURLInternal(rawURL, false, 0)
+}
+
+func ValidateReleaseURL(rawURL string) (*url.URL, error) {
+	clean := strings.TrimSpace(rawURL)
+	if clean == "" || hasUnsafeCanonicalURL(clean) {
+		return nil, ErrDisallowedURL
+	}
+	u, err := url.Parse(clean)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Port() != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
+		return nil, ErrDisallowedURL
+	}
+	if strings.ToLower(u.Hostname()) != "github.com" {
+		return nil, fmt.Errorf("%w: release host %s", ErrDisallowedURL, u.Hostname())
+	}
+	if !hasSafeRepoPathPrefix(u, "/"+Repo+"/") {
+		return nil, fmt.Errorf("%w: release path %s", ErrDisallowedURL, u.Path)
+	}
+	return u, nil
+}
+
+func hasUnsafeCanonicalURL(raw string) bool {
+	if strings.ContainsAny(raw, "?#\\") {
+		return true
+	}
+	lower := strings.ToLower(raw)
+	return strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") ||
+		strings.Contains(lower, "%252e") || strings.Contains(lower, "%252f") || strings.Contains(lower, "%255c")
+}
+
+func hasSafeRepoPathPrefix(u *url.URL, prefix string) bool {
+	escaped := u.EscapedPath()
+	lowerEsc := strings.ToLower(escaped)
+	if strings.Contains(escaped, "..") || strings.Contains(escaped, `\`) ||
+		strings.Contains(lowerEsc, "%2e") || strings.Contains(lowerEsc, "%2f") || strings.Contains(lowerEsc, "%5c") ||
+		strings.Contains(lowerEsc, "%252e") || strings.Contains(lowerEsc, "%252f") || strings.Contains(lowerEsc, "%255c") {
+		return false
+	}
+	return strings.HasPrefix(strings.ToLower(u.Path), strings.ToLower(prefix))
+}
+
+func validateDownloadURLInternal(rawURL string, allowRedirectTargets bool, depth int) (*url.URL, error) {
+	if depth > 1 {
+		return nil, ErrDisallowedURL
+	}
 	clean := strings.TrimSpace(rawURL)
 	if clean == "" {
 		return nil, ErrDisallowedURL
@@ -151,9 +200,42 @@ func ValidateDownloadURL(rawURL string) (*url.URL, error) {
 	if u.Port() != "" {
 		return nil, ErrDisallowedURL
 	}
+	if !allowRedirectTargets && (u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || hasUnsafeCanonicalURL(clean)) {
+		return nil, ErrDisallowedURL
+	}
 	host := strings.ToLower(u.Hostname())
 	if !AllowedDownloadHosts[host] {
 		return nil, fmt.Errorf("%w: %s", ErrDisallowedURL, host)
+	}
+	switch host {
+	case "github.com":
+		if !hasSafeRepoPathPrefix(u, "/"+Repo+"/releases/download/") {
+			return nil, fmt.Errorf("%w: %s", ErrDisallowedURL, u.Path)
+		}
+	case "raw.githubusercontent.com", "codeload.github.com":
+		if !hasSafeRepoPathPrefix(u, "/"+Repo+"/") {
+			return nil, fmt.Errorf("%w: %s", ErrDisallowedURL, u.Path)
+		}
+	case "api.github.com":
+		if !hasSafeRepoPathPrefix(u, "/repos/"+Repo+"/") {
+			return nil, fmt.Errorf("%w: %s", ErrDisallowedURL, u.Path)
+		}
+	case "cdn.jsdelivr.net":
+		if !hasSafeRepoPathPrefix(u, "/gh/"+Repo+"@") {
+			return nil, fmt.Errorf("%w: %s", ErrDisallowedURL, u.Path)
+		}
+	case "ghfast.top", "gh-proxy.com":
+		inner := strings.TrimPrefix(u.Path, "/")
+		if inner == "" || strings.Contains(u.RawPath, "%") {
+			return nil, ErrDisallowedURL
+		}
+		if _, err := validateDownloadURLInternal(inner, false, depth+1); err != nil {
+			return nil, ErrDisallowedURL
+		}
+	case "objects.githubusercontent.com", "release-assets.githubusercontent.com":
+		if !allowRedirectTargets {
+			return nil, fmt.Errorf("%w: %s", ErrDisallowedURL, host)
+		}
 	}
 	return u, nil
 }

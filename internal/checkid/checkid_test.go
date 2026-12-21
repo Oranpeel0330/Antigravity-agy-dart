@@ -396,3 +396,110 @@ func TestShardIdentityPreserved(t *testing.T) {
 		t.Fatalf("expected --shard 1/2 and 2/2 to be distinct, got %q vs %q", g1.CheckKey, g2.CheckKey)
 	}
 }
+
+func TestFlagParsingAndTrailingEchoSelection(t *testing.T) {
+	// pytest narrowing flags
+	if DoesPassResolveFailure(ExtractCheckIdentity("test", "", "pytest --deselect tests/a.py::test_x"), ExtractCheckIdentity("test", "", "pytest")) {
+		t.Fatal("pytest --deselect must not resolve broad pytest")
+	}
+	if DoesPassResolveFailure(ExtractCheckIdentity("test", "", "pytest --ignore tests/slow"), ExtractCheckIdentity("test", "", "pytest")) {
+		t.Fatal("pytest --ignore must not resolve broad pytest")
+	}
+	if DoesPassResolveFailure(ExtractCheckIdentity("test", "", "pytest --collect-only"), ExtractCheckIdentity("test", "", "pytest")) {
+		t.Fatal("pytest --collect-only must not resolve broad pytest")
+	}
+
+	// vitest --run (boolean) and --exclude
+	vRun := ExtractCheckIdentity("test", "", "vitest --run src/a.test.ts")
+	vSub := ExtractCheckIdentity("test", "", "vitest run src/a.test.ts")
+	if vRun.CheckKey != vSub.CheckKey {
+		t.Fatalf("vitest --run mismatch: %q vs %q", vRun.CheckKey, vSub.CheckKey)
+	}
+	if DoesPassResolveFailure(ExtractCheckIdentity("test", "", "vitest run --exclude src/slow.test.ts"), ExtractCheckIdentity("test", "", "vitest run")) {
+		t.Fatal("vitest --exclude must not resolve broad vitest")
+	}
+
+	// jest flags
+	if DoesPassResolveFailure(ExtractCheckIdentity("test", "", "jest --testPathPattern foo"), ExtractCheckIdentity("test", "", "jest")) {
+		t.Fatal("jest --testPathPattern must not resolve broad jest")
+	}
+	if DoesPassResolveFailure(ExtractCheckIdentity("test", "", "jest --testPathIgnorePatterns slow"), ExtractCheckIdentity("test", "", "jest")) {
+		t.Fatal("jest --testPathIgnorePatterns must not resolve broad jest")
+	}
+	if DoesPassResolveFailure(ExtractCheckIdentity("test", "", "jest --selectProjects api"), ExtractCheckIdentity("test", "", "jest")) {
+		t.Fatal("jest --selectProjects must not resolve broad jest")
+	}
+
+	// mocha flags
+	if DoesPassResolveFailure(ExtractCheckIdentity("test", "", "mocha --exclude slow.js"), ExtractCheckIdentity("test", "", "mocha")) {
+		t.Fatal("mocha --exclude must not resolve broad mocha")
+	}
+	if DoesPassResolveFailure(ExtractCheckIdentity("test", "", "mocha --invert --grep foo"), ExtractCheckIdentity("test", "", "mocha")) {
+		t.Fatal("mocha --invert must not resolve broad mocha")
+	}
+
+	// go test ignored runtime flags (-count, -timeout, -p) and narrowing -tags
+	goBase := ExtractCheckIdentity("test", "", "go test ./pkg/a")
+	for _, cmd := range []string{
+		"go test -count 1 ./pkg/a",
+		"go test -count=1 ./pkg/a",
+		"go test -timeout 30s ./pkg/a",
+		"go test -p 4 ./pkg/a",
+	} {
+		if got := ExtractCheckIdentity("test", "", cmd); got.CheckKey != goBase.CheckKey {
+			t.Fatalf("%q got %q (paths=%v sel=%v), want %q", cmd, got.CheckKey, got.PathTargets, got.ScopeSelectors, goBase.CheckKey)
+		}
+	}
+	if DoesPassResolveFailure(ExtractCheckIdentity("test", "", "go test -tags integration ./pkg/a"), goBase) {
+		t.Fatal("go test -tags must not resolve untagged go test")
+	}
+
+	// cargo test --features and --workspace --
+	if DoesPassResolveFailure(ExtractCheckIdentity("test", "", "cargo test --features extra"), ExtractCheckIdentity("test", "", "cargo test")) {
+		t.Fatal("cargo test --features must not resolve broad cargo test")
+	}
+	cargoWs := ExtractCheckIdentity("test", "", "cargo test --workspace -- my_test")
+	if len(cargoWs.ScopeSelectors) != 0 || len(cargoWs.Filters) == 0 {
+		t.Fatalf("cargo test --workspace -- my_test misparsed: sel=%v filters=%v", cargoWs.ScopeSelectors, cargoWs.Filters)
+	}
+
+	// Trailing echo done must not collapse distinct go test clauses.
+	eA := ExtractCheckIdentity("test", "", "go test ./pkg/a && echo done")
+	eB := ExtractCheckIdentity("test", "", "go test ./pkg/b && echo done")
+	if eA.CheckKey == eB.CheckKey || eA.CheckKey != "test:go-test:pkg/a" || eB.CheckKey != "test:go-test:pkg/b" {
+		t.Fatalf("trailing echo collision: a=%q b=%q", eA.CheckKey, eB.CheckKey)
+	}
+}
+
+func TestGoDoubleDashFlagsStayNarrowAndVitestRunStaysBroad(t *testing.T) {
+	broadGo := ExtractCheckIdentity("test", "", "go test ./...")
+	narrowFail := ExtractCheckIdentity("test", "", "go test -run=TestBad ./...")
+	if !broadGo.IsBroad {
+		t.Fatalf("expected go test ./... to be broad, got %+v", broadGo)
+	}
+
+	narrowCmds := []string{
+		"go test --run=TestOther ./...",
+		"go test --run TestOther .",
+		"go test --tags=unit ./...",
+		"go test --tags unit ./...",
+		"go test --short ./...",
+	}
+	for _, cmd := range narrowCmds {
+		id := ExtractCheckIdentity("test", "", cmd)
+		if id.IsBroad {
+			t.Fatalf("expected %q to stay narrow (IsBroad=false), got %+v", cmd, id)
+		}
+		if DoesPassResolveFailure(id, broadGo) {
+			t.Fatalf("narrow pass %q must NOT resolve broad failure %q", cmd, "go test ./...")
+		}
+		if DoesPassResolveFailure(id, narrowFail) {
+			t.Fatalf("narrow pass %q must NOT resolve distinct failure %q", cmd, "go test -run=TestBad ./...")
+		}
+	}
+
+	vitestRun := ExtractCheckIdentity("test", "", "vitest --run")
+	if !vitestRun.IsBroad {
+		t.Fatalf("expected vitest --run to stay broad (IsBroad=true), got %+v", vitestRun)
+	}
+}

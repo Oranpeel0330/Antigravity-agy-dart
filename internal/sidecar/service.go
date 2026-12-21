@@ -54,11 +54,12 @@ type Service struct {
 	stream    *IslandStreamHub
 	startedTs int64
 
-	mu         sync.Mutex
-	paused     bool
-	cliFilter  bool
-	readDedup  bool
-	exemptions []string
+	mu               sync.Mutex
+	paused           bool
+	cliFilter        bool
+	readDedup        bool
+	exemptions       []string
+	exemptCategories []string
 }
 
 func NewService(deps ServiceDeps) *Service {
@@ -604,7 +605,11 @@ func (s *Service) handleHandoff(ctx context.Context, r *http.Request, data map[s
 
 	var txPath pathutil.Abs
 	if confirmedConv {
-		if p, err := transcript.LocateTranscript(identity.ConvID(responseConvID)); err == nil {
+		var geminiDir string
+		if s.deps.Env != nil {
+			geminiDir, _ = s.deps.Env.Lookup("ANTIGRAVITY_GEMINI_DIR")
+		}
+		if p, _, err := transcript.LocateTranscriptForCacheDiagWithEnv(identity.ConvID(responseConvID), home, geminiDir); err == nil {
 			txPath = p
 		}
 	}
@@ -725,7 +730,7 @@ func (s *Service) handleIslandState(ctx context.Context, _ *http.Request, data m
 
 func isReservedIslandConvID(id string) bool {
 	low := strings.ToLower(strings.TrimSpace(id))
-	return low == "" || low == "default" || low == "__unbound__" || low == "all" || low == "app" || low == "lifetime"
+	return low == "" || low == "default" || low == "__unbound__" || low == "all" || low == "app" || low == "lifetime" || low == "global"
 }
 
 func isSafeConvIDValue(id string) bool {
@@ -1086,6 +1091,17 @@ func (h *IslandStreamHub) remove(target *sseClient) {
 	}
 }
 
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes])
+}
+
 func (s *Service) handleSearch(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
 	if err := validateStringFields(data, "sourceId", "conversationId", "sessionId", "scope"); err != nil {
 		return nil, err
@@ -1104,20 +1120,13 @@ func (s *Service) handleSearch(_ context.Context, _ *http.Request, data map[stri
 			if !ok {
 				return nil, badRequest("Each item in 'queries' must be a string")
 			}
-			if len(str) > MaxSearchQueryChars {
-				str = str[:MaxSearchQueryChars]
-			}
-			queries = append(queries, str)
+			queries = append(queries, truncateRunes(str, MaxSearchQueryChars))
 		}
 	} else {
 		if err := validateStringFields(data, "query"); err != nil {
 			return nil, err
 		}
-		q := strField(data, "query")
-		if len(q) > MaxSearchQueryChars {
-			q = q[:MaxSearchQueryChars]
-		}
-		queries = []string{q}
+		queries = []string{truncateRunes(strField(data, "query"), MaxSearchQueryChars)}
 	}
 	if s.deps.DB == nil {
 		return SearchResponse{
@@ -1290,21 +1299,22 @@ func (s *Service) handleCutoff(_ context.Context, _ *http.Request, data map[stri
 		return nil, badRequest("cutoffBytes is required")
 	}
 	num, ok := rawVal.(float64)
-	if !ok || num < 0 {
-		return nil, badRequest("cutoffBytes must be a non-negative number")
+	if !ok || math.IsNaN(num) || math.IsInf(num, 0) || math.Trunc(num) != num || num < 0 || num > float64(math.MaxInt32) {
+		return nil, badRequest("cutoffBytes must be a finite non-negative integer within range")
 	}
+	cutoff := int(num)
 	if s.deps.DB != nil {
 		scope, sess, err := resolveSessionScope(data)
 		if err != nil {
 			return nil, err
 		}
 		if scope == "app" || scope == "lifetime" {
-			_ = store.SetMeta(s.deps.DB.Q, store.KeyCutoffGlobal(), int(num))
+			_ = store.SetMeta(s.deps.DB.Q, store.KeyCutoffGlobal(), cutoff)
 		} else {
-			_ = store.SetMeta(s.deps.DB.Q, store.KeyCutoffSession(sess), int(num))
+			_ = store.SetMeta(s.deps.DB.Q, store.KeyCutoffSession(sess), cutoff)
 		}
 	}
-	return CutoffResponse{OK: true, CutoffBytes: int(num)}, nil
+	return CutoffResponse{OK: true, CutoffBytes: cutoff}, nil
 }
 
 func (s *Service) handleExemptions(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
@@ -1315,20 +1325,54 @@ func (s *Service) handleExemptions(_ context.Context, _ *http.Request, data map[
 	ext := strField(data, "ext")
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if action == "add" && ext != "" {
-		s.exemptions = append(s.exemptions, ext)
-	} else if action == "remove" && ext != "" {
-		filtered := s.exemptions[:0]
-		for _, item := range s.exemptions {
-			if item != ext {
-				filtered = append(filtered, item)
+	switch action {
+	case "add":
+		if ext != "" {
+			found := false
+			for _, item := range s.exemptions {
+				if item == ext {
+					found = true
+					break
+				}
+			}
+			if !found {
+				s.exemptions = append(s.exemptions, ext)
 			}
 		}
-		s.exemptions = filtered
+	case "remove":
+		if ext != "" {
+			filtered := s.exemptions[:0]
+			for _, item := range s.exemptions {
+				if item != ext {
+					filtered = append(filtered, item)
+				}
+			}
+			s.exemptions = filtered
+		}
+	case "toggleCategory":
+		if ext != "" {
+			idx := -1
+			for i, item := range s.exemptCategories {
+				if item == ext {
+					idx = i
+					break
+				}
+			}
+			if idx >= 0 {
+				s.exemptCategories = append(s.exemptCategories[:idx], s.exemptCategories[idx+1:]...)
+			} else {
+				s.exemptCategories = append(s.exemptCategories, ext)
+			}
+		}
+	case "reset":
+		s.exemptions = nil
+		s.exemptCategories = nil
 	}
 	out := make([]string, len(s.exemptions))
 	copy(out, s.exemptions)
-	return ExemptionsResponse{OK: true, Exemptions: out}, nil
+	cats := make([]string, len(s.exemptCategories))
+	copy(cats, s.exemptCategories)
+	return ExemptionsResponse{OK: true, Exemptions: out, ActiveCategories: cats}, nil
 }
 
 func (s *Service) handleToggleActive(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
@@ -1432,22 +1476,27 @@ func (s *Service) handleMaintenance(ctx context.Context, _ *http.Request, data m
 	}
 	action := strField(data, "action")
 	if action == "uiAppearance" {
-		theme := strings.ToLower(strField(data, "theme"))
-		if data["theme"] != nil && !validUIThemeModes[theme] {
-			return nil, badRequest("Invalid 'theme' value: expected one of auto, light, mocha")
+		app := s.currentUIAppearance()
+		if data["theme"] != nil {
+			theme := strings.ToLower(strField(data, "theme"))
+			if !validUIThemeModes[theme] {
+				return nil, badRequest("Invalid 'theme' value: expected one of auto, light, mocha")
+			}
+			app.Theme = theme
 		}
-		palette := strings.ToLower(strField(data, "palette"))
-		if data["palette"] != nil && !validUIPalettes[palette] {
-			return nil, badRequest("Invalid 'palette' value: expected a supported palette")
+		if data["palette"] != nil {
+			palette := strings.ToLower(strField(data, "palette"))
+			if !validUIPalettes[palette] {
+				return nil, badRequest("Invalid 'palette' value: expected a supported palette")
+			}
+			app.Palette = palette
 		}
-		lang := strings.ToLower(strField(data, "lang"))
-		if data["lang"] != nil && !validUILocales[lang] {
-			return nil, badRequest("Invalid 'lang' value: expected 'zh' or 'en'")
-		}
-		app := store.UIAppearance{
-			Theme:   theme,
-			Palette: palette,
-			Lang:    lang,
+		if data["lang"] != nil {
+			lang := strings.ToLower(strField(data, "lang"))
+			if !validUILocales[lang] {
+				return nil, badRequest("Invalid 'lang' value: expected 'zh' or 'en'")
+			}
+			app.Lang = lang
 		}
 		if s.deps.DB == nil {
 			return nil, &apiError{status: http.StatusServiceUnavailable, message: "Database unavailable; UI appearance changes were not persisted"}

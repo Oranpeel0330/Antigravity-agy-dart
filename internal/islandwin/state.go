@@ -124,7 +124,7 @@ func IsValidTargetConvID(raw string) bool {
 		}
 	}
 	switch toLowerASCII(s) {
-	case "default", "app", "all", "lifetime", "session", "__unbound__", "null", "undefined":
+	case "default", "app", "all", "lifetime", "session", "global", "__unbound__", "null", "undefined":
 		return false
 	}
 	for i := 0; i < len(s); i++ {
@@ -414,6 +414,23 @@ func (s *IslandState) ApplyQuotaJSON(q map[string]any) {
 	s.QuotaWkPct, s.QuotaWkResetAtMs, s.QuotaWkLevel = -1, 0, "ok"
 }
 
+func clampFloatToInt(val float64, lo, hi int) int {
+	if math.IsNaN(val) || val <= float64(lo) {
+		return lo
+	}
+	if val >= float64(hi) {
+		return hi
+	}
+	return int(val)
+}
+
+func clampedJSONInt(v any, def, lo, hi int) int {
+	if f, ok := jsonNumber(v); ok {
+		return clampFloatToInt(f, lo, hi)
+	}
+	return clampFloatToInt(float64(def), lo, hi)
+}
+
 func quotaBucket(v any) (pct int, resetAtMs int64, level string) {
 	b, ok := jsonObject(v)
 	if !ok || jAsBool(b["disabled"], false) {
@@ -423,7 +440,7 @@ func quotaBucket(v any) (pct int, resetAtMs int64, level string) {
 	if !ok {
 		return -1, 0, "ok"
 	}
-	pct = min(max(int(int32(int64(math.Round(rp)))), 0), 100)
+	pct = clampFloatToInt(math.Round(rp), 0, 100)
 	resetAtMs = jAsInt64(b["resetAtMs"], 0)
 	level = "ok"
 	if l, present := b["level"]; present {
@@ -488,13 +505,13 @@ func (s *IslandState) ApplySnapshotJSON(rawJSON string, nowMs int64) SnapshotApp
 			s.ActiveConvID = ""
 		}
 	}
-	if titleVal, present := snap["activeConversationTitle"]; present {
+	if hasSnapConvField && s.AutoFollow && s.ActiveConvID == "" {
+		s.ActiveConvTitle = ""
+	} else if titleVal, present := snap["activeConversationTitle"]; present {
 		if s.AutoFollow || s.LockedConvID == "" || snapConvID == s.LockedConvID {
 			title, _ := jsonString(titleVal)
 			s.ActiveConvTitle = trimASCII(title)
 		}
-	} else if hasSnapConvField && s.AutoFollow && s.ActiveConvID == "" {
-		s.ActiveConvTitle = ""
 	}
 	out.TargetConvChanged = s.ResolveTargetConvID() != prevTargetConv
 	out.TitleChanged = s.ActiveConvTitle != prevTitle
@@ -514,26 +531,26 @@ func (s *IslandState) ApplySnapshotJSON(rawJSON string, nowMs int64) SnapshotApp
 	}
 
 	winTok := 200000
-	if wt := snap["windowTokens"]; jAsInt(wt, 0) > 0 {
-		winTok = jAsInt(wt, 200000)
+	if wt := snap["windowTokens"]; clampedJSONInt(wt, 0, 0, math.MaxInt32) > 0 {
+		winTok = clampedJSONInt(wt, 200000, 1, math.MaxInt32)
 	}
 	s.WindowTokens = winTok
 
 	if jAsBool(snap["hasUsage"], false) {
 		s.HasUsage = true
-		s.ContextTokens = max(0, jAsInt(snap["contextTokens"], 0))
-		s.ContextPct = min(max(jAsInt(snap["contextPct"], 0), 0), 100)
+		s.ContextTokens = clampedJSONInt(snap["contextTokens"], 0, 0, math.MaxInt32)
+		s.ContextPct = clampedJSONInt(snap["contextPct"], 0, 0, 100)
 		if wm, ok := jsonString(snap["watermark"]); ok {
 			s.Watermark = normalizeWatermark(wm)
 		} else {
 			s.Watermark = "ok"
 		}
 		s.TTLMax = 300
-		if tm := snap["ttlMaxSec"]; jAsInt(tm, 0) >= 30 {
-			s.TTLMax = jAsInt(tm, 300)
+		if tm := snap["ttlMaxSec"]; clampedJSONInt(tm, 0, 0, math.MaxInt32) >= 30 {
+			s.TTLMax = clampedJSONInt(tm, 300, 30, math.MaxInt32)
 		}
-		if tr := snap["ttlRemainingSec"]; jsonIsNumber(tr) && jAsInt(tr, -1) >= 0 {
-			s.TTLRem = jAsInt(tr, -1)
+		if tr := snap["ttlRemainingSec"]; jsonIsNumber(tr) && jAsDouble(tr, -1) >= 0 {
+			s.TTLRem = clampedJSONInt(tr, -1, 0, math.MaxInt32)
 			s.TTLSyncedAtMs = nowMs
 		} else {
 			s.TTLRem = -1
@@ -733,8 +750,8 @@ func sessionTitle(sess map[string]any) string {
 func (s *IslandState) BuildLegacyMergedSnapshot(status map[string]any, pick WatchdogPickResult, kv map[string]any) map[string]any {
 	winTok := 200000
 	if mp, ok := jsonObject(kv["modelProfile"]); ok {
-		if wt := mp["windowTokens"]; jAsInt(wt, 0) > 0 {
-			winTok = jAsInt(wt, 200000)
+		if wt := mp["windowTokens"]; clampedJSONInt(wt, 0, 0, math.MaxInt32) > 0 {
+			winTok = clampedJSONInt(wt, 200000, 1, math.MaxInt32)
 		}
 	}
 	hasU := false
@@ -744,25 +761,25 @@ func (s *IslandState) BuildLegacyMergedSnapshot(status map[string]any, pick Watc
 	}
 	curTok := 0
 	if ct := kv["currentContextTokens"]; hasU && jsonIsNumber(ct) {
-		curTok = max(0, jAsInt(ct, 0))
+		curTok = clampedJSONInt(ct, 0, 0, math.MaxInt32)
 	}
 	pctVal := 0
 	if hasU {
-		pctVal = min(max(int(int32(int64(math.Round(float64(curTok)*100.0/float64(winTok))))), 0), 100)
+		pctVal = clampFloatToInt(math.Round(float64(curTok)*100.0/float64(winTok)), 0, 100)
 	}
 	wmVal := "ok"
 	if wm, ok := jsonString(kv["watermark"]); hasU && ok {
 		wmVal = normalizeWatermark(wm)
 	}
 	ttlMaxVal := 300
-	if ct := kv["cacheTtlSec"]; jAsInt(ct, 0) > 0 {
-		ttlMaxVal = jAsInt(ct, 300)
-	} else if et := kv["estimatedTtlSec"]; jAsInt(et, 0) > 0 {
-		ttlMaxVal = jAsInt(et, 300)
+	if ct := kv["cacheTtlSec"]; clampedJSONInt(ct, 0, 0, math.MaxInt32) > 0 {
+		ttlMaxVal = clampedJSONInt(ct, 300, 1, math.MaxInt32)
+	} else if et := kv["estimatedTtlSec"]; clampedJSONInt(et, 0, 0, math.MaxInt32) > 0 {
+		ttlMaxVal = clampedJSONInt(et, 300, 1, math.MaxInt32)
 	}
 	ttlRemVal := -1
 	if tr := kv["ttlRemainingSec"]; hasU && jsonIsNumber(tr) {
-		ttlRemVal = max(0, int(int32(int64(math.Floor(jAsDouble(tr, 0))))))
+		ttlRemVal = clampFloatToInt(math.Floor(jAsDouble(tr, 0)), 0, math.MaxInt32)
 	}
 
 	tk, tkOK := jsonObject(kv["ttlKeepalive"])

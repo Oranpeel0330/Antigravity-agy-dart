@@ -655,8 +655,9 @@ type CutoffResponse struct {
 }
 
 type ExemptionsResponse struct {
-	OK         bool     `json:"ok"`
-	Exemptions []string `json:"exemptions"`
+	OK               bool     `json:"ok"`
+	Exemptions       []string `json:"exemptions"`
+	ActiveCategories []string `json:"activeCategories,omitempty"`
 }
 
 type ToggleActiveResponse struct {

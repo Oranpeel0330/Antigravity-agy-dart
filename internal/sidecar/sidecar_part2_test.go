@@ -5,6 +5,7 @@ import (
 	"agy-dart/internal/config"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/lease"
+	"agy-dart/internal/pathutil"
 	"agy-dart/internal/store"
 	"agy-dart/internal/update"
 	"agy-dart/internal/watchdog"
@@ -12,8 +13,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -355,6 +359,13 @@ func TestWatchdogCamelCaseAndSetTTLKeepalive(t *testing.T) {
 		t.Fatalf("setTtlKeepalive unbound: got %d (%s)", recKAUnbound.Code, recKAUnbound.Body.String())
 	}
 
+	for _, allowed := range []string{"default", " DEFAULT ", "__unbound__", " __UNBOUND__ ", "conv-global-1"} {
+		recAllowed := doPost("/api/watchdog/action", fmt.Sprintf(`{"action":"setTtlKeepalive","conversationId":%q,"enabled":true}`, allowed))
+		if recAllowed.Code != http.StatusOK {
+			t.Fatalf("setTtlKeepalive allowed conversationId %q: got %d (%s), want 200", allowed, recAllowed.Code, recAllowed.Body.String())
+		}
+	}
+
 	// followGlobal resets custom override
 	recKAFollow := doPost("/api/watchdog/action", `{"action":"setTtlKeepalive","conversationId":"conv-parity-1","followGlobal":true}`)
 	if recKAFollow.Code != http.StatusOK {
@@ -382,6 +393,13 @@ func TestWatchdogCamelCaseAndSetTTLKeepalive(t *testing.T) {
 		`{"action":"setTtlKeepalive","enabled":"notabool"}`,
 		`{"action":"setTtlKeepalive","enabled":null}`,
 		`{"action":"setTtlKeepalive","conversationId":"../evil"}`,
+		`{"action":"setTtlKeepalive","conversationId":"global","enabled":true}`,
+		`{"action":"setTtlKeepalive","conversationId":"GLOBAL","enabled":true}`,
+		`{"action":"setTtlKeepalive","conversationId":" global ","enabled":true}`,
+		`{"action":"setTtlKeepalive","conversationId":"all","enabled":true}`,
+		`{"action":"setTtlKeepalive","conversationId":"ALL","enabled":true}`,
+		`{"action":"setTtlKeepalive","conversationId":"app","enabled":true}`,
+		`{"action":"setTtlKeepalive","conversationId":"lifetime","enabled":true}`,
 	} {
 		recBad := doPost("/api/watchdog/action", bad)
 		if recBad.Code != http.StatusBadRequest {
@@ -395,6 +413,7 @@ func TestVersionEndpointCamelCase(t *testing.T) {
 	relJSON := `{"version":"99.0.0","tag":"v99.0.0","assetName":"agy-dart-99.0.0.tar.gz","assetUrl":"https://github.com/zou172866/Antigravity-agy-dart/releases/download/v99.0.0/agy-dart-99.0.0.tar.gz","assetSha256":"` + strings.Repeat("a", 64) + `"}`
 	coord := update.NewCoordinator(
 		update.WithCurrentVersion("1.0.0"),
+		update.WithRequireSignature(false),
 		update.WithFetcher(func(_ context.Context, _ string, _ int64) ([]byte, error) {
 			return []byte(relJSON), nil
 		}),
@@ -879,6 +898,255 @@ func TestSidecarSecurityContainmentAndHeaderValidation(t *testing.T) {
 		h.ServeHTTP(recM, reqM)
 		if recM.Code != http.StatusBadRequest {
 			t.Fatalf("POST /api/maintenance %s: got %d, want 400 (%s)", badBody, recM.Code, recM.Body.String())
+		}
+	}
+}
+
+func TestHandleHandoffUsesDepsEnv(t *testing.T) {
+	fakeGemini := t.TempDir()
+	convID := "conv-handoff-env-123"
+	logsDir := filepath.Join(fakeGemini, "antigravity", "brain", convID, ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tx := filepath.Join(logsDir, "transcript.jsonl")
+	if err := os.WriteFile(tx, []byte(`{"step_index":0,"type":"USER_INPUT","content":"Do not edit secrets.yaml"}`+"\n"+`{"step_index":1,"type":"CHECKPOINT","compacted":true}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(ServiceDeps{
+		Env: config.MapEnv{
+			HomeDir: t.TempDir(),
+			Vars:    map[string]string{"ANTIGRAVITY_GEMINI_DIR": fakeGemini},
+		},
+	})
+	res, err := svc.handleHandoff(context.Background(), &http.Request{Method: http.MethodPost}, map[string]any{
+		"conversationId": convID,
+		"confirmed":      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hr := res.(HandoffResponse)
+	if !strings.Contains(hr.Markdown, "secrets.yaml") {
+		t.Fatalf("handleHandoff ignored ServiceDeps.Env ANTIGRAVITY_GEMINI_DIR; markdown=%q", hr.Markdown)
+	}
+}
+
+func TestSidecarHardeningD1aToD1e(t *testing.T) {
+	db, err := store.Open(pathutil.Abs(filepath.Join(t.TempDir(), "s.db")), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	svc := NewService(ServiceDeps{DB: db, Env: config.MapEnv{}})
+
+	// D1a: handleSearch must truncate on UTF-8 rune boundaries so CJK queries match.
+	q := strings.Repeat("中", 90)
+	if _, err := db.Q.IndexContent(store.IndexInput{
+		SessionID: "default", Worktree: "/tmp", Kind: "note", Label: "cjk", Content: q,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sRes, err := svc.handleSearch(context.Background(), nil, map[string]any{"query": q})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sr := sRes.(SearchResponse); sr.Returned == 0 {
+		t.Fatalf("handleSearch returned 0 hits for 90-rune CJK query")
+	}
+
+	// D1b: handleCutoff rejects NaN/Inf/negative/overflow/fractional floats and accepts integers.
+	for _, bad := range []any{float64(1e30), float64(-1), float64(1.5), math.NaN(), math.Inf(1)} {
+		if _, err := svc.handleCutoff(context.Background(), nil, map[string]any{"cutoffBytes": bad}); err == nil {
+			t.Fatalf("handleCutoff(%v) unexpectedly succeeded", bad)
+		}
+	}
+	if res, err := svc.handleCutoff(context.Background(), nil, map[string]any{"cutoffBytes": float64(1024)}); err != nil || res.(CutoffResponse).CutoffBytes != 1024 {
+		t.Fatalf("handleCutoff(1024) failed: res=%+v err=%v", res, err)
+	}
+
+	// D1c: handleMaintenance uiAppearance merges omitted fields with existing values.
+	if err := store.SetMeta(db.Q, store.KeyUIAppearance(), store.UIAppearance{
+		Theme: "mocha", Palette: "sakura", Lang: "zh", HandoffGreeting: "partner",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.handleMaintenance(context.Background(), nil, map[string]any{"action": "uiAppearance", "theme": "light"}); err != nil {
+		t.Fatal(err)
+	}
+	gotApp, _, err := store.GetMeta(db.Q, store.KeyUIAppearance())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotApp.Theme != "light" || gotApp.Palette != "sakura" || gotApp.Lang != "zh" || gotApp.HandoffGreeting != "partner" {
+		t.Fatalf("handleMaintenance clobbered omitted UIAppearance fields: %+v", gotApp)
+	}
+
+	// D1e: handleExemptions toggleCategory & reset.
+	if _, err := svc.handleExemptions(context.Background(), nil, map[string]any{"action": "add", "ext": ".foo"}); err != nil {
+		t.Fatal(err)
+	}
+	togRes, err := svc.handleExemptions(context.Background(), nil, map[string]any{"action": "toggleCategory", "ext": "images"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cats := togRes.(ExemptionsResponse).ActiveCategories; len(cats) != 1 || cats[0] != "images" {
+		t.Fatalf("toggleCategory on failed: %+v", togRes)
+	}
+	togOff, err := svc.handleExemptions(context.Background(), nil, map[string]any{"action": "toggleCategory", "ext": "images"})
+	if err != nil || len(togOff.(ExemptionsResponse).ActiveCategories) != 0 {
+		t.Fatalf("toggleCategory off failed: %+v err=%v", togOff, err)
+	}
+	_, _ = svc.handleExemptions(context.Background(), nil, map[string]any{"action": "toggleCategory", "ext": "media"})
+	resetRes, err := svc.handleExemptions(context.Background(), nil, map[string]any{"action": "reset"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := resetRes.(ExemptionsResponse)
+	if len(rr.Exemptions) != 0 || len(rr.ActiveCategories) != 0 {
+		t.Fatalf("reset failed: %+v", rr)
+	}
+
+	// D1e: handleRemoteNotify honors enabled=false, url, and cooldownSec.
+	if _, err := svc.handleRemoteNotify(context.Background(), nil, map[string]any{
+		"enabled":     false,
+		"channel":     "webhook",
+		"url":         "https://example.invalid/hook",
+		"cooldownSec": float64(120),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rnCfg, ok, err := store.GetMeta(db.Q, store.KeyRemoteNotifyConfig())
+	if err != nil || !ok || rnCfg.Enabled || rnCfg.Webhook != "https://example.invalid/hook" || rnCfg.CooldownSec != 120 {
+		t.Fatalf("handleRemoteNotify persisted wrong config: ok=%v err=%v cfg=%+v", ok, err, rnCfg)
+	}
+	// Partial update omitting enabled/channel/url must preserve previous values.
+	if _, err := svc.handleRemoteNotify(context.Background(), nil, map[string]any{
+		"cooldownSec": float64(60),
+	}); err != nil {
+		t.Fatalf("partial handleRemoteNotify failed: %v", err)
+	}
+	rnCfg2, ok, err := store.GetMeta(db.Q, store.KeyRemoteNotifyConfig())
+	if err != nil || !ok || rnCfg2.Enabled || rnCfg2.Channel != "webhook" || rnCfg2.Webhook != "https://example.invalid/hook" || rnCfg2.CooldownSec != 60 {
+		t.Fatalf("partial handleRemoteNotify clobbered existing fields: ok=%v err=%v cfg=%+v", ok, err, rnCfg2)
+	}
+
+	// D1e: handleWatchdogAction forwards params for setDesktopNotify, snooze, setConvKeepalive, focus.
+	wd := watchdog.New(watchdog.Deps{DB: db})
+	wdSvc := NewService(ServiceDeps{DB: db, Watchdog: wd, Env: config.MapEnv{}})
+	if _, err := wdSvc.handleWatchdogAction(context.Background(), nil, map[string]any{"action": "setDesktopNotify", "enabled": false}); err != nil {
+		t.Fatalf("setDesktopNotify failed: %v", err)
+	}
+	if _, err := wdSvc.handleWatchdogAction(context.Background(), nil, map[string]any{"action": "setConvKeepalive", "conversationId": "conv-1", "enabled": true, "maxCount": float64(4), "intervalSec": float64(90)}); err != nil {
+		t.Fatalf("setConvKeepalive failed: %v", err)
+	}
+	kaCfg, ok, err := store.GetMeta(db.Q, store.KeyKeepaliveConv(identity.ConvID("conv-1")))
+	if err != nil || !ok || kaCfg.Enabled == nil || !*kaCfg.Enabled || kaCfg.MaxCount == nil || *kaCfg.MaxCount != 4 || kaCfg.IntervalSec == nil || *kaCfg.IntervalSec != 90 {
+		t.Fatalf("setConvKeepalive dropped params: ok=%v err=%v cfg=%+v", ok, err, kaCfg)
+	}
+	if _, err := wdSvc.handleWatchdogAction(context.Background(), nil, map[string]any{"action": "snooze", "conversationId": "conv-1", "snoozeSec": float64(0)}); err == nil {
+		t.Fatal("expected snoozeSec=0 to return 400")
+	}
+	if _, err := wdSvc.handleWatchdogAction(context.Background(), nil, map[string]any{"action": "focus", "conversationId": "conv-1", "skipOSFocus": "bad"}); err == nil {
+		t.Fatal("expected non-bool skipOSFocus to return 400")
+	}
+}
+
+func TestIsReservedIslandConvIDGlobal(t *testing.T) {
+	for _, id := range []string{"global", "GLOBAL", " Global "} {
+		if !isReservedIslandConvID(id) {
+			t.Errorf("isReservedIslandConvID(%q) = false, want true", id)
+		}
+	}
+	if isReservedIslandConvID("conv-global-1") {
+		t.Errorf("isReservedIslandConvID(%q) = true, want false", "conv-global-1")
+	}
+}
+
+func TestKeepaliveSiblingActionsConvIDValidation(t *testing.T) {
+	const tok = "ka-sibling-convid-token"
+	db := newTestDB(t)
+	env := config.MapEnv{Vars: map[string]string{"AGY_DART_DISABLE_POPOUT_SPAWN": "1"}}
+	wd := watchdog.New(watchdog.Deps{
+		DB:     db,
+		Config: config.NewProvider(env),
+	})
+	svc := NewService(ServiceDeps{
+		DB:       db,
+		Watchdog: wd,
+		Config:   config.NewProvider(env),
+		Env:      env,
+	})
+	assets := agydart.Dashboard()
+	page, err := NewPageRenderer(assets, "9.9.9-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(svc.Routes(), StandaloneFront(tok), assets, page, nil)
+
+	postAction := func(payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/watchdog/action", strings.NewReader(payload))
+		req.Host = "127.0.0.1:8765"
+		req.Header.Set("X-Agy-Dart-Token", tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rejected := []string{
+		"global",
+		"GLOBAL",
+		" global ",
+		"all",
+		"ALL",
+		"app",
+		"APP",
+		"lifetime",
+		"LIFETIME",
+		"../evil",
+	}
+
+	actions := []struct {
+		name     string
+		rejected []string
+		allowed  []string
+		extra    string
+	}{
+		{
+			name:     "resetTtlKeepalive",
+			rejected: rejected,
+			allowed:  []string{"", "default", " DEFAULT ", "__unbound__", " __UNBOUND__ ", "conv-123"},
+		},
+		{
+			name:     "resetTtlKeepaliveOverride",
+			rejected: rejected,
+			allowed:  []string{"", "default", " DEFAULT ", "__unbound__", " __UNBOUND__ ", "conv-123"},
+		},
+		{
+			name:     "setConvKeepalive",
+			rejected: append([]string{"", "   ", "default", "DEFAULT", " default "}, rejected...),
+			allowed:  []string{"__unbound__", " __UNBOUND__ ", "conv-123"},
+			extra:    `,"enabled":true`,
+		},
+	}
+
+	for _, tc := range actions {
+		for _, bad := range tc.rejected {
+			body := fmt.Sprintf(`{"action":%q,"conversationId":%q%s}`, tc.name, bad, tc.extra)
+			rec := postAction(body)
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("%s rejected conversationId %q: got %d (%s), want 400", tc.name, bad, rec.Code, rec.Body.String())
+			} else if !strings.Contains(rec.Body.String(), "Invalid 'conversationId' value") {
+				t.Errorf("%s rejected conversationId %q: got body %s, want Invalid 'conversationId' value", tc.name, bad, rec.Body.String())
+			}
+		}
+		for _, good := range tc.allowed {
+			body := fmt.Sprintf(`{"action":%q,"conversationId":%q%s}`, tc.name, good, tc.extra)
+			rec := postAction(body)
+			if rec.Code != http.StatusOK {
+				t.Errorf("%s allowed conversationId %q: got %d (%s), want 200", tc.name, good, rec.Code, rec.Body.String())
+			}
 		}
 	}
 }

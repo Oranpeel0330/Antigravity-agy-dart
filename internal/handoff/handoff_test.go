@@ -393,3 +393,34 @@ func TestBriefRedactsSecretsBeforeTruncation(t *testing.T) {
 		t.Fatalf("secret straddling maxDiffStatBytes leaked in boundDiffStat (hits=%d):\n%s", splitHits, boundedSplit)
 	}
 }
+
+func TestBuildBriefDetectsDisputedMirrorUnderCustomBrainRoot(t *testing.T) {
+	dir := t.TempDir()
+	cid := "11111111-2222-3333-4444-555555555555"
+	logs := filepath.Join(dir, "brain", cid, ".system_generated", "logs")
+	if err := os.MkdirAll(logs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(logs, "transcript.jsonl"), []byte(`{"step_index":0,"type":"USER_INPUT","content":"You may edit a.go"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(logs, "transcript_full.jsonl"), []byte(`{"step_index":0,"type":"USER_INPUT","content":"Do not edit a.go"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	brief := BuildBrief(context.Background(), store.Q{}, BriefOptions{
+		SessionID:      identity.SessionID(cid),
+		TranscriptPath: pathutil.Abs(filepath.Join(logs, "transcript.jsonl")),
+	})
+	if !strings.Contains(brief.Markdown, "Transcript records disagree") {
+		t.Fatalf("expected BuildBrief to detect disputed mirrored transcript under custom brain root:\n%s", brief.Markdown)
+	}
+	if strings.Contains(brief.Markdown, "You may edit a.go") {
+		t.Fatalf("disputed mirror must not surface unverified grant:\n%s", brief.Markdown)
+	}
+}
+
+func TestSanitizeGreetingCustomUnicodeWhitespace(t *testing.T) {
+	if got := SanitizeGreetingCustom("\u3000My\u3000\u3000Friend\u3000"); got != "My Friend" {
+		t.Fatalf("SanitizeGreetingCustom ideographic space = %q, want %q", got, "My Friend")
+	}
+}

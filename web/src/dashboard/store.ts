@@ -455,15 +455,12 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
 
     if (watchdogRes.status === 'fulfilled') {
       next.watchdog = watchdogRes.value;
-      next.globalKeepaliveHydrated = true;
       const rawGlobalMax = watchdogRes.value.globalTtlKeepaliveMaxCount;
-      if (
-        typeof rawGlobalMax === 'number' &&
-        Number.isFinite(rawGlobalMax) &&
-        inFlightGlobalKeepaliveCount === 0 &&
-        globalKeepaliveActionSeq === reqGlobalKeepaliveSeq
-      ) {
-        next.globalKeepaliveMax = Math.max(0, Math.min(20, Math.floor(rawGlobalMax)));
+      if (typeof rawGlobalMax === 'number' && Number.isFinite(rawGlobalMax)) {
+        next.globalKeepaliveHydrated = true;
+        if (inFlightGlobalKeepaliveCount === 0 && globalKeepaliveActionSeq === reqGlobalKeepaliveSeq) {
+          next.globalKeepaliveMax = Math.max(0, Math.min(20, Math.floor(rawGlobalMax)));
+        }
       }
       anySuccess = true;
     } else {
@@ -919,17 +916,20 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       if (!state.globalKeepaliveHydrated) return;
       const clamped = Math.max(0, Math.min(20, Math.round(maxCount)));
       if (clamped === state.globalKeepaliveMax) return;
-      globalKeepaliveActionSeq += 1;
+      const prevMax = state.globalKeepaliveMax;
+      const reqSeq = ++globalKeepaliveActionSeq;
       inFlightGlobalKeepaliveCount += 1;
       patch({ globalKeepaliveMax: clamped });
       try {
-        await Promise.allSettled([
-          api.request('/api/watchdog/action', {
-            action: 'setGlobalKeepalive' as WatchdogAction,
-            maxCount: clamped,
-            enabled: clamped > 0,
-          }),
-        ]);
+        await api.request('/api/watchdog/action', {
+          action: 'setGlobalKeepalive' as WatchdogAction,
+          maxCount: clamped,
+          enabled: clamped > 0,
+        });
+      } catch {
+        if (globalKeepaliveActionSeq === reqSeq) {
+          patch({ globalKeepaliveMax: prevMax });
+        }
       } finally {
         inFlightGlobalKeepaliveCount = Math.max(0, inFlightGlobalKeepaliveCount - 1);
       }
