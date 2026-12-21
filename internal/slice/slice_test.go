@@ -119,3 +119,77 @@ func TestReadBoundarySensitiveBinaryAndSize(t *testing.T) {
 		t.Fatalf("unexpected indexed response: %+v", respIdx)
 	}
 }
+
+func TestReadSafeCRLFAndMultiRangeParity(t *testing.T) {
+	dir := t.TempDir()
+	root, err := pathutil.ConfirmRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name    string
+		content string
+		ranges  []Range
+	}{
+		{"empty", "", []Range{{1, 5}}},
+		{"single_lf", "\n", []Range{{1, 1}}},
+		{"single_crlf", "\r\n", []Range{{1, 1}}},
+		{"trailing_cr_no_lf", "alpha\r\nbeta\r", []Range{{1, 2}}},
+		{"cjk_crlf_multi_unsorted", "第一行\r\n第二行\r\nline3\n第四行\r\nline5", []Range{{4, 5}, {1, 2}, {2, 3}, {10, 12}, {0, 0}}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(dir, tc.name+".txt")
+			if err := os.WriteFile(p, []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			sp, err := root.ResolveSafe(tc.name + ".txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := ReadSafe(nil, sp, tc.ranges, false)
+			if err != nil {
+				t.Fatalf("ReadSafe failed: %v", err)
+			}
+
+			refLines := strings.Split(tc.content, "\n")
+			if len(refLines) > 0 && refLines[len(refLines)-1] == "" {
+				refLines = refLines[:len(refLines)-1]
+			}
+			for i := range refLines {
+				refLines[i] = strings.TrimSuffix(refLines[i], "\r")
+			}
+
+			if got.TotalLines != len(refLines) {
+				t.Fatalf("TotalLines = %d, want %d", got.TotalLines, len(refLines))
+			}
+			if len(got.Segments) != len(tc.ranges) {
+				t.Fatalf("Segments len = %d, want %d", len(got.Segments), len(tc.ranges))
+			}
+			for i, r := range tc.ranges {
+				s, e := r.Start, r.End
+				if s < 1 {
+					s = 1
+				}
+				if e <= 0 || e > len(refLines) {
+					e = len(refLines)
+				}
+				var want []string
+				if s <= e && s <= len(refLines) {
+					want = refLines[s-1 : e]
+				} else {
+					want = []string{}
+				}
+				seg := got.Segments[i]
+				if seg.Start != s || seg.End != e {
+					t.Fatalf("seg %d bounds = [%d,%d], want [%d,%d]", i, seg.Start, seg.End, s, e)
+				}
+				if strings.Join(seg.Lines, "\x00") != strings.Join(want, "\x00") || len(seg.Lines) != len(want) {
+					t.Fatalf("seg %d lines = %q, want %q", i, seg.Lines, want)
+				}
+			}
+		})
+	}
+}

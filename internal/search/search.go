@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"regexp/syntax"
 	"runtime"
 	"sort"
 	"strings"
@@ -203,9 +204,281 @@ func matchesPathFilter(relPosix, subPrefix string, q Query) bool {
 }
 
 type compiledMatcher struct {
-	re      *regexp.Regexp
-	lineFn  func(string) bool
-	isRegex bool
+	re          *regexp.Regexp
+	lineBytesFn func([]byte) bool
+	mayMatchBuf func([]byte) bool
+	isRegex     bool
+}
+
+var (
+	utf8DottedCapIBytes = []byte{0xc4, 0xb0}
+	utf8LongSBytes      = []byte{0xc5, 0xbf}
+	utf8KelvinSignBytes = []byte{0xe2, 0x84, 0xaa}
+)
+
+func isASCIIBytes(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func containsASCIIByte(s string, a, b byte) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == a || s[i] == b {
+			return true
+		}
+	}
+	return false
+}
+
+func bytesContainsASCIIFold(haystack, lowerNeedle []byte) bool {
+	n := len(lowerNeedle)
+	if n == 0 {
+		return true
+	}
+	if len(haystack) < n {
+		return false
+	}
+	first := lowerNeedle[0]
+	firstUpper := first
+	if first >= 'a' && first <= 'z' {
+		firstUpper = first - 32
+	}
+	limit := len(haystack) - n
+	if first == firstUpper {
+		for i := 0; i <= limit; {
+			off := bytes.IndexByte(haystack[i:limit+1], first)
+			if off < 0 {
+				return false
+			}
+			idx := i + off
+			matched := true
+			for j := 1; j < n; j++ {
+				c := haystack[idx+j]
+				if c >= 'A' && c <= 'Z' {
+					c += 32
+				}
+				if c != lowerNeedle[j] {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				return true
+			}
+			i = idx + 1
+		}
+		return false
+	}
+	for i := 0; i <= limit; i++ {
+		c := haystack[i]
+		if c != first && c != firstUpper {
+			continue
+		}
+		matched := true
+		for j := 1; j < n; j++ {
+			hc := haystack[i+j]
+			if hc >= 'A' && hc <= 'Z' {
+				hc += 32
+			}
+			if hc != lowerNeedle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+type literalBranch struct {
+	raw        []byte
+	lower      []byte
+	foldCase   bool
+	needLongS  bool
+	needKelvin bool
+}
+
+func extractPureLiteralBranches(re *syntax.Regexp) ([]literalBranch, bool) {
+	if re == nil {
+		return nil, false
+	}
+	switch re.Op {
+	case syntax.OpCapture:
+		if len(re.Sub) == 1 {
+			return extractPureLiteralBranches(re.Sub[0])
+		}
+		return nil, false
+	case syntax.OpLiteral:
+		lit := string(re.Rune)
+		if lit == "" || strings.ContainsAny(lit, "\r\n") {
+			return nil, false
+		}
+		fold := (re.Flags & syntax.FoldCase) != 0
+		if fold && !isASCIIBytes(lit) {
+			return nil, false
+		}
+		b := literalBranch{
+			raw:      []byte(lit),
+			foldCase: fold,
+		}
+		if fold {
+			b.lower = []byte(strings.ToLower(lit))
+			b.needLongS = containsASCIIByte(lit, 's', 'S')
+			b.needKelvin = containsASCIIByte(lit, 'k', 'K')
+		}
+		return []literalBranch{b}, true
+	case syntax.OpAlternate:
+		if len(re.Sub) == 0 || len(re.Sub) > 16 {
+			return nil, false
+		}
+		out := make([]literalBranch, 0, len(re.Sub))
+		for _, sub := range re.Sub {
+			bs, ok := extractPureLiteralBranches(sub)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, bs...)
+		}
+		return out, len(out) > 0
+	default:
+		return nil, false
+	}
+}
+
+func matchLiteralBranch(buf []byte, b literalBranch, fallback *regexp.Regexp) bool {
+	if !b.foldCase {
+		return bytes.Contains(buf, b.raw)
+	}
+	if bytesContainsASCIIFold(buf, b.lower) {
+		return true
+	}
+	if (b.needLongS && bytes.Contains(buf, utf8LongSBytes)) ||
+		(b.needKelvin && bytes.Contains(buf, utf8KelvinSignBytes)) {
+		return fallback.Match(buf)
+	}
+	return false
+}
+
+func extractBufPreFilter(re *syntax.Regexp, fallback *regexp.Regexp) func([]byte) bool {
+	if re == nil {
+		return nil
+	}
+	switch re.Op {
+	case syntax.OpCapture, syntax.OpPlus:
+		if len(re.Sub) == 1 {
+			return extractBufPreFilter(re.Sub[0], fallback)
+		}
+		return nil
+	case syntax.OpRepeat:
+		if re.Min >= 1 && len(re.Sub) == 1 {
+			return extractBufPreFilter(re.Sub[0], fallback)
+		}
+		return nil
+	case syntax.OpLiteral:
+		lit := string(re.Rune)
+		if len(lit) < 2 || strings.ContainsAny(lit, "\r\n") {
+			return nil
+		}
+		fold := (re.Flags & syntax.FoldCase) != 0
+		if fold && !isASCIIBytes(lit) {
+			return nil
+		}
+		b := literalBranch{raw: []byte(lit), foldCase: fold}
+		if fold {
+			b.lower = []byte(strings.ToLower(lit))
+			b.needLongS = containsASCIIByte(lit, 's', 'S')
+			b.needKelvin = containsASCIIByte(lit, 'k', 'K')
+		}
+		return func(buf []byte) bool { return matchLiteralBranch(buf, b, fallback) }
+	case syntax.OpConcat:
+		var bestLit string
+		var bestFold bool
+		for _, sub := range re.Sub {
+			for sub.Op == syntax.OpCapture && len(sub.Sub) == 1 {
+				sub = sub.Sub[0]
+			}
+			if sub.Op != syntax.OpLiteral {
+				continue
+			}
+			lit := string(sub.Rune)
+			if len(lit) <= len(bestLit) || strings.ContainsAny(lit, "\r\n") {
+				continue
+			}
+			fold := (sub.Flags & syntax.FoldCase) != 0
+			if fold && !isASCIIBytes(lit) {
+				continue
+			}
+			bestLit = lit
+			bestFold = fold
+		}
+		if len(bestLit) >= 2 {
+			b := literalBranch{raw: []byte(bestLit), foldCase: bestFold}
+			if bestFold {
+				b.lower = []byte(strings.ToLower(bestLit))
+				b.needLongS = containsASCIIByte(bestLit, 's', 'S')
+				b.needKelvin = containsASCIIByte(bestLit, 'k', 'K')
+			}
+			return func(buf []byte) bool { return matchLiteralBranch(buf, b, fallback) }
+		}
+		return nil
+	case syntax.OpAlternate:
+		if len(re.Sub) == 0 || len(re.Sub) > 16 {
+			return nil
+		}
+		subs := make([]func([]byte) bool, 0, len(re.Sub))
+		for _, sub := range re.Sub {
+			fn := extractBufPreFilter(sub, fallback)
+			if fn == nil {
+				return nil
+			}
+			subs = append(subs, fn)
+		}
+		return func(buf []byte) bool {
+			for _, fn := range subs {
+				if fn(buf) {
+					return true
+				}
+			}
+			return false
+		}
+	default:
+		return nil
+	}
+}
+
+func buildRegexMatcher(re *regexp.Regexp, multiline bool) compiledMatcher {
+	m := compiledMatcher{
+		re:          re,
+		lineBytesFn: re.Match,
+		isRegex:     true,
+	}
+	parsed, err := syntax.Parse(re.String(), syntax.Perl)
+	if err != nil {
+		return m
+	}
+	if !multiline {
+		if branches, ok := extractPureLiteralBranches(parsed); ok {
+			fn := func(buf []byte) bool {
+				for _, b := range branches {
+					if matchLiteralBranch(buf, b, re) {
+						return true
+					}
+				}
+				return false
+			}
+			m.lineBytesFn = fn
+			m.mayMatchBuf = fn
+			return m
+		}
+	}
+	m.mayMatchBuf = extractBufPreFilter(parsed, re)
+	return m
 }
 
 func compileQueryMatcher(q Query) (compiledMatcher, error) {
@@ -214,34 +487,46 @@ func compileQueryMatcher(q Query) (compiledMatcher, error) {
 		if err != nil {
 			return compiledMatcher{}, fmt.Errorf("ERROR: %w", err)
 		}
-		return compiledMatcher{re: re, lineFn: re.MatchString, isRegex: true}, nil
+		return buildRegexMatcher(re, q.Multiline), nil
 	}
 	if q.CaseSensitive {
-		needle := q.Pattern
-		return compiledMatcher{lineFn: func(line string) bool { return strings.Contains(line, needle) }}, nil
+		needle := []byte(q.Pattern)
+		fn := func(buf []byte) bool { return bytes.Contains(buf, needle) }
+		return compiledMatcher{lineBytesFn: fn, mayMatchBuf: fn}, nil
 	}
 	lowNeedle := strings.ToLower(q.Pattern)
-	return compiledMatcher{lineFn: func(line string) bool { return strings.Contains(strings.ToLower(line), lowNeedle) }}, nil
+	if isASCIIBytes(q.Pattern) {
+		lowerBytes := []byte(lowNeedle)
+		needI := containsASCIIByte(lowNeedle, 'i', 'I')
+		needK := containsASCIIByte(lowNeedle, 'k', 'K')
+		fn := func(buf []byte) bool {
+			if bytesContainsASCIIFold(buf, lowerBytes) {
+				return true
+			}
+			if (needI && bytes.Contains(buf, utf8DottedCapIBytes)) ||
+				(needK && bytes.Contains(buf, utf8KelvinSignBytes)) {
+				return strings.Contains(strings.ToLower(string(buf)), lowNeedle)
+			}
+			return false
+		}
+		return compiledMatcher{lineBytesFn: fn, mayMatchBuf: fn}, nil
+	}
+	return compiledMatcher{
+		lineBytesFn: func(line []byte) bool { return strings.Contains(strings.ToLower(string(line)), lowNeedle) },
+	}, nil
 }
 
 func matchContentLines(data []byte, q Query, m compiledMatcher, perFileCap int, contextLines int) ([]LineMatch, int, bool) {
-	if q.Kind == KindText && q.CaseSensitive {
-		if !bytes.Contains(data, []byte(q.Pattern)) {
-			return nil, 0, false
-		}
+	if len(data) == 0 {
+		return nil, 0, false
 	}
-	content := strings.ReplaceAll(string(data), "\r\n", "\n")
-	rawLines := strings.Split(content, "\n")
-	if len(rawLines) > 0 && rawLines[len(rawLines)-1] == "" {
-		rawLines = rawLines[:len(rawLines)-1]
+	if m.mayMatchBuf != nil && !m.mayMatchBuf(data) {
+		return nil, 0, false
 	}
 
 	summary := q.Output == OutputCount || q.Output == OutputFilesWithMatches
-	count := 0
-	truncated := false
-	matchedIndices := make([]int, 0, 8)
-
 	if q.Multiline && m.isRegex {
+		content := strings.ReplaceAll(string(data), "\r\n", "\n")
 		if q.Output == OutputFilesWithMatches {
 			if m.re.MatchString(content) {
 				return nil, 1, false
@@ -252,6 +537,13 @@ func matchContentLines(data []byte, q Query, m compiledMatcher, perFileCap int, 
 		if len(locs) == 0 {
 			return nil, 0, false
 		}
+		rawLines := strings.Split(content, "\n")
+		if len(rawLines) > 0 && rawLines[len(rawLines)-1] == "" {
+			rawLines = rawLines[:len(rawLines)-1]
+		}
+		count := 0
+		truncated := false
+		matchedIndices := make([]int, 0, 8)
 		lineStart := 0
 		lineIdx := 0
 		seenLine := -1
@@ -277,9 +569,37 @@ func matchContentLines(data []byte, q Query, m compiledMatcher, perFileCap int, 
 				seenLine = lineIdx
 			}
 		}
-	} else {
-		for i, line := range rawLines {
-			if !m.lineFn(line) {
+		if count == 0 || summary {
+			return nil, count, truncated
+		}
+		return buildContextLineMatches(rawLines, matchedIndices, contextLines), len(matchedIndices), truncated
+	}
+
+	if contextLines == 0 || summary {
+		count := 0
+		truncated := false
+		var lines []LineMatch
+		if !summary {
+			lines = make([]LineMatch, 0, min(perFileCap, 8))
+		}
+		lineNo := 0
+		for pos := 0; pos < len(data); {
+			lineNo++
+			nl := bytes.IndexByte(data[pos:], '\n')
+			var end, next int
+			if nl < 0 {
+				end = len(data)
+				next = len(data)
+			} else {
+				end = pos + nl
+				next = end + 1
+			}
+			line := data[pos:end]
+			if len(line) > 0 && line[len(line)-1] == '\r' {
+				line = line[:len(line)-1]
+			}
+			pos = next
+			if !m.lineBytesFn(line) {
 				continue
 			}
 			count++
@@ -289,17 +609,92 @@ func matchContentLines(data []byte, q Query, m compiledMatcher, perFileCap int, 
 			if summary {
 				continue
 			}
-			if len(matchedIndices) == perFileCap {
+			if len(lines) == perFileCap {
 				truncated = true
 				break
 			}
-			matchedIndices = append(matchedIndices, i)
+			lines = append(lines, LineMatch{LineNumber: lineNo, Text: string(line), IsMatch: true})
 		}
+		if count == 0 || summary {
+			return nil, count, truncated
+		}
+		return lines, len(lines), truncated
 	}
 
-	if count == 0 || summary {
-		return nil, count, truncated
+	type lineSpan struct {
+		start int
+		end   int
 	}
+	spans := make([]lineSpan, 0, 64)
+	matchedIndices := make([]int, 0, 8)
+	truncated := false
+	for pos := 0; pos < len(data); {
+		nl := bytes.IndexByte(data[pos:], '\n')
+		var end, next int
+		if nl < 0 {
+			end = len(data)
+			next = len(data)
+		} else {
+			end = pos + nl
+			next = end + 1
+		}
+		lineEnd := end
+		if lineEnd > pos && data[lineEnd-1] == '\r' {
+			lineEnd--
+		}
+		idx := len(spans)
+		spans = append(spans, lineSpan{start: pos, end: lineEnd})
+		line := data[pos:lineEnd]
+		pos = next
+		if truncated {
+			if len(matchedIndices) > 0 && idx > matchedIndices[len(matchedIndices)-1]+contextLines {
+				break
+			}
+			continue
+		}
+		if !m.lineBytesFn(line) {
+			continue
+		}
+		if len(matchedIndices) == perFileCap {
+			truncated = true
+			continue
+		}
+		matchedIndices = append(matchedIndices, idx)
+	}
+	if len(matchedIndices) == 0 {
+		return nil, 0, truncated
+	}
+	lineSet := make(map[int]LineMatch, len(matchedIndices)*(1+2*contextLines))
+	for _, mIdx := range matchedIndices {
+		from := mIdx - contextLines
+		if from < 0 {
+			from = 0
+		}
+		to := mIdx + contextLines
+		if to >= len(spans) {
+			to = len(spans) - 1
+		}
+		for j := from; j <= to; j++ {
+			ln := j + 1
+			prev, ok := lineSet[ln]
+			if j == mIdx {
+				sp := spans[j]
+				lineSet[ln] = LineMatch{LineNumber: ln, Text: string(data[sp.start:sp.end]), IsMatch: true}
+			} else if !ok || !prev.IsMatch {
+				sp := spans[j]
+				lineSet[ln] = LineMatch{LineNumber: ln, Text: string(data[sp.start:sp.end]), IsMatch: false}
+			}
+		}
+	}
+	lines := make([]LineMatch, 0, len(lineSet))
+	for _, lm := range lineSet {
+		lines = append(lines, lm)
+	}
+	sort.Slice(lines, func(i, j int) bool { return lines[i].LineNumber < lines[j].LineNumber })
+	return lines, len(matchedIndices), truncated
+}
+
+func buildContextLineMatches(rawLines []string, matchedIndices []int, contextLines int) []LineMatch {
 	lineSet := make(map[int]LineMatch, len(matchedIndices)*(1+2*contextLines))
 	for _, mIdx := range matchedIndices {
 		from := mIdx - contextLines
@@ -325,7 +720,7 @@ func matchContentLines(data []byte, q Query, m compiledMatcher, perFileCap int, 
 		lines = append(lines, lm)
 	}
 	sort.Slice(lines, func(i, j int) bool { return lines[i].LineNumber < lines[j].LineNumber })
-	return lines, len(matchedIndices), truncated
+	return lines
 }
 
 func Run(ctx context.Context, ws *index.Workspace, root pathutil.Abs, q Query) (Result, error) {
@@ -369,6 +764,10 @@ func RunIndexed(ws *index.Workspace, q Query) (Result, error) {
 	var candFids []uint32
 	if q.Kind == KindText {
 		if cands, ok := ws.LookupCandidates(q.Pattern, q.CaseSensitive); ok {
+			candFids = cands
+		}
+	} else if matcher.re != nil {
+		if cands, ok := lookupRegexCandidates(ws, matcher.re.String()); ok {
 			candFids = cands
 		}
 	}
@@ -639,4 +1038,173 @@ func runPathQuery(files []index.FileRecord, subPrefix string, q Query, maxResult
 	}
 	res.TotalMatches = len(res.Files)
 	return res
+}
+
+func lookupRegexCandidates(ws *index.Workspace, reStr string) ([]uint32, bool) {
+	parsed, err := syntax.Parse(reStr, syntax.Perl)
+	if err != nil {
+		return nil, false
+	}
+	return evalRegexCandidates(ws, parsed)
+}
+
+func evalRegexCandidates(ws *index.Workspace, re *syntax.Regexp) ([]uint32, bool) {
+	if re == nil {
+		return nil, false
+	}
+	switch re.Op {
+	case syntax.OpNoMatch:
+		return []uint32{}, true
+	case syntax.OpLiteral:
+		lit := string(re.Rune)
+		caseSensitive := (re.Flags & syntax.FoldCase) == 0
+		if !strings.ContainsAny(lit, "\r\n") {
+			return ws.LookupCandidates(lit, caseSensitive)
+		}
+		var acc []uint32
+		hasConstraint := false
+		for _, seg := range strings.FieldsFunc(lit, func(r rune) bool { return r == '\r' || r == '\n' }) {
+			cands, ok := ws.LookupCandidates(seg, caseSensitive)
+			if !ok {
+				continue
+			}
+			if !hasConstraint {
+				acc = cands
+				hasConstraint = true
+			} else {
+				acc = intersectSortedU32(acc, cands)
+			}
+			if len(acc) == 0 {
+				return []uint32{}, true
+			}
+		}
+		return acc, hasConstraint
+	case syntax.OpCapture, syntax.OpPlus:
+		if len(re.Sub) == 1 {
+			return evalRegexCandidates(ws, re.Sub[0])
+		}
+		return nil, false
+	case syntax.OpRepeat:
+		if re.Min >= 1 && len(re.Sub) == 1 {
+			return evalRegexCandidates(ws, re.Sub[0])
+		}
+		return nil, false
+	case syntax.OpConcat:
+		var acc []uint32
+		hasConstraint := false
+		for _, sub := range re.Sub {
+			cands, ok := evalRegexCandidates(ws, sub)
+			if !ok {
+				continue
+			}
+			if !hasConstraint {
+				acc = cands
+				hasConstraint = true
+			} else {
+				acc = intersectSortedU32(acc, cands)
+			}
+			if len(acc) == 0 {
+				return []uint32{}, true
+			}
+		}
+		return acc, hasConstraint
+	case syntax.OpAlternate:
+		if len(re.Sub) == 0 {
+			return nil, false
+		}
+		var acc []uint32
+		for i, sub := range re.Sub {
+			cands, ok := evalRegexCandidates(ws, sub)
+			if !ok {
+				return nil, false
+			}
+			if i == 0 {
+				acc = cands
+			} else {
+				acc = unionSortedU32(acc, cands)
+			}
+		}
+		return acc, true
+	default:
+		return nil, false
+	}
+}
+
+func intersectSortedU32(a, b []uint32) []uint32 {
+	if len(a) == 0 || len(b) == 0 {
+		return nil
+	}
+	if len(b) < len(a) {
+		a, b = b, a
+	}
+	out := make([]uint32, 0, len(a))
+	if len(b) >= len(a)*4 {
+		j := 0
+		nb := len(b)
+		for _, target := range a {
+			if j >= nb {
+				break
+			}
+			if b[j] < target {
+				step := 1
+				for j+step < nb && b[j+step] < target {
+					j += step
+					step <<= 1
+				}
+				hi := j + step
+				if hi >= nb {
+					hi = nb - 1
+				}
+				lo := j + 1
+				for lo < hi {
+					mid := lo + (hi-lo)>>1
+					if b[mid] < target {
+						lo = mid + 1
+					} else {
+						hi = mid
+					}
+				}
+				j = lo
+			}
+			if j < nb && b[j] == target {
+				out = append(out, target)
+				j++
+			}
+		}
+		return out
+	}
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		if a[i] == b[j] {
+			out = append(out, a[i])
+			i++
+			j++
+		} else if a[i] < b[j] {
+			i++
+		} else {
+			j++
+		}
+	}
+	return out
+}
+
+func unionSortedU32(a, b []uint32) []uint32 {
+	out := make([]uint32, 0, len(a)+len(b))
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		if a[i] == b[j] {
+			out = append(out, a[i])
+			i++
+			j++
+		} else if a[i] < b[j] {
+			out = append(out, a[i])
+			i++
+		} else {
+			out = append(out, b[j])
+			j++
+		}
+	}
+	out = append(out, a[i:]...)
+	out = append(out, b[j:]...)
+	return out
 }

@@ -1,6 +1,7 @@
 package slice
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -137,14 +138,30 @@ func ReadSafe(ws *index.Workspace, sp pathutil.SafePath, ranges []Range, denySen
 		data = b
 	}
 
-	lines := strings.Split(string(data), "\n")
-	if len(lines) > 0 && lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
+	type lineSpan struct {
+		start int
+		end   int
 	}
-	for i := range lines {
-		lines[i] = strings.TrimSuffix(lines[i], "\r")
+	var spans []lineSpan
+	for pos := 0; pos < len(data); {
+		nl := bytes.IndexByte(data[pos:], '\n')
+		var end, next int
+		if nl < 0 {
+			end = len(data)
+			next = len(data)
+		} else {
+			end = pos + nl
+			next = end + 1
+		}
+		lineEnd := end
+		if lineEnd > pos && data[lineEnd-1] == '\r' {
+			lineEnd--
+		}
+		spans = append(spans, lineSpan{start: pos, end: lineEnd})
+		pos = next
 	}
 
+	totalLines := len(spans)
 	segs := make([]Segment, 0, len(ranges))
 	for _, r := range ranges {
 		s := r.Start
@@ -152,20 +169,23 @@ func ReadSafe(ws *index.Workspace, sp pathutil.SafePath, ranges []Range, denySen
 		if s < 1 {
 			s = 1
 		}
-		if e <= 0 || e > len(lines) {
-			e = len(lines)
+		if e <= 0 || e > totalLines {
+			e = totalLines
 		}
-		if s > e || s > len(lines) {
+		if s > e || s > totalLines {
 			segs = append(segs, Segment{Start: s, End: e, Lines: []string{}})
 			continue
 		}
 		segLines := make([]string, e-s+1)
-		copy(segLines, lines[s-1:e])
+		for i := s - 1; i < e; i++ {
+			sp := spans[i]
+			segLines[i-(s-1)] = string(data[sp.start:sp.end])
+		}
 		segs = append(segs, Segment{Start: s, End: e, Lines: segLines})
 	}
 	return Response{
 		File:       relPosix,
-		TotalLines: len(lines),
+		TotalLines: totalLines,
 		Segments:   segs,
 		FromIndex:  fromIndex,
 	}, nil

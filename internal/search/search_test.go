@@ -229,3 +229,71 @@ func TestKindGit(t *testing.T) {
 		t.Fatal("expected unsafe -c flag to be rejected")
 	}
 }
+
+func TestUnicodeFoldCJKCRLFAndRegexNarrowing(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"kelvin.txt": "line1\r\nvar \u212aelvin = 42\r\nline3\r\n",
+		"dotted.txt": "header\r\n\u0130stanbul\r\nfooter\r\n",
+		"longs.txt":  "alpha \u017fample beta\r\n",
+		"cjk.txt":    "第一行\r\n目標 tokenAlpha 在這裡\r\n第三行\r\n",
+		"alt.txt":    "only branchBeta here\r\n",
+	}
+	for rel, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws, err := index.BuildWorkspace(pathutil.Abs(dir), 32<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resK, err := RunIndexed(ws, Query{Kind: KindText, Pattern: "kelvin", CaseSensitive: false})
+	if err != nil || len(resK.Files) != 1 || resK.Files[0].File != "kelvin.txt" || resK.Files[0].Lines[0].Text != "var \u212aelvin = 42" {
+		t.Fatalf("Kelvin U+212A case-insensitive search failed: res=%+v err=%v", resK, err)
+	}
+
+	resKRe, err := RunIndexed(ws, Query{Kind: KindRegex, Pattern: `kelvin`, CaseSensitive: false})
+	if err != nil || len(resKRe.Files) != 1 || resKRe.Files[0].File != "kelvin.txt" {
+		t.Fatalf("Kelvin U+212A regex search failed: res=%+v err=%v", resKRe, err)
+	}
+
+	resI, err := RunIndexed(ws, Query{Kind: KindText, Pattern: "istanbul", CaseSensitive: false})
+	if err != nil || len(resI.Files) != 1 || resI.Files[0].File != "dotted.txt" {
+		t.Fatalf("Turkish dotted I case-insensitive search failed: res=%+v err=%v", resI, err)
+	}
+
+	resS, err := RunIndexed(ws, Query{Kind: KindRegex, Pattern: `sample`, CaseSensitive: false})
+	if err != nil || len(resS.Files) != 1 || resS.Files[0].File != "longs.txt" {
+		t.Fatalf("Latin long s regex search failed: res=%+v err=%v", resS, err)
+	}
+
+	resCJK, err := RunIndexed(ws, Query{Kind: KindText, Pattern: "tokenAlpha", ContextLines: 1})
+	if err != nil || len(resCJK.Files) != 1 || len(resCJK.Files[0].Lines) != 3 {
+		t.Fatalf("CJK CRLF context search failed: res=%+v err=%v", resCJK, err)
+	}
+	if resCJK.Files[0].Lines[0].Text != "第一行" || resCJK.Files[0].Lines[2].Text != "第三行" {
+		t.Fatalf("CJK CRLF context trimming failed: %+v", resCJK.Files[0].Lines)
+	}
+
+	resAlt, err := RunIndexed(ws, Query{Kind: KindRegex, Pattern: `tokenAlpha|branchBeta`, CaseSensitive: true})
+	if err != nil || len(resAlt.Files) != 2 {
+		t.Fatalf("regex alternate narrowing failed: res=%+v err=%v", resAlt, err)
+	}
+
+	resConcat, err := RunIndexed(ws, Query{Kind: KindRegex, Pattern: `branchBeta\s+here`, CaseSensitive: true})
+	if err != nil || len(resConcat.Files) != 1 || resConcat.Files[0].File != "alt.txt" {
+		t.Fatalf("regex concat narrowing failed: res=%+v err=%v", resConcat, err)
+	}
+
+	resFWM, err := RunIndexed(ws, Query{Kind: KindText, Pattern: "branchBeta", Output: OutputFilesWithMatches})
+	if err != nil || len(resFWM.Files) != 1 || resFWM.Files[0].File != "alt.txt" {
+		t.Fatalf("files_with_matches search failed: res=%+v err=%v", resFWM, err)
+	}
+
+	resCount, err := RunIndexed(ws, Query{Kind: KindText, Pattern: "第三行", Output: OutputCount})
+	if err != nil || len(resCount.Files) != 1 || resCount.Files[0].Count != 1 {
+		t.Fatalf("non-ASCII count search failed: res=%+v err=%v", resCount, err)
+	}
+}
