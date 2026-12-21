@@ -92,13 +92,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.8/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.9/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.8/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.9/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -106,13 +106,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.22.8 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.22.9 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.22.8 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.22.9 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -234,6 +234,31 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## Changelog
+
+### v1.22.9
+
+#### 本次更新了什么
+
+- **节省统计按工具实际输出计算。** 读取少量内容、拦截请求和建立索引时，文件大小不再直接算作节省。切片、索引、编辑和回查的回复都会抵扣已记录的输出缩减量。
+- **旧记录仍可查。** 缺少完整计量的历史记录单独列出，升级后累计节省值可能下降。Token 数按每 4 字节粗略折算，不能据此推算模型用量或费用。
+- **命令启动失败后，恢复会话会显示本次失败。** 目录不存在或进程无法启动时，保留错误原因和退出码，避免沿用上一次的通过状态。
+
+#### 怎么更新
+
+在 agy-dart Context 面板点击「检查更新」，再点「立即更新」。也可以重新运行安装命令，然后重启 Antigravity。更新保留现有设置和历史记录。
+
+#### English Summary
+
+- Output savings now compare measured output with recorded replies, including slices, indexing, edits and follow-up retrievals.
+- Older records remain readable. Totals may drop because unmeasured events no longer count as savings. Byte estimates cannot predict billing.
+- A failed CLI startup now replaces the previous success when a session resumes.
+
+<details>
+<summary>技术细节与验证 / Technical Details & Verification</summary>
+
+使用相同输入对照 v1.22.8 的 24 组场景。读取 700,000 字节文件中的三个小切片，三次回复合计 483 字节，计入节省 0 字节。50,000 字节的检查日志返回 322 字节，计入缩减 49,678 字节。跨版本回查的 10,048 字节正文逐段校验一致。
+
+</details>
 
 ### v1.22.8
 
