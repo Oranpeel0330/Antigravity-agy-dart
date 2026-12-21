@@ -1,11 +1,11 @@
 # `agy-dart` — AI 审阅技术简报（AI Review Brief）
 
 <!-- AUTO:INTRO:START -->
-> **本文档用途**：面向代码审阅 AI / 架构审计 AI / 安全审查 AI 的高密度项目总览与审阅路线图。对应当前版本 `v1.22.10`。代码行数、模块映射与测试数量由 `scripts/gen-review-brief.mjs` 自动同步并受 `--check` 漂移守卫保护。
+> **本文档用途**：面向代码审阅 AI / 架构审计 AI / 安全审查 AI 的高密度项目总览与审阅路线图。对应当前版本 `v1.22.11`。代码行数、模块映射与测试数量由 `scripts/gen-review-brief.mjs` 自动同步并受 `--check` 漂移守卫保护。
 <!-- AUTO:INTRO:END -->
 
 <!-- AUTO:META:START -->
-> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.22.10` · 核心追踪文件 106 个（合计 156,840 行） · 测试套件 153 个 / 1214 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
+> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.22.11` · 核心追踪文件 106 个（合计 156,826 行） · 测试套件 153 个 / 1224 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
 <!-- AUTO:META:END -->
 
 ---
@@ -130,9 +130,9 @@ flowchart TB
 | `context/lib/conversation-api.js` | 451 | 官方 Connect HTTP+JSON `product.v1.ConversationService` 只读客户端（严格 loopback 校验、`GetConversation` 归档/子代理/运行态判定，供 Sidecar 与 Watchdog 优先查询并平滑降级至 `conversation_summaries.db`） |
 | `context/lib/cache/profiles.js` | 743 | `MODEL_CACHE_PROFILES`（含 Gemini 4/Neon/Carbon/Argon/Hydrogen、Claude 4 系列）、`resolveModelProfile`、`resolveModelPricing`、`computeStepCostUsd`、`isHighReasoningModel`、`computeCacheWarmth` 与写溢价/思考成本数学 |
 | `context/lib/cache/transcript-locator.js` | 594 | Transcript 定位与读取子模块（0-SQLite、WAL 感知 LRU 扫描缓存、`opendirSync` 有界目录遍历与尾部读取） |
-| `context/lib/cache/usage-normalizer.js` | 890 | 多厂商 Token 归一化、单对话窗口上限解析与跨会话实证 TTL 区间估计子模块 |
+| `context/lib/cache/usage-normalizer.js` | 913 | 多厂商 Token 归一化、单对话窗口上限解析与跨会话实证 TTL 区间估计子模块 |
 | `context/lib/idle-wakeup-guard.js` | 145 | 宿主后台空闲通知识别、尾部步骤校验与有界重读 |
-| `context/lib/cache-analyzer.js` | 7,020 | Transcript KV-Cache 诊断引擎门面：7 桶 `contextComposition`、`subagentBreakdown`、死循环 `loopWatch`、6 类 Bust 归因（下拆 `context/lib/cache/` 子模块） |
+| `context/lib/cache-analyzer.js` | 6,968 | Transcript KV-Cache 诊断引擎门面：7 桶 `contextComposition`、`subagentBreakdown`、死循环 `loopWatch`、6 类 Bust 归因（下拆 `context/lib/cache/` 子模块） |
 | `context/lib/cache-simulator.js` | 1,587 | 离线策略回放引擎（devtools）：对比 9 套策略（`observed`、`ttl-5m`、`ttl-1h`、`cold-boundary-compact`、`cutoff-strict/balanced/relaxed`、`keepalive-1x/unlimited`） |
 | `context/lib/ignore-rules.js` | 464 | 零依赖 `.antigravityignore` 线性解析与段级通配匹配器（支持注释、目录尾 `/`、根锚定、`*`/`**`/`?`、`!` 反向放行与 64 KiB 有界缓存） |
 | `context/lib/repo-skeleton.js` | 1,209 | `git HEAD` 缓存的核心依赖枢纽扫描（JS/TS + JSONC `tsconfig` `paths`、Python、Rust、Go `go.mod`、Vue/Svelte、Dart、Java） |
@@ -160,7 +160,7 @@ flowchart TB
 | 文件 | 行数 | 核心职责与关键导出 |
 | :--- | ---: | :--- |
 | `hooks/filter-rules.mjs` | 3,351 | CLI 降噪规则库：安全拆解单层 `cd [/d] <path> && <cmd>` / PowerShell `Set-Location [-Path|-LiteralPath] <path>; <cmd>` + 零回溯 `2>&1`、拦截 cmd/PS 危险语法（`%`/`!`/`{}`/`@`/非 git `^`/PS 通配符与 PSDrive）、12 类内置规则（含 `gradle`/`gradlew`、三阶段上下文保真 `filterGitDiff`、报错锚点保真 `compactFailureWithErrorAnchors` 与 `gh pr view` 防误伤）、项目 `.agy-dart/filters.json` 与全局 `~/.agy-dart/filters.json`（按 `id` 覆盖合并）ReDoS 防护与大 JSON 粉碎 |
-| `hooks/pre-tool-use.mjs` | 4,553 | 统一 `PreToolUse` 网关：0-SQLite 快路径 → 敏感文件守卫（TTL + 5 分支隔离）→ 读缓存优先防三连拒（含静默压缩首轮兜底）→ 四层读分级（噪声/压缩 16 KB、常规源码 45 KiB / 800 行 2-strike、`.patch`/`.diff` 128 KB + `ByteOffset` 续读 + 线性 `exemptPaths`）→ 独立 `shellDumpMaxBytes` `run_command` 守卫、透明 `overwrite` 与看门狗 `TOOL_RUNNING`/`SUBAGENT_BG` 租约更新 |
+| `hooks/pre-tool-use.mjs` | 4,568 | 统一 `PreToolUse` 网关：0-SQLite 快路径 → 敏感文件守卫（TTL + 5 分支隔离）→ 读缓存优先防三连拒（含静默压缩首轮兜底）→ 四层读分级（噪声/压缩 16 KB、常规源码 45 KiB / 800 行 2-strike、`.patch`/`.diff` 128 KB + `ByteOffset` 续读 + 线性 `exemptPaths`）→ 独立 `shellDumpMaxBytes` `run_command` 守卫、透明 `overwrite` 与看门狗 `TOOL_RUNNING`/`SUBAGENT_BG` 租约更新 |
 | `hooks/pre-invocation.mjs` | 1,962 | 零前缀污染 `PreInvocation` 守卫：尾读 `transcript.jsonl`，输出水位/热缓存延迟/TTL 预警/多模态悬崖/死循环/思考烧额（`thinking_burn`）6 类常规告警（均 `systemMessage: ""` + `metadata.user_markdown`）；仅在 v1.20 `/compact` 冷边界后按单次去重契约一次性注入无 `metadata` 的硬锚点 `systemMessage`，推进 `diffRead`/`readDedup` 轮次与 `/compact` 即时失效，并写入 `LLM_INFLIGHT` 看门狗租约 |
 | `hooks/post-tool-use.mjs` | 1,551 | 编辑触发单文件 `file_reads` 失效（保快照）并记录 `modifiedFiles`；`ctx_resume` 同时清共享与直接对话快照；写入测试/构建结论到 `sessionCheckpoint`；工具完成后刷新看门狗租约回到 `LLM_INFLIGHT`/`SUBAGENT_BG` |
 | `hooks/stop.mjs` | 524 | 轻量 `Stop` 钩子（<5ms、零 stderr、Fail-Open，遵循官方 `{"decision":"allow"}` 与 `terminationReason`/`fullyIdle`/`error` 契约）：对话轮次结束时将 `watchdog_lease:<convId>` 切换为 `IDLE` |
@@ -300,7 +300,7 @@ WAL 模式 + `busy_timeout = 5000` + `synchronous = NORMAL` + `_withBusyRetry` �
 ```bash
 # 1. 全量 153 个测试套件（覆盖全部生命周期钩子、双 MCP、缓存诊断、看门狗、多宿主安装/自更新、性能优化与安全回归）
 npm test
-# 预期基线：1214/1214 PASS, 0 fail
+# 预期基线：1224/1224 PASS, 0 fail
 
 # 2. 静态 Import 图打包完整性与 runtime/devtools 隔离校验
 npm run verify:pkg

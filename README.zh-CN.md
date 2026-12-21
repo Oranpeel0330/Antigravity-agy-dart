@@ -92,13 +92,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.10/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.11/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.10/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.11/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -106,13 +106,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.22.10 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.22.11 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.22.10 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.22.11 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -234,6 +234,31 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.22.11
+
+#### 本次更新了什么
+
+- 针对 [#46](https://github.com/zou172866/Antigravity-agy-dart/issues/46)，当插件能区分主会话和 Swarm 子任务时，主会话按自己的上下文变化判断压缩，减少因子任务用量较小而误清读取缓存的情况。累计用量仍包含子任务。
+- 针对 [#47](https://github.com/zou172866/Antigravity-agy-dart/issues/47)，单独用 PowerShell 的 `Get-Content` 或 `gc` 读取一个本地绝对路径时，如果确认文件不存在，插件会放行，由 PowerShell 报告原始错误。通配符、多个路径和复合命令仍按原规则检查。
+
+#### 怎么更新
+
+在 agy-dart Context 面板点击「检查更新」，再点「立即更新」。也可以重新运行安装命令，然后重启 Antigravity。更新保留现有设置和历史记录。
+
+#### English Summary
+
+- When the main session can be identified, Swarm worker usage no longer drives its compaction detection. Worker usage still counts toward totals.
+- A standalone PowerShell `Get-Content` or `gc` call for one confirmed missing absolute local path can now return its native error.
+
+<details>
+<summary>技术细节与验证 / Technical Details & Verification</summary>
+
+回归测试覆盖主会话与子任务交错、压缩判断、重复读取缓存和 PowerShell 路径检查。桌面版实测中，主会话和两个子任务各有独立记录，未触发真实压缩。混合记录使用模拟数据验证。
+
+如果记录缺少主会话标识，或者同一份记录混有主会话和子任务的检查结果，面板仍可能无法准确区分任务状态。建议在对应任务的独立记录中核对检查结果。
+
+</details>
 
 ### v1.22.10
 
