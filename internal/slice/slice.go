@@ -1,6 +1,7 @@
 package slice
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -137,35 +138,74 @@ func ReadSafe(ws *index.Workspace, sp pathutil.SafePath, ranges []Range, denySen
 		data = b
 	}
 
-	lines := strings.Split(string(data), "\n")
-	if len(lines) > 0 && lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	for i := range lines {
-		lines[i] = strings.TrimSuffix(lines[i], "\r")
+	totalLines := 0
+	if len(data) > 0 {
+		totalLines = bytes.Count(data, []byte{'\n'})
+		if data[len(data)-1] != '\n' {
+			totalLines++
+		}
 	}
 
-	segs := make([]Segment, 0, len(ranges))
-	for _, r := range ranges {
+	segs := make([]Segment, len(ranges))
+	maxNeeded := 0
+	activeCount := 0
+	for i, r := range ranges {
 		s := r.Start
 		e := r.End
 		if s < 1 {
 			s = 1
 		}
-		if e <= 0 || e > len(lines) {
-			e = len(lines)
+		if e <= 0 || e > totalLines {
+			e = totalLines
 		}
-		if s > e || s > len(lines) {
-			segs = append(segs, Segment{Start: s, End: e, Lines: []string{}})
+		if s > e || s > totalLines {
+			segs[i] = Segment{Start: s, End: e, Lines: []string{}}
 			continue
 		}
-		segLines := make([]string, e-s+1)
-		copy(segLines, lines[s-1:e])
-		segs = append(segs, Segment{Start: s, End: e, Lines: segLines})
+		segs[i] = Segment{Start: s, End: e, Lines: make([]string, 0, e-s+1)}
+		if e > maxNeeded {
+			maxNeeded = e
+		}
+		activeCount++
 	}
+
+	if activeCount > 0 {
+		lineNo := 0
+		for pos := 0; pos < len(data) && lineNo < maxNeeded; {
+			lineNo++
+			nl := bytes.IndexByte(data[pos:], '\n')
+			var end, next int
+			if nl < 0 {
+				end = len(data)
+				next = len(data)
+			} else {
+				end = pos + nl
+				next = end + 1
+			}
+			lineBytes := data[pos:end]
+			pos = next
+
+			var lineStr string
+			converted := false
+			for i := range segs {
+				if lineNo < segs[i].Start || lineNo > segs[i].End || cap(segs[i].Lines) == 0 {
+					continue
+				}
+				if !converted {
+					if len(lineBytes) > 0 && lineBytes[len(lineBytes)-1] == '\r' {
+						lineBytes = lineBytes[:len(lineBytes)-1]
+					}
+					lineStr = string(lineBytes)
+					converted = true
+				}
+				segs[i].Lines = append(segs[i].Lines, lineStr)
+			}
+		}
+	}
+
 	return Response{
 		File:       relPosix,
-		TotalLines: len(lines),
+		TotalLines: totalLines,
 		Segments:   segs,
 		FromIndex:  fromIndex,
 	}, nil
