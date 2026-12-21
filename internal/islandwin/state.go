@@ -472,116 +472,14 @@ func (s *IslandState) CheckQuotaResetCrossed(nowMs int64) bool {
 // that are empty, malformed, over the native parser limits (1 MiB, depth
 // 32) or not {"ok":true,...} are ignored with Applied=false.
 func (s *IslandState) ApplySnapshotJSON(rawJSON string, nowMs int64) SnapshotApplyOutcome {
-	var out SnapshotApplyOutcome
-	if trimASCII(rawJSON) == "" {
-		return out
+	if rawJSON == "" {
+		return SnapshotApplyOutcome{}
 	}
-	snap, ok := parseSnapshotObject(rawJSON)
-	if !ok || !jAsBool(snap["ok"], false) {
-		return out
+	ps, ok := parseSnapshotDirect(rawJSON)
+	if !ok || !ps.ok {
+		return SnapshotApplyOutcome{}
 	}
-
-	out.Applied = true
-	s.ConsecutiveErrors = 0
-
-	if status, ok := jsonObject(snap["status"]); ok {
-		s.applyStatusPrefs(status, &out)
-	}
-
-	prevWatermark := s.Watermark
-	prevKeepUsed := s.KeepaliveUsed
-	prevTargetConv := s.ResolveTargetConvID()
-	prevTitle := s.ActiveConvTitle
-
-	snapConvID := ""
-	cidVal, hasSnapConvField := snap["activeConversationId"]
-	if cid, ok := jsonString(cidVal); ok {
-		snapConvID = trimASCII(cid)
-	}
-	if hasSnapConvField && s.AutoFollow {
-		if IsValidTargetConvID(snapConvID) {
-			s.ActiveConvID = snapConvID
-		} else {
-			s.ActiveConvID = ""
-		}
-	}
-	if hasSnapConvField && s.AutoFollow && s.ActiveConvID == "" {
-		s.ActiveConvTitle = ""
-	} else if titleVal, present := snap["activeConversationTitle"]; present {
-		if s.AutoFollow || s.LockedConvID == "" || snapConvID == s.LockedConvID {
-			title, _ := jsonString(titleVal)
-			s.ActiveConvTitle = trimASCII(title)
-		}
-	}
-	out.TargetConvChanged = s.ResolveTargetConvID() != prevTargetConv
-	out.TitleChanged = s.ActiveConvTitle != prevTitle
-	if phase, ok := jsonString(snap["activePhase"]); ok && phase != "" {
-		s.ActivePhase = phase
-	}
-	if busy, ok := jsonBool(snap["isBusy"]); ok {
-		s.IsBusy = busy
-	} else {
-		s.IsBusy = isBusyPhase(s.ActivePhase)
-	}
-
-	if ka, ok := jsonObject(snap["keepalive"]); ok {
-		s.KeepaliveOn = jAsBool(ka["enabled"], false)
-		s.KeepaliveUsed = jAsInt(ka["usedCount"], 0)
-		s.KeepaliveMax = min(max(jAsInt(ka["maxCount"], 1), 1), 20)
-	}
-
-	winTok := 200000
-	if wt := snap["windowTokens"]; clampedJSONInt(wt, 0, 0, math.MaxInt32) > 0 {
-		winTok = clampedJSONInt(wt, 200000, 1, math.MaxInt32)
-	}
-	s.WindowTokens = winTok
-
-	if jAsBool(snap["hasUsage"], false) {
-		s.HasUsage = true
-		s.ContextTokens = clampedJSONInt(snap["contextTokens"], 0, 0, math.MaxInt32)
-		s.ContextPct = clampedJSONInt(snap["contextPct"], 0, 0, 100)
-		if wm, ok := jsonString(snap["watermark"]); ok {
-			s.Watermark = normalizeWatermark(wm)
-		} else {
-			s.Watermark = "ok"
-		}
-		s.TTLMax = 300
-		if tm := snap["ttlMaxSec"]; clampedJSONInt(tm, 0, 0, math.MaxInt32) >= 30 {
-			s.TTLMax = clampedJSONInt(tm, 300, 30, math.MaxInt32)
-		}
-		if tr := snap["ttlRemainingSec"]; jsonIsNumber(tr) && jAsDouble(tr, -1) >= 0 {
-			s.TTLRem = clampedJSONInt(tr, -1, 0, math.MaxInt32)
-			s.TTLSyncedAtMs = nowMs
-		} else {
-			s.TTLRem = -1
-		}
-	} else {
-		s.HasUsage = false
-		s.ContextTokens = 0
-		s.ContextPct = 0
-		s.Watermark = "ok"
-		s.TTLRem = -1
-	}
-
-	if q, present := snap["quota"]; present {
-		qm, _ := jsonObject(q)
-		s.ApplyQuotaJSON(qm)
-	}
-
-	if s.HasGaugeRendered && !s.HostHidden {
-		if watermarkRank(s.Watermark) > watermarkRank(prevWatermark) {
-			out.NudgeImpulse = 260.0
-			if s.Expanded {
-				out.NudgeImpulse = 170.0
-			}
-		} else if s.KeepaliveUsed > prevKeepUsed {
-			out.NudgeImpulse = 220.0
-			if s.Expanded {
-				out.NudgeImpulse = 140.0
-			}
-		}
-	}
-	return out
+	return applyParsedSnapshot(s, &ps, nowMs)
 }
 
 // applyStatusPrefs applies the status block: pin, prefsSeq-gated

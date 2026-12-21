@@ -1,12 +1,11 @@
 package sidecar
 
 import (
-	"agy-dart/internal/lazyre"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,17 +16,13 @@ import (
 	"strconv"
 	"strings"
 
+	json "github.com/goccy/go-json"
+
 	"agy-dart/internal/config"
 	"agy-dart/internal/store"
 )
 
 const MaxRequestBodyBytes int64 = 64 * 1024
-
-var (
-	localHostRe   = lazyre.New(`^(?i)(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$`)
-	localOriginRe = lazyre.New(`^(?i)https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$`)
-	jsonCTRe      = lazyre.New(`^(?i)application/json(?:\s*;|$)`)
-)
 
 type Mode uint8
 
@@ -340,21 +335,109 @@ func guardSidecarMethod(r *http.Request, route Route) *Refusal {
 }
 
 func isValidPort(portStr string) bool {
-	p, err := strconv.Atoi(portStr)
-	return err == nil && p >= 1 && p <= 65535
-}
-
-func IsAllowedHostHeader(hostHeader string) bool {
-	trimmed := strings.TrimSpace(hostHeader)
-	if !localHostRe.MatchString(trimmed) {
+	if len(portStr) == 0 || len(portStr) > 5 {
 		return false
 	}
-	if idx := strings.LastIndex(trimmed, ":"); idx != -1 && !strings.HasSuffix(trimmed, "]") {
-		if !isValidPort(trimmed[idx+1:]) {
+	p := 0
+	for i := 0; i < len(portStr); i++ {
+		c := portStr[i]
+		if c < '0' || c > '9' {
+			return false
+		}
+		p = p*10 + int(c-'0')
+	}
+	return p >= 1 && p <= 65535
+}
+
+func asciiEqualFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		ca, cb := a[i], b[i]
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
 			return false
 		}
 	}
 	return true
+}
+
+func matchLocalHostPort(s string) (host, port string, ok bool) {
+	switch {
+	case len(s) >= 9 && s[:9] == "127.0.0.1":
+		host = s[:9]
+		s = s[9:]
+	case len(s) >= 9 && asciiEqualFold(s[:9], "localhost"):
+		host = s[:9]
+		s = s[9:]
+	case len(s) >= 5 && s[:5] == "[::1]":
+		host = s[:5]
+		s = s[5:]
+	default:
+		return "", "", false
+	}
+	if s == "" {
+		return host, "", true
+	}
+	if s[0] != ':' || !isValidPort(s[1:]) {
+		return "", "", false
+	}
+	return host, s[1:], true
+}
+
+func parseLocalHostPort(s string) (host, port string, ok bool) {
+	host, port, ok = matchLocalHostPort(s)
+	if !ok {
+		return "", "", false
+	}
+	if host == "[::1]" {
+		host = "::1"
+	}
+	return host, port, true
+}
+
+func isASCIIHTTPScheme(s string) (rest string, isHTTP bool, ok bool) {
+	if len(s) >= 7 && asciiEqualFold(s[:7], "http://") {
+		return s[7:], true, true
+	}
+	if len(s) >= 8 && asciiEqualFold(s[:8], "https://") {
+		return s[8:], false, true
+	}
+	return "", false, false
+}
+
+func isJSONContentTypePrefix(s string) bool {
+	const prefix = "application/json"
+	if len(s) < len(prefix) || !asciiEqualFold(s[:len(prefix)], prefix) {
+		return false
+	}
+	if len(s) == len(prefix) {
+		return true
+	}
+	rest := s[len(prefix):]
+	for i := 0; i < len(rest); i++ {
+		switch rest[i] {
+		case ';':
+			return true
+		case ' ', '\t', '\n', '\f', '\r':
+			continue
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func IsAllowedHostHeader(hostHeader string) bool {
+	trimmed := strings.TrimSpace(hostHeader)
+	_, _, ok := matchLocalHostPort(trimmed)
+	return ok
 }
 
 func IsAllowedOriginHeader(originHeader, hostHeader string) bool {
@@ -362,34 +445,35 @@ func IsAllowedOriginHeader(originHeader, hostHeader string) bool {
 	if trimmed == "" {
 		return true
 	}
-	if !localOriginRe.MatchString(trimmed) {
+	rest, isHTTP, ok := isASCIIHTTPScheme(trimmed)
+	if !ok {
 		return false
 	}
-	originURL, err := url.Parse(trimmed)
-	if err != nil || !strings.EqualFold(originURL.Scheme, "http") {
-		return false
-	}
-	if p := originURL.Port(); p != "" && !isValidPort(p) {
+	originHost, originPort, ok := parseLocalHostPort(rest)
+	if !ok || !isHTTP {
 		return false
 	}
 	trimmedHost := strings.TrimSpace(hostHeader)
 	if trimmedHost != "" {
-		reqHostURL, err := url.Parse("http://" + trimmedHost)
-		if err != nil {
+		reqHost, reqPort, hostOK := parseLocalHostPort(trimmedHost)
+		if !hostOK {
+			reqHostURL, err := url.Parse("http://" + trimmedHost)
+			if err != nil {
+				return false
+			}
+			reqHost = reqHostURL.Hostname()
+			reqPort = reqHostURL.Port()
+		}
+		if !asciiEqualFold(originHost, reqHost) && !strings.EqualFold(originHost, reqHost) {
 			return false
 		}
-		if !strings.EqualFold(originURL.Hostname(), reqHostURL.Hostname()) {
-			return false
-		}
-		originPort := originURL.Port()
 		if originPort == "" {
 			originPort = "80"
 		}
-		hostPort := reqHostURL.Port()
-		if hostPort == "" {
-			hostPort = "80"
+		if reqPort == "" {
+			reqPort = "80"
 		}
-		if originPort != hostPort {
+		if originPort != reqPort {
 			return false
 		}
 	}
@@ -420,7 +504,7 @@ func IsCrossSiteFetchHeader(secFetchSite string, allowSameSite bool) bool {
 }
 
 func IsJSONContentType(ct string) bool {
-	return jsonCTRe.MatchString(strings.TrimSpace(ct))
+	return isJSONContentTypePrefix(strings.TrimSpace(ct))
 }
 
 func TimingSafeTokenMatch(provided, expected string) bool {
@@ -458,12 +542,12 @@ func ReadBoundedJSONBody(r *http.Request, maxBytes int64) (map[string]any, int, 
 	if int64(len(raw)) > maxBytes {
 		return nil, http.StatusRequestEntityTooLarge, ErrBodyTooLarge
 	}
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
 		return map[string]any{}, 0, nil
 	}
 	var parsed any
-	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+	if err := json.Unmarshal(trimmed, &parsed); err != nil {
 		return nil, http.StatusBadRequest, err
 	}
 	obj, ok := parsed.(map[string]any)
@@ -496,6 +580,29 @@ func NewHandler(
 	routeMap := make(map[string]Route, len(routes))
 	for _, rt := range routes {
 		routeMap[rt.Path] = rt
+	}
+
+	type cachedAsset struct {
+		data        []byte
+		contentType string
+	}
+	var assetCache map[string]cachedAsset
+	if assets != nil {
+		assetCache = make(map[string]cachedAsset)
+		_ = fs.WalkDir(assets, "ui", func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			data, rErr := fs.ReadFile(assets, p)
+			if rErr != nil {
+				return nil
+			}
+			assetCache[p] = cachedAsset{
+				data:        data,
+				contentType: assetContentType(p),
+			}
+			return nil
+		})
 	}
 
 	runGuards := func(w http.ResponseWriter, r *http.Request, rt Route) bool {
@@ -563,12 +670,23 @@ func NewHandler(
 				http.Error(w, f.NotFoundBody, http.StatusNotFound)
 				return
 			}
-			data, err := fs.ReadFile(assets, cleanRel)
-			if err != nil {
-				http.Error(w, f.NotFoundBody, http.StatusNotFound)
-				return
+			var (
+				data        []byte
+				contentType string
+			)
+			if cached, ok := assetCache[cleanRel]; ok {
+				data = cached.data
+				contentType = cached.contentType
+			} else {
+				var err error
+				data, err = fs.ReadFile(assets, cleanRel)
+				if err != nil {
+					http.Error(w, f.NotFoundBody, http.StatusNotFound)
+					return
+				}
+				contentType = assetContentType(cleanRel)
 			}
-			w.Header().Set("Content-Type", assetContentType(cleanRel))
+			w.Header().Set("Content-Type", contentType)
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.Header().Set("Referrer-Policy", "no-referrer")

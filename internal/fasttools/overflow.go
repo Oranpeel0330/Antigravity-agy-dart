@@ -219,9 +219,24 @@ func storeOverflowContent(
 	if err != nil || db == nil {
 		return "", false
 	}
+	return storeOverflowContentWithDB(ctx, db, root, sessID, label, redacted, partialCapture)
+}
+
+func storeOverflowContentWithDB(
+	ctx context.Context,
+	db *store.DB,
+	root pathutil.ConfirmedRoot,
+	sessID identity.SessionID,
+	label string,
+	redacted string,
+	partialCapture bool,
+) (footer string, ok bool) {
+	if db == nil || strings.TrimSpace(redacted) == "" {
+		return "", false
+	}
 
 	var ref store.SourceRef
-	err = db.Update(ctx, func(tx *store.Tx) error {
+	err := db.Update(ctx, func(tx *store.Tx) error {
 		var idxErr error
 		ref, idxErr = tx.IndexContent(store.IndexInput{
 			SessionID: sessID,
@@ -254,7 +269,7 @@ func appendArchiveFooterWithinBudget(text, footer string, limit int) string {
 		return utf8cap.TruncateEscaped(text, utf8cap.Budget(limit))
 	}
 	allowedBody := limit - footerCost
-	if utf8cap.EscapedLen(text) > allowedBody {
+	if len(text) > allowedBody || utf8cap.EscapedLen(text) > allowedBody {
 		text = utf8cap.TruncateEscaped(text, utf8cap.Budget(allowedBody))
 	}
 	return text + footer

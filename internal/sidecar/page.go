@@ -19,8 +19,23 @@ const (
 	headCloseMarker        = `</head>`
 )
 
+type pagePartKind uint8
+
+const (
+	pagePartHTMLOpen pagePartKind = iota
+	pagePartTitle
+	pagePartHeadClose
+)
+
+type pageSegment struct {
+	before []byte
+	kind   pagePartKind
+}
+
 type PageRenderer struct {
 	index   []byte
+	parts   [3]pageSegment
+	tail    []byte
 	version string
 }
 
@@ -54,39 +69,87 @@ func NewPageRenderer(assets fs.FS, version string) (PageRenderer, error) {
 		1,
 	)
 
-	return PageRenderer{
+	pr := PageRenderer{
 		index:   withVer,
 		version: version,
-	}, nil
-}
+	}
+	type markerDef struct {
+		marker []byte
+		kind   pagePartKind
+		pos    int
+	}
+	defs := [3]markerDef{
+		{marker: []byte(htmlOpenMarker), kind: pagePartHTMLOpen},
+		{marker: []byte(titleMarker), kind: pagePartTitle},
+		{marker: []byte(headCloseMarker), kind: pagePartHeadClose},
+	}
+	for i := range defs {
+		defs[i].pos = bytes.Index(withVer, defs[i].marker)
+	}
+	// Sort the 3 markers by offset so rendering is a single forward buffer write.
+	for i := 0; i < 2; i++ {
+		for j := i + 1; j < 3; j++ {
+			if defs[j].pos < defs[i].pos {
+				defs[i], defs[j] = defs[j], defs[i]
+			}
+		}
+	}
+	cursor := 0
+	for i, d := range defs {
+		pr.parts[i] = pageSegment{
+			before: withVer[cursor:d.pos],
+			kind:   d.kind,
+		}
+		cursor = d.pos + len(d.marker)
+	}
+	pr.tail = withVer[cursor:]
 
-func renderTemplate(raw []byte, appearance store.UIAppearance, hasSQLiteAppearance bool, token Token, popout bool) []byte {
-	out := string(raw)
-	var attrs []string
-	if popout {
-		attrs = append(attrs, `data-popout="1"`)
-	}
-	if hasSQLiteAppearance {
-		if appearance.Theme != "" {
-			attrs = append(attrs, `data-saved-theme-mode="`+html.EscapeString(appearance.Theme)+`"`)
-		}
-		if appearance.Palette != "" {
-			attrs = append(attrs, `data-saved-palette="`+html.EscapeString(appearance.Palette)+`"`)
-		}
-	}
-	if len(attrs) > 0 {
-		out = strings.Replace(out, htmlOpenMarker, `<html lang="en" `+strings.Join(attrs, " ")+`>`, 1)
-	}
-	if popout {
-		out = strings.Replace(out, titleMarker, `<title>`+PopoutWindowTitle+`</title>`, 1)
-	}
-	tokenMeta := "  <meta name=\"agy-dart-token\" content=\"" + html.EscapeString(string(token)) + "\">\n</head>"
-	if strings.Contains(out, headCloseMarker) {
-		out = strings.Replace(out, headCloseMarker, tokenMeta, 1)
-	}
-	return []byte(out)
+	return pr, nil
 }
 
 func (p PageRenderer) Render(appearance store.UIAppearance, hasSQLiteAppearance bool, token Token, popout bool) []byte {
-	return renderTemplate(p.index, appearance, hasSQLiteAppearance, token, popout)
+	var buf bytes.Buffer
+	buf.Grow(len(p.index) + len(token) + 160)
+	for _, seg := range p.parts {
+		buf.Write(seg.before)
+		switch seg.kind {
+		case pagePartHTMLOpen:
+			hasAttrs := popout || (hasSQLiteAppearance && (appearance.Theme != "" || appearance.Palette != ""))
+			if !hasAttrs {
+				buf.WriteString(htmlOpenMarker)
+			} else {
+				buf.WriteString(`<html lang="en"`)
+				if popout {
+					buf.WriteString(` data-popout="1"`)
+				}
+				if hasSQLiteAppearance {
+					if appearance.Theme != "" {
+						buf.WriteString(` data-saved-theme-mode="`)
+						buf.WriteString(html.EscapeString(appearance.Theme))
+						buf.WriteByte('"')
+					}
+					if appearance.Palette != "" {
+						buf.WriteString(` data-saved-palette="`)
+						buf.WriteString(html.EscapeString(appearance.Palette))
+						buf.WriteByte('"')
+					}
+				}
+				buf.WriteByte('>')
+			}
+		case pagePartTitle:
+			if popout {
+				buf.WriteString(`<title>`)
+				buf.WriteString(PopoutWindowTitle)
+				buf.WriteString(`</title>`)
+			} else {
+				buf.WriteString(titleMarker)
+			}
+		case pagePartHeadClose:
+			buf.WriteString(`  <meta name="agy-dart-token" content="`)
+			buf.WriteString(html.EscapeString(string(token)))
+			buf.WriteString("\">\n</head>")
+		}
+	}
+	buf.Write(p.tail)
+	return buf.Bytes()
 }

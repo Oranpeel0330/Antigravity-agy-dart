@@ -415,7 +415,7 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 					if strings.TrimSpace(fitted) == "" {
 						fitted = "(no output)"
 					}
-					if utf8cap.EscapedLen(fitted) > rem {
+					if len(fitted) > rem || utf8cap.EscapedLen(fitted) > rem {
 						fitted = fitToolText(fitted, rem, rem, false, false)
 					}
 					return prefix + fitted
@@ -437,7 +437,7 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 					if strings.TrimSpace(fitted) == "" {
 						fitted = "(no output)"
 					}
-					if utf8cap.EscapedLen(fitted) > rem {
+					if len(fitted) > rem || utf8cap.EscapedLen(fitted) > rem {
 						fitted = fitToolText(fitted, rem, rem, true, false)
 					}
 					return prefix + strings.TrimRight(fitted, "\n") + suffixCopy
@@ -513,10 +513,27 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 	} else if isPureSkipped {
 		outcomeStr = "skipped"
 	}
+	var (
+		cachedDB *store.DB
+	)
+	getDB := func() (*store.DB, error) {
+		if d.Store == nil {
+			return nil, nil
+		}
+		if cachedDB == nil {
+			if db, err := d.Store(); err == nil && db != nil {
+				cachedDB = db
+			} else {
+				return nil, err
+			}
+		}
+		return cachedDB, nil
+	}
+
 	if !isPureSkipped || passedCount > 0 {
 		var restoreLegacy store.LegacyRestoreFn
 		if !isPureTimeout && d.Store != nil {
-			if db, dbErr := d.Store(); dbErr == nil && db != nil {
+			if db, dbErr := getDB(); dbErr == nil && db != nil {
 				if cp, cpErr := db.CheckpointRaw(sessID); cpErr == nil && store.HasLegacyChecks(cp, true) {
 					restoreLegacy = handoff.LegacyCheckEvidence(identity.ConvID(sessID), cp, handoff.LegacyCheckEvidenceOptions{
 						ForRetry: true,
@@ -524,26 +541,34 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 				}
 			}
 		}
-		d.recordVerification(sessID, store.Verification{
-			Kind:            "test",
-			Command:         verCmd,
-			RuleID:          "run_checks",
-			ExitCode:        &firstFailExit,
-			Passed:          &allPassed,
-			Outcome:         outcomeStr,
-			TimedOut:        isPureTimeout,
-			Summary:         summaryHeader,
-			FailureExcerpt:  firstFailExcerpt,
-			Worktree:        string(root.Real()),
-			BatchCommands:   batchCmds,
-			PassedCommands:  passedCmds,
-			FailedCommands:  failedCmds,
-			BatchTotalCount: len(specs),
-			RestoreLegacy:   restoreLegacy,
-		})
+		if db, _ := getDB(); db != nil {
+			_, _ = db.RecordVerification(sessID, store.Verification{
+				Kind:            "test",
+				Command:         verCmd,
+				RuleID:          "run_checks",
+				ExitCode:        &firstFailExit,
+				Passed:          &allPassed,
+				Outcome:         outcomeStr,
+				TimedOut:        isPureTimeout,
+				Summary:         summaryHeader,
+				FailureExcerpt:  firstFailExcerpt,
+				Worktree:        string(root.Real()),
+				BatchCommands:   batchCmds,
+				PassedCommands:  passedCmds,
+				FailedCommands:  failedCmds,
+				BatchTotalCount: len(specs),
+				RestoreLegacy:   restoreLegacy,
+			})
+		}
 	}
 
-	fullJoinedInline := summaryHeader + "\n\n" + strings.Join(blocks, "\n\n")
+	joinedLen := len(summaryHeader)
+	if len(blocks) > 0 {
+		joinedLen += 2 * len(blocks)
+		for _, blk := range blocks {
+			joinedLen += len(blk)
+		}
+	}
 
 	return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
 		avail := int(b)
@@ -552,13 +577,19 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 		}
 		archiveFooter := ""
 		footerCost := 0
-		needArchive := anyOutputTruncated || utf8cap.EscapedLen(fullJoinedInline) > avail
+		needArchive := anyOutputTruncated || joinedLen > avail
+		if !needArchive {
+			fullJoinedInline := summaryHeader + "\n\n" + strings.Join(blocks, "\n\n")
+			needArchive = utf8cap.EscapedLen(fullJoinedInline) > avail
+		}
 		if needArchive && d.Store != nil {
-			fullRaw := summaryHeader + "\n\n" + strings.Join(archiveBlocks, "\n\n")
-			if f, ok := archivePreRedactedOverflowToStoreWithMode(ctx, d, root, sessID, "run_checks", fullRaw, anyOutputPartial); ok {
-				if cLen := utf8cap.EscapedLen(f); avail > cLen+200 {
-					archiveFooter = f
-					footerCost = cLen
+			if db, _ := getDB(); db != nil {
+				fullRaw := summaryHeader + "\n\n" + strings.Join(archiveBlocks, "\n\n")
+				if f, ok := storeOverflowContentWithDB(ctx, db, root, sessID, "run_checks", fullRaw, anyOutputPartial); ok {
+					if cLen := utf8cap.EscapedLen(f); avail > cLen+200 {
+						archiveFooter = f
+						footerCost = cLen
+					}
 				}
 			}
 		}
@@ -588,11 +619,11 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 			}
 			text = appendArchiveFooterWithinBudget(text, archiveFooter, limit)
 		}
-		if utf8cap.EscapedLen(text) > int(b) {
+		if len(text) > int(b) || utf8cap.EscapedLen(text) > int(b) {
 			text = utf8cap.TruncateEscaped(text, b)
 		}
 
-		d.recordEvent(store.Event{
+		ev := store.Event{
 			SessionID:     sessID,
 			Worktree:      string(root.Real()),
 			Kind:          "fast_check",
@@ -602,7 +633,12 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 			OK:            allPassed,
 			Bytes:         int(totalRawBytes),
 			ReturnedBytes: len(text),
-		})
+		}
+		if d.RecordEventFn != nil {
+			d.RecordEventFn(ev)
+		} else if db, _ := getDB(); db != nil {
+			_, _ = db.RecordEvent(ev)
+		}
 		return mcp.Payload{Text: text}
 	}), allPassed
 }

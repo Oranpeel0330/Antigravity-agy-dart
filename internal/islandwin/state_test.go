@@ -802,3 +802,218 @@ func TestApplySnapshotClearsTitleOnInvalidConvIDAndClampsFloats(t *testing.T) {
 		t.Fatalf("BuildLegacyMergedSnapshot huge currentContextTokens contextPct=%v, want 100", got)
 	}
 }
+
+func referenceApplySnapshotMap(s *IslandState, rawJSON string, nowMs int64) SnapshotApplyOutcome {
+	var out SnapshotApplyOutcome
+	if trimASCII(rawJSON) == "" {
+		return out
+	}
+	snap, ok := parseSnapshotObject(rawJSON)
+	if !ok || !jAsBool(snap["ok"], false) {
+		return out
+	}
+
+	out.Applied = true
+	s.ConsecutiveErrors = 0
+
+	if status, ok := jsonObject(snap["status"]); ok {
+		s.applyStatusPrefs(status, &out)
+	}
+
+	prevWatermark := s.Watermark
+	prevKeepUsed := s.KeepaliveUsed
+	prevTargetConv := s.ResolveTargetConvID()
+	prevTitle := s.ActiveConvTitle
+
+	snapConvID := ""
+	cidVal, hasSnapConvField := snap["activeConversationId"]
+	if cid, ok := jsonString(cidVal); ok {
+		snapConvID = trimASCII(cid)
+	}
+	if hasSnapConvField && s.AutoFollow {
+		if IsValidTargetConvID(snapConvID) {
+			s.ActiveConvID = snapConvID
+		} else {
+			s.ActiveConvID = ""
+		}
+	}
+	if hasSnapConvField && s.AutoFollow && s.ActiveConvID == "" {
+		s.ActiveConvTitle = ""
+	} else if titleVal, present := snap["activeConversationTitle"]; present {
+		if s.AutoFollow || s.LockedConvID == "" || snapConvID == s.LockedConvID {
+			title, _ := jsonString(titleVal)
+			s.ActiveConvTitle = trimASCII(title)
+		}
+	}
+	out.TargetConvChanged = s.ResolveTargetConvID() != prevTargetConv
+	out.TitleChanged = s.ActiveConvTitle != prevTitle
+	if phase, ok := jsonString(snap["activePhase"]); ok && phase != "" {
+		s.ActivePhase = phase
+	}
+	if busy, ok := jsonBool(snap["isBusy"]); ok {
+		s.IsBusy = busy
+	} else {
+		s.IsBusy = isBusyPhase(s.ActivePhase)
+	}
+
+	if ka, ok := jsonObject(snap["keepalive"]); ok {
+		s.KeepaliveOn = jAsBool(ka["enabled"], false)
+		s.KeepaliveUsed = jAsInt(ka["usedCount"], 0)
+		s.KeepaliveMax = min(max(jAsInt(ka["maxCount"], 1), 1), 20)
+	}
+
+	winTok := 200000
+	if wt := snap["windowTokens"]; clampedJSONInt(wt, 0, 0, 2147483647) > 0 {
+		winTok = clampedJSONInt(wt, 200000, 1, 2147483647)
+	}
+	s.WindowTokens = winTok
+
+	if jAsBool(snap["hasUsage"], false) {
+		s.HasUsage = true
+		s.ContextTokens = clampedJSONInt(snap["contextTokens"], 0, 0, 2147483647)
+		s.ContextPct = clampedJSONInt(snap["contextPct"], 0, 0, 100)
+		if wm, ok := jsonString(snap["watermark"]); ok {
+			s.Watermark = normalizeWatermark(wm)
+		} else {
+			s.Watermark = "ok"
+		}
+		s.TTLMax = 300
+		if tm := snap["ttlMaxSec"]; clampedJSONInt(tm, 0, 0, 2147483647) >= 30 {
+			s.TTLMax = clampedJSONInt(tm, 300, 30, 2147483647)
+		}
+		if tr := snap["ttlRemainingSec"]; jsonIsNumber(tr) && jAsDouble(tr, -1) >= 0 {
+			s.TTLRem = clampedJSONInt(tr, -1, 0, 2147483647)
+			s.TTLSyncedAtMs = nowMs
+		} else {
+			s.TTLRem = -1
+		}
+	} else {
+		s.HasUsage = false
+		s.ContextTokens = 0
+		s.ContextPct = 0
+		s.Watermark = "ok"
+		s.TTLRem = -1
+	}
+
+	if q, present := snap["quota"]; present {
+		qm, _ := jsonObject(q)
+		s.ApplyQuotaJSON(qm)
+	}
+
+	if s.HasGaugeRendered && !s.HostHidden {
+		if watermarkRank(s.Watermark) > watermarkRank(prevWatermark) {
+			out.NudgeImpulse = 260.0
+			if s.Expanded {
+				out.NudgeImpulse = 170.0
+			}
+		} else if s.KeepaliveUsed > prevKeepUsed {
+			out.NudgeImpulse = 220.0
+			if s.Expanded {
+				out.NudgeImpulse = 140.0
+			}
+		}
+	}
+	return out
+}
+
+func TestApplySnapshotJSONDirectParserParity(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"full", fullSnapshotJSON},
+		{"bom_and_ws", "\xEF\xBB\xBF  \r\n\t" + fullSnapshotJSON + "\n  "},
+		{"empty_obj", `{}`},
+		{"empty_str", ``},
+		{"only_ws", "  \r\n\t "},
+		{"only_bom", "\xEF\xBB\xBF"},
+		{"escaped_keys", `{"\u006fk":true,"\u0061ctiveConversationTitle":"Hi\t\u003c\u003e\uD83D\uDE00\uD800\u0041\uDC00"}`},
+		{"escaped_all", `{"ok":true,"activeConversationTitle":"\"\\\/\b\f\n\r\t\u4e2d\u6587"}`},
+		{"dup_ok_false_then_true", `{"ok":false,"ok":true,"activePhase":"THINKING"}`},
+		{"dup_ok_true_then_false", `{"ok":true,"ok":false}`},
+		{"dup_nested_status_replaces", `{"ok":true,"status":{"alwaysOnTop":false,"prefsSeq":5,"showQuota":false},"status":{"prefsSeq":6,"lang":"en","palette":"kairos","theme":"mocha"}}`},
+		{"dup_status_overwritten_by_null", `{"ok":true,"status":{"alwaysOnTop":false},"status":null}`},
+		{"dup_quota_replaces", `{"ok":true,"quota":{"available":true,"gemini":{"fiveHour":{"remainingPct":50}}},"quota":{"available":true,"gemini":{"weekly":{"remainingPct":25,"level":"critical"}}}}`},
+		{"dup_quota_null", `{"ok":true,"quota":{"available":true,"gemini":{"fiveHour":{"remainingPct":50}}},"quota":null}`},
+		{"dup_conv_id_wrong_type", `{"ok":true,"activeConversationId":"c-1","activeConversationId":123,"activeConversationTitle":"t"}`},
+		{"dup_conv_title_wrong_type", `{"ok":true,"activeConversationTitle":"Hello","activeConversationTitle":null}`},
+		{"dup_keepalive_replaces", `{"ok":true,"keepalive":{"enabled":true,"usedCount":4,"maxCount":10},"keepalive":{"usedCount":2}}`},
+		{"dup_numbers_and_sci", `{"ok":true,"hasUsage":true,"contextTokens":1.2e5,"windowTokens":2.5e+5,"contextPct":48.9,"ttlRemainingSec":0,"ttlMaxSec":30,"status":{"prefsSeq":1000000000000001,"focusSeq":42}}`},
+		{"neg_and_zero_numbers", `{"ok":true,"hasUsage":true,"contextTokens":-5,"windowTokens":-100,"contextPct":-3,"ttlRemainingSec":-0.5,"ttlMaxSec":29}`},
+		{"huge_int_overflow", `{"ok":true,"hasUsage":true,"contextTokens":99999999999999999999,"windowTokens":1e20,"contextPct":1e20,"keepalive":{"enabled":true,"usedCount":1e5,"maxCount":999}}`},
+		{"unknown_nested_types", `{"ok":true,"u1":[1,2,{"a":true,"b":false,"c":null,"d":[3.14,-0,0,1e-2]}],"u2":"abc\"\\def","u3":{},"u4":[]}`},
+		{"depth_32_ok", `{"ok":true,"x":` + strings.Repeat("[", 31) + strings.Repeat("]", 31) + `}`},
+		{"depth_33_fail", `{"ok":true,"x":` + strings.Repeat("[", 32) + strings.Repeat("]", 32) + `}`},
+		{"over_1mib", `{"ok":true,"x":"` + strings.Repeat("a", maxSnapshotJSONBytes) + `"}`},
+		{"invalid_trailing_bytes", `{"ok":true} trailing`},
+		{"invalid_trailing_comma_obj", `{"ok":true,}`},
+		{"invalid_trailing_comma_arr", `{"ok":true,"a":[1,]}`},
+		{"invalid_leading_zero", `{"ok":true,"x":01}`},
+		{"invalid_neg_leading_zero", `{"ok":true,"x":-01}`},
+		{"invalid_plus_number", `{"ok":true,"x":+1}`},
+		{"invalid_frac", `{"ok":true,"x":1.}`},
+		{"invalid_exp", `{"ok":true,"x":1e}`},
+		{"invalid_exp_sign", `{"ok":true,"x":1e+}`},
+		{"invalid_escape", `{"ok":true,"x":"\x"}`},
+		{"invalid_unicode_hex", `{"ok":true,"x":"\u123g"}`},
+		{"invalid_unicode_short", `{"ok":true,"x":"\u12"}`},
+		{"invalid_control_char", "{\"ok\":true,\"x\":\"a\nb\"}"},
+		{"invalid_unterminated_str", `{"ok":true,"x":"abc`},
+		{"invalid_non_str_key", `{ok:true}`},
+		{"invalid_missing_colon", `{"ok" true}`},
+		{"invalid_missing_comma", `{"ok":true "a":1}`},
+		{"invalid_literal", `{"ok":tru}`},
+		{"invalid_null_root", `null`},
+		{"invalid_array_root", `[{"ok":true}]`},
+		{"invalid_overflow_num", `{"ok":true,"contextTokens":1e400}`},
+		{"invalid_underflow_num", `{"ok":true,"contextTokens":1e-500}`},
+		{"invalid_raw_utf8", "{\"ok\":true,\"activeConversationTitle\":\"ok\xffend\"}"},
+		{"invalid_unknown_bad_escape", `{"ok":true,"extra":"\q"}`},
+		{"invalid_unknown_bad_num", `{"ok":true,"extra":0123}`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stGot := newTestState(defaultConfig(), testNowMs)
+			stGot.HasGaugeRendered = true
+			stWant := newTestState(defaultConfig(), testNowMs)
+			stWant.HasGaugeRendered = true
+
+			ocGot := stGot.ApplySnapshotJSON(tc.raw, testNowMs+500)
+			ocWant := referenceApplySnapshotMap(stWant, tc.raw, testNowMs+500)
+
+			if ocGot != ocWant {
+				t.Fatalf("outcome mismatch:\ngot:  %+v\nwant: %+v", ocGot, ocWant)
+			}
+			if *stGot != *stWant {
+				t.Fatalf("state mismatch:\ngot:  %+v\nwant: %+v", *stGot, *stWant)
+			}
+		})
+	}
+}
+
+func TestApplySnapshotJSONNoMutationOnInvalid(t *testing.T) {
+	st := newTestState(defaultConfig(), testNowMs)
+	if !st.ApplySnapshotJSON(fullSnapshotJSON, testNowMs).Applied {
+		t.Fatal("seed snapshot failed")
+	}
+	before := *st
+
+	invalids := []string{
+		`{"ok":true,"activeConversationId":"evil","activePhase":"IDLE"`,
+		`{"ok":true,"activeConversationId":"evil","extra":01}`,
+		`{"ok":true,"activeConversationId":"evil"}x`,
+		`{"ok":true,"activeConversationId":"evil","extra":"` + strings.Repeat("a", maxSnapshotJSONBytes) + `"}`,
+		`{"ok":true,"activeConversationId":"evil","deep":` + strings.Repeat("[", 32) + strings.Repeat("]", 32) + `}`,
+		`{"ok":true,"activeConversationId":"evil","ok":false}`,
+	}
+	for _, raw := range invalids {
+		oc := st.ApplySnapshotJSON(raw, testNowMs+9999)
+		if oc.Applied {
+			t.Fatalf("expected Applied=false for %q", raw[:min(len(raw), 60)])
+		}
+		if *st != before {
+			t.Fatalf("state mutated on invalid input %q:\ngot:  %+v\nwant: %+v", raw[:min(len(raw), 60)], *st, before)
+		}
+	}
+}

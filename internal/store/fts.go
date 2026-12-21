@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"path/filepath"
 	"runtime"
@@ -235,23 +236,30 @@ func splitOversizedLine(line string, maxBytes int) []string {
 	if maxBytes <= 0 {
 		maxBytes = 1
 	}
-	var parts []string
-	rem := line
+	rem := utf8cap.WellFormed(line)
+	if len(rem) <= maxBytes {
+		if len(rem) == 0 {
+			return nil
+		}
+		return []string{rem}
+	}
+	parts := make([]string, 0, (len(rem)+maxBytes-1)/maxBytes)
 	for len(rem) > maxBytes {
-		part := utf8cap.Truncate(rem, maxBytes)
-		if part == "" {
+		cut := maxBytes
+		for cut > 0 && !utf8.RuneStart(rem[cut]) {
+			cut--
+		}
+		if cut == 0 {
 			_, size := utf8.DecodeRuneInString(rem)
 			if size <= 0 {
 				break
 			}
-			part = rem[:size]
-		} else if len(part) < len(rem) {
-			if safe := wordSafeCut([]byte(rem), len(part)); safe > 0 && safe <= len(part) {
-				part = rem[:safe]
-			}
+			cut = size
+		} else if safe := wordSafeCut(rem, cut); safe > 0 && safe <= cut {
+			cut = safe
 		}
-		parts = append(parts, part)
-		rem = rem[len(part):]
+		parts = append(parts, rem[:cut])
+		rem = rem[cut:]
 	}
 	if len(rem) > 0 {
 		parts = append(parts, rem)
@@ -366,8 +374,9 @@ func (q Q) IndexContent(in IndexInput) (SourceRef, error) {
 		lbl = "untitled"
 	}
 
-	sum := sha256.Sum256([]byte(in.Content))
-	contentHash := hex.EncodeToString(sum[:])
+	h := sha256.New()
+	_, _ = io.WriteString(h, in.Content)
+	contentHash := hex.EncodeToString(h.Sum(nil))
 	totalBytes := len(in.Content)
 	now := time.Now().UnixMilli()
 

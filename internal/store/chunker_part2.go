@@ -244,20 +244,45 @@ func chunkJSONObjectStream(normalized string, maxBytes int) []Chunk {
 
 func chunkJSONArrayItems(arr []json.RawMessage, lineCount, maxBytes int) []Chunk {
 	var chunks []Chunk
-	var batch []json.RawMessage
+	var batch [][]byte
 	startIdx := 0
+	batchLen := 0
+	threshold := maxBytes / 2
+
+	flush := func(endIdx int) {
+		var sb strings.Builder
+		sb.Grow(batchLen + 2)
+		sb.WriteString("[\n")
+		for j, item := range batch {
+			if j > 0 {
+				sb.WriteString(",\n")
+			}
+			sb.WriteString("  ")
+			sb.Write(item)
+		}
+		sb.WriteString("\n]")
+		chunks = append(chunks, Chunk{
+			Scope:     fmt.Sprintf("items [%d..%d]", startIdx, endIdx),
+			Body:      sb.String(),
+			StartLine: 1,
+			EndLine:   lineCount,
+		})
+		batch = batch[:0]
+		batchLen = 0
+		startIdx = endIdx + 1
+	}
+
 	for i, el := range arr {
-		batch = append(batch, el)
-		b, _ := json.MarshalIndent(batch, "", "  ")
-		if len(b) >= maxBytes/2 || i == len(arr)-1 {
-			chunks = append(chunks, Chunk{
-				Scope:     fmt.Sprintf("items [%d..%d]", startIdx, i),
-				Body:      string(b),
-				StartLine: 1,
-				EndLine:   lineCount,
-			})
-			batch = nil
-			startIdx = i + 1
+		formatted, _ := json.MarshalIndent(el, "  ", "  ")
+		if len(batch) == 0 {
+			batchLen = 2 // "[\n"
+		} else {
+			batchLen += 2 // ",\n"
+		}
+		batchLen += 2 + len(formatted) // "  " + item
+		batch = append(batch, formatted)
+		if batchLen+2 >= threshold || i == len(arr)-1 {
+			flush(i)
 		}
 	}
 	return chunks

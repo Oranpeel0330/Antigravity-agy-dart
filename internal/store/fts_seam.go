@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"math"
 	"strings"
 
@@ -28,11 +29,11 @@ func isWordSafeSep(b byte) bool {
 
 // wordSafeCut adjusts a UTF-8 byte boundary cut backward up to min(256, 25%) bytes
 // to avoid splitting an ASCII identifier across chunks.
-func wordSafeCut(b []byte, cut int) int {
-	if cut <= 0 || cut >= len(b) {
+func wordSafeCut(s string, cut int) int {
+	if cut <= 0 || cut >= len(s) {
 		return cut
 	}
-	if isWordSafeSep(b[cut]) || isWordSafeSep(b[cut-1]) {
+	if isWordSafeSep(s[cut]) || isWordSafeSep(s[cut-1]) {
 		return cut
 	}
 	floor := cut - 256
@@ -43,7 +44,7 @@ func wordSafeCut(b []byte, cut int) int {
 		floor = 1
 	}
 	for i := cut - 1; i >= floor; i-- {
-		if isWordSafeSep(b[i]) {
+		if isWordSafeSep(s[i]) {
 			return i + 1
 		}
 	}
@@ -70,8 +71,9 @@ type seamSourceMeta struct {
 }
 
 func sha256HexString(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:])
+	h := sha256.New()
+	_, _ = io.WriteString(h, s)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func reconstructWithJoins(bodies []string, joins []bool, nl string) string {
@@ -119,7 +121,7 @@ func verifiedLineJoins(chunks []seamChunk, meta seamSourceMeta) []bool {
 			continue
 		}
 		cut := len(utf8cap.Truncate(pair, MaxChunkBytes))
-		if len(left) == cut || len(left) == wordSafeCut([]byte(pair), cut) {
+		if len(left) == cut || len(left) == wordSafeCut(pair, cut) {
 			joins[i] = true
 		}
 	}
