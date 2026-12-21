@@ -437,6 +437,7 @@ func TestPoolWaitBriefSnapshotGated(t *testing.T) {
 
 	poolNoSnap := NewPool(4, DefaultFullBudgetBytes)
 	poolNoSnap.SetSnapshotDir(snapDir)
+	t.Cleanup(poolNoSnap.Close)
 	t0 := time.Now()
 	if got := poolNoSnap.WaitBrief(root, 150*time.Millisecond); got != nil {
 		t.Fatalf("expected nil with no snapshot on disk, got %v", got)
@@ -456,6 +457,7 @@ func TestPoolWaitBriefSnapshotGated(t *testing.T) {
 
 	poolWithSnap := NewPool(4, DefaultFullBudgetBytes)
 	poolWithSnap.SetSnapshotDir(snapDir)
+	t.Cleanup(poolWithSnap.Close)
 	reloaded := poolWithSnap.WaitBrief(root, 150*time.Millisecond)
 	if reloaded == nil {
 		t.Fatal("expected WaitBrief to wait and return reloaded workspace when .agyfst snapshot exists")

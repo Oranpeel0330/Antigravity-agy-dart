@@ -166,6 +166,7 @@ func TestSnapshotV4RoundTripAndCorruptionFallback(t *testing.T) {
 	}
 	pool := NewPool(4, DefaultFullBudgetBytes)
 	pool.SetSnapshotDir(snapDir)
+	t.Cleanup(pool.Close)
 	rebuilt, err := pool.GetOrBuild(root)
 	if err != nil {
 		t.Fatalf("pool GetOrBuild should fall back on corrupt snapshot: %v", err)
@@ -246,6 +247,7 @@ func TestLegacySnapshotCompatAndPoolUpgrade(t *testing.T) {
 			}
 			pool := NewPool(4, DefaultFullBudgetBytes)
 			pool.SetSnapshotDir(snapDir)
+			t.Cleanup(pool.Close)
 			if _, err := pool.GetOrBuild(root); err != nil {
 				t.Fatal(err)
 			}
