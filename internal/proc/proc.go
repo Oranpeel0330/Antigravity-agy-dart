@@ -8,13 +8,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"agy-dart/internal/diag"
+	"agy-dart/internal/lazyre"
 )
 
 const (
@@ -213,7 +213,7 @@ func Go(l *diag.Log, fn func()) {
 
 const psUTF8Prelude = "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; $OutputEncoding = [System.Text.Encoding]::UTF8;"
 
-var leadingPsParamRe = regexp.MustCompile(`(?is)^\s*(?:<#[\s\S]*?#>|\s|#[^\r\n]*)*param\s*\(`)
+var leadingPsParamRe = lazyre.New(`(?is)^\s*(?:<#[\s\S]*?#>|\s|#[^\r\n]*)*param\s*\(`)
 
 func withPsUtf8Prelude(code string) string {
 	trimmed := strings.TrimSpace(code)

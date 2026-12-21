@@ -2,9 +2,10 @@ package transcript
 
 import (
 	"math"
-	"regexp"
 	"strings"
 	"time"
+
+	"agy-dart/internal/lazyre"
 )
 
 const (
@@ -27,37 +28,43 @@ const (
 var gemini4CarbonPhase2Ms = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
 
 var (
-	lowTierWordRE        = regexp.MustCompile(`(?i)(?:^|[-_/\s(])low(?:$|[-_/\s)])`)
-	lowOrMediumEffortRE  = regexp.MustCompile(`(?i)(?:^|[-_/\s(])(?:low|medium|med|minimal)(?:$|[-_/\s)])`)
-	highReasoningModelRE = regexp.MustCompile(`(?i)(?:^|[-_/\s(])(?:high|xhigh)(?:$|[-_/\s)])|thinking|(?:^|[-_/\s(])o[134](?:$|[-_/\s.)])|deepseek[-_/\s]?r1|(?:^|[-_/\s(])(?:opus|fable)(?:$|[-_/\s).\d])|gemini[-_/\s]?4(?:[-_/\s.])?(?:carbon|argon|neon)(?:$|[-_/\s.\d])|orchestrator[-_/\s._]*neon`)
+	lowTierWordRE        = lazyre.New(`(?i)(?:^|[-_/\s(])low(?:$|[-_/\s)])`)
+	lowOrMediumEffortRE  = lazyre.New(`(?i)(?:^|[-_/\s(])(?:low|medium|med|minimal)(?:$|[-_/\s)])`)
+	highReasoningModelRE = lazyre.New(`(?i)(?:^|[-_/\s(])(?:high|xhigh)(?:$|[-_/\s)])|thinking|(?:^|[-_/\s(])o[134](?:$|[-_/\s.)])|deepseek[-_/\s]?r1|(?:^|[-_/\s(])(?:opus|fable)(?:$|[-_/\s).\d])|gemini[-_/\s]?4(?:[-_/\s.])?(?:carbon|argon|neon)(?:$|[-_/\s.\d])|orchestrator[-_/\s._]*neon`)
 
-	reNeon             = regexp.MustCompile(`(?i)(?:^|[-_/\s.])neon(?:$|[-_/\s.\d])`)
-	reCarbonArgon      = regexp.MustCompile(`(?i)(?:^|[-_/\s.])(?:carbon|argon)(?:$|[-_/\s.\d])|(?:^|[-_/\s.])gemini[-_/\s]?pro[-_/\s]?orchestrator(?:$|[-_/\s.\d])`)
-	reHydrogen         = regexp.MustCompile(`(?i)(?:^|[-_/\s.])hydrogen(?:$|[-_/\s.\d])|(?:^|[-_/\s.])gemini[-_/\s]?flash[-_/\s]?worker[-_/\s]?agy(?:$|[-_/\s.\d])`)
-	reHelix            = regexp.MustCompile(`(?i)(?:^|[-_/\s.])helix(?:$|[-_/\s.\d])`)
-	reGemini3678Flash  = regexp.MustCompile(`(?i)gemini[-_/\s]?3\.[678][-_/\s]?flash`)
-	reGemini35FlashLt  = regexp.MustCompile(`(?i)gemini[-_/\s]?3\.5[-_/\s]?flash[-_/\s]?lite`)
-	reGemini35Flash    = regexp.MustCompile(`(?i)gemini[-_/\s]?3\.5[-_/\s]?flash`)
-	reGemini31Pro      = regexp.MustCompile(`(?i)gemini[-_/\s]?3\.1[-_/\s]?pro|gemini[-_/\s]?pro[-_/\s]?(?:default|agent|b)\b`)
-	reGemini25Pro      = regexp.MustCompile(`(?i)gemini[-_/\s]?2\.5[-_/\s]?pro`)
-	reGemini25FlashLt  = regexp.MustCompile(`(?i)gemini[-_/\s]?2\.5[-_/\s]?flash[-_/\s]?lite`)
-	reGemini25Flash    = regexp.MustCompile(`(?i)gemini[-_/\s]?2\.5[-_/\s]?flash`)
-	reGemini34         = regexp.MustCompile(`(?i)gemini[-_/\s]?[34](?:\.\d+)?\b`)
-	reGemini25         = regexp.MustCompile(`(?i)gemini[-_/\s]?2\.5\b`)
-	reClaudeFable52    = regexp.MustCompile(`(?i)claude[-_/\s]?fable[-_/\s]?5[-_.]?2`)
-	reClaudeOpus55     = regexp.MustCompile(`(?i)(?:claude|orchestrator)[-_/\s]?opus[-_/\s]?5[-_.]?5`)
-	reClaudeOpus45Plus = regexp.MustCompile(`(?i)claude[-_/\s]?opus[-_/\s]?(?:4[-_.]?[5678]|5\b)`)
-	reClaudeOpus4x     = regexp.MustCompile(`(?i)(?:^|[^0-9])4[._-][5678](?:$|[^0-9])`)
-	reClaudeSonnet55   = regexp.MustCompile(`(?i)claude[-_/\s]?sonnet[-_/\s]?5[-_.]?5`)
-	reClaudeHaiku55    = regexp.MustCompile(`(?i)claude[-_/\s]?haiku[-_/\s]?5[-_.]?5`)
-	reGPT54            = regexp.MustCompile(`(?i)gpt[-_/\s]?5\.4\b`)
-	reGPT5             = regexp.MustCompile(`(?i)gpt[-_/\s]?5(?:\.\d+)?\b`)
-	reGPT41            = regexp.MustCompile(`(?i)gpt[-_/\s]?4\.1\b`)
-	reGPT4o            = regexp.MustCompile(`(?i)gpt[-_/\s]?4o\b`)
+	reNeon             = lazyre.New(`(?i)(?:^|[-_/\s.])neon(?:$|[-_/\s.\d])`)
+	reCarbonArgon      = lazyre.New(`(?i)(?:^|[-_/\s.])(?:carbon|argon)(?:$|[-_/\s.\d])|(?:^|[-_/\s.])gemini[-_/\s]?pro[-_/\s]?orchestrator(?:$|[-_/\s.\d])`)
+	reHydrogen         = lazyre.New(`(?i)(?:^|[-_/\s.])hydrogen(?:$|[-_/\s.\d])|(?:^|[-_/\s.])gemini[-_/\s]?flash[-_/\s]?worker[-_/\s]?agy(?:$|[-_/\s.\d])`)
+	reHelix            = lazyre.New(`(?i)(?:^|[-_/\s.])helix(?:$|[-_/\s.\d])`)
+	reGemini3678Flash  = lazyre.New(`(?i)gemini[-_/\s]?3\.[678][-_/\s]?flash`)
+	reGemini35FlashLt  = lazyre.New(`(?i)gemini[-_/\s]?3\.5[-_/\s]?flash[-_/\s]?lite`)
+	reGemini35Flash    = lazyre.New(`(?i)gemini[-_/\s]?3\.5[-_/\s]?flash`)
+	reGemini31Pro      = lazyre.New(`(?i)gemini[-_/\s]?3\.1[-_/\s]?pro|gemini[-_/\s]?pro[-_/\s]?(?:default|agent|b)\b`)
+	reGemini25Pro      = lazyre.New(`(?i)gemini[-_/\s]?2\.5[-_/\s]?pro`)
+	reGemini25FlashLt  = lazyre.New(`(?i)gemini[-_/\s]?2\.5[-_/\s]?flash[-_/\s]?lite`)
+	reGemini25Flash    = lazyre.New(`(?i)gemini[-_/\s]?2\.5[-_/\s]?flash`)
+	reGemini34         = lazyre.New(`(?i)gemini[-_/\s]?[34](?:\.\d+)?\b`)
+	reGemini25         = lazyre.New(`(?i)gemini[-_/\s]?2\.5\b`)
+	reClaudeFable52    = lazyre.New(`(?i)claude[-_/\s]?fable[-_/\s]?5[-_.]?2`)
+	reClaudeOpus55     = lazyre.New(`(?i)(?:claude|orchestrator)[-_/\s]?opus[-_/\s]?5[-_.]?5`)
+	reClaudeOpus45Plus = lazyre.New(`(?i)claude[-_/\s]?opus[-_/\s]?(?:4[-_.]?[5678]|5\b)`)
+	reClaudeOpus4x     = lazyre.New(`(?i)(?:^|[^0-9])4[._-][5678](?:$|[^0-9])`)
+	reClaudeSonnet55   = lazyre.New(`(?i)claude[-_/\s]?sonnet[-_/\s]?5[-_.]?5`)
+	reClaudeHaiku55    = lazyre.New(`(?i)claude[-_/\s]?haiku[-_/\s]?5[-_.]?5`)
+	reGPT54            = lazyre.New(`(?i)gpt[-_/\s]?5\.4\b`)
+	reGPT5             = lazyre.New(`(?i)gpt[-_/\s]?5(?:\.\d+)?\b`)
+	reGPT41            = lazyre.New(`(?i)gpt[-_/\s]?4\.1\b`)
+	reGPT4o            = lazyre.New(`(?i)gpt[-_/\s]?4o\b`)
 
-	reGemini4FlashWorker = regexp.MustCompile(`(?i)flash[-_/\s]?worker[-_/\s]?agy(?:$|[-_/\s.\d])`)
-	re1MTag              = regexp.MustCompile(`(?i)(?:^|[-_/\s[(])(?:1m|1000k)\b`)
-	reGemini4Codename    = regexp.MustCompile(`(?i)(?:gemini[-_/\s]?4(?:\.\d+)?\b|(?:^|[-_/\s.])(?:neon|carbon|argon|hydrogen|helix|gemini[-_/\s]?pro[-_/\s]?orchestrator|gemini[-_/\s]?flash[-_/\s]?worker[-_/\s]?agy)(?:$|[-_/\s.\d]))`)
+	reGemini4FlashWorker = lazyre.New(`(?i)flash[-_/\s]?worker[-_/\s]?agy(?:$|[-_/\s.\d])`)
+	re1MTag              = lazyre.New(`(?i)(?:^|[-_/\s[(])(?:1m|1000k)\b`)
+	reGemini4Codename    = lazyre.New(`(?i)(?:gemini[-_/\s]?4(?:\.\d+)?\b|(?:^|[-_/\s.])(?:neon|carbon|argon|hydrogen|helix|gemini[-_/\s]?pro[-_/\s]?orchestrator|gemini[-_/\s]?flash[-_/\s]?worker[-_/\s]?agy)(?:$|[-_/\s.\d]))`)
+	reOrchestratorOpus   = lazyre.New(`(?i)orchestrator[-_/\s]?opus`)
+	reGemini3            = lazyre.New(`(?i)gemini[-_/\s]?3(?:\.\d+)?\b`)
+	reGemini2            = lazyre.New(`(?i)gemini[-_/\s]?2(?:\.\d+)?\b`)
+	reGemini15           = lazyre.New(`(?i)gemini[-_/\s]?1\.5\b`)
+	reOpenAIO            = lazyre.New(`(?i)(?:^|[-_/\s])o[134](?:[-_/\s.]|$)`)
+	reQwenCoder          = lazyre.New(`(?i)qwen.*(?:coder|256k|3\b)`)
 )
 
 type profileSpec struct {
@@ -78,7 +85,7 @@ var modelCacheProfiles = []profileSpec{
 	{
 		id: "claude-1m",
 		match: func(s string) bool {
-			return (strings.Contains(s, "claude") || regexp.MustCompile(`(?i)orchestrator[-_/\s]?opus`).MatchString(s)) && re1MTag.MatchString(s)
+			return (strings.Contains(s, "claude") || reOrchestratorOpus.MatchString(s)) && re1MTag.MatchString(s)
 		},
 		windowTokens:           1000000,
 		ttlSec:                 300,
@@ -90,7 +97,7 @@ var modelCacheProfiles = []profileSpec{
 	{
 		id: "claude-200k",
 		match: func(s string) bool {
-			return strings.Contains(s, "claude") || regexp.MustCompile(`(?i)orchestrator[-_/\s]?opus`).MatchString(s)
+			return strings.Contains(s, "claude") || reOrchestratorOpus.MatchString(s)
 		},
 		windowTokens:           200000,
 		ttlSec:                 300,
@@ -137,7 +144,7 @@ var modelCacheProfiles = []profileSpec{
 	},
 	{
 		id:                     "gemini-3-1m",
-		match:                  func(s string) bool { return regexp.MustCompile(`(?i)gemini[-_/\s]?3(?:\.\d+)?\b`).MatchString(s) },
+		match:                  func(s string) bool { return reGemini3.MatchString(s) },
 		windowTokens:           1000000,
 		ttlSec:                 300,
 		cacheDiscountRate:      0.90,
@@ -148,7 +155,7 @@ var modelCacheProfiles = []profileSpec{
 	},
 	{
 		id:                     "gemini-2.5-1m",
-		match:                  func(s string) bool { return regexp.MustCompile(`(?i)gemini[-_/\s]?2(?:\.\d+)?\b`).MatchString(s) },
+		match:                  func(s string) bool { return reGemini2.MatchString(s) },
 		windowTokens:           1000000,
 		ttlSec:                 300,
 		cacheDiscountRate:      0.75,
@@ -159,7 +166,7 @@ var modelCacheProfiles = []profileSpec{
 	},
 	{
 		id:                     "gemini-1.5-1m",
-		match:                  func(s string) bool { return regexp.MustCompile(`(?i)gemini[-_/\s]?1\.5\b`).MatchString(s) },
+		match:                  func(s string) bool { return reGemini15.MatchString(s) },
 		windowTokens:           1000000,
 		ttlSec:                 300,
 		cacheDiscountRate:      0.75,
@@ -209,7 +216,7 @@ var modelCacheProfiles = []profileSpec{
 	},
 	{
 		id:                     "openai-o-200k",
-		match:                  func(s string) bool { return regexp.MustCompile(`(?i)(?:^|[-_/\s])o[134](?:[-_/\s.]|$)`).MatchString(s) },
+		match:                  func(s string) bool { return reOpenAIO.MatchString(s) },
 		windowTokens:           200000,
 		ttlSec:                 300,
 		cacheDiscountRate:      0.75,
@@ -240,7 +247,7 @@ var modelCacheProfiles = []profileSpec{
 	},
 	{
 		id:                     "qwen-256k",
-		match:                  func(s string) bool { return regexp.MustCompile(`(?i)qwen.*(?:coder|256k|3\b)`).MatchString(s) },
+		match:                  func(s string) bool { return reQwenCoder.MatchString(s) },
 		windowTokens:           256000,
 		ttlSec:                 300,
 		cacheDiscountRate:      0.80,

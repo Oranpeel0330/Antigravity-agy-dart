@@ -4,9 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"agy-dart/internal/lazyre"
 )
 
 type ConvID string
@@ -72,12 +73,12 @@ type Bag struct {
 }
 
 var (
-	convIDValidRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	convIDValidRE = lazyre.New(`^[A-Za-z0-9._-]+$`)
 
-	SubagentRoleRE = regexp.MustCompile(
+	SubagentRoleRE = lazyre.New(
 		`(?i)(?:^|[-_\s/])(?:sub[-_]?agent|worker|monitor|swarm|research(?:er)?|verifier|review(?:er)?|explor(?:er|e)|audit(?:or)?|investigat(?:or)?|browser|image[-_]?generator)(?:$|[-_\s/])|^(?:DeepCoder|DeepInvestigator)[A-Za-z0-9_-]*$`,
 	)
-	PrimaryHostAgentNameRE = regexp.MustCompile(
+	PrimaryHostAgentNameRE = lazyre.New(
 		`(?i)^(?:antigravity|main|default|primary|chat|user|assistant|cascade|coordinator)$`,
 	)
 )

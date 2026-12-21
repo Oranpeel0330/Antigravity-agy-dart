@@ -6,12 +6,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"time"
 
 	"agy-dart/internal/identity"
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/proc"
 	"agy-dart/internal/security"
 	"agy-dart/internal/utf8cap"
@@ -72,7 +72,7 @@ func (d *osDesktop) Show(ctx context.Context, m Message) (bool, error) {
 	return false, runErr
 }
 
-var controlCharsRE = regexp.MustCompile(`[\r\n\t\x00-\x1f\x7f]+`)
+var controlCharsRE = lazyre.New(`[\r\n\t\x00-\x1f\x7f]+`)
 
 func sanitizeDesktopText(raw string, maxBytes int) string {
 	cleaned := controlCharsRE.ReplaceAllString(raw, " ")

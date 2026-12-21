@@ -4,24 +4,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"agy-dart/internal/edit"
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/lease"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/store"
 )
 
 var (
-	applyPatchPathRE          = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
-	runChecksHeaderRE         = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
-	runChecksBlockRE          = regexp.MustCompile("(?m)^(?:##[ \\t]+\\[(PASS|FAIL|ERROR|TIMEOUT|SKIPPED|CANCELLED)\\b[^\\]]*\\][ \\t]+(.+?)|-[ \\t]+\\[(PASS)\\b[^\\]]*\\][ \\t]+(.+?\\s+\\(`[^`]+`\\):.*?))[ \\t]*\\r?$")
-	runChecksExitRE           = regexp.MustCompile(`(?i)\bexit\s+(\d+)\b`)
-	runChecksCompactTailRE    = regexp.MustCompile("^(.+?)\\s+\\(`([^`]+)`\\):(?:\\s|$)")
-	runChecksDurationSuffixRE = regexp.MustCompile(`(?i)\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)$`)
-	applyEditsVerifyBannerRE  = regexp.MustCompile(`(?i)Verify\s+\[(PASS|FAIL|TIMEOUT)[^\]]*\]\s*[^\n]*:`)
+	applyPatchPathRE          = lazyre.New(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
+	runChecksHeaderRE         = lazyre.New(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
+	runChecksBlockRE          = lazyre.New("(?m)^(?:##[ \\t]+\\[(PASS|FAIL|ERROR|TIMEOUT|SKIPPED|CANCELLED)\\b[^\\]]*\\][ \\t]+(.+?)|-[ \\t]+\\[(PASS)\\b[^\\]]*\\][ \\t]+(.+?\\s+\\(`[^`]+`\\):.*?))[ \\t]*\\r?$")
+	runChecksExitRE           = lazyre.New(`(?i)\bexit\s+(\d+)\b`)
+	runChecksCompactTailRE    = lazyre.New("^(.+?)\\s+\\(`([^`]+)`\\):(?:\\s|$)")
+	runChecksDurationSuffixRE = lazyre.New(`(?i)\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)$`)
+	applyEditsVerifyBannerRE  = lazyre.New(`(?i)Verify\s+\[(PASS|FAIL|TIMEOUT)[^\]]*\]\s*[^\n]*:`)
 )
 
 type postToolUseHandler struct{}

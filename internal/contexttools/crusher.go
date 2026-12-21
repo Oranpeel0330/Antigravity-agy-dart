@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/utf8cap"
 )
 
@@ -22,16 +22,16 @@ const (
 )
 
 var (
-	crErrorKeyRE    = regexp.MustCompile(`(?i)^(?:err|error|errors|exception|fatal|fail|failed|failure|failures|err_?msg|error_?msg|error_?message|error_?code|stack|traceback)$`)
-	crStatusKeyRE   = regexp.MustCompile(`(?i)^(?:status|status_?code|http_?status|http_?code)$`)
-	crOKBoolKeyRE   = regexp.MustCompile(`(?i)^(?:ok|success|passed|healthy|valid)$`)
-	crLevelKeyRE    = regexp.MustCompile(`(?i)^(?:level|severity|status|state|result|outcome|kind|type|log_?level)$`)
-	crLevelBadValRE = regexp.MustCompile(`(?i)^(?:err|error|fail|failed|failure|exception|fatal|critical|crit|panic|crash|crashed|unhealthy|timeout|timed_out|aborted|rejected)$`)
-	crErrorValRE    = regexp.MustCompile(`(?i)\b(?:error|err|fail|failed|exception|fatal)\b`)
-	crBenignErrRE   = regexp.MustCompile(`(?i)\b(?:no|zero|0|without)\s+(?:err|error|errors|fail|failed|failures|exceptions?)\b|\berror[-_ ]?free\b`)
-	crBenignValRE   = regexp.MustCompile(`(?i)^(?:none|null|ok|false|0|n/a)$`)
-	crErrCodeStrRE  = regexp.MustCompile(`(?i)^(?:ERR_|E[A-Z]{3,}|FAIL|FATAL)`)
-	crThreeDigitRE  = regexp.MustCompile(`^\d{3}$`)
+	crErrorKeyRE    = lazyre.New(`(?i)^(?:err|error|errors|exception|fatal|fail|failed|failure|failures|err_?msg|error_?msg|error_?message|error_?code|stack|traceback)$`)
+	crStatusKeyRE   = lazyre.New(`(?i)^(?:status|status_?code|http_?status|http_?code)$`)
+	crOKBoolKeyRE   = lazyre.New(`(?i)^(?:ok|success|passed|healthy|valid)$`)
+	crLevelKeyRE    = lazyre.New(`(?i)^(?:level|severity|status|state|result|outcome|kind|type|log_?level)$`)
+	crLevelBadValRE = lazyre.New(`(?i)^(?:err|error|fail|failed|failure|exception|fatal|critical|crit|panic|crash|crashed|unhealthy|timeout|timed_out|aborted|rejected)$`)
+	crErrorValRE    = lazyre.New(`(?i)\b(?:error|err|fail|failed|exception|fatal)\b`)
+	crBenignErrRE   = lazyre.New(`(?i)\b(?:no|zero|0|without)\s+(?:err|error|errors|fail|failed|failures|exceptions?)\b|\berror[-_ ]?free\b`)
+	crBenignValRE   = lazyre.New(`(?i)^(?:none|null|ok|false|0|n/a)$`)
+	crErrCodeStrRE  = lazyre.New(`(?i)^(?:ERR_|E[A-Z]{3,}|FAIL|FATAL)`)
+	crThreeDigitRE  = lazyre.New(`^\d{3}$`)
 )
 
 type CrushOptions struct {
