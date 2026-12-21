@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"regexp"
+	"sync"
 )
 
 //go:embed all:sidecars/dashboard/index.html all:sidecars/dashboard/ui sidecars/dashboard/popout-island-mac.js
@@ -17,7 +18,9 @@ var diagnostics []byte
 //go:embed all:skills all:rules dsh/plugin.mjs plugin.json
 var bundle embed.FS
 
-var diagnosticsAppInfoRe = regexp.MustCompile(`<script\s+type="application/json"\s+id="agy-app-info">\s*\{\s*"name"\s*:\s*"agy-dart-diagnostics"\s*,\s*"version"\s*:\s*"__AGY_DART_VERSION__"\s*\}\s*</script>`)
+var diagnosticsAppInfoRe = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`<script\s+type="application/json"\s+id="agy-app-info">\s*\{\s*"name"\s*:\s*"agy-dart-diagnostics"\s*,\s*"version"\s*:\s*"__AGY_DART_VERSION__"\s*\}\s*</script>`)
+})
 
 func Dashboard() fs.FS {
 	sub, err := fs.Sub(dashboard, "sidecars/dashboard")
@@ -28,7 +31,7 @@ func Dashboard() fs.FS {
 }
 
 func Diagnostics(version string) []byte {
-	matches := diagnosticsAppInfoRe.FindAllIndex(diagnostics, -1)
+	matches := diagnosticsAppInfoRe().FindAllIndex(diagnostics, -1)
 	if len(matches) != 1 {
 		panic(fmt.Sprintf("agydart: expected 1 agy-app-info placeholder in diagnostics.html, got %d", len(matches)))
 	}

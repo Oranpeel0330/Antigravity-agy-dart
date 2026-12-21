@@ -198,6 +198,55 @@ func TestRunChecksBudgetSkippedDoesNotRecordFail(t *testing.T) {
 	}
 }
 
+func TestRunChecksRedactsSecretInEventPath(t *testing.T) {
+	ws := t.TempDir()
+	dbPath := filepath.Join(t.TempDir(), "state.sqlite")
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	env := config.MapEnv{HomeDir: ws, CwdDir: ws}
+	prov := config.NewProvider(env)
+	d := Deps{
+		Config:    prov,
+		Workspace: workspace.NewResolver(prov, env),
+		Store:     func() (*store.DB, error) { return db, nil },
+		Budget:    10 * time.Second,
+	}
+	tl := findTool(t, d, "run_checks")
+
+	secretA := "sk-ant-api03-" + strings.Repeat("a", 32)
+	secretB := "ghp_" + strings.Repeat("b", 36)
+	raw, _ := json.Marshal(map[string]any{
+		"cwd": ws,
+		"commands": []map[string]any{
+			{"name": "deploy " + secretA, "command": "echo ok"},
+			{"name": "verify " + secretB, "command": "echo ok"},
+		},
+	})
+	_ = tl.Call(context.Background(), mcp.Call{Args: raw, Meta: mcp.Meta{ConversationID: "conv-redact-name"}}).Fit(defaultInlineCap)
+
+	events, err := db.RecentEvents("conv-redact-name", 5)
+	if err != nil {
+		t.Fatalf("RecentEvents: %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("expected 1 event, got %d (%+v)", len(events), events)
+	}
+	gotPath := events[0].Path
+	if strings.Contains(gotPath, secretA) || strings.Contains(gotPath, "sk-ant-") {
+		t.Fatalf("events.path leaked Anthropic secret: %q", gotPath)
+	}
+	if strings.Contains(gotPath, secretB) || strings.Contains(gotPath, "ghp_") {
+		t.Fatalf("events.path leaked GitHub secret: %q", gotPath)
+	}
+	if !strings.Contains(gotPath, "[REDACTED:") {
+		t.Fatalf("expected redaction marker in events.path, got %q", gotPath)
+	}
+}
+
 func TestBoundSliceLineAndRenderSliceRangeMarkers(t *testing.T) {
 	longLine := strings.Repeat("a", 5000) + strings.Repeat("b", 5000)
 	bounded := boundSliceLine(longLine, 4401)

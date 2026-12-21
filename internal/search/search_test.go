@@ -624,3 +624,106 @@ func TestKindGitSensitiveGuardAndSubPathContainment(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchLineAnchoredRegexUnicodeFoldMultilineCRLF(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"kelvin_lf.txt":   "header\n\u212aelvin\nfooter\n",
+		"kelvin_crlf.txt": "header\r\n\u212aelvin\r\nfooter\r\n",
+		"socks_lf.txt":    "header\n\u017focks\nfooter\n",
+		"socks_crlf.txt":  "header\r\n\u017focks\r\nfooter\r\n",
+		"miss_kelvin.txt": "header\nunrelated \u212a line\nfooter\n",
+		"miss_socks.txt":  "header\nunrelated \u017f line\nfooter\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws, err := index.BuildWorkspace(pathutil.Abs(dir), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		pattern   string
+		wantFiles []string
+		wantLine  int
+		wantText  string
+	}{
+		{
+			pattern:   `^kelvin$`,
+			wantFiles: []string{"kelvin_crlf.txt", "kelvin_lf.txt"},
+			wantLine:  2,
+			wantText:  "\u212aelvin",
+		},
+		{
+			pattern:   `^socks$`,
+			wantFiles: []string{"socks_crlf.txt", "socks_lf.txt"},
+			wantLine:  2,
+			wantText:  "\u017focks",
+		},
+	}
+
+	for _, tc := range cases {
+		for _, runner := range []struct {
+			name string
+			fn   func(Query) (Result, error)
+		}{
+			{"indexed", func(q Query) (Result, error) { return RunIndexed(ws, q) }},
+			{"cold", func(q Query) (Result, error) { return ColdSearch(dir, q) }},
+		} {
+			q := Query{
+				Kind:          KindRegex,
+				Pattern:       tc.pattern,
+				CaseSensitive: false,
+				Multiline:     false,
+				Output:        OutputContent,
+			}
+			res, err := runner.fn(q)
+			if err != nil {
+				t.Fatalf("%s %s error: %v", runner.name, tc.pattern, err)
+			}
+			if len(res.Files) != len(tc.wantFiles) {
+				t.Fatalf("%s %s got %d files (%+v), want %v", runner.name, tc.pattern, len(res.Files), res.Files, tc.wantFiles)
+			}
+			for i, wantFile := range tc.wantFiles {
+				fm := res.Files[i]
+				if fm.File != wantFile {
+					t.Fatalf("%s %s file[%d] = %q, want %q", runner.name, tc.pattern, i, fm.File, wantFile)
+				}
+				if len(fm.Lines) != 1 || fm.Lines[0].LineNumber != tc.wantLine || fm.Lines[0].Text != tc.wantText {
+					t.Fatalf("%s %s %s lines = %+v, want line %d %q", runner.name, tc.pattern, wantFile, fm.Lines, tc.wantLine, tc.wantText)
+				}
+			}
+		}
+	}
+
+	pureCases := []struct {
+		pattern   string
+		wantFiles []string
+	}{
+		{pattern: `kelvin`, wantFiles: []string{"kelvin_crlf.txt", "kelvin_lf.txt"}},
+		{pattern: `socks`, wantFiles: []string{"socks_crlf.txt", "socks_lf.txt"}},
+	}
+	for _, tc := range pureCases {
+		res, err := RunIndexed(ws, Query{
+			Kind:          KindRegex,
+			Pattern:       tc.pattern,
+			CaseSensitive: false,
+			Multiline:     false,
+			Output:        OutputFilesWithMatches,
+		})
+		if err != nil {
+			t.Fatalf("pure %s error: %v", tc.pattern, err)
+		}
+		if len(res.Files) != len(tc.wantFiles) {
+			t.Fatalf("pure %s got files %+v, want %v", tc.pattern, res.Files, tc.wantFiles)
+		}
+		for i, wantFile := range tc.wantFiles {
+			if res.Files[i].File != wantFile {
+				t.Fatalf("pure %s file[%d] = %q, want %q", tc.pattern, i, res.Files[i].File, wantFile)
+			}
+		}
+	}
+}

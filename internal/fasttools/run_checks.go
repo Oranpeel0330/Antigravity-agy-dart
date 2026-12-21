@@ -276,11 +276,11 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 	denySensitive := denySensitiveFor(cfg)
 
 	for i, o := range outcomes {
-		if i < 3 {
-			summaryNames = append(summaryNames, o.spec.name)
-		}
 		safeName := sanitizeCheckMeta(o.spec.name)
 		safeCmd := sanitizeCheckMeta(o.spec.command)
+		if i < 3 {
+			summaryNames = append(summaryNames, safeName)
+		}
 		if o.skippedByFailFast {
 			line := fmt.Sprintf("- [SKIPPED] %s (`%s`): skipped (failFast)", o.spec.name, o.spec.command)
 			blocks[i] = line
