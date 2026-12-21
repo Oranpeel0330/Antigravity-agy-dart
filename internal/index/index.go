@@ -1613,6 +1613,8 @@ type Pool struct {
 	maxCount    int
 	budgetBytes int64
 	snapshotDir string
+	closed      bool
+	snapWG      sync.WaitGroup
 	seq         uint64
 	entries     map[string]*Workspace
 	inflight    map[string]*buildFlight
@@ -1674,9 +1676,37 @@ func (p *Pool) SetSnapshotDir(dir string) {
 	p.mu.Unlock()
 }
 
+func (p *Pool) Close() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.closed = true
+	for k := range p.entries {
+		delete(p.entries, k)
+	}
+	p.mu.Unlock()
+	p.snapWG.Wait()
+}
+
 func snapshotPathForKey(dir, key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return filepath.Join(dir, hex.EncodeToString(sum[:8])+".agyfst")
+}
+
+func (p *Pool) saveSnapshotAsync(ws *Workspace, snapDir, snapPath string) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	p.snapWG.Add(1)
+	p.mu.Unlock()
+	go func() {
+		defer p.snapWG.Done()
+		_ = ws.SaveSnapshot(snapPath)
+		PruneSnapshots(snapDir, snapPath, defaultMaxSnapshotDirBytes, defaultMaxSnapshotFiles, defaultMaxSnapshotAge)
+	}()
 }
 
 func (p *Pool) startFlightLocked(key string, root pathutil.Abs) (*buildFlight, bool) {
@@ -1703,10 +1733,7 @@ func (p *Pool) startFlightLocked(key string, root pathutil.Abs) (*buildFlight, b
 				_ = os.Chtimes(snapPath, now, now)
 				_ = ws.syncFullWalk()
 				if isLegacySnapshotFile(snapPath) {
-					go func(w *Workspace, sd, sp string) {
-						_ = w.SaveSnapshot(sp)
-						PruneSnapshots(sd, sp, defaultMaxSnapshotDirBytes, defaultMaxSnapshotFiles, defaultMaxSnapshotAge)
-					}(ws, snapDir, snapPath)
+					p.saveSnapshotAsync(ws, snapDir, snapPath)
 				}
 			}
 		}
@@ -1714,13 +1741,18 @@ func (p *Pool) startFlightLocked(key string, root pathutil.Abs) (*buildFlight, b
 			ws, err = BuildWorkspace(root, budget)
 		}
 		if err == nil && ws != nil && snapPath != "" && !fromSnap {
-			go func(w *Workspace, sd, sp string) {
-				_ = w.SaveSnapshot(sp)
-				PruneSnapshots(sd, sp, defaultMaxSnapshotDirBytes, defaultMaxSnapshotFiles, defaultMaxSnapshotAge)
-			}(ws, snapDir, snapPath)
+			p.saveSnapshotAsync(ws, snapDir, snapPath)
 		}
 		for err == nil && ws != nil {
 			p.mu.Lock()
+			if p.closed {
+				delete(p.inflight, key)
+				fl.ws = nil
+				fl.err = errors.New("index pool closed")
+				p.mu.Unlock()
+				close(fl.done)
+				return
+			}
 			full := fl.pendingFullRebuild
 			paths := fl.pendingInvalidates
 			fl.pendingFullRebuild = false

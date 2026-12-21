@@ -609,6 +609,7 @@ func TestSnapshotV4RoundTripLegacyAndCorruptionFallback(t *testing.T) {
 	}
 	pool := NewPool(2, DefaultFullBudgetBytes)
 	pool.SetSnapshotDir(poolSnapDir)
+	t.Cleanup(pool.Close)
 	rebuilt, err := pool.GetOrBuild(root)
 	if err != nil || rebuilt == nil {
 		t.Fatalf("pool failed to fall back on corrupt snapshot: %v", err)
@@ -710,6 +711,7 @@ func TestPoolWaitBriefSnapshotGated(t *testing.T) {
 		snapDir := t.TempDir()
 		pool := NewPool(2, DefaultFullBudgetBytes)
 		pool.SetSnapshotDir(snapDir)
+		t.Cleanup(pool.Close)
 
 		key := NormalizeRoot(confirmed.Real())
 		slowFlight := &buildFlight{done: make(chan struct{})}
@@ -750,6 +752,7 @@ func TestPoolWaitBriefSnapshotGated(t *testing.T) {
 
 		pool := NewPool(2, DefaultFullBudgetBytes)
 		pool.SetSnapshotDir(snapDir)
+		t.Cleanup(pool.Close)
 
 		got := pool.WaitBrief(confirmed, 500*time.Millisecond)
 		if got == nil {
