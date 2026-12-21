@@ -2731,7 +2731,7 @@ export class WatchdogMonitor {
     }
   }
 
-  _evaluateShortCliffGuard(store, lease, workingLease, idleAnchorTs, nowWallMs) {
+  _evaluateShortCliffGuard(store, lease, workingLease, idleAnchorTs, nowWallMs, { alertOnly = false } = {}) {
     try {
       const convId = workingLease?.conversationId || lease?.conversationId || "";
       const transcriptPath = workingLease?.transcriptPath || lease?.transcriptPath || "";
@@ -2739,21 +2739,33 @@ export class WatchdogMonitor {
         return { blocked: false };
       }
       const cacheKey = `${convId}:${idleAnchorTs || 0}`;
-      if (this._shortCliffCache.has(cacheKey)) {
-        return this._shortCliffCache.get(cacheKey);
+      const cached = this._shortCliffCache.get(cacheKey);
+      // /compact does not advance the idle anchor. Share a negative alert check only
+      // within this tick, and never let it replace the full pre-dispatch analysis.
+      if (cached && (cached.postCompact || (alertOnly ? cached.checkedAt === nowWallMs : !cached.alertOnly))) {
+        return cached;
       }
+      const remember = (result) => {
+        if (!cached && this._shortCliffCache.size >= 256) {
+          this._shortCliffCache.delete(this._shortCliffCache.keys().next().value);
+        }
+        this._shortCliffCache.set(cacheKey, { ...result, checkedAt: nowWallMs, alertOnly });
+        return result;
+      };
       this.tailReadCount += 1;
       const steps = this._hasCustomReadTail
         ? this.readTailFn(transcriptPath, 131072)
-        : readTranscriptTail(transcriptPath);
-      if (!Array.isArray(steps) || steps.length === 0) {
-        const emptyRes = { blocked: false, summary: null, need: 2 };
-        if (this._shortCliffCache.size >= 256) {
-          const oldestKey = this._shortCliffCache.keys().next().value;
-          if (oldestKey !== undefined) this._shortCliffCache.delete(oldestKey);
-        }
-        this._shortCliffCache.set(cacheKey, emptyRes);
-        return emptyRes;
+        : alertOnly
+          ? readWatchdogTranscriptTail(transcriptPath, 131072).steps
+          : readTranscriptTail(transcriptPath);
+      // Manual/auto /compact does not fire PreInvocation/Stop hooks, leaving the IDLE lease
+      // with stale pre-compact contextTokens. If the latest transcript tail shows a CHECKPOINT
+      // or /compact with no subsequent PLANNER_RESPONSE, the prefix cache is already cold and
+      // there is no warm post-compact context worth keeping alive.
+      const hasSteps = Array.isArray(steps) && steps.length > 0;
+      const postCompact = hasSteps && inspectLatestTurnInSteps(steps).hasCompactionAfterLastPlanner;
+      if (!hasSteps || postCompact || alertOnly) {
+        return remember({ blocked: false, postCompact, summary: null, need: 2 });
       }
       const cfg = this.getConfig?.() || {};
       let historicalTtlByProfile = null;
@@ -2791,16 +2803,30 @@ export class WatchdogMonitor {
           Number(s.recentQualifyingCount || 0) >= need &&
           Number(s.hotReleaseStreak || 0) < 2
       );
-      const res = { blocked, summary: s, need };
-      if (this._shortCliffCache.size >= 256) {
-        const oldestKey = this._shortCliffCache.keys().next().value;
-        if (oldestKey !== undefined) this._shortCliffCache.delete(oldestKey);
-      }
-      this._shortCliffCache.set(cacheKey, res);
-      return res;
+      return remember({ blocked, summary: s, need });
     } catch {
       return { blocked: false };
     }
+  }
+
+  _clearCompactedContext(store, lease, idleAnchorTs, updatedLeasesById) {
+    this._shortCliffSkips.delete(lease.conversationId);
+    this._turn0BackfillChecked.set(lease.conversationId, idleAnchorTs);
+    if (Number(lease.contextTokens || 0) <= 0) return;
+    const result = writeWatchdogLeaseIfUnchanged(store, lease.updatedTs, lease.phase, {
+      ...lease,
+      contextTokens: 0
+    });
+    if (result.written) updatedLeasesById?.set(lease.conversationId, result.lease);
+  }
+
+  // Exhaustion and long fixed intervals can bypass the dispatch guard entirely.
+  // Check only when a notification is due, before claiming either delivery channel.
+  _skipCompactedAlert(store, lease, idleAnchorTs, nowWallMs, updatedLeasesById) {
+    const guard = this._evaluateShortCliffGuard(store, lease, lease, idleAnchorTs, nowWallMs, { alertOnly: true });
+    if (!guard.postCompact) return false;
+    this._clearCompactedContext(store, lease, idleAnchorTs, updatedLeasesById);
+    return true;
   }
 
   _runDelayedColdMissCheck(store, convId, lease, kaState, nowWallMs) {
@@ -3158,9 +3184,21 @@ export class WatchdogMonitor {
         continue;
       }
 
-      // Pre-emptive short-cliff churn breaker (#1665/#1720): pause auto-keepalive without
-      // consuming usedCount or writing kaState when recent short-gap zero-read churn is active.
+      const lastAutoCooldownTs = Math.max(kaState.lastSentTs || 0, kaState.lastAttemptTs || 0);
+      if (lastAutoCooldownTs > 0 && nowWallMs - lastAutoCooldownTs < 25_000) {
+        coveredConvIds.add(lease.conversationId);
+        continue;
+      }
+
+      // Pre-emptive short-cliff churn breaker (#1665/#1720) & post-compact staleness guard:
+      // pause auto-keepalive without consuming usedCount or writing kaState when recent
+      // short-gap zero-read churn is active or when a /compact / CHECKPOINT occurred after
+      // the last PLANNER_RESPONSE (hooks do not fire on /compact, leaving stale contextTokens).
       const cliffGuard = this._evaluateShortCliffGuard(store, lease, workingLease, idleAnchorTs, nowWallMs);
+      if (cliffGuard.postCompact) {
+        this._clearCompactedContext(store, workingLease, idleAnchorTs, updatedLeasesById);
+        continue;
+      }
       if (cliffGuard.blocked) {
         this._shortCliffSkips.set(lease.conversationId, {
           skippedReason: "short_cliff_churn",
@@ -3175,12 +3213,6 @@ export class WatchdogMonitor {
         continue;
       }
       this._shortCliffSkips.delete(lease.conversationId);
-
-      const lastAutoCooldownTs = Math.max(kaState.lastSentTs || 0, kaState.lastAttemptTs || 0);
-      if (lastAutoCooldownTs > 0 && nowWallMs - lastAutoCooldownTs < 25_000) {
-        coveredConvIds.add(lease.conversationId);
-        continue;
-      }
 
       if (
         this._isConversationSubagent(store, lease.conversationId, workingLease, { requireDefinitive: true }) ||
@@ -3371,8 +3403,10 @@ export class WatchdogMonitor {
         continue;
       }
 
+      // A failed send can retry on this same idle anchor after the user compacts.
+      this._shortCliffCache.delete(`${convId}:${idleAnchorTs}`);
       this._invalidateTickCoalesceCache();
-    const dispatchId = claimRes.dispatchId;
+      const dispatchId = claimRes.dispatchId;
       const nextUsed = claimRes.nextUsed;
       const claimedMaxCount = claimRes.maxCount || maxCount;
       const isZh = uiLang === "zh";
@@ -3992,6 +4026,7 @@ export class WatchdogMonitor {
       if (this._isConversationKilled(store, lease.conversationId, lease, { allowMemoryTtlMs: 15_000, nowMs: nowWallMs })) continue;
       if (this._isConversationArchived(store, lease.conversationId, lease, { allowMemoryTtlMs: 15_000, nowMs: nowWallMs })) continue;
 
+      if (this._skipCompactedAlert(store, lease, idleAnchorTs, nowWallMs, updatedLeasesById)) continue;
       const ttlAlertMetaKey = `cache_alert:${lease.conversationId}:ttl_desktop`;
       if (store && (typeof store.getTimedMeta === "function" || typeof store.getMeta === "function")) {
         const claimTtlPopup = () => {
@@ -4170,6 +4205,7 @@ export class WatchdogMonitor {
       if (this._isConversationKilled(store, lease.conversationId, lease, { allowMemoryTtlMs: 15_000, nowMs: nowWallMs })) continue;
       if (this._isConversationArchived(store, lease.conversationId, lease, { allowMemoryTtlMs: 15_000, nowMs: nowWallMs })) continue;
 
+      if (this._skipCompactedAlert(store, lease, timing.idleAnchorTs, nowWallMs, updatedLeasesById)) continue;
       const metaKey = `cache_alert:${lease.conversationId}:ka_remote`;
       try {
         const prev =

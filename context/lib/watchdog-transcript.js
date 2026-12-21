@@ -498,9 +498,8 @@ export function inspectLatestTurnInSteps(steps = []) {
     }
   }
 
-  if (lastPlannerIdx < 0 || !lastPlannerUsage) return empty;
-
-  const lastPlannerHasActiveToolCalls = stepHasActiveNonFinishCallsLite(steps[lastPlannerIdx]);
+  // When the tail contains no planner, start at step zero so a standalone
+  // CHECKPOINT or /compact still invalidates the pre-compaction lease.
   let hasPromptAfterLastPlanner = false;
   let hasCompactionAfterLastPlanner = false;
   let sawToolResultAfterLastPlanner = false;
@@ -528,21 +527,29 @@ export function inspectLatestTurnInSteps(steps = []) {
       s.toolCallId !== undefined ||
       s.call_id !== undefined
     ) {
-      sawToolResultAfterLastPlanner = true;
+      if (!hasPromptAfterLastPlanner) {
+        sawToolResultAfterLastPlanner = true;
+      }
       continue;
     }
     if (tUpper === "USER_INPUT" || rLower === "user" || tUpper === "SYSTEM_MESSAGE") {
       const txt = extractGenesisStepText(s).trim();
       if (txt) {
+        hasPromptAfterLastPlanner = true;
         if (/(?:^|<user_request>\s*)\/compact(?:\s|<\/user_request>|$)/i.test(txt)) {
           hasCompactionAfterLastPlanner = true;
+          break;
         }
-        hasPromptAfterLastPlanner = true;
-        break;
       }
     }
   }
 
+  if (lastPlannerIdx < 0 || !lastPlannerUsage) {
+    return hasCompactionAfterLastPlanner
+      ? { ...empty, hasCompactionAfterLastPlanner, hasPromptAfterLastPlanner }
+      : empty;
+  }
+  const lastPlannerHasActiveToolCalls = stepHasActiveNonFinishCallsLite(steps[lastPlannerIdx]);
   let sawKeepaliveBeforePlanner = false;
   let sawGenuineUserBeforePlanner = false;
   let sawGenuineUserAfterKeepalive = false;
@@ -625,6 +632,7 @@ export function inspectLatestTurnInSteps(steps = []) {
     maxTokens: lastPlannerUsage.maxTokens || latestMaxTokens,
     model: lastPlannerUsage.model || latestModel,
     hasPromptAfterLastPlanner,
+    hasCompactionAfterLastPlanner,
     hasToolContinuationAfterLastPlanner: Boolean(lastPlannerHasActiveToolCalls || sawToolResultAfterLastPlanner),
     precededByKeepalivePrompt,
     precededByGenuineUser: sawGenuineUserAfterKeepalive,
