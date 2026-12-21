@@ -659,3 +659,54 @@ func TestIntersectSortedGallopingAndTrigramFastParity(t *testing.T) {
 		}
 	}
 }
+
+func TestPoolWaitBriefSnapshotGated(t *testing.T) {
+	wsDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wsDir, "hello.txt"), []byte("snapshot gated wait\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root, err := pathutil.Resolve("", wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapDir := t.TempDir()
+
+	// Cold build with no snapshot file on disk must return nil immediately.
+	pCold := NewPool(4, DefaultFullBudgetBytes)
+	defer pCold.Close()
+	pCold.SetSnapshotDir(snapDir)
+	t0 := time.Now()
+	gotCold := pCold.WaitBrief(root, 150*time.Millisecond)
+	elapsedCold := time.Since(t0)
+	if gotCold != nil {
+		t.Fatalf("expected nil on cold build without snapshot, got workspace %d", gotCold.ID())
+	}
+	if elapsedCold >= 50*time.Millisecond {
+		t.Fatalf("cold WaitBrief waited too long: %v", elapsedCold)
+	}
+
+	// Build and persist a snapshot to disk.
+	pSave := NewPool(4, DefaultFullBudgetBytes)
+	pSave.SetSnapshotDir(snapDir)
+	if _, err := pSave.GetOrBuild(root); err != nil {
+		t.Fatal(err)
+	}
+	pSave.Close()
+
+	snapFile := snapshotPathForKey(snapDir, NormalizeRoot(root))
+	if _, err := os.Stat(snapFile); err != nil {
+		t.Fatalf("expected snapshot file at %s: %v", snapFile, err)
+	}
+
+	// Warm pool with snapshot file on disk must wait briefly and return the loaded workspace.
+	pWarm := NewPool(4, DefaultFullBudgetBytes)
+	defer pWarm.Close()
+	pWarm.SetSnapshotDir(snapDir)
+	gotWarm := pWarm.WaitBrief(root, 500*time.Millisecond)
+	if gotWarm == nil {
+		t.Fatal("expected WaitBrief to return loaded workspace when snapshot exists on disk")
+	}
+	if gotWarm.Mode() != ModeTrigramOnly {
+		t.Fatalf("expected ModeTrigramOnly from snapshot, got %q", gotWarm.Mode())
+	}
+}

@@ -2,6 +2,7 @@ package islandwin
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -723,5 +724,265 @@ func BenchmarkApplySnapshot(b *testing.B) {
 		if !st.ApplySnapshotJSON(fullSnapshotJSON, testNowMs).Applied {
 			b.Fatal("snapshot not applied")
 		}
+	}
+}
+
+func applySnapshotLegacyRef(s *IslandState, rawJSON string, nowMs int64) SnapshotApplyOutcome {
+	var out SnapshotApplyOutcome
+	if trimASCII(rawJSON) == "" {
+		return out
+	}
+	snap, ok := parseSnapshotObject(rawJSON)
+	if !ok || !jAsBool(snap["ok"], false) {
+		return out
+	}
+	out.Applied = true
+	s.ConsecutiveErrors = 0
+	if status, ok := jsonObject(snap["status"]); ok {
+		if aot, ok := jsonBool(status["alwaysOnTop"]); ok && s.Topmost != aot {
+			s.Topmost = aot
+			out.TopmostChanged = true
+		}
+		if ps := status["prefsSeq"]; jsonIsNumber(ps) {
+			pSeq := jAsInt64(ps, -1)
+			newer := s.LastPrefsSeq >= 0 && pSeq > s.LastPrefsSeq
+			canSync := func(p *SingleFlightBoolPersist) bool {
+				return !p.HasPendingOrInFlight() && ((s.LastPrefsSeq < 0 && !p.LocalTouched) || newer)
+			}
+			syncBool := func(p *SingleFlightBoolPersist, key string, field *bool, changed *bool) {
+				if !canSync(p) {
+					return
+				}
+				if v, ok := jsonBool(status[key]); ok && *field != v {
+					*field = v
+					*changed = true
+				}
+			}
+			syncBool(&s.ShowQuotaPersist, "showQuota", &s.ShowQuota, &out.ShowQuotaChanged)
+			syncBool(&s.HostOnlyPersist, "hostOnly", &s.HostOnly, &out.HostOnlyChanged)
+			syncBool(&s.AutoLaunchPersist, "autoLaunch", &s.AutoLaunch, &out.AutoLaunchChanged)
+			if newer {
+				cur := s.CurrentTheme()
+				sPal := cur.Palette
+				if pal, ok := jsonString(status["palette"]); ok && pal != "" {
+					sPal = toLowerASCII(trimASCII(pal))
+				}
+				sThm := cur.Theme
+				if thm, ok := jsonString(status["theme"]); ok && thm != "" {
+					sThm = toLowerASCII(trimASCII(thm))
+				}
+				if k := sPal + ":" + sThm; HasThemeKey(k) && s.ThemeKey != k {
+					s.ThemeKey = k
+					out.ThemeChanged = true
+				}
+				if l, ok := jsonString(status["lang"]); ok && l != "" {
+					sLang := toLowerASCII(trimASCII(l))
+					if (sLang == "zh" || sLang == "en") && s.Lang != sLang {
+						s.Lang = sLang
+						out.LangChanged = true
+					}
+				}
+			}
+			if pSeq > s.LastPrefsSeq {
+				s.LastPrefsSeq = pSeq
+			}
+		}
+		if fs := status["focusSeq"]; jsonIsNumber(fs) {
+			fSeq := jAsInt64(fs, -1)
+			if s.LastFocusSeq >= 0 && fSeq > s.LastFocusSeq {
+				out.FocusRequested = true
+			}
+			if fSeq > s.LastFocusSeq {
+				s.LastFocusSeq = fSeq
+			}
+		}
+	}
+
+	prevWatermark := s.Watermark
+	prevKeepUsed := s.KeepaliveUsed
+	prevTargetConv := s.ResolveTargetConvID()
+	prevTitle := s.ActiveConvTitle
+
+	snapConvID := ""
+	cidVal, hasSnapConvField := snap["activeConversationId"]
+	if cid, ok := jsonString(cidVal); ok {
+		snapConvID = trimASCII(cid)
+	}
+	invalidSnapConv := hasSnapConvField && !IsValidTargetConvID(snapConvID)
+	if hasSnapConvField && s.AutoFollow {
+		if IsValidTargetConvID(snapConvID) {
+			s.ActiveConvID = snapConvID
+		} else {
+			s.ActiveConvID = ""
+			s.ActiveConvTitle = ""
+		}
+	}
+	if titleVal, present := snap["activeConversationTitle"]; present && !invalidSnapConv {
+		if s.AutoFollow || s.LockedConvID == "" || snapConvID == s.LockedConvID {
+			title, _ := jsonString(titleVal)
+			s.ActiveConvTitle = trimASCII(title)
+		}
+	} else if invalidSnapConv && (s.AutoFollow || s.LockedConvID == "") {
+		s.ActiveConvTitle = ""
+	} else if hasSnapConvField && s.AutoFollow && s.ActiveConvID == "" {
+		s.ActiveConvTitle = ""
+	}
+	out.TargetConvChanged = s.ResolveTargetConvID() != prevTargetConv
+	out.TitleChanged = s.ActiveConvTitle != prevTitle
+	if phase, ok := jsonString(snap["activePhase"]); ok && phase != "" {
+		s.ActivePhase = phase
+	}
+	if busy, ok := jsonBool(snap["isBusy"]); ok {
+		s.IsBusy = busy
+	} else {
+		s.IsBusy = isBusyPhase(s.ActivePhase)
+	}
+
+	if ka, ok := jsonObject(snap["keepalive"]); ok {
+		s.KeepaliveOn = jAsBool(ka["enabled"], false)
+		s.KeepaliveUsed = jAsInt(ka["usedCount"], 0)
+		s.KeepaliveMax = min(max(jAsInt(ka["maxCount"], 1), 1), 20)
+	}
+
+	winTok := 200000
+	if wt := snap["windowTokens"]; jAsInt(wt, 0) > 0 {
+		winTok = jAsInt(wt, 200000)
+	}
+	s.WindowTokens = winTok
+
+	if jAsBool(snap["hasUsage"], false) {
+		s.HasUsage = true
+		s.ContextTokens = max(0, jAsInt(snap["contextTokens"], 0))
+		s.ContextPct = min(max(jAsInt(snap["contextPct"], 0), 0), 100)
+		if wm, ok := jsonString(snap["watermark"]); ok {
+			s.Watermark = normalizeWatermark(wm)
+		} else {
+			s.Watermark = "ok"
+		}
+		s.TTLMax = 300
+		if tm := snap["ttlMaxSec"]; jAsInt(tm, 0) >= 30 {
+			s.TTLMax = jAsInt(tm, 300)
+		}
+		if tr := snap["ttlRemainingSec"]; jsonIsNumber(tr) && jAsInt(tr, -1) >= 0 {
+			s.TTLRem = jAsInt(tr, -1)
+			s.TTLSyncedAtMs = nowMs
+		} else {
+			s.TTLRem = -1
+		}
+	} else {
+		s.HasUsage = false
+		s.ContextTokens = 0
+		s.ContextPct = 0
+		s.Watermark = "ok"
+		s.TTLRem = -1
+	}
+
+	if q, present := snap["quota"]; present {
+		qm, _ := jsonObject(q)
+		s.ApplyQuotaJSON(qm)
+	}
+
+	if s.HasGaugeRendered && !s.HostHidden {
+		if watermarkRank(s.Watermark) > watermarkRank(prevWatermark) {
+			out.NudgeImpulse = 260.0
+			if s.Expanded {
+				out.NudgeImpulse = 170.0
+			}
+		} else if s.KeepaliveUsed > prevKeepUsed {
+			out.NudgeImpulse = 220.0
+			if s.Expanded {
+				out.NudgeImpulse = 140.0
+			}
+		}
+	}
+	return out
+}
+
+func TestApplySnapshotJSONDirectParserParity(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		prep func(*IslandState)
+	}{
+		{"full", fullSnapshotJSON, func(s *IslandState) { s.HasGaugeRendered = true }},
+		{"bom_and_ws", "\xEF\xBB\xBF \r\n\t " + fullSnapshotJSON + " \t\n", func(s *IslandState) { s.HasGaugeRendered = true }},
+		{"empty", "", nil},
+		{"whitespace_only", "   \r\n\t  ", nil},
+		{"bom_only", "\xEF\xBB\xBF  ", nil},
+		{"null_root", "null", nil},
+		{"array_root", `[{"ok":true}]`, nil},
+		{"string_root", `"ok"`, nil},
+		{"number_root", `123`, nil},
+		{"ok_false", `{"ok":false,"hasUsage":true}`, nil},
+		{"ok_wrong_type", `{"ok":"true"}`, nil},
+		{"ok_missing", `{"hasUsage":true}`, nil},
+		{"dup_ok_last_wins_false", `{"ok":true,"ok":false,"contextTokens":99}`, nil},
+		{"dup_ok_last_wins_wrong_type", `{"ok":true,"ok":"true"}`, nil},
+		{"dup_ok_last_wins_true", `{"ok":false,"ok":true,"hasUsage":true,"contextPct":42}`, nil},
+		{"escaped_keys_and_values", `{"\u006fk":true,"active\u0043onversationId":"conv-1","activeConversationTitle":"Hi \uD83D\uDE00 \"q\" \\ \/ \b\f\n\r\t \u4e2d","status":{"prefsSeq":2,"focusSeq":1,"lang":"en","palette":"kairos","theme":"mocha"}}`, func(s *IslandState) { s.LastPrefsSeq = 1; s.LastFocusSeq = 0 }},
+		{"lone_surrogates", `{"ok":true,"activeConversationId":"c1","activeConversationTitle":"a\uD800b\uDC00c\uD83D\u0041"}`, nil},
+		{"invalid_utf8_bytes", "{\"ok\":true,\"activeConversationId\":\"c1\",\"activeConversationTitle\":\"x\xff\xfe y\"}", nil},
+		{"dup_status_replaced_by_null", `{"ok":true,"status":{"alwaysOnTop":false,"prefsSeq":9,"showQuota":false},"status":null}`, nil},
+		{"dup_status_replaced_by_obj", `{"ok":true,"status":{"prefsSeq":5,"showQuota":false,"hostOnly":false},"status":{"alwaysOnTop":false,"autoLaunch":true}}`, nil},
+		{"dup_status_field_wrong_type", `{"ok":true,"status":{"prefsSeq":5,"prefsSeq":"bad","alwaysOnTop":false,"alwaysOnTop":1,"focusSeq":9,"focusSeq":null,"showQuota":false,"showQuota":"no","lang":"en","lang":123}}`, func(s *IslandState) { s.LastPrefsSeq = 1; s.LastFocusSeq = 1 }},
+		{"all_outcome_flags", `{"ok":true,"status":{"alwaysOnTop":false,"prefsSeq":10,"focusSeq":10,"showQuota":false,"hostOnly":false,"autoLaunch":true,"palette":"kairos","theme":"mocha","lang":"en"},"activeConversationId":"new-c","activeConversationTitle":"New Title","hasUsage":true,"watermark":"critical","contextPct":95,"contextTokens":190000,"windowTokens":200000,"ttlMaxSec":120,"ttlRemainingSec":45,"keepalive":{"enabled":true,"usedCount":2,"maxCount":10}}`, func(s *IslandState) { s.HasGaugeRendered = true; s.LastPrefsSeq = 1; s.LastFocusSeq = 1 }},
+		{"wrong_types_everywhere", `{"ok":true,"status":[],"activeConversationId":123,"activeConversationTitle":456,"activePhase":789,"isBusy":"yes","keepalive":"no","windowTokens":"bad","hasUsage":1,"contextTokens":"x","contextPct":true,"watermark":9,"ttlMaxSec":"z","ttlRemainingSec":"w","quota":"bad"}`, nil},
+		{"conv_id_dup_null", `{"ok":true,"activeConversationId":"valid-1","activeConversationTitle":"T1","activeConversationId":null}`, func(s *IslandState) { s.ActiveConvID = "old"; s.ActiveConvTitle = "Old" }},
+		{"title_wrong_type_clears", `{"ok":true,"activeConversationId":"c1","activeConversationTitle":999}`, func(s *IslandState) { s.ActiveConvID = "c1"; s.ActiveConvTitle = "Old" }},
+		{"keepalive_missing_max_and_nulls", `{"ok":true,"keepalive":{"enabled":true,"usedCount":3.9,"maxCount":null},"keepalive":{"enabled":false,"usedCount":"x"}}`, nil},
+		{"keepalive_clamp", `{"ok":true,"keepalive":{"enabled":true,"usedCount":2,"maxCount":99}}`, nil},
+		{"quota_null", `{"ok":true,"quota":null}`, func(s *IslandState) { s.ApplySnapshotJSON(fullSnapshotJSON, testNowMs) }},
+		{"quota_dup_null", `{"ok":true,"quota":{"available":true,"gemini":{"fiveHour":{"remainingPct":50}}},"quota":null}`, nil},
+		{"quota_unavailable_refreshing", `{"ok":true,"quota":{"available":false,"refreshing":true,"stale":true,"fetchedAt":123}}`, nil},
+		{"quota_dup_gemini_invalid", `{"ok":true,"quota":{"available":true,"gemini":{"fiveHour":{"remainingPct":80}},"gemini":[]}}`, nil},
+		{"quota_bucket_edge_cases", `{"ok":true,"quota":{"available":true,"stale":true,"fetchedAt":1700000000123.7,"gemini":{"fiveHour":{"remainingPct":120.6,"resetAtMs":1e12,"level":"CRITICAL"},"weekly":{"remainingPct":-5,"disabled":false,"level":123}}}}`, nil},
+		{"quota_bucket_disabled_and_overflow", `{"ok":true,"quota":{"available":true,"gemini":{"fiveHour":{"remainingPct":2147483648,"level":"warn"},"weekly":{"remainingPct":50,"disabled":true}}}}`, nil},
+		{"quota_bucket_huge_exp_and_underflow", `{"ok":true,"quota":{"available":true,"gemini":{"fiveHour":{"remainingPct":1e20,"level":"ok"},"weekly":{"remainingPct":1e-400,"level":"ok"}}}}`, nil},
+		{"quota_bucket_dup_override", `{"ok":true,"quota":{"available":true,"gemini":{"fiveHour":{"remainingPct":80,"level":"warn"},"fiveHour":{"remainingPct":"bad"}}}}`, nil},
+		{"usage_zero_ttl_and_neg_ttl", `{"ok":true,"hasUsage":true,"contextTokens":-5,"contextPct":150,"watermark":"WARN ","ttlMaxSec":29,"ttlRemainingSec":0}`, nil},
+		{"usage_ttl_negative", `{"ok":true,"hasUsage":true,"ttlRemainingSec":-1,"ttlMaxSec":30}`, nil},
+		{"usage_ttl_float_trunc", `{"ok":true,"hasUsage":true,"ttlRemainingSec":12.9,"windowTokens":-50}`, nil},
+		{"unknown_nested_types", `{"ok":true,"u1":[1,true,false,null,"s\n",{"k":[{}]}],"u2":-0,"u3":1.5e-2,"u4":1e-400,"u5":99999999999999999999,"hasUsage":true,"contextPct":17}`, nil},
+		{"depth_32_ok", `{"ok":true,"x":` + strings.Repeat("[", 31) + strings.Repeat("]", 31) + `}`, nil},
+		{"depth_33_reject", `{"ok":true,"x":` + strings.Repeat("[", 32) + strings.Repeat("]", 32) + `}`, nil},
+		{"depth_33_in_known_skip", `{"ok":true,"status":` + strings.Repeat("[", 32) + strings.Repeat("]", 32) + `}`, nil},
+		{"over_1mib_reject", `{"ok":true,"x":"` + strings.Repeat("a", maxSnapshotJSONBytes) + `"}`, nil},
+		{"malformed_trailing_comma_obj", `{"ok":true,}`, nil},
+		{"malformed_trailing_comma_arr", `{"ok":true,"a":[1,]}`, nil},
+		{"malformed_leading_zero", `{"ok":true,"contextTokens":01}`, nil},
+		{"malformed_bare_minus", `{"ok":true,"contextTokens":-}`, nil},
+		{"malformed_trailing_dot", `{"ok":true,"contextTokens":1.}`, nil},
+		{"malformed_bad_exp", `{"ok":true,"contextTokens":1e}`, nil},
+		{"malformed_overflow_num", `{"ok":true,"contextTokens":1e400}`, nil},
+		{"malformed_overflow_unknown_num", `{"ok":true,"extra":1e400}`, nil},
+		{"malformed_control_char", "{\"ok\":true,\"x\":\"a\x01b\"}", nil},
+		{"malformed_bad_escape", `{"ok":true,"x":"\x"}`, nil},
+		{"malformed_bad_unicode_hex", `{"ok":true,"x":"\u123Z"}`, nil},
+		{"malformed_missing_colon", `{"ok" true}`, nil},
+		{"malformed_trailing_garbage", `{"ok":true} garbage`, nil},
+		{"malformed_truncated_key", `{"ok":true,"x`, nil},
+		{"malformed_truncated_lit", `{"ok":tru`, nil},
+		{"malformed_non_string_key", `{ok:true}`, nil},
+		{"malformed_after_valid_fields", `{"ok":true,"hasUsage":true,"contextPct":99,"bad":}`, nil},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := defaultConfig()
+			sDirect := newTestState(cfg, testNowMs)
+			sLegacy := newTestState(cfg, testNowMs)
+			if tc.prep != nil {
+				tc.prep(sDirect)
+				tc.prep(sLegacy)
+			}
+			ocDirect := sDirect.ApplySnapshotJSON(tc.raw, testNowMs+500)
+			ocLegacy := applySnapshotLegacyRef(sLegacy, tc.raw, testNowMs+500)
+			if ocDirect != ocLegacy {
+				t.Fatalf("outcome mismatch:\n  direct=%+v\n  legacy=%+v", ocDirect, ocLegacy)
+			}
+			if !reflect.DeepEqual(sDirect, sLegacy) {
+				t.Fatalf("state mismatch:\n  direct=%+v\n  legacy=%+v", sDirect, sLegacy)
+			}
+		})
 	}
 }

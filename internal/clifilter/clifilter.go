@@ -444,9 +444,9 @@ func recordTelemetry(
 		}
 	}
 
-	if needEvent {
+	recordEv := func(q store.Q) {
 		ec := res.ExitCode
-		_, _ = db.RecordEvent(store.Event{
+		_, _ = q.RecordEvent(store.Event{
 			SessionID:     inv.Session,
 			Worktree:      cwd,
 			Agent:         "antigravity",
@@ -464,7 +464,7 @@ func recordTelemetry(
 		})
 	}
 
-	if needVerify {
+	recordVerify := func(q store.Q) {
 		ec := res.ExitCode
 		passed := res.ExitCode == 0
 		outcome := "failed"
@@ -480,7 +480,7 @@ func recordTelemetry(
 				excerpt = utf8cap.Truncate(filtered, 1000)
 			}
 		}
-		_, _ = db.RecordVerification(inv.Session, store.Verification{
+		_, _ = q.RecordVerification(inv.Session, store.Verification{
 			Kind:           vKind,
 			Command:        safeOrig,
 			RuleID:         inv.Rule,
@@ -493,6 +493,18 @@ func recordTelemetry(
 			SourceID:       sourceID,
 			Worktree:       cwd,
 		})
+	}
+
+	if needEvent && needVerify {
+		_ = db.Update(context.Background(), func(tx *store.Tx) error {
+			recordEv(tx.Q)
+			recordVerify(tx.Q)
+			return nil
+		})
+	} else if needEvent {
+		recordEv(db.Q)
+	} else if needVerify {
+		recordVerify(db.Q)
 	}
 }
 

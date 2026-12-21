@@ -1890,6 +1890,52 @@ func (p *Pool) EnsureAsync(root pathutil.Abs) {
 	p.mu.Unlock()
 }
 
+// WaitBrief waits up to timeout for an existing on-disk snapshot to finish
+// loading into the pool. It returns nil immediately when no snapshot file
+// exists for root, avoiding blocking cold builds.
+func (p *Pool) WaitBrief(root pathutil.Abs, timeout time.Duration) *Workspace {
+	if p == nil {
+		return nil
+	}
+	key := NormalizeRoot(root)
+	p.mu.Lock()
+	if ws := p.entries[key]; ws != nil {
+		p.seq++
+		ws.lastSeq = p.seq
+		p.mu.Unlock()
+		return ws
+	}
+	snapDir := p.snapshotDir
+	fl := p.inflight[key]
+	p.mu.Unlock()
+
+	if timeout <= 0 || snapDir == "" {
+		return nil
+	}
+	if _, err := os.Stat(snapshotPathForKey(snapDir, key)); err != nil {
+		return nil
+	}
+	if fl == nil {
+		p.mu.Lock()
+		if ws := p.entries[key]; ws != nil {
+			p.seq++
+			ws.lastSeq = p.seq
+			p.mu.Unlock()
+			return ws
+		}
+		fl, _ = p.startFlightLocked(key, root)
+		p.mu.Unlock()
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-fl.done:
+		return fl.ws
+	case <-timer.C:
+		return nil
+	}
+}
+
 func (p *Pool) GetOrBuild(root pathutil.Abs) (*Workspace, error) {
 	key := NormalizeRoot(root)
 	p.mu.Lock()

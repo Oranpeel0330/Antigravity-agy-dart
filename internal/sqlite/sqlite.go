@@ -68,13 +68,9 @@ func Open(path string, o Options) (*sql.DB, error) {
 	if o.ReadOnly {
 		db.SetMaxOpenConns(1)
 		db.SetMaxIdleConns(1)
-		if _, err := db.Exec(fmt.Sprintf("PRAGMA busy_timeout = %d", timeoutMs)); err != nil {
+		if _, err := db.Exec(fmt.Sprintf("PRAGMA busy_timeout = %d; PRAGMA query_only = ON; PRAGMA temp_store = MEMORY;", timeoutMs)); err != nil {
 			_ = db.Close()
-			return nil, fmt.Errorf("sqlite: busy_timeout: %w", err)
-		}
-		if _, err := db.Exec("PRAGMA query_only = ON"); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("sqlite: query_only: %w", err)
+			return nil, fmt.Errorf("sqlite: readonly pragmas: %w", err)
 		}
 		return db, nil
 	}
@@ -82,9 +78,9 @@ func Open(path string, o Options) (*sql.DB, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 
-	if _, err := db.Exec(fmt.Sprintf("PRAGMA busy_timeout = %d", timeoutMs)); err != nil {
+	if _, err := db.Exec(fmt.Sprintf("PRAGMA busy_timeout = %d; PRAGMA synchronous = NORMAL; PRAGMA wal_autocheckpoint = 1000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000;", timeoutMs)); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("sqlite: busy_timeout: %w", err)
+		return nil, fmt.Errorf("sqlite: write pragmas: %w", err)
 	}
 
 	if !isMemory {
@@ -99,15 +95,6 @@ func Open(path string, o Options) (*sql.DB, error) {
 				return nil, fmt.Errorf("sqlite: set journal_mode=WAL: %w", err)
 			}
 		}
-	}
-
-	if _, err := db.Exec("PRAGMA synchronous = NORMAL"); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("sqlite: synchronous=NORMAL: %w", err)
-	}
-	if _, err := db.Exec("PRAGMA wal_autocheckpoint = 250"); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("sqlite: wal_autocheckpoint: %w", err)
 	}
 
 	return db, nil

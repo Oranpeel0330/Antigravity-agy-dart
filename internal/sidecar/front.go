@@ -17,17 +17,89 @@ import (
 	"strings"
 
 	"agy-dart/internal/config"
-	"agy-dart/internal/lazyre"
 	"agy-dart/internal/store"
 )
 
 const MaxRequestBodyBytes int64 = 64 * 1024
 
-var (
-	localHostRe   = lazyre.New(`^(?i)(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$`)
-	localOriginRe = lazyre.New(`^(?i)https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$`)
-	jsonCTRe      = lazyre.New(`^(?i)application/json(?:\s*;|$)`)
-)
+func equalFoldASCII(s, lower string) bool {
+	if len(s) != len(lower) {
+		return false
+	}
+	for i := 0; i < len(lower); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func hasPrefixFoldASCII(s, lower string) bool {
+	if len(s) < len(lower) {
+		return false
+	}
+	return equalFoldASCII(s[:len(lower)], lower)
+}
+
+func isLocalHostPort(s string) bool {
+	var rest string
+	switch {
+	case hasPrefixFoldASCII(s, "127.0.0.1"):
+		rest = s[len("127.0.0.1"):]
+	case hasPrefixFoldASCII(s, "localhost"):
+		rest = s[len("localhost"):]
+	case strings.HasPrefix(s, "[::1]"):
+		rest = s[len("[::1]"):]
+	default:
+		return false
+	}
+	if rest == "" {
+		return true
+	}
+	if rest[0] != ':' || len(rest) < 2 || len(rest) > 6 {
+		return false
+	}
+	for i := 1; i < len(rest); i++ {
+		if rest[i] < '0' || rest[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isLocalOrigin(s string) bool {
+	switch {
+	case hasPrefixFoldASCII(s, "http://"):
+		return isLocalHostPort(s[len("http://"):])
+	case hasPrefixFoldASCII(s, "https://"):
+		return isLocalHostPort(s[len("https://"):])
+	default:
+		return false
+	}
+}
+
+func isJSONContentTypeASCII(s string) bool {
+	const prefix = "application/json"
+	if !hasPrefixFoldASCII(s, prefix) {
+		return false
+	}
+	i := len(prefix)
+	for i < len(s) {
+		switch s[i] {
+		case ' ', '\t', '\n', '\v', '\f', '\r':
+			i++
+		case ';':
+			return true
+		default:
+			return false
+		}
+	}
+	return true
+}
 
 type Mode uint8
 
@@ -336,7 +408,7 @@ func guardSidecarMethod(r *http.Request, route Route) *Refusal {
 }
 
 func IsAllowedHostHeader(hostHeader string) bool {
-	return localHostRe.MatchString(strings.TrimSpace(hostHeader))
+	return isLocalHostPort(strings.TrimSpace(hostHeader))
 }
 
 func IsAllowedOriginHeader(originHeader, hostHeader string) bool {
@@ -344,7 +416,7 @@ func IsAllowedOriginHeader(originHeader, hostHeader string) bool {
 	if trimmed == "" {
 		return true
 	}
-	if !localOriginRe.MatchString(trimmed) {
+	if !isLocalOrigin(trimmed) {
 		return false
 	}
 	originURL, err := url.Parse(trimmed)
@@ -399,7 +471,7 @@ func IsCrossSiteFetchHeader(secFetchSite string, allowSameSite bool) bool {
 }
 
 func IsJSONContentType(ct string) bool {
-	return jsonCTRe.MatchString(strings.TrimSpace(ct))
+	return isJSONContentTypeASCII(strings.TrimSpace(ct))
 }
 
 func TimingSafeTokenMatch(provided, expected string) bool {
@@ -465,6 +537,11 @@ func WriteJSON(w http.ResponseWriter, status int, payload any, extraHeaders ...m
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
+type cachedAsset struct {
+	data        []byte
+	contentType string
+}
+
 func NewHandler(
 	routes []Route,
 	f Front,
@@ -475,6 +552,32 @@ func NewHandler(
 	routeMap := make(map[string]Route, len(routes))
 	for _, rt := range routes {
 		routeMap[rt.Path] = rt
+	}
+
+	var uiAssets map[string]cachedAsset
+	uiCacheOK := false
+	if assets != nil {
+		cache := make(map[string]cachedAsset)
+		if err := fs.WalkDir(assets, "ui", func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() {
+				return nil
+			}
+			data, err := fs.ReadFile(assets, p)
+			if err != nil {
+				return err
+			}
+			cache[p] = cachedAsset{
+				data:        data,
+				contentType: assetContentType(p),
+			}
+			return nil
+		}); err == nil {
+			uiAssets = cache
+			uiCacheOK = true
+		}
 	}
 
 	runGuards := func(w http.ResponseWriter, r *http.Request, rt Route) bool {
@@ -549,12 +652,26 @@ func NewHandler(
 				http.Error(w, f.NotFoundBody, http.StatusNotFound)
 				return
 			}
-			data, err := fs.ReadFile(assets, cleanRel)
-			if err != nil {
-				http.Error(w, f.NotFoundBody, http.StatusNotFound)
-				return
+			var data []byte
+			var ct string
+			if uiCacheOK {
+				ca, ok := uiAssets[cleanRel]
+				if !ok {
+					http.Error(w, f.NotFoundBody, http.StatusNotFound)
+					return
+				}
+				data = ca.data
+				ct = ca.contentType
+			} else {
+				var err error
+				data, err = fs.ReadFile(assets, cleanRel)
+				if err != nil {
+					http.Error(w, f.NotFoundBody, http.StatusNotFound)
+					return
+				}
+				ct = assetContentType(cleanRel)
 			}
-			w.Header().Set("Content-Type", assetContentType(cleanRel))
+			w.Header().Set("Content-Type", ct)
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.WriteHeader(http.StatusOK)
