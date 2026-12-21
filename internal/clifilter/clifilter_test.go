@@ -167,12 +167,14 @@ func TestCompactVerdict(t *testing.T) {
 	}
 	b.WriteString("FAIL: TestNeedle\n")
 	b.WriteString("tail line\n")
-	allocs := testing.AllocsPerRun(5, func() {
-		if got := compactVerdict(b.String(), 1); got != "FAIL: TestNeedle" {
-			t.Fatalf("got %q, want FAIL: TestNeedle", got)
+	if !testRaceEnabled {
+		allocs := testing.AllocsPerRun(5, func() {
+			if got := compactVerdict(b.String(), 1); got != "FAIL: TestNeedle" {
+				t.Fatalf("got %q, want FAIL: TestNeedle", got)
+			}
+		})
+		if allocs != 0 {
+			t.Fatalf("compactVerdict allocated %.1f times per run on 65k lines, want 0", allocs)
 		}
-	})
-	if allocs != 0 {
-		t.Fatalf("compactVerdict allocated %.1f times per run on 65k lines, want 0", allocs)
 	}
 }
