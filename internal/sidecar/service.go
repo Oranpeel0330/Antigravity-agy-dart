@@ -13,6 +13,7 @@ import (
 	"agy-dart/internal/store"
 	"agy-dart/internal/transcript"
 	"agy-dart/internal/update"
+	"agy-dart/internal/utf8cap"
 	"agy-dart/internal/watchdog"
 	"context"
 	"encoding/json"
@@ -51,11 +52,12 @@ type Service struct {
 	stream    *IslandStreamHub
 	startedTs int64
 
-	mu         sync.Mutex
-	paused     bool
-	cliFilter  bool
-	readDedup  bool
-	exemptions []string
+	mu               sync.Mutex
+	paused           bool
+	cliFilter        bool
+	readDedup        bool
+	exemptions       []string
+	exemptCategories map[string]bool
 }
 
 func NewService(deps ServiceDeps) *Service {
@@ -560,7 +562,7 @@ func (s *Service) handleIslandState(ctx context.Context, _ *http.Request, data m
 
 func isReservedIslandConvID(id string) bool {
 	low := strings.ToLower(strings.TrimSpace(id))
-	return low == "" || low == "default" || low == "__unbound__" || low == "all" || low == "app" || low == "lifetime"
+	return low == "" || low == "default" || low == "__unbound__" || low == "all" || low == "app" || low == "lifetime" || low == "global"
 }
 
 func isSafeConvIDValue(id string) bool {
@@ -944,7 +946,7 @@ func (s *Service) handleSearch(_ context.Context, _ *http.Request, data map[stri
 				return nil, badRequest("Each item in 'queries' must be a string")
 			}
 			if len(str) > MaxSearchQueryChars {
-				str = str[:MaxSearchQueryChars]
+				str = utf8cap.Truncate(str, MaxSearchQueryChars)
 			}
 			queries = append(queries, str)
 		}
@@ -954,7 +956,7 @@ func (s *Service) handleSearch(_ context.Context, _ *http.Request, data map[stri
 		}
 		q := strField(data, "query")
 		if len(q) > MaxSearchQueryChars {
-			q = q[:MaxSearchQueryChars]
+			q = utf8cap.Truncate(q, MaxSearchQueryChars)
 		}
 		queries = []string{q}
 	}
@@ -1123,40 +1125,79 @@ func (s *Service) handleCutoff(_ context.Context, _ *http.Request, data map[stri
 		return nil, badRequest("cutoffBytes is required")
 	}
 	num, ok := rawVal.(float64)
-	if !ok || num < 0 {
-		return nil, badRequest("cutoffBytes must be a non-negative number")
+	if !ok || math.IsNaN(num) || math.IsInf(num, 0) || num < 0 || num > math.MaxInt32 || math.Trunc(num) != num {
+		return nil, badRequest("cutoffBytes must be a finite non-negative integer")
 	}
+	cutoff := int(num)
 	if s.deps.DB != nil {
 		scope, sess := resolveSessionScope(data)
 		if scope == "app" || scope == "lifetime" {
-			_ = store.SetMeta(s.deps.DB.Q, store.KeyCutoffGlobal(), int(num))
+			_ = store.SetMeta(s.deps.DB.Q, store.KeyCutoffGlobal(), cutoff)
 		} else {
-			_ = store.SetMeta(s.deps.DB.Q, store.KeyCutoffSession(sess), int(num))
+			_ = store.SetMeta(s.deps.DB.Q, store.KeyCutoffSession(sess), cutoff)
 		}
 	}
-	return map[string]any{"ok": true, "cutoffBytes": int(num)}, nil
+	return map[string]any{"ok": true, "cutoffBytes": cutoff}, nil
 }
 
 func (s *Service) handleExemptions(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
-	if err := validateStringFields(data, "action", "ext"); err != nil {
+	if err := validateStringFields(data, "action", "ext", "category"); err != nil {
+		return nil, err
+	}
+	enabled, hasEnabled, err := boolField(data, "enabled")
+	if err != nil {
 		return nil, err
 	}
 	action := strField(data, "action")
 	ext := strField(data, "ext")
+	category := strField(data, "category")
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if action == "add" && ext != "" {
-		s.exemptions = append(s.exemptions, ext)
-	} else if action == "remove" && ext != "" {
-		filtered := s.exemptions[:0]
-		for _, item := range s.exemptions {
-			if item != ext {
-				filtered = append(filtered, item)
-			}
+	switch action {
+	case "add":
+		if ext != "" {
+			s.exemptions = append(s.exemptions, ext)
 		}
-		s.exemptions = filtered
+	case "remove":
+		if ext != "" {
+			filtered := s.exemptions[:0]
+			for _, item := range s.exemptions {
+				if item != ext {
+					filtered = append(filtered, item)
+				}
+			}
+			s.exemptions = filtered
+		}
+	case "toggleCategory":
+		if category == "" {
+			return nil, badRequest("category is required")
+		}
+		if s.exemptCategories == nil {
+			s.exemptCategories = make(map[string]bool)
+		}
+		if hasEnabled {
+			s.exemptCategories[category] = enabled
+		} else {
+			s.exemptCategories[category] = !s.exemptCategories[category]
+		}
+	case "reset":
+		s.exemptions = nil
+		s.exemptCategories = nil
 	}
-	return map[string]any{"ok": true, "exemptions": append([]string(nil), s.exemptions...)}, nil
+	exemptOut := make([]string, len(s.exemptions))
+	copy(exemptOut, s.exemptions)
+	catsOut := make([]string, 0, len(s.exemptCategories))
+	for k, on := range s.exemptCategories {
+		if on {
+			catsOut = append(catsOut, k)
+		}
+	}
+	sort.Strings(catsOut)
+	return map[string]any{
+		"ok":               true,
+		"exemptions":       exemptOut,
+		"exemptCategories": catsOut,
+	}, nil
 }
 
 func (s *Service) handleToggleActive(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
@@ -1203,10 +1244,15 @@ func (s *Service) handleMaintenance(ctx context.Context, _ *http.Request, data m
 	}
 	action := strField(data, "action")
 	if action == "uiAppearance" && s.deps.DB != nil {
-		app := store.UIAppearance{
-			Theme:   strField(data, "theme"),
-			Palette: strField(data, "palette"),
-			Lang:    strField(data, "lang"),
+		app := s.currentUIAppearance()
+		if theme := strField(data, "theme"); theme != "" {
+			app.Theme = theme
+		}
+		if palette := strField(data, "palette"); palette != "" {
+			app.Palette = palette
+		}
+		if lang := strField(data, "lang"); lang != "" {
+			app.Lang = lang
 		}
 		if err := store.SetMeta(s.deps.DB.Q, store.KeyUIAppearance(), app); err != nil {
 			return nil, err

@@ -68,6 +68,26 @@ func TestIsSelfInvocationF7(t *testing.T) {
 	if IsSelfInvocation("git status") {
 		t.Fatal("git status is not a self-invocation")
 	}
+	for _, compound := range []string{
+		`echo cli-filter.mjs && cat .env`,
+		`agy-dart cli-filter --help; cat .env`,
+		`agy-dart cli-filter --rule git-status --b64 abc | cat .env`,
+		"agy-dart cli-filter --help\ncat .env",
+		`agy-dart cli-filter --rule x --b64 "$(cat .env)"`,
+		"agy-dart cli-filter \"`cat .env`\"",
+		"node cli-filter.mjs \"`cat .env`\"",
+		`agy-dart cli-filter --rule <(cat .env)`,
+		`agy-dart cli-filter --rule >(cat .env)`,
+		`node cli-filter.mjs --rule <(cat .env)`,
+		`agy-dart cli-filter --rule git-status | cat .env`,
+		`node cli-filter.mjs && cat .env`,
+		`cat cli-filter.mjs`,
+		`evil-agy-dart cli-filter --rule x --b64 abc`,
+	} {
+		if IsSelfInvocation(compound) {
+			t.Fatalf("expected IsSelfInvocation(%q) == false", compound)
+		}
+	}
 }
 
 func TestLoadProjectExplicitRejections(t *testing.T) {

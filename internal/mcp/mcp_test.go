@@ -583,3 +583,324 @@ func TestDispatchInvalidMethodWithoutIDReturns32600AndPreservesNotificationSilen
 		t.Fatalf("expected no response for notifications/roots/list_changed, got %d", len(notifOut))
 	}
 }
+
+func TestFramingShortFrameAndOversizedNDJSONDrain(t *testing.T) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	srv := NewServer(Options{Name: "framing-test", Version: "1.0.0"})
+	done := make(chan int, 1)
+	go func() {
+		done <- srv.ServeStream(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	if _, err := io.WriteString(inW, "[]\n"); err != nil {
+		t.Fatal(err)
+	}
+	lineCh := make(chan string, 1)
+	go func() {
+		br := bufio.NewReader(outR)
+		line, _ := br.ReadString('\n')
+		lineCh <- line
+	}()
+	select {
+	case line := <-lineCh:
+		if !strings.Contains(line, "-32600") {
+			t.Fatalf("expected immediate -32600 for short frame, got %q", line)
+		}
+	case <-time.After(1500 * time.Millisecond):
+		_ = inW.Close()
+		t.Fatal("framer stalled on <16 byte NDJSON frame")
+	}
+	_ = inW.Close()
+	<-done
+
+	followUp := `{"jsonrpc":"2.0","id":100,"method":"ping"}` + "\n"
+	smuggled := `{"jsonrpc":"2.0","id":99,"method":"ping","params":{"pad":"` + strings.Repeat("x", maxFrameBytes+65536) + `"}}` + "\n" + followUp
+	var outBuf bytes.Buffer
+	if rc := srv.ServeStream(context.Background(), strings.NewReader(smuggled), &outBuf); rc != 0 {
+		t.Fatalf("oversized NDJSON ServeStream rc = %d, want 0", rc)
+	}
+	outStr := outBuf.String()
+	if strings.Contains(outStr, `"id":99`) {
+		t.Fatalf("oversized NDJSON line executed smuggled trailing payload: %q", outStr)
+	}
+	if !strings.Contains(outStr, "-32600") || !strings.Contains(outStr, `"id":100`) || strings.Count(outStr, "\n") != 2 {
+		t.Fatalf("expected -32600 error line followed by id:100 response, got %q", outStr)
+	}
+
+	smuggledBody := `{"jsonrpc":"2.0","id":99,"method":"ping"}` + "\n"
+	cases := []struct {
+		name    string
+		payload string
+		wantMsg string
+	}{
+		{
+			name:    "no_cl_oversized_header",
+			payload: fmt.Sprintf("Content-Type: application/json\r\nX-Pad: %s\r\n\r\n%s%s", strings.Repeat("N", maxHeaderBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "cl_gt_max_frame_bytes",
+			payload: fmt.Sprintf("Content-Length: %d\r\n\r\n%s%s", maxFrameBytes+1, smuggledBody, followUp),
+			wantMsg: "frame exceeds size limit",
+		},
+		{
+			name:    "cl_gt_max_frame_bytes_in_oversized_header",
+			payload: fmt.Sprintf("Content-Type: application/json\r\nX-Pad: %s\r\nContent-Length: %d\r\n\r\n%s%s", strings.Repeat("M", maxHeaderBytes+1024), maxFrameBytes+1, smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "cl_line_over_64_bytes_after_overflow",
+			payload: fmt.Sprintf("Content-Type: application/json\r\nX-Pad: %s\r\nContent-Length:%s%d\r\n\r\n%s%s", strings.Repeat("L", maxHeaderBytes+1024), strings.Repeat(" ", 60), len(smuggledBody), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "cl_before_overflow",
+			payload: fmt.Sprintf("Content-Length: %d\r\nX-Pad: %s\r\n\r\n%s%s", len(smuggledBody), strings.Repeat("A", maxHeaderBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "cl_after_overflow",
+			payload: fmt.Sprintf("Content-Type: application/json\r\nX-Pad: %s\r\nContent-Length: %d\r\n\r\n%s%s", strings.Repeat("B", maxHeaderBytes+1024), len(smuggledBody), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "negative_cl",
+			payload: fmt.Sprintf("Content-Length: -1\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "frame exceeds size limit",
+		},
+		{
+			name:    "non_numeric_cl",
+			payload: fmt.Sprintf("Content-Length: abc\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "frame exceeds size limit",
+		},
+		{
+			name:    "plus_signed_cl",
+			payload: fmt.Sprintf("Content-Length: +42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "frame exceeds size limit",
+		},
+		{
+			name:    "minus_zero_cl",
+			payload: fmt.Sprintf("Content-Length: -0\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "frame exceeds size limit",
+		},
+		{
+			name:    "missing_cl_header",
+			payload: fmt.Sprintf("Content-Type: application/json\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "missing Content-Length header",
+		},
+		{
+			name:    "duplicate_cl_header",
+			payload: fmt.Sprintf("Content-Length: %d\r\nContent-Length: %d\r\n\r\n%s%s", len(smuggledBody), maxFrameBytes+1, smuggledBody, followUp),
+			wantMsg: "duplicate Content-Length header",
+		},
+		{
+			name:    "oversized_cl_42_line_16mb",
+			payload: fmt.Sprintf("Content-Length: 42%s\r\n\r\n%s%s", strings.Repeat(" ", maxFrameBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "oversized_cl_neg1_line_16mb",
+			payload: fmt.Sprintf("Content-Length: -1%s\r\n\r\n%s%s", strings.Repeat(" ", maxFrameBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "oversized_cl_gt_max_line_16mb",
+			payload: fmt.Sprintf("Content-Length: %d%s\r\n\r\n%s%s", maxFrameBytes+1, strings.Repeat(" ", maxFrameBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "oversized_ct_line_16mb",
+			payload: fmt.Sprintf("Content-Type: application/json%s\r\n\r\n%s%s", strings.Repeat(" ", maxFrameBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "oversized_leading_ws_cl_line",
+			payload: fmt.Sprintf("%sContent-Length: 42%s\r\n\r\n%s%s", strings.Repeat(" \t", maxHeaderBytes/2), strings.Repeat(" ", 1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "16mb_leading_spaces_before_cl_42",
+			payload: fmt.Sprintf("%sContent-Length: 42\r\n\r\n%s%s", strings.Repeat(" ", maxFrameBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "16mb_leading_tabs_before_cl_42",
+			payload: fmt.Sprintf("%sContent-Length: 42\r\n\r\n%s%s", strings.Repeat("\t", maxFrameBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "16mb_leading_spaces_before_ct",
+			payload: fmt.Sprintf("%sContent-Type: application/json\r\n\r\n%s%s", strings.Repeat(" ", maxFrameBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "leading_spaces_exact_max_header_plus_one",
+			payload: fmt.Sprintf("%sContent-Length: 42\r\n\r\n%s%s", strings.Repeat(" ", maxHeaderBytes+1), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "id1_cl_then_16mb_leading_spaces_cl_42",
+			payload: fmt.Sprintf("Content-Length: 60\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\r\n%sContent-Length: 42\r\n\r\n%s%s", strings.Repeat(" ", maxFrameBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "cl_space_before_colon_after_ct",
+			payload: fmt.Sprintf("Content-Type: application/json\r\nContent-Length : 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
+		{
+			name:    "cl_tab_before_colon_after_ct",
+			payload: fmt.Sprintf("Content-Type: application/json\r\nContent-Length\t: 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
+		{
+			name:    "duplicate_cl_with_space_before_colon",
+			payload: fmt.Sprintf("Content-Length: 42\r\nContent-Length : 99\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
+		{
+			name:    "cl_matching_body_then_space_before_colon",
+			payload: fmt.Sprintf("Content-Length: %d\r\nContent-Length : 99\r\n\r\n%s%s", len(smuggledBody), smuggledBody, followUp),
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
+		{
+			name:    "line1_cl_space_before_colon_then_valid_cl",
+			payload: fmt.Sprintf("Content-Length : 42\r\nContent-Length: 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
+		{
+			name:    "line1_cl_tab_before_colon_then_valid_cl",
+			payload: fmt.Sprintf("Content-Length\t: 42\r\nContent-Length: 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
+		{
+			name:    "line1_cl_space_before_colon_only",
+			payload: fmt.Sprintf("Content-Length : 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
+		{
+			name:    "line1_cl_space_before_colon_single_line_smuggled",
+			payload: "Content-Length : 42\n" + followUp,
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
+		{
+			name:    "line1_cl_vtab_before_colon_only",
+			payload: fmt.Sprintf("Content-Length\v: 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
+		{
+			name:    "line1_cl_nbsp_before_colon_only",
+			payload: fmt.Sprintf("Content-Length\u00a0: 42\r\n\r\n%s%s", smuggledBody, followUp),
+			wantMsg: "Invalid Request: malformed Content-Length header",
+		},
+		{
+			name:    "oversized_cl_space_before_colon_16k",
+			payload: fmt.Sprintf("Content-Length : 42%s\r\n\r\n%s%s", strings.Repeat(" ", maxHeaderBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+		{
+			name:    "oversized_cl_spaces_before_colon_16k",
+			payload: fmt.Sprintf("Content-Length%s: 42\r\n\r\n%s%s", strings.Repeat(" ", maxHeaderBytes+1024), smuggledBody, followUp),
+			wantMsg: "oversized header",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			outBuf.Reset()
+			rc := srv.ServeStream(context.Background(), strings.NewReader(tc.payload), &outBuf)
+			if rc != 0 {
+				t.Fatalf("ServeStream rc = %d, want 0", rc)
+			}
+			got := outBuf.String()
+			if strings.Contains(got, `"id":99`) || strings.Contains(got, `"id":100`) {
+				t.Fatalf("desynchronized Content-Length stream executed trailing request: %q", got)
+			}
+			if !strings.Contains(got, "-32600") || !strings.Contains(got, tc.wantMsg) {
+				t.Fatalf("expected -32600 (%q), got %q", tc.wantMsg, got)
+			}
+		})
+	}
+
+	t.Run("leading_spaces_valid_cl_succeeds", func(t *testing.T) {
+		body := `{"jsonrpc":"2.0","id":201,"method":"ping"}`
+		payload := fmt.Sprintf("  Content-Length: %d\r\n\r\n%s", len(body), body)
+		outBuf.Reset()
+		rc := srv.ServeStream(context.Background(), strings.NewReader(payload), &outBuf)
+		if rc != 0 {
+			t.Fatalf("ServeStream rc = %d, want 0", rc)
+		}
+		got := outBuf.String()
+		if strings.Contains(got, "-32600") || !strings.Contains(got, `"id":201`) {
+			t.Fatalf("expected valid leading-space Content-Length ping response for id 201, got %q", got)
+		}
+	})
+
+	t.Run("oversized_header_name_spaces_before_colon_fast_fail", func(t *testing.T) {
+		fastCases := []struct {
+			name    string
+			payload string
+		}{
+			{
+				name:    "cl_17k_spaces_before_colon",
+				payload: "Content-Length" + strings.Repeat(" ", 17*1024) + ": 42\n" + followUp,
+			},
+			{
+				name:    "cl_16m_spaces_before_colon",
+				payload: "Content-Length" + strings.Repeat(" ", maxFrameBytes+4096) + ": 42\n" + followUp,
+			},
+			{
+				name:    "ct_16m_spaces_before_colon",
+				payload: "Content-Type" + strings.Repeat(" ", maxFrameBytes+4096) + ": application/json\n" + followUp,
+			},
+			{
+				name:    "cl_nbsp_16m_spaces_before_colon",
+				payload: "Content-Length\u00a0" + strings.Repeat(" ", maxFrameBytes+4096) + ": 42\n" + followUp,
+			},
+			{
+				name:    "leading_ws_cl_16m_spaces_before_colon",
+				payload: strings.Repeat(" ", maxHeaderBytes-4) + "Content-Length" + strings.Repeat(" ", maxFrameBytes+4096) + ": 42\n" + followUp,
+			},
+		}
+		for _, tc := range fastCases {
+			t.Run(tc.name, func(t *testing.T) {
+				outBuf.Reset()
+				start := time.Now()
+				rc := srv.ServeStream(context.Background(), strings.NewReader(tc.payload), &outBuf)
+				elapsed := time.Since(start)
+				if rc != 0 {
+					t.Fatalf("ServeStream rc = %d, want 0", rc)
+				}
+				got := outBuf.String()
+				if strings.Contains(got, `"id":100`) {
+					t.Fatalf("oversized header executed trailing id:100: %q", got)
+				}
+				if !strings.Contains(got, "-32600") || !strings.Contains(got, "oversized header") {
+					t.Fatalf("expected fatal -32600 oversized header, got %q", got)
+				}
+				if elapsed > 2*time.Second {
+					t.Fatalf("expected fast fail < 2s, took %v", elapsed)
+				}
+			})
+		}
+
+		t.Run("non_header_cl_suffix_drains_nonfatally", func(t *testing.T) {
+			payload := "Content-Lengthfoo" + strings.Repeat(" ", maxFrameBytes+4096) + "\n" + followUp
+			outBuf.Reset()
+			start := time.Now()
+			rc := srv.ServeStream(context.Background(), strings.NewReader(payload), &outBuf)
+			elapsed := time.Since(start)
+			if rc != 0 {
+				t.Fatalf("ServeStream rc = %d, want 0", rc)
+			}
+			got := outBuf.String()
+			if !strings.Contains(got, "-32600") || !strings.Contains(got, "frame exceeds size limit") || !strings.Contains(got, `"id":100`) {
+				t.Fatalf("expected non-fatal drain serving id:100, got %q", got)
+			}
+			if elapsed > 2*time.Second {
+				t.Fatalf("expected fast drain < 2s, took %v", elapsed)
+			}
+		})
+	})
+}

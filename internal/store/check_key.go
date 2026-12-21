@@ -53,8 +53,9 @@ var (
 		"-m": true, "--mark": true, "--tag": true, "--tags": true,
 		"--group": true, "--suite": true, "--case": true, "--match": true,
 		"--select": true, "--test-match": true, "--test-filter": true,
-		"-run": true, "--run": true, "-skip": true, "--skip": true,
+		"-run": true, "-skip": true, "--skip": true,
 	}
+	syntheticCheckNameRE      = regexp.MustCompile(`^check-\d+$`)
 	defaultSelectorValueFlags = map[string]bool{
 		"-p": true, "--project": true, "-w": true, "--workspace": true,
 	}
@@ -398,6 +399,11 @@ func collectCheckArgs(argsList []string, opts collectArgsOpts) (pathTargets, sco
 				case "--lib", "--doc", "--bins", "--tests":
 					selectors = append(selectors, "cargo-target:"+flagName[2:])
 					continue
+				case "--workspace", "--all":
+					continue
+				case "--features":
+					addFilter(flagName, nextVal())
+					continue
 				case "-p", "--package":
 					if nv := target(nextVal()); nv != "" {
 						selectors = append(selectors, "ws:"+nv)
@@ -671,7 +677,10 @@ func extractCheckIdentity(kind, name, cmd, dirKey string, legacySelection, legac
 				tool = "go"
 			}
 			opts := baseOpts
-			opts.narrowingBoolFlags = cloneBoolMapWith(defaultNarrowingBoolFlags, "-short")
+			opts.filterValueFlags = cloneBoolMapWith(defaultFilterValueFlags, "-tags", "--tags", "--run")
+			opts.selectorValueFlags = cloneBoolMapWithout(defaultSelectorValueFlags, "-p")
+			opts.ignoredValueFlags = cloneBoolMapWith(defaultIgnoredValueFlags, "-timeout", "-count", "-p")
+			opts.narrowingBoolFlags = cloneBoolMapWith(defaultNarrowingBoolFlags, "-short", "--short")
 			pathTargets, scopeSelectors, filters = collectCheckArgs(after, opts)
 			isBroad = len(pathTargets) == 0 && len(scopeSelectors) == 0 && len(filters) == 0
 
@@ -703,6 +712,18 @@ func extractCheckIdentity(kind, name, cmd, dirKey string, legacySelection, legac
 				opts.narrowingBoolFlags = cloneBoolMapWith(defaultNarrowingBoolFlags, "-o")
 				opts.ignoredValueFlags = cloneBoolMapWithout(defaultIgnoredValueFlags, "-o")
 			}
+			switch head {
+			case "pytest":
+				opts.filterValueFlags = cloneBoolMapWith(opts.filterValueFlags, "--deselect", "--ignore")
+				opts.narrowingBoolFlags = cloneBoolMapWith(opts.narrowingBoolFlags, "--collect-only", "--co")
+			case "vitest":
+				opts.filterValueFlags = cloneBoolMapWith(opts.filterValueFlags, "--exclude")
+			case "jest":
+				opts.filterValueFlags = cloneBoolMapWith(opts.filterValueFlags, "--testpathpattern", "--testpathignorepatterns", "--selectprojects")
+			case "mocha":
+				opts.filterValueFlags = cloneBoolMapWith(opts.filterValueFlags, "--exclude")
+				opts.narrowingBoolFlags = cloneBoolMapWith(opts.narrowingBoolFlags, "--invert", "-i")
+			}
 			pathTargets, scopeSelectors, filters = collectCheckArgs(rest, opts)
 			isBroad = len(pathTargets) == 0 && len(scopeSelectors) == 0 && len(filters) == 0
 
@@ -731,8 +752,9 @@ func extractCheckIdentity(kind, name, cmd, dirKey string, legacySelection, legac
 	}
 
 	cleanName := strings.ToLower(normName)
+	isGeneric := isGenericCheckName(cleanName)
 	if tool == "" {
-		if cleanName != "" && !genericCheckNames[cleanName] {
+		if cleanName != "" && !isGeneric {
 			tool = "named"
 			scopeSelectors = []string{"name:" + cleanName}
 			isBroad = false
@@ -745,7 +767,7 @@ func extractCheckIdentity(kind, name, cmd, dirKey string, legacySelection, legac
 			isBroad = true
 		}
 	} else if len(pathTargets) == 0 && len(scopeSelectors) == 0 && len(filters) == 0 &&
-		cleanName != "" && !genericCheckNames[cleanName] && cleanName != tool {
+		cleanName != "" && !isGeneric && cleanName != tool {
 		rawCmdLower := strings.ToLower(normCmd)
 		if rawCmdLower == "" || (!strings.Contains(rawCmdLower, cleanName) && len(cleanName) <= 40) {
 			scopeSelectors = []string{"name:" + cleanName}
@@ -798,6 +820,10 @@ func extractCheckIdentity(kind, name, cmd, dirKey string, legacySelection, legac
 		isBroad:        isBroad,
 		checkKey:       dirKey + effKind + ":" + tool + ":" + selection,
 	}
+}
+
+func isGenericCheckName(cleanName string) bool {
+	return genericCheckNames[cleanName] || syntheticCheckNameRE.MatchString(cleanName)
 }
 
 func buildCheckIdentity(kind, name, cmd, cwd, worktree string) checkIdentity {

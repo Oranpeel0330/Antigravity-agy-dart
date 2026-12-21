@@ -384,3 +384,10 @@ process.stdout.write(JSON.stringify(out));
 		})
 	}
 }
+
+func TestSanitizeGreetingCustomUnicodeWhitespace(t *testing.T) {
+	got := SanitizeGreetingCustom("\u3000你好\u3000\u3000伙伴\u00a0")
+	if got != "你好 伙伴" {
+		t.Fatalf("SanitizeGreetingCustom unicode whitespace = %q, want %q", got, "你好 伙伴")
+	}
+}

@@ -1136,3 +1136,23 @@ func assertKeysPresentAndNoPascal(t *testing.T, obj map[string]any, required []s
 		}
 	}
 }
+
+func TestUIPathTraversalRejected(t *testing.T) {
+	const tok = "ui-trav-tok"
+	h, _, _, _ := newTestSetup(t, ModeStandalone, tok)
+	for _, rawPath := range []string{
+		"/ui/../index.html",
+		"/ui/../popout-island-win.ps1",
+		"/ui/../popout-island-mac.js",
+		"/ui/sub/../../index.html",
+		"/ui/%2e%2e/index.html",
+	} {
+		req := httptest.NewRequest(http.MethodGet, rawPath, nil)
+		req.Host = "127.0.0.1:8765"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s: got %d, want 404", rawPath, rec.Code)
+		}
+	}
+}

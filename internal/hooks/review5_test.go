@@ -299,7 +299,7 @@ func TestReview5PostToolUseApplyEditsPlaceholderPreservesFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cp.LastBuild == nil || cp.LastBuild.OK || !strings.Contains(cp.LastBuild.FailureExcerpt, "PLUM_BUILD_FAIL") {
-		t.Fatalf("expected failed LastBuild preserved, got %+v", cp.LastBuild)
+	if cp.LastTest == nil || cp.LastTest.OK || !strings.Contains(cp.LastTest.FailureExcerpt, "PLUM_BUILD_FAIL") {
+		t.Fatalf("expected failed LastTest preserved for go test verify, got %+v (lastBuild=%+v)", cp.LastTest, cp.LastBuild)
 	}
 }

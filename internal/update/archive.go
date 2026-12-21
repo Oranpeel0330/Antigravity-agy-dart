@@ -139,21 +139,131 @@ func parseEd25519PublicKeyPEM(pemText string) (ed25519.PublicKey, error) {
 	return edPub, nil
 }
 
-func ValidateDownloadURL(rawURL string) (*url.URL, error) {
-	clean := strings.TrimSpace(rawURL)
+func hasUnsafeURLPath(raw string, u *url.URL) bool {
+	if strings.ContainsAny(raw, "\\\x00\r\n") {
+		return true
+	}
+	lowerRaw := strings.ToLower(raw)
+	if strings.Contains(lowerRaw, "%2e") || strings.Contains(lowerRaw, "%2f") || strings.Contains(lowerRaw, "%5c") ||
+		strings.Contains(lowerRaw, "%252e") || strings.Contains(lowerRaw, "%252f") || strings.Contains(lowerRaw, "%255c") {
+		return true
+	}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg == ".." || seg == "." {
+			return true
+		}
+	}
+	return false
+}
+
+func stripMirrorPrefix(clean string) (string, bool) {
+	for _, pfx := range CNMirrorPrefixes {
+		if strings.HasPrefix(clean, pfx) {
+			return strings.TrimPrefix(clean, pfx), true
+		}
+	}
+	return clean, false
+}
+
+func isCanonicalRepoPath(host, p string, assetOnly bool) bool {
+	lowerRepo := strings.ToLower(Repo)
+	lowerPath := strings.ToLower(p)
+	switch host {
+	case "github.com":
+		if assetOnly {
+			return strings.HasPrefix(lowerPath, "/"+lowerRepo+"/releases/download/")
+		}
+		return strings.HasPrefix(lowerPath, "/"+lowerRepo+"/")
+	case "raw.githubusercontent.com":
+		return !assetOnly && strings.HasPrefix(lowerPath, "/"+lowerRepo+"/")
+	case "cdn.jsdelivr.net":
+		return !assetOnly && strings.HasPrefix(lowerPath, "/gh/"+lowerRepo+"@")
+	case "api.github.com":
+		return !assetOnly && strings.HasPrefix(lowerPath, "/repos/"+lowerRepo+"/")
+	case "codeload.github.com":
+		return !assetOnly && strings.HasPrefix(lowerPath, "/"+lowerRepo+"/")
+	default:
+		return false
+	}
+}
+
+func parseStrictHTTPSURL(clean string) (*url.URL, error) {
 	if clean == "" {
 		return nil, ErrDisallowedURL
 	}
 	u, err := url.Parse(clean)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Port() != "" || u.Fragment != "" {
 		return nil, ErrDisallowedURL
 	}
-	if u.Port() != "" {
+	if hasUnsafeURLPath(clean, u) {
 		return nil, ErrDisallowedURL
+	}
+	return u, nil
+}
+
+func ValidateAssetURL(rawURL string) (*url.URL, error) {
+	clean := strings.TrimSpace(rawURL)
+	u, err := parseStrictHTTPSURL(clean)
+	if err != nil || u.RawQuery != "" {
+		return nil, ErrDisallowedURL
+	}
+	if inner, mirrored := stripMirrorPrefix(clean); mirrored {
+		innerURL, err := parseStrictHTTPSURL(inner)
+		if err != nil || innerURL.RawQuery != "" {
+			return nil, ErrDisallowedURL
+		}
+		if !isCanonicalRepoPath(strings.ToLower(innerURL.Hostname()), innerURL.Path, true) {
+			return nil, fmt.Errorf("%w: %s", ErrDisallowedURL, inner)
+		}
+		return u, nil
+	}
+	host := strings.ToLower(u.Hostname())
+	if !isCanonicalRepoPath(host, u.Path, true) {
+		return nil, fmt.Errorf("%w: %s", ErrDisallowedURL, clean)
+	}
+	return u, nil
+}
+
+func ValidateReleaseURL(rawURL string) error {
+	clean := strings.TrimSpace(rawURL)
+	if clean == "" {
+		return nil
+	}
+	u, err := parseStrictHTTPSURL(clean)
+	if err != nil || u.RawQuery != "" {
+		return ErrDisallowedURL
+	}
+	if strings.ToLower(u.Hostname()) != "github.com" || !isCanonicalRepoPath("github.com", u.Path, false) {
+		return fmt.Errorf("%w: %s", ErrDisallowedURL, clean)
+	}
+	return nil
+}
+
+func ValidateDownloadURL(rawURL string) (*url.URL, error) {
+	clean := strings.TrimSpace(rawURL)
+	u, err := parseStrictHTTPSURL(clean)
+	if err != nil {
+		return nil, err
 	}
 	host := strings.ToLower(u.Hostname())
 	if !AllowedDownloadHosts[host] {
 		return nil, fmt.Errorf("%w: %s", ErrDisallowedURL, host)
+	}
+	if inner, mirrored := stripMirrorPrefix(clean); mirrored {
+		innerURL, err := parseStrictHTTPSURL(inner)
+		if err != nil {
+			return nil, err
+		}
+		if !isCanonicalRepoPath(strings.ToLower(innerURL.Hostname()), innerURL.Path, false) {
+			return nil, fmt.Errorf("%w: %s", ErrDisallowedURL, inner)
+		}
+		return u, nil
+	}
+	if host == "objects.githubusercontent.com" || host == "release-assets.githubusercontent.com" {
+		return u, nil
+	}
+	if !isCanonicalRepoPath(host, u.Path, false) {
+		return nil, fmt.Errorf("%w: %s", ErrDisallowedURL, clean)
 	}
 	return u, nil
 }
