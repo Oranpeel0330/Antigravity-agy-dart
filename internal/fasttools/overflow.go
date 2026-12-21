@@ -171,18 +171,6 @@ func archiveOverflowToStore(
 	return archiveOverflowToStoreWithMode(ctx, d, root, sessID, label, rawContent, false)
 }
 
-func archivePreRedactedOverflowToStoreWithMode(
-	ctx context.Context,
-	d Deps,
-	root pathutil.ConfirmedRoot,
-	sessID identity.SessionID,
-	label string,
-	content string,
-	partialCapture bool,
-) (footer string, ok bool) {
-	return storeOverflowContent(ctx, d, root, sessID, label, content, partialCapture)
-}
-
 func archiveOverflowToStoreWithMode(
 	ctx context.Context,
 	d Deps,
