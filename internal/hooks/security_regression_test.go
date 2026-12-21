@@ -836,8 +836,9 @@ func TestPreToolUseSensitiveFileGuardBypassesAndZeroSQLite(t *testing.T) {
 			})
 		}
 
-		assertUncappedSensitiveModes(t, "env_S_1x_530", benignCwd, `env -S '-C "`+spaceDir530+`" cat sym.txt'`)
-		assertUncappedSensitiveModes(t, "env_S_2x_530", benignCwd, `env -S 'env -S "-C \"`+spaceDir530+`\" cat sym.txt"'`)
+		spaceDir530Slash := filepath.ToSlash(spaceDir530)
+		assertUncappedSensitiveModes(t, "env_S_1x_530", benignCwd, `env -S '-C "`+spaceDir530Slash+`" cat sym.txt'`)
+		assertUncappedSensitiveModes(t, "env_S_2x_530", benignCwd, `env -S 'env -S "-C \"`+spaceDir530Slash+`\" cat sym.txt"'`)
 		for level := 1; level <= 5; level++ {
 			assertUncappedSensitiveModes(t, fmt.Sprintf("sh_c_%dx_530", level), benignCwd, wrapSingleSh(`env -C "`+spaceDir530+`" cat sym.txt`, level))
 		}
