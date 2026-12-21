@@ -92,13 +92,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.9/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.10/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.9/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.10/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -106,13 +106,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.22.9 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.22.10 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.22.9 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.22.10 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -234,6 +234,33 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## Changelog
+
+### v1.22.10
+
+#### 本次更新了什么
+
+- 修复了 [#43](https://github.com/zou172866/Antigravity-agy-dart/issues/43) 中后台查额度可能反复弹出 Google 授权提示的问题。现在启动和发送消息时，只有确认 CLI 已登录才会自动查额度。
+- 如果查额度时登录失效，面板会停止自动重试。重新登录后，点面板顶部的「Gemini 剩余额度」即可恢复。侧边栏和灵动岛继续显示五小时及每周额度。
+- 使用 CLI 1.1.11 至 1.5.27 的用户可以点击面板手动刷新。若要自动刷新，请升级到 CLI 1.5.28 或更高版本。
+
+#### 怎么更新
+
+在 agy-dart Context 面板点击「检查更新」，再点「立即更新」。也可以重新运行安装命令，然后重启 Antigravity。更新保留现有设置和历史记录。
+
+#### English Summary
+
+- Background quota checks now require a successful CLI login check and never fall back to an interactive prompt.
+- If a session expires during a quota check, sign in again and click the quota button in the dashboard.
+- CLI versions 1.1.11 through 1.5.27 support manual refresh. Automatic refresh requires CLI 1.5.28 or later.
+
+<details>
+<summary>技术细节与验证 / Technical Details & Verification</summary>
+
+CLI 1.5.22 起使用 `agy usage --json`。1.1.11 至 1.5.21 仅在用户点击时调用旧命令，未登录时仍可能要求授权。版本低于 1.1.11 或无法识别时跳过额度查询。
+
+Windows 上使用已登录的 agy 1.6.1 验证了面板和灵动岛的额度数据。另用隔离环境覆盖未登录、重启、并发和查询失败，旧版 CLI 的行为通过模拟验证。
+
+</details>
 
 ### v1.22.9
 
