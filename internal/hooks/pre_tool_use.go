@@ -1329,8 +1329,14 @@ func leadingShellTokenMode(s string, envSplit bool) (rawTok string, deobf string
 			continue
 		}
 		if ch == '\\' && i+1 < n {
-			if s[i+1] != '\n' {
-				b.WriteByte(s[i+1])
+			next := s[i+1]
+			if next != ' ' && next != '\t' && next != '\r' && next != '\n' && isWinPathBackslashContext(b.String()) {
+				b.WriteByte(ch)
+				i++
+				continue
+			}
+			if next != '\n' {
+				b.WriteByte(next)
 			}
 			i += 2
 			continue
@@ -1345,6 +1351,40 @@ func leadingShellTokenMode(s string, envSplit bool) (rawTok string, deobf string
 		return "", "", "", false
 	}
 	return s[:i], b.String(), s[i:], true
+}
+
+func isWinDrivePathPrefix(s string) bool {
+	if len(s) < 2 {
+		return false
+	}
+	c := s[0]
+	if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) || s[1] != ':' {
+		return false
+	}
+	return len(s) == 2 || s[2] == '\\' || s[2] == '/'
+}
+
+func isWinPathBackslashContext(prefix string) bool {
+	if isWinDrivePathPrefix(prefix) {
+		return true
+	}
+	if len(prefix) >= 5 && strings.EqualFold(prefix[:5], "$env:") {
+		return true
+	}
+	if len(prefix) >= 3 && prefix[0] == '%' && strings.IndexByte(prefix[1:], '%') >= 0 {
+		return true
+	}
+	if _, val, ok := strings.Cut(prefix, "="); ok && isWinDrivePathPrefix(val) {
+		return true
+	}
+	if len(prefix) >= 4 && prefix[0] == '-' && prefix[1] != '-' {
+		if idx := strings.IndexByte(prefix[1:], 'C'); idx >= 0 {
+			if isWinDrivePathPrefix(prefix[1+idx+1:]) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func shellTokenBase(tok string) string {

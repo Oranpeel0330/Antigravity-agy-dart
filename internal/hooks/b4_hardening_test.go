@@ -1060,14 +1060,15 @@ func TestFallbackExistingDirScanOnCapAndDepth(t *testing.T) {
 		})
 	}
 
+	space530Slash := filepath.ToSlash(space530)
 	uncappedEnvSDenyCases := []struct {
 		name string
 		cmd  string
 	}{
 		{"env_3x_nested_split", threeEnvS(`-C ` + symDir + ` cat sym.txt`)},
-		{"uncap_envS_1x_530", `env -S '-C "` + space530 + `" cat sym.txt'`},
-		{"uncap_envS_2x_530_dquote", `env -S 'env -S "-C \"` + space530 + `\" cat sym.txt"'`},
-		{"uncap_envS_2x_530_squote", `env -S 'env -S "-C '\''` + space530 + `'\'' cat sym.txt"'`},
+		{"uncap_envS_1x_530", `env -S '-C "` + space530Slash + `" cat sym.txt'`},
+		{"uncap_envS_2x_530_dquote", `env -S 'env -S "-C \"` + space530Slash + `\" cat sym.txt"'`},
+		{"uncap_envS_2x_530_squote", `env -S 'env -S "-C '\''` + space530Slash + `'\'' cat sym.txt"'`},
 	}
 	for _, tc := range uncappedEnvSDenyCases {
 		t.Run("uncap_envS_deny_"+tc.name, func(t *testing.T) {
@@ -1213,7 +1214,7 @@ func TestFallbackExistingDirScanOnCapAndDepth(t *testing.T) {
 		{"uncapped_sh_5x_echo_ok", wrapSh(`echo ok`, 5)},
 		{"uncapped_env_s_echo_hello", `env -S 'echo hello'`},
 		{"uncapped_env_s_command_v_cat", `env -S 'command -v cat'`},
-		{"uncapped_env_s_2x_530_benign", `env -S 'env -S "-C \"` + space530 + `\" cat benign.txt"'`},
+		{"uncapped_env_s_2x_530_benign", `env -S 'env -S "-C \"` + space530Slash + `\" cat benign.txt"'`},
 		{"uncapped_last_wins_direct", `env -C dir-a -C dir-b cat same.txt | head -n 5`},
 		{"uncapped_last_wins_split", `env -C dir-a -C dir-b -S 'cat\_same.txt' | head -n 5`},
 		{"uncapped_last_wins_chdir_long", `env --chdir=dir-a --chdir=dir-b -S 'cat\_same.txt' | head -n 5`},
