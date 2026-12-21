@@ -351,33 +351,30 @@ func extractPureLiteralBranches(re *syntax.Regexp) ([]literalBranch, bool) {
 	}
 }
 
-func matchLiteralBranch(buf []byte, b literalBranch, fallback *regexp.Regexp) bool {
+func matchLiteralBranch(buf []byte, b literalBranch) bool {
 	if !b.foldCase {
 		return bytes.Contains(buf, b.raw)
 	}
 	if bytesContainsASCIIFold(buf, b.lower) {
 		return true
 	}
-	if (b.needLongS && bytes.Contains(buf, utf8LongSBytes)) ||
-		(b.needKelvin && bytes.Contains(buf, utf8KelvinSignBytes)) {
-		return fallback.Match(buf)
-	}
-	return false
+	return (b.needLongS && bytes.Contains(buf, utf8LongSBytes)) ||
+		(b.needKelvin && bytes.Contains(buf, utf8KelvinSignBytes))
 }
 
-func extractBufPreFilter(re *syntax.Regexp, fallback *regexp.Regexp) func([]byte) bool {
+func extractBufPreFilter(re *syntax.Regexp) func([]byte) bool {
 	if re == nil {
 		return nil
 	}
 	switch re.Op {
 	case syntax.OpCapture, syntax.OpPlus:
 		if len(re.Sub) == 1 {
-			return extractBufPreFilter(re.Sub[0], fallback)
+			return extractBufPreFilter(re.Sub[0])
 		}
 		return nil
 	case syntax.OpRepeat:
 		if re.Min >= 1 && len(re.Sub) == 1 {
-			return extractBufPreFilter(re.Sub[0], fallback)
+			return extractBufPreFilter(re.Sub[0])
 		}
 		return nil
 	case syntax.OpLiteral:
@@ -395,7 +392,7 @@ func extractBufPreFilter(re *syntax.Regexp, fallback *regexp.Regexp) func([]byte
 			b.needLongS = containsASCIIByte(lit, 's', 'S')
 			b.needKelvin = containsASCIIByte(lit, 'k', 'K')
 		}
-		return func(buf []byte) bool { return matchLiteralBranch(buf, b, fallback) }
+		return func(buf []byte) bool { return matchLiteralBranch(buf, b) }
 	case syntax.OpConcat:
 		var bestLit string
 		var bestFold bool
@@ -424,7 +421,7 @@ func extractBufPreFilter(re *syntax.Regexp, fallback *regexp.Regexp) func([]byte
 				b.needLongS = containsASCIIByte(bestLit, 's', 'S')
 				b.needKelvin = containsASCIIByte(bestLit, 'k', 'K')
 			}
-			return func(buf []byte) bool { return matchLiteralBranch(buf, b, fallback) }
+			return func(buf []byte) bool { return matchLiteralBranch(buf, b) }
 		}
 		return nil
 	case syntax.OpAlternate:
@@ -433,7 +430,7 @@ func extractBufPreFilter(re *syntax.Regexp, fallback *regexp.Regexp) func([]byte
 		}
 		subs := make([]func([]byte) bool, 0, len(re.Sub))
 		for _, sub := range re.Sub {
-			fn := extractBufPreFilter(sub, fallback)
+			fn := extractBufPreFilter(sub)
 			if fn == nil {
 				return nil
 			}
@@ -464,20 +461,33 @@ func buildRegexMatcher(re *regexp.Regexp, multiline bool) compiledMatcher {
 	}
 	if !multiline {
 		if branches, ok := extractPureLiteralBranches(parsed); ok {
-			fn := func(buf []byte) bool {
+			m.mayMatchBuf = func(buf []byte) bool {
 				for _, b := range branches {
-					if matchLiteralBranch(buf, b, re) {
+					if matchLiteralBranch(buf, b) {
 						return true
 					}
 				}
 				return false
 			}
-			m.lineBytesFn = fn
-			m.mayMatchBuf = fn
+			m.lineBytesFn = func(line []byte) bool {
+				for _, b := range branches {
+					if !b.foldCase {
+						if bytes.Contains(line, b.raw) {
+							return true
+						}
+					} else if bytesContainsASCIIFold(line, b.lower) {
+						return true
+					} else if (b.needLongS && bytes.Contains(line, utf8LongSBytes)) ||
+						(b.needKelvin && bytes.Contains(line, utf8KelvinSignBytes)) {
+						return re.Match(line)
+					}
+				}
+				return false
+			}
 			return m
 		}
 	}
-	m.mayMatchBuf = extractBufPreFilter(parsed, re)
+	m.mayMatchBuf = extractBufPreFilter(parsed)
 	return m
 }
 

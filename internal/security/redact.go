@@ -190,6 +190,12 @@ func wordStart(s string, i int) bool {
 	return i == 0 || !isWordByte(s[i-1])
 }
 
+func wordBoundaryAt(s string, i int) bool {
+	prevWord := i > 0 && isWordByte(s[i-1])
+	currWord := i < len(s) && isWordByte(s[i])
+	return prevWord != currWord
+}
+
 func isRE2Space(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r'
 }
@@ -243,7 +249,7 @@ func matchSuffixFoldRE2(s string, end int, lit string) int {
 
 func hasSchemeBefore(s string, colonIdx int, schemes []string) bool {
 	for _, sc := range schemes {
-		if start := matchSuffixFoldRE2(s, colonIdx, sc); start >= 0 && wordStart(s, start) {
+		if start := matchSuffixFoldRE2(s, colonIdx, sc); start >= 0 && wordBoundaryAt(s, start) {
 			return true
 		}
 	}

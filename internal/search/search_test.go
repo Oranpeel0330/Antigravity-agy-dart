@@ -297,3 +297,93 @@ func TestUnicodeFoldCJKCRLFAndRegexNarrowing(t *testing.T) {
 		t.Fatalf("non-ASCII count search failed: res=%+v err=%v", resCount, err)
 	}
 }
+
+func TestSearchLineAnchoredRegexUnicodeFoldMultilineCRLF(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"char_only_miss.txt": "line1\r\n\u212a \u017f\r\nline3\r\n",
+		"kelvin_lf.txt":      "line1\n\u212aelvin\nline3\n",
+		"kelvin_crlf.txt":    "line1\r\n\u212aelvin\r\nline3\r\n",
+		"kelvin_ascii.txt":   "line1\r\nkelvin\r\nline3\r\n",
+		"kelvin_miss.txt":    "line1\r\n\u212aelvin extra\r\nline3\r\n",
+		"socks_lf.txt":       "line1\n\u017focks\nline3\n",
+		"socks_crlf.txt":     "line1\r\n\u017focks\r\nline3\r\n",
+		"socks_ascii.txt":    "line1\r\nsocks\r\nline3\r\n",
+		"socks_miss.txt":     "line1\r\n\u017focks extra\r\nline3\r\n",
+	}
+	for rel, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws, err := index.BuildWorkspace(pathutil.Abs(dir), 32<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name      string
+		pattern   string
+		wantFiles []string
+		wantLine  int
+	}{
+		{
+			name:      "anchored_kelvin",
+			pattern:   `^kelvin$`,
+			wantFiles: []string{"kelvin_ascii.txt", "kelvin_crlf.txt", "kelvin_lf.txt"},
+			wantLine:  2,
+		},
+		{
+			name:      "anchored_socks",
+			pattern:   `^socks$`,
+			wantFiles: []string{"socks_ascii.txt", "socks_crlf.txt", "socks_lf.txt"},
+			wantLine:  2,
+		},
+		{
+			name:      "literal_kelvin_no_false_positive",
+			pattern:   `kelvin`,
+			wantFiles: []string{"kelvin_ascii.txt", "kelvin_crlf.txt", "kelvin_lf.txt", "kelvin_miss.txt"},
+			wantLine:  2,
+		},
+		{
+			name:      "literal_socks_no_false_positive",
+			pattern:   `socks`,
+			wantFiles: []string{"socks_ascii.txt", "socks_crlf.txt", "socks_lf.txt", "socks_miss.txt"},
+			wantLine:  2,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, runner := range []struct {
+				label string
+				fn    func(Query) (Result, error)
+			}{
+				{"indexed", func(q Query) (Result, error) { return RunIndexed(ws, q) }},
+				{"cold", func(q Query) (Result, error) { return ColdSearch(dir, q) }},
+			} {
+				res, err := runner.fn(Query{
+					Kind:          KindRegex,
+					Pattern:       tc.pattern,
+					CaseSensitive: false,
+					Multiline:     false,
+				})
+				if err != nil {
+					t.Fatalf("%s: unexpected error: %v", runner.label, err)
+				}
+				if len(res.Files) != len(tc.wantFiles) {
+					t.Fatalf("%s: got %d files (%+v), want %v", runner.label, len(res.Files), res.Files, tc.wantFiles)
+				}
+				for i, wantFile := range tc.wantFiles {
+					fm := res.Files[i]
+					if fm.File != wantFile {
+						t.Fatalf("%s: file[%d] = %q, want %q", runner.label, i, fm.File, wantFile)
+					}
+					if len(fm.Lines) != 1 || fm.Lines[0].LineNumber != tc.wantLine {
+						t.Fatalf("%s: %s lines = %+v, want single match on line %d", runner.label, wantFile, fm.Lines, tc.wantLine)
+					}
+				}
+			}
+		})
+	}
+}
