@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"path/filepath"
 	"runtime"
@@ -489,6 +491,16 @@ func computeWorkspaceMemorySessionIDs(worktree string) []string {
 	return out
 }
 
+func (db *DB) IndexContent(in IndexInput) (SourceRef, error) {
+	var ref SourceRef
+	err := db.Update(context.Background(), func(tx *Tx) error {
+		var txErr error
+		ref, txErr = tx.IndexContent(in)
+		return txErr
+	})
+	return ref, err
+}
+
 func (q Q) IndexContent(in IndexInput) (SourceRef, error) {
 	sid := string(in.SessionID)
 	if sid == "" {
@@ -512,8 +524,10 @@ func (q Q) IndexContent(in IndexInput) (SourceRef, error) {
 		lbl = "untitled"
 	}
 
-	sum := sha256.Sum256([]byte(in.Content))
-	contentHash := hex.EncodeToString(sum[:])
+	h := sha256.New()
+	_, _ = io.WriteString(h, in.Content)
+	var sumBuf [sha256.Size]byte
+	contentHash := hex.EncodeToString(h.Sum(sumBuf[:0]))
 	totalBytes := len(in.Content)
 	now := time.Now().UnixMilli()
 
@@ -568,22 +582,32 @@ func (q Q) IndexContent(in IndexInput) (SourceRef, error) {
 		return SourceRef{}, err
 	}
 
-	for i, ch := range chunks {
-		title := ch.Title
-		if title == "" {
-			title = lbl
-		}
-		if _, err := q.qe.Exec(
+	if len(chunks) > 0 {
+		chunkStmt, err := q.qe.Prepare(
 			"INSERT INTO chunks (source_id, session_id, worktree, agent, ord, body, title) VALUES (?, ?, ?, ?, ?, ?, ?)",
-			id, sid, wt, ag, i, ch.Body, title,
-		); err != nil {
+		)
+		if err != nil {
 			return SourceRef{}, err
 		}
-		if _, err := q.qe.Exec(
+		defer chunkStmt.Close()
+		triStmt, err := q.qe.Prepare(
 			"INSERT INTO chunks_tri (source_id, session_id, ord, body) VALUES (?, ?, ?, ?)",
-			id, sid, i, ch.Body,
-		); err != nil {
+		)
+		if err != nil {
 			return SourceRef{}, err
+		}
+		defer triStmt.Close()
+		for i, ch := range chunks {
+			title := ch.Title
+			if title == "" {
+				title = lbl
+			}
+			if _, err := chunkStmt.Exec(id, sid, wt, ag, i, ch.Body, title); err != nil {
+				return SourceRef{}, err
+			}
+			if _, err := triStmt.Exec(id, sid, i, ch.Body); err != nil {
+				return SourceRef{}, err
+			}
 		}
 	}
 

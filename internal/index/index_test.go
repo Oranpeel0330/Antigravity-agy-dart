@@ -426,3 +426,49 @@ func TestWorkspaceIDMonotonicAcrossRebuildsAndSnapshots(t *testing.T) {
 		t.Fatalf("expected snapshot workspace to receive fresh monotonic ID: restored=%d <= rebuilt=%d", restored.ID(), ws1Rebuilt.ID())
 	}
 }
+
+func TestPoolWaitBriefSnapshotGated(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\nconst WaitBriefToken = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := absPath(t, dir)
+	snapDir := t.TempDir()
+
+	poolNoSnap := NewPool(4, DefaultFullBudgetBytes)
+	poolNoSnap.SetSnapshotDir(snapDir)
+	t0 := time.Now()
+	if got := poolNoSnap.WaitBrief(root, 150*time.Millisecond); got != nil {
+		t.Fatalf("expected nil with no snapshot on disk, got %v", got)
+	}
+	if elapsed := time.Since(t0); elapsed >= 5*time.Millisecond {
+		t.Fatalf("WaitBrief without snapshot blocked for %v, want < 5ms", elapsed)
+	}
+
+	wsBuilt, err := BuildWorkspace(root, DefaultFullBudgetBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapPath := snapshotPathForKey(snapDir, NormalizeRoot(root))
+	if err := wsBuilt.SaveSnapshot(snapPath); err != nil {
+		t.Fatalf("SaveSnapshot: %v", err)
+	}
+
+	poolWithSnap := NewPool(4, DefaultFullBudgetBytes)
+	poolWithSnap.SetSnapshotDir(snapDir)
+	reloaded := poolWithSnap.WaitBrief(root, 150*time.Millisecond)
+	if reloaded == nil {
+		t.Fatal("expected WaitBrief to wait and return reloaded workspace when .agyfst snapshot exists")
+	}
+	if reloaded.Mode() != ModeTrigramOnly {
+		t.Fatalf("expected snapshot-reloaded workspace in ModeTrigramOnly, got %q", reloaded.Mode())
+	}
+	cands, ok := reloaded.LookupCandidates("WaitBriefToken", true)
+	if !ok || len(cands) != 1 {
+		t.Fatalf("expected 1 candidate for WaitBriefToken, got ok=%v cands=%v", ok, cands)
+	}
+
+	if got := poolWithSnap.WaitBrief(root, 0); got != reloaded {
+		t.Fatalf("expected already-loaded workspace to be returned immediately even with maxWait=0")
+	}
+}

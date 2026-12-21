@@ -1782,6 +1782,56 @@ func (p *Pool) EnsureAsync(root pathutil.Abs) {
 	p.mu.Unlock()
 }
 
+// WaitBrief returns an already-loaded workspace immediately. Otherwise, it
+// waits up to maxWait only when a persisted .agyfst snapshot exists on disk so
+// cold builds without a snapshot never block callers.
+func (p *Pool) WaitBrief(root pathutil.Abs, maxWait time.Duration) *Workspace {
+	if p == nil {
+		return nil
+	}
+	key := NormalizeRoot(root)
+	p.mu.Lock()
+	if ws := p.entries[key]; ws != nil {
+		p.seq++
+		ws.lastSeq = p.seq
+		p.mu.Unlock()
+		return ws
+	}
+	snapDir := p.snapshotDir
+	p.mu.Unlock()
+
+	if snapDir == "" || maxWait <= 0 {
+		return nil
+	}
+	snapPath := snapshotPathForKey(snapDir, key)
+	info, err := os.Stat(snapPath)
+	if err != nil || info.IsDir() {
+		return nil
+	}
+
+	p.mu.Lock()
+	if ws := p.entries[key]; ws != nil {
+		p.seq++
+		ws.lastSeq = p.seq
+		p.mu.Unlock()
+		return ws
+	}
+	fl, _ := p.startFlightLocked(key, root)
+	p.mu.Unlock()
+
+	timer := time.NewTimer(maxWait)
+	defer timer.Stop()
+	select {
+	case <-fl.done:
+		if fl.err != nil {
+			return nil
+		}
+		return fl.ws
+	case <-timer.C:
+		return nil
+	}
+}
+
 func (p *Pool) GetOrBuild(root pathutil.Abs) (*Workspace, error) {
 	key := NormalizeRoot(root)
 	p.mu.Lock()

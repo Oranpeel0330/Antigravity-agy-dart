@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -436,5 +439,98 @@ func TestUpdateOnceFailsFastWhenLocked(t *testing.T) {
 	})
 	if err == nil || !isBusyError(err) {
 		t.Fatalf("expected SQLITE_BUSY error from UpdateOnce, got %v", err)
+	}
+}
+
+func TestIndexContentMultiChunkParity(t *testing.T) {
+	db := openTestDB(t)
+	const numSections = 80
+	var b strings.Builder
+	filler := strings.Repeat("steady diagnostic payload line for chunk splitting.\n", 85)
+	for i := 0; i < numSections; i++ {
+		fmt.Fprintf(&b, "chunk_marker_%03d unique_token_%03d\n%s\n", i, i, filler)
+	}
+	content := b.String()
+	wantSum := sha256.Sum256([]byte(content))
+	wantHash := hex.EncodeToString(wantSum[:])
+
+	ref, err := db.IndexContent(IndexInput{
+		SessionID: "sess-multi",
+		Worktree:  "/repo",
+		Kind:      "log",
+		Label:     "multi.log",
+		Content:   content,
+		Dedup:     true,
+	})
+	if err != nil {
+		t.Fatalf("IndexContent: %v", err)
+	}
+	if ref.ChunkCount <= 64 {
+		t.Fatalf("expected >64 chunks, got %d", ref.ChunkCount)
+	}
+	if ref.ContentHash != wantHash {
+		t.Fatalf("ContentHash = %q, want %q", ref.ContentHash, wantHash)
+	}
+	if ref.BytesTotal != len(content) {
+		t.Fatalf("BytesTotal = %d, want %d", ref.BytesTotal, len(content))
+	}
+
+	var chunkRows, triRows, minOrd, maxOrd int
+	if err := db.raw.QueryRow(`SELECT COUNT(*), MIN(ord), MAX(ord) FROM chunks WHERE source_id = ?`, ref.SourceID).Scan(&chunkRows, &minOrd, &maxOrd); err != nil {
+		t.Fatalf("count chunks: %v", err)
+	}
+	if err := db.raw.QueryRow(`SELECT COUNT(*) FROM chunks_tri WHERE source_id = ?`, ref.SourceID).Scan(&triRows); err != nil {
+		t.Fatalf("count chunks_tri: %v", err)
+	}
+	if chunkRows != ref.ChunkCount || triRows != ref.ChunkCount || minOrd != 0 || maxOrd != ref.ChunkCount-1 {
+		t.Fatalf("parity mismatch: chunkRows=%d triRows=%d minOrd=%d maxOrd=%d ref.ChunkCount=%d",
+			chunkRows, triRows, minOrd, maxOrd, ref.ChunkCount)
+	}
+
+	for _, marker := range []string{"unique_token_000", "unique_token_040", "unique_token_079"} {
+		res, err := db.Search(SearchQuery{
+			Queries:   []string{marker},
+			SourceID:  ref.SourceID,
+			SessionID: "sess-multi",
+			Scope:     "session",
+			Limit:     5,
+		})
+		if err != nil || len(res.Hits) == 0 {
+			t.Fatalf("Search %q: hits=%d err=%v", marker, len(res.Hits), err)
+		}
+	}
+
+	dedupRef, err := db.IndexContent(IndexInput{
+		SessionID: "sess-multi",
+		Worktree:  "/repo",
+		Kind:      "log",
+		Label:     "multi.log",
+		Content:   content,
+		Dedup:     true,
+	})
+	if err != nil || !dedupRef.Deduplicated || dedupRef.SourceID != ref.SourceID || dedupRef.ChunkCount != ref.ChunkCount {
+		t.Fatalf("unexpected dedupRef: %+v err=%v", dedupRef, err)
+	}
+
+	shortContent := "replacement_only_token\n"
+	replaced, err := db.IndexContent(IndexInput{
+		SessionID: "sess-multi",
+		Worktree:  "/repo",
+		Kind:      "log",
+		Label:     "multi.log",
+		Content:   shortContent,
+		SourceID:  ref.SourceID,
+	})
+	if err != nil || replaced.ChunkCount != 1 {
+		t.Fatalf("replace IndexContent: %+v err=%v", replaced, err)
+	}
+	if err := db.raw.QueryRow(`SELECT COUNT(*) FROM chunks WHERE source_id = ?`, ref.SourceID).Scan(&chunkRows); err != nil {
+		t.Fatalf("count replaced chunks: %v", err)
+	}
+	if err := db.raw.QueryRow(`SELECT COUNT(*) FROM chunks_tri WHERE source_id = ?`, ref.SourceID).Scan(&triRows); err != nil {
+		t.Fatalf("count replaced chunks_tri: %v", err)
+	}
+	if chunkRows != 1 || triRows != 1 {
+		t.Fatalf("stale rows after replace: chunkRows=%d triRows=%d", chunkRows, triRows)
 	}
 }

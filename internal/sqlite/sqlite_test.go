@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestFTS5PorterTrigramAndWAL(t *testing.T) {
@@ -237,5 +238,76 @@ func TestReadOnlyURIPathEscapesHashAndPercent(t *testing.T) {
 	}
 	if _, err := ro.Exec(`INSERT INTO notes VALUES ('should-fail')`); err == nil {
 		t.Fatal("expected write to fail on ReadOnly DB")
+	}
+}
+
+func TestOpenAppliesBatchedPragmas(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "pragmas.db")
+	rw, err := Open(dbPath, Options{BusyTimeout: 2500 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("Open rw: %v", err)
+	}
+	if _, err := rw.Exec(`CREATE TABLE t (id INT);`); err != nil {
+		_ = rw.Close()
+		t.Fatalf("seed table: %v", err)
+	}
+
+	var busyTimeout, synchronous, walAutocheckpoint, tempStore, cacheSize int
+	var journalMode string
+	for _, tc := range []struct {
+		pragma string
+		dest   any
+		want   any
+	}{
+		{"PRAGMA busy_timeout", &busyTimeout, 2500},
+		{"PRAGMA synchronous", &synchronous, 1},
+		{"PRAGMA wal_autocheckpoint", &walAutocheckpoint, 1000},
+		{"PRAGMA temp_store", &tempStore, 2},
+		{"PRAGMA cache_size", &cacheSize, -16000},
+		{"PRAGMA journal_mode", &journalMode, "wal"},
+	} {
+		if err := rw.QueryRow(tc.pragma).Scan(tc.dest); err != nil {
+			_ = rw.Close()
+			t.Fatalf("%s: %v", tc.pragma, err)
+		}
+		switch w := tc.want.(type) {
+		case int:
+			if got := *(tc.dest.(*int)); got != w {
+				_ = rw.Close()
+				t.Fatalf("%s = %d, want %d", tc.pragma, got, w)
+			}
+		case string:
+			if got := *(tc.dest.(*string)); !strings.EqualFold(got, w) {
+				_ = rw.Close()
+				t.Fatalf("%s = %q, want %q", tc.pragma, got, w)
+			}
+		}
+	}
+	if err := rw.Close(); err != nil {
+		t.Fatalf("close rw: %v", err)
+	}
+
+	ro, err := Open(dbPath, Options{ReadOnly: true, BusyTimeout: 1234 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("Open ro: %v", err)
+	}
+	defer ro.Close()
+
+	var roBusy, queryOnly, roTempStore int
+	for _, tc := range []struct {
+		pragma string
+		dest   *int
+		want   int
+	}{
+		{"PRAGMA busy_timeout", &roBusy, 1234},
+		{"PRAGMA query_only", &queryOnly, 1},
+		{"PRAGMA temp_store", &roTempStore, 2},
+	} {
+		if err := ro.QueryRow(tc.pragma).Scan(tc.dest); err != nil {
+			t.Fatalf("ro %s: %v", tc.pragma, err)
+		}
+		if *tc.dest != tc.want {
+			t.Fatalf("ro %s = %d, want %d", tc.pragma, *tc.dest, tc.want)
+		}
 	}
 }
