@@ -17,11 +17,11 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/security"
 	"agy-dart/internal/utf8cap"
 )
@@ -206,14 +206,14 @@ func isChannelConfigComplete(cfg RemoteConfig) bool {
 }
 
 var (
-	telegramTokenRE  = regexp.MustCompile(`^\d{5,16}:[A-Za-z0-9_-]{20,128}$`)
-	telegramChatIDRE = regexp.MustCompile(`^(?:-?\d{4,20}|@[A-Za-z0-9_]{5,64})$`)
-	barkKeyRE        = regexp.MustCompile(`^[A-Za-z0-9_-]{6,128}$`)
-	ntfyTopicRE      = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
-	nonAlnumDashRE   = regexp.MustCompile(`[^A-Za-z0-9_-]`)
-	nonAlnumUnderRE  = regexp.MustCompile(`[^A-Za-z0-9_]`)
-	botTokenPathRE   = regexp.MustCompile(`(?i)/bot\d+:[A-Za-z0-9_-]+`)
-	urlInErrRE       = regexp.MustCompile(`(?i)https?://[^\s'"]+`)
+	telegramTokenRE  = lazyre.New(`^\d{5,16}:[A-Za-z0-9_-]{20,128}$`)
+	telegramChatIDRE = lazyre.New(`^(?:-?\d{4,20}|@[A-Za-z0-9_]{5,64})$`)
+	barkKeyRE        = lazyre.New(`^[A-Za-z0-9_-]{6,128}$`)
+	ntfyTopicRE      = lazyre.New(`^[A-Za-z0-9._-]{1,64}$`)
+	nonAlnumDashRE   = lazyre.New(`[^A-Za-z0-9_-]`)
+	nonAlnumUnderRE  = lazyre.New(`[^A-Za-z0-9_]`)
+	botTokenPathRE   = lazyre.New(`(?i)/bot\d+:[A-Za-z0-9_-]+`)
+	urlInErrRE       = lazyre.New(`(?i)https?://[^\s'"]+`)
 )
 
 func validateHTTPSURL(u *url.URL, allowPrivate bool) error {

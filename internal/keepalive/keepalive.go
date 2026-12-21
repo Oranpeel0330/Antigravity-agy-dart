@@ -2,9 +2,9 @@ package keepalive
 
 import (
 	"math"
-	"regexp"
 	"strings"
 
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/lease"
 )
 
@@ -15,7 +15,7 @@ const (
 	MaxCacheOriginAgeMs int64 = 30 * 60 * 1000
 )
 
-var IneligibleStopReasonRE = regexp.MustCompile(
+var IneligibleStopReasonRE = lazyre.New(
 	`(?i)^(?:EXECUTOR_TERMINATION_REASON_)?(?:USER_CANCELED|USER_CANCELLED|CANCELED|CANCELLED|ABORTED|ERROR|watchdog_disabled|stale_|orphan_)`,
 )
 

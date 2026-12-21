@@ -8,11 +8,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
 	"agy-dart/internal/ignore"
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/security"
 )
@@ -32,8 +32,8 @@ type ReadHistoryResult struct {
 }
 
 var (
-	reDeliveryHeader = regexp.MustCompile(`^\[Message\][ \t]+timestamp=(\S+)[ \t]+sender=([A-Za-z0-9._-]+)[ \t]+(?:priority=\S+[ \t]+)?content=([\s\S]+)$`)
-	reSliceHeader    = regexp.MustCompile(`(?m)^## (?:Slice|Outline): ([^\r\n]+?) \(\d+ lines\)\r?$`)
+	reDeliveryHeader = lazyre.New(`^\[Message\][ \t]+timestamp=(\S+)[ \t]+sender=([A-Za-z0-9._-]+)[ \t]+(?:priority=\S+[ \t]+)?content=([\s\S]+)$`)
+	reSliceHeader    = lazyre.New(`(?m)^## (?:Slice|Outline): ([^\r\n]+?) \(\d+ lines\)\r?$`)
 )
 
 func verifyHandleMatchesPath(f *os.File, realPath pathutil.Abs) (os.FileInfo, error) {
@@ -215,8 +215,8 @@ func RecoverReadHistory(transcriptPath pathutil.Abs, workspaceRoot pathutil.Abs)
 }
 
 var (
-	reReservedChildSender = regexp.MustCompile(`(?i)^(?:system|user|default|all|none|null|unknown|__unbound__)$`)
-	reCatDeliveryEnvelope = regexp.MustCompile(`\n[ \t]*\[Message\][ \t]+timestamp=`)
+	reReservedChildSender = lazyre.New(`(?i)^(?:system|user|default|all|none|null|unknown|__unbound__)$`)
+	reCatDeliveryEnvelope = lazyre.New(`\n[ \t]*\[Message\][ \t]+timestamp=`)
 )
 
 func extractSubagentDelivery(raw string) (string, string, bool) {
@@ -249,7 +249,7 @@ func extractSubagentDelivery(raw string) (string, string, bool) {
 	return sender, strings.TrimSpace(m[3]), true
 }
 
-var reFailedReadDelivery = regexp.MustCompile(`(?i)^\s*(?:error(?:\s+in\b|:)|ENOENT\b|EACCES\b|permission denied\b|no such file\b|(?:tool|read|operation)\s+(?:was\s+)?(?:failed|cancelled|canceled|denied)\b)`)
+var reFailedReadDelivery = lazyre.New(`(?i)^\s*(?:error(?:\s+in\b|:)|ENOENT\b|EACCES\b|permission denied\b|no such file\b|(?:tool|read|operation)\s+(?:was\s+)?(?:failed|cancelled|canceled|denied)\b)`)
 
 func isFailedReadDeliveryText(txt string) bool {
 	trimmed := strings.TrimSpace(txt)
@@ -402,11 +402,11 @@ type InstructionRecoveryResult struct {
 }
 
 var (
-	reRevocation  = regexp.MustCompile(`(?i)\b(?:no longer|revoke|cancel|stop allowing|do not allow|disallow|forbid)\b`)
-	reRestriction = regexp.MustCompile(`(?i)\b(?:do not|don't|never|must not|only|avoid|without|forbid|prohibit)\b`)
-	reCondition   = regexp.MustCompile(`(?i)\b(?:until|unless|before|after|when|only if|require|verify)\b`)
-	reScope       = regexp.MustCompile(`(?i)\b(?:only in|inside|scope|limit to|restrict to|within)\b`)
-	reGrant       = regexp.MustCompile(`(?i)\b(?:allow|permit|approved|you may|go ahead|authorized|grant)\b`)
+	reRevocation  = lazyre.New(`(?i)\b(?:no longer|revoke|cancel|stop allowing|do not allow|disallow|forbid)\b`)
+	reRestriction = lazyre.New(`(?i)\b(?:do not|don't|never|must not|only|avoid|without|forbid|prohibit)\b`)
+	reCondition   = lazyre.New(`(?i)\b(?:until|unless|before|after|when|only if|require|verify)\b`)
+	reScope       = lazyre.New(`(?i)\b(?:only in|inside|scope|limit to|restrict to|within)\b`)
+	reGrant       = lazyre.New(`(?i)\b(?:allow|permit|approved|you may|go ahead|authorized|grant)\b`)
 )
 
 func ClassifyInstructionKind(text string) InstructionKind {

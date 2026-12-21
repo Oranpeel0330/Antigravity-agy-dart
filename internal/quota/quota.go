@@ -7,12 +7,12 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/proc"
 )
 
@@ -28,7 +28,7 @@ const (
 	epochResetFloorMs = int64(86_400_000)
 )
 
-var unavailableErrRE = regexp.MustCompile(`(?i)api[_ -]?key|enterprise|no account quota|authentication required|not logged in|eligibility check failed|not eligible|account ineligible|not currently available in your location`)
+var unavailableErrRE = lazyre.New(`(?i)api[_ -]?key|enterprise|no account quota|authentication required|not logged in|eligibility check failed|not eligible|account ineligible|not currently available in your location`)
 
 type Bucket struct {
 	ID                string  `json:"id"`
@@ -586,8 +586,8 @@ func hasResetBoundaryCrossed(gemini *Pool, fetchedAt, nowMs int64) bool {
 }
 
 var (
-	geminiGroupRE = regexp.MustCompile(`(?i)\bgemini\b`)
-	thirdPartyRE  = regexp.MustCompile(`(?i)\b(?:claude|gpt|3p|third[- ]?party|partner)\b`)
+	geminiGroupRE = lazyre.New(`(?i)\bgemini\b`)
+	thirdPartyRE  = lazyre.New(`(?i)\b(?:claude|gpt|3p|third[- ]?party|partner)\b`)
 )
 
 func isGeminiGroup(name string) bool     { return geminiGroupRE.MatchString(name) }

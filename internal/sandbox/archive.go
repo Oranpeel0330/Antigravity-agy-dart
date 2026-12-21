@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/security"
 	"agy-dart/internal/sqlite"
 )
@@ -22,8 +22,8 @@ const (
 )
 
 var (
-	blankAssignmentLineRE = regexp.MustCompile(`^[\s"'=:]+$`)
-	secretPrefixLineRE    = regexp.MustCompile(`(?i)(?:authorization|bearer|api_?key|secret_?key|access_?key|auth_?token|private_?key|client_?secret|db_?password|api_?secret|signing_?secret|access_?token|refresh_?token)[\s"'=:]*$`)
+	blankAssignmentLineRE = lazyre.New(`^[\s"'=:]+$`)
+	secretPrefixLineRE    = lazyre.New(`(?i)(?:authorization|bearer|api_?key|secret_?key|access_?key|auth_?token|private_?key|client_?secret|db_?password|api_?secret|signing_?secret|access_?token|refresh_?token)[\s"'=:]*$`)
 )
 
 func SafeLineBreak(text string) int {

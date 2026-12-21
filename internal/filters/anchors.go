@@ -2,23 +2,23 @@ package filters
 
 import (
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/utf8cap"
 )
 
 var (
-	failErrorLineRE    = regexp.MustCompile(`(?i)(?:(?:^|\b)(?:error|err!|fail(?:ed|ure)?|fatal|panic|exception|traceback|assertionerror|syntaxerror|typeerror|referenceerror|rangeerror|enoent|eacces|econnrefused|not\s+ok|segmentation fault|segfault)(?:\b|:|$)|(?:^|\s)[✖✗](?:\s|$)|\bERR_[A-Z0-9_]{3,}\b)`)
-	pascalErrorClassRE = regexp.MustCompile(`\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)\b(?:\s*[:\[(]|$)`)
-	zeroErrorCountRE   = regexp.MustCompile(`(?i)\b0\s+(?:errors?|fail(?:ed|ures?)?)\b`)
-	zeroErrorKVRE      = regexp.MustCompile(`(?i)\b(?:errors?|fail(?:ed|ures?)?)\s*[:=]?\s*0(?:\s+(?:pass(?:ed)?|fail(?:ed|ures?)?|errors?|warnings?|skipped?|ignored|todo|total|ok|tests?|suites?|assertions?|duration)\b|[.,;)\]\}|/(]|$)`)
-	failureTimeoutRE   = regexp.MustCompile(`(?i)\btimed\s+out\b`)
-	ansiOSCSequenceRE  = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
-	ansiCSISequenceRE  = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
-	ansiShortEscapeRE  = regexp.MustCompile(`\x1b[@-Z\\-_]`)
+	failErrorLineRE    = lazyre.New(`(?i)(?:(?:^|\b)(?:error|err!|fail(?:ed|ure)?|fatal|panic|exception|traceback|assertionerror|syntaxerror|typeerror|referenceerror|rangeerror|enoent|eacces|econnrefused|not\s+ok|segmentation fault|segfault)(?:\b|:|$)|(?:^|\s)[✖✗](?:\s|$)|\bERR_[A-Z0-9_]{3,}\b)`)
+	pascalErrorClassRE = lazyre.New(`\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)\b(?:\s*[:\[(]|$)`)
+	zeroErrorCountRE   = lazyre.New(`(?i)\b0\s+(?:errors?|fail(?:ed|ures?)?)\b`)
+	zeroErrorKVRE      = lazyre.New(`(?i)\b(?:errors?|fail(?:ed|ures?)?)\s*[:=]?\s*0(?:\s+(?:pass(?:ed)?|fail(?:ed|ures?)?|errors?|warnings?|skipped?|ignored|todo|total|ok|tests?|suites?|assertions?|duration)\b|[.,;)\]\}|/(]|$)`)
+	failureTimeoutRE   = lazyre.New(`(?i)\btimed\s+out\b`)
+	ansiOSCSequenceRE  = lazyre.New(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+	ansiCSISequenceRE  = lazyre.New(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+	ansiShortEscapeRE  = lazyre.New(`\x1b[@-Z\\-_]`)
 )
 
 func StripANSIAndProgress(text string) string {

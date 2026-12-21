@@ -7,11 +7,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
 	"agy-dart/internal/identity"
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/pathutil"
 )
 
@@ -293,9 +293,9 @@ func LastUserInput(path pathutil.Abs) (string, bool) {
 const idleNoticePreamble = "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to."
 
 var (
-	reIdleHeader = regexp.MustCompile(`^\[Message\]\s+timestamp=\S+\s+sender=system\s+(?:priority=\S+\s+)?content=`)
-	reIdleNotice = regexp.MustCompile(`^\[Notice\]\s+The conversation has been idle for (\d+)m with background tasks or subagents still running\.(?: You can check their status or stop anything that is stuck or no longer needed\.)?$`)
-	reUUID       = regexp.MustCompile(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+	reIdleHeader = lazyre.New(`^\[Message\]\s+timestamp=\S+\s+sender=system\s+(?:priority=\S+\s+)?content=`)
+	reIdleNotice = lazyre.New(`^\[Notice\]\s+The conversation has been idle for (\d+)m with background tasks or subagents still running\.(?: You can check their status or stop anything that is stuck or no longer needed\.)?$`)
+	reUUID       = lazyre.New(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 )
 
 func matchIdleNoticeText(text string) (int, bool) {
@@ -361,8 +361,8 @@ func isContiguousSubsequence(needle, haystack []string) bool {
 }
 
 var (
-	reMergeGrantLine = regexp.MustCompile(`(?i)^(?:[-*+]\s+)?(?:(?:you\s+(?:may|can)\s+(?:now\s+)?|you\s+are\s+(?:now\s+)?(?:allowed|authorized)\s+to\s+)(?:only\s+)?(?:edit|modify|read|view)\b|(?:only\s+)?(?:edit|modify)\s+only\b|(?:现在|现已|目前)?(?:只|仅)?(?:允许|可以)(?:编辑|修改|改动|改|读取|查看))`)
-	reMergeBanLine   = regexp.MustCompile(`(?i)(?:do\s+not|don't|never|must\s+not|no\s+longer|not\s+allowed|revoke|withdraw|rescind|read[- ]only|only\s+edit|禁止|严禁|不要|不得|切勿|请勿|不能|不再允许|不允许|不可以|不可|撤销|撤回|收回|取消|只读|只允许|仅允许)`)
+	reMergeGrantLine = lazyre.New(`(?i)^(?:[-*+]\s+)?(?:(?:you\s+(?:may|can)\s+(?:now\s+)?|you\s+are\s+(?:now\s+)?(?:allowed|authorized)\s+to\s+)(?:only\s+)?(?:edit|modify|read|view)\b|(?:only\s+)?(?:edit|modify)\s+only\b|(?:现在|现已|目前)?(?:只|仅)?(?:允许|可以)(?:编辑|修改|改动|改|读取|查看))`)
+	reMergeBanLine   = lazyre.New(`(?i)(?:do\s+not|don't|never|must\s+not|no\s+longer|not\s+allowed|revoke|withdraw|rescind|read[- ]only|only\s+edit|禁止|严禁|不要|不得|切勿|请勿|不能|不再允许|不允许|不可以|不可|撤销|撤回|收回|取消|只读|只允许|仅允许)`)
 )
 
 func MergeUserInputText(topText, itemsText string) string {
