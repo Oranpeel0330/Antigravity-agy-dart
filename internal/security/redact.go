@@ -39,7 +39,7 @@ var (
 	codeExprValueRE    = lazyre.New(`(?i)^(?:process\.env\.|os\.environ|env\.|config\.|opts\.|options\.|args\.|this\.)`)
 	urlSchemes         = []string{
 		"http", "https",
-		"socks4", "socks4a", "socks5", "socks5h",
+		"socks", "socks4", "socks4a", "socks5", "socks5h",
 	}
 	dbURLSchemes = []string{
 		"postgres", "postgresql",
