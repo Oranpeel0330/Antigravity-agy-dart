@@ -7,8 +7,6 @@ import (
 	"unicode/utf8"
 )
 
-// parsedSnapshot is a stack-allocated representation of the fields consumed by
-// (*IslandState).ApplySnapshotJSON, avoiding map[string]any and reflection.
 type parsedSnapshot struct {
 	ok bool
 
@@ -148,7 +146,7 @@ func (p *snapParser) parseRoot(ps *parsedSnapshot) bool {
 	if !p.enter() {
 		return false
 	}
-	p.pos++ // skip '{'
+	p.pos++
 	p.skipWS()
 	if p.pos < len(p.s) && p.s[p.pos] == '}' {
 		p.pos++
@@ -331,7 +329,7 @@ func (p *snapParser) parseStatus(st *parsedStatus) bool {
 	if !p.enter() {
 		return false
 	}
-	p.pos++ // skip '{'
+	p.pos++
 	p.skipWS()
 	if p.pos < len(p.s) && p.s[p.pos] == '}' {
 		p.pos++
@@ -453,7 +451,7 @@ func (p *snapParser) parseKeepalive(ka *parsedKeepalive) bool {
 	if !p.enter() {
 		return false
 	}
-	p.pos++ // skip '{'
+	p.pos++
 	p.skipWS()
 	if p.pos < len(p.s) && p.s[p.pos] == '}' {
 		p.pos++
@@ -523,7 +521,7 @@ func (p *snapParser) parseQuota(q *parsedQuota) bool {
 	if !p.enter() {
 		return false
 	}
-	p.pos++ // skip '{'
+	p.pos++
 	p.skipWS()
 	if p.pos < len(p.s) && p.s[p.pos] == '}' {
 		p.pos++
@@ -615,7 +613,7 @@ func (p *snapParser) parseGemini(q *parsedQuota) bool {
 	if !p.enter() {
 		return false
 	}
-	p.pos++ // skip '{'
+	p.pos++
 	p.skipWS()
 	if p.pos < len(p.s) && p.s[p.pos] == '}' {
 		p.pos++
@@ -685,7 +683,7 @@ func (p *snapParser) parseQuotaBucket(b *parsedQuotaBucket) bool {
 	if !p.enter() {
 		return false
 	}
-	p.pos++ // skip '{'
+	p.pos++
 	p.skipWS()
 	if p.pos < len(p.s) && p.s[p.pos] == '}' {
 		p.pos++
@@ -1129,7 +1127,7 @@ func (p *snapParser) skipObject() bool {
 	if !p.enter() {
 		return false
 	}
-	p.pos++ // skip '{'
+	p.pos++
 	p.skipWS()
 	if p.pos < len(p.s) && p.s[p.pos] == '}' {
 		p.pos++
@@ -1172,7 +1170,7 @@ func (p *snapParser) skipArray() bool {
 	if !p.enter() {
 		return false
 	}
-	p.pos++ // skip '['
+	p.pos++
 	p.skipWS()
 	if p.pos < len(p.s) && p.s[p.pos] == ']' {
 		p.pos++

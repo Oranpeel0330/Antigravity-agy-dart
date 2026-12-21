@@ -275,11 +275,11 @@ func chunkJSONArrayItems(arr []json.RawMessage, lineCount, maxBytes int) []Chunk
 	for i, el := range arr {
 		formatted, _ := json.MarshalIndent(el, "  ", "  ")
 		if len(batch) == 0 {
-			batchLen = 2 // "[\n"
+			batchLen = 2
 		} else {
-			batchLen += 2 // ",\n"
+			batchLen += 2
 		}
-		batchLen += 2 + len(formatted) // "  " + item
+		batchLen += 2 + len(formatted)
 		batch = append(batch, formatted)
 		if batchLen+2 >= threshold || i == len(arr)-1 {
 			flush(i)

@@ -460,13 +460,11 @@ func TestIsJSONLikeParityAndLargeNonJSONLog(t *testing.T) {
 		})
 	}
 
-	// Ensure oversized input (> maxCrusherParseBytes) returns false.
 	oversized := "{" + strings.Repeat("a", maxCrusherParseBytes) + "}"
 	if IsJSONLike(oversized) {
 		t.Fatalf("expected oversized input to return false")
 	}
 
-	// Measure 2.5 MB non-JSON log starting with [2026-12-20...].
 	start := time.Now()
 	for i := 0; i < 10; i++ {
 		if IsJSONLike(largeLogWithBracket) {

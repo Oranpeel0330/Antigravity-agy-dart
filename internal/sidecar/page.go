@@ -86,7 +86,6 @@ func NewPageRenderer(assets fs.FS, version string) (PageRenderer, error) {
 	for i := range defs {
 		defs[i].pos = bytes.Index(withVer, defs[i].marker)
 	}
-	// Sort the 3 markers by offset so rendering is a single forward buffer write.
 	for i := 0; i < 2; i++ {
 		for j := i + 1; j < 3; j++ {
 			if defs[j].pos < defs[i].pos {

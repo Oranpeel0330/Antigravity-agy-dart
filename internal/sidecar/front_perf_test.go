@@ -121,8 +121,6 @@ func TestReadBoundedJSONBodyAndWriteJSON(t *testing.T) {
 }
 
 func TestPageRendererOutOfOrderMarkersAndCachedAssets(t *testing.T) {
-	// Put <title> before <html lang="en"> would be odd, so swap order in a synthetic template
-	// to verify sorting works regardless of marker order.
 	htmlDoc := `<!DOCTYPE html>
 <title>agy-dart Context Inspector</title>
 <html lang="en">
