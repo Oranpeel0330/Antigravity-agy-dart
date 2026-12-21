@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -21,7 +23,14 @@ const (
 var (
 	ErrIslandUnavailable = errors.New("update: verified island binary entry unavailable in release manifest")
 	ErrInvalidPEBinary   = errors.New("update: downloaded island binary is not a valid Windows PE executable")
+	ErrRollbackRejected  = errors.New("update: refusing signed downgrade older than current version")
 )
+
+type verifiedIslandCache struct {
+	Version string      `json:"version"`
+	Tag     string      `json:"tag"`
+	Asset   IslandAsset `json:"asset"`
+}
 
 type IslandAsset struct {
 	Version        string `json:"version,omitempty"`
@@ -143,7 +152,73 @@ func VerifyIslandSignature(version, tag string, asset IslandAsset, pubKeyPEM str
 }
 
 func isPEExecutable(b []byte) bool {
-	return len(b) >= 64 && b[0] == 'M' && b[1] == 'Z'
+	if len(b) < 68 || b[0] != 'M' || b[1] != 'Z' {
+		return false
+	}
+	peOff := binary.LittleEndian.Uint32(b[0x3c:0x40])
+	if peOff < 64 || uint64(peOff)+6 > uint64(len(b)) {
+		return false
+	}
+	if b[peOff] != 'P' || b[peOff+1] != 'E' || b[peOff+2] != 0 || b[peOff+3] != 0 {
+		return false
+	}
+	return binary.LittleEndian.Uint16(b[peOff+4:peOff+6]) == 0x8664
+}
+
+func islandMetaPath(dstPath string) string {
+	return dstPath + ".verified.json"
+}
+
+func (c *Coordinator) verifyCachedIsland(dstPath string) bool {
+	existing, err := os.ReadFile(dstPath)
+	if err != nil || !isPEExecutable(existing) {
+		return false
+	}
+	rawMeta, err := os.ReadFile(islandMetaPath(dstPath))
+	if err != nil {
+		return false
+	}
+	var meta verifiedIslandCache
+	if err := json.Unmarshal(rawMeta, &meta); err != nil {
+		return false
+	}
+	metaVer, err := ParseSemVer(meta.Version)
+	if err != nil {
+		return false
+	}
+	if curVer, cErr := ParseSemVer(c.currentVersion); cErr == nil && metaVer.Compare(curVer) < 0 {
+		return false
+	}
+	if err := VerifyIslandSignature(meta.Version, meta.Tag, meta.Asset, c.publicKeyPEM, ManifestKeyID); err != nil {
+		return false
+	}
+	return VerifySHA256(existing, meta.Asset.AssetSHA256) == nil
+}
+
+func writeVerifiedIslandCache(dstPath string, rel Release, asset IslandAsset) error {
+	meta := verifiedIslandCache{
+		Version: rel.Version,
+		Tag:     rel.Tag,
+		Asset:   asset,
+	}
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	metaPath := islandMetaPath(dstPath)
+	dir := filepath.Dir(metaPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmpPath := fmt.Sprintf("%s.tmp.%d", metaPath, os.Getpid())
+	if err := os.WriteFile(tmpPath, raw, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, metaPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 // EnsureIslandWinX64 verifies a cached native Windows x64 island executable or downloads
@@ -152,7 +227,7 @@ func (c *Coordinator) EnsureIslandWinX64(ctx context.Context, dstPath string, so
 	if strings.TrimSpace(dstPath) == "" {
 		return "", errors.New("update: empty island destination path")
 	}
-	if existing, err := os.ReadFile(dstPath); err == nil && isPEExecutable(existing) {
+	if c.verifyCachedIsland(dstPath) {
 		return dstPath, nil
 	}
 	if source == "" {
@@ -183,6 +258,15 @@ func (c *Coordinator) EnsureIslandWinX64(ctx context.Context, dstPath string, so
 		}
 		if err := VerifyIslandSignature(parsed.Version, parsed.Tag, *parsed.IslandWinX64, c.publicKeyPEM, ManifestKeyID); err != nil {
 			lastErr = err
+			continue
+		}
+		parsedVer, vErr := ParseSemVer(parsed.Version)
+		if vErr != nil {
+			lastErr = vErr
+			continue
+		}
+		if curVer, cErr := ParseSemVer(c.currentVersion); cErr == nil && parsedVer.Compare(curVer) < 0 {
+			lastErr = fmt.Errorf("%w: island %s < current %s", ErrRollbackRejected, parsed.Version, c.currentVersion)
 			continue
 		}
 		rel = parsed
@@ -228,8 +312,10 @@ func (c *Coordinator) EnsureIslandWinX64(ctx context.Context, dstPath string, so
 	if dlErr != nil {
 		return "", dlErr
 	}
-	_ = rel
 	if err := SwapBinary(dstPath, payload, true); err != nil {
+		return "", err
+	}
+	if err := writeVerifiedIslandCache(dstPath, rel, *verifiedAsset); err != nil {
 		return "", err
 	}
 	return dstPath, nil

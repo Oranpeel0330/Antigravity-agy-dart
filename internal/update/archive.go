@@ -109,6 +109,12 @@ func VerifyManifestSignature(r Release, pubKeyPEM string, expectedKeyID string) 
 	if err != nil || len(sig) != ed25519.SignatureSize {
 		return ErrSignature
 	}
+	if _, err := ValidateCanonicalAssetURL(r.AssetURL); err != nil {
+		return err
+	}
+	if err := ValidateCanonicalReleaseURL(r.ReleaseURL); err != nil {
+		return err
+	}
 	payload, err := BuildManifestSigningPayload(r)
 	if err != nil {
 		return err
@@ -156,6 +162,56 @@ func ValidateDownloadURL(rawURL string) (*url.URL, error) {
 		return nil, fmt.Errorf("%w: %s", ErrDisallowedURL, host)
 	}
 	return u, nil
+}
+
+func hasForbiddenCanonicalURLSequence(raw string, u *url.URL) bool {
+	if strings.ContainsRune(raw, '\\') || strings.ContainsRune(u.Path, '\\') ||
+		strings.Contains(u.Path, "..") || strings.ContainsAny(raw, "?#") ||
+		u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+		return true
+	}
+	lowerRaw := strings.ToLower(raw)
+	for _, seq := range []string{"%5c", "%255c", "%252e", "%252f", "%2e", "%2f"} {
+		if strings.Contains(lowerRaw, seq) {
+			return true
+		}
+	}
+	return false
+}
+
+func ValidateCanonicalAssetURL(rawURL string) (*url.URL, error) {
+	u, err := ValidateDownloadURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	if strings.ToLower(u.Hostname()) != "github.com" {
+		return nil, fmt.Errorf("%w: assetUrl must use github.com canonical repo", ErrDisallowedURL)
+	}
+	clean := strings.TrimSpace(rawURL)
+	prefix := "/" + Repo + "/releases/download/"
+	if hasForbiddenCanonicalURLSequence(clean, u) || !strings.HasPrefix(u.Path, prefix) {
+		return nil, fmt.Errorf("%w: assetUrl outside canonical repo %s", ErrDisallowedURL, Repo)
+	}
+	return u, nil
+}
+
+func ValidateCanonicalReleaseURL(rawURL string) error {
+	clean := strings.TrimSpace(rawURL)
+	if clean == "" {
+		return nil
+	}
+	u, err := url.Parse(clean)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
+		return ErrDisallowedURL
+	}
+	if strings.ToLower(u.Hostname()) != "github.com" {
+		return ErrDisallowedURL
+	}
+	prefix := "/" + Repo + "/releases/"
+	if hasForbiddenCanonicalURLSequence(clean, u) || !strings.HasPrefix(u.Path, prefix) {
+		return ErrDisallowedURL
+	}
+	return nil
 }
 
 func ExtractTarGz(compressed []byte, maxUncompressedBytes int64) (map[string][]byte, error) {

@@ -329,17 +329,88 @@ type IdleWakeupResult struct {
 	PendingUndelivered bool
 }
 
+func splitNonEmptyTrimmedLines(s string) []string {
+	norm := strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+	raw := strings.Split(norm, "\n")
+	out := make([]string, 0, len(raw))
+	for _, line := range raw {
+		if t := strings.TrimSpace(line); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func isContiguousSubsequence(needle, haystack []string) bool {
+	if len(needle) == 0 || len(needle) > len(haystack) {
+		return false
+	}
+	for i := 0; i <= len(haystack)-len(needle); i++ {
+		matched := true
+		for j := range needle {
+			if haystack[i+j] != needle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
 func MergeUserInputText(topText, itemsText string) string {
-	if topText == "" {
+	topLines := splitNonEmptyTrimmedLines(topText)
+	itemLines := splitNonEmptyTrimmedLines(itemsText)
+	if len(topLines) == 0 {
 		return itemsText
 	}
-	if itemsText == "" {
+	if len(itemLines) == 0 {
 		return topText
 	}
-	if strings.Contains(itemsText, strings.TrimSpace(topText)) {
-		return itemsText
+	if len(topLines) == len(itemLines) && isContiguousSubsequence(topLines, itemLines) {
+		return topText
 	}
-	return topText + "\n" + itemsText
+
+	topHasRestriction := false
+	topSet := make(map[string]bool, len(topLines))
+	seen := make(map[string]bool, len(topLines)+len(itemLines))
+	for _, line := range topLines {
+		topSet[line] = true
+		seen[line] = true
+		k := ClassifyInstructionKind(line)
+		if k == InstructionRestriction || k == InstructionRevocation {
+			topHasRestriction = true
+		}
+	}
+	lastTopMatchIdx := -1
+	for i, line := range itemLines {
+		if topSet[line] {
+			lastTopMatchIdx = i
+		}
+	}
+	var preGrants []string
+	var extraLines []string
+	for i, line := range itemLines {
+		if seen[line] {
+			continue
+		}
+		seen[line] = true
+		if i < lastTopMatchIdx || (topHasRestriction && ClassifyInstructionKind(line) == InstructionGrant) {
+			preGrants = append(preGrants, line)
+		} else {
+			extraLines = append(extraLines, line)
+		}
+	}
+	if len(preGrants) == 0 && len(extraLines) == 0 {
+		return topText
+	}
+	merged := make([]string, 0, len(preGrants)+len(topLines)+len(extraLines))
+	merged = append(merged, preGrants...)
+	merged = append(merged, topLines...)
+	merged = append(merged, extraLines...)
+	return strings.Join(merged, "\n")
 }
 
 func extractTrailingStepText(st map[string]any) string {

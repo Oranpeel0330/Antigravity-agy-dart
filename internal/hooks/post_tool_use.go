@@ -17,7 +17,7 @@ import (
 var (
 	applyPatchPathRE          = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
 	runChecksHeaderRE         = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
-	runChecksBlockRE          = regexp.MustCompile(`(?m)^(?:##|-)[ \t]+\[(PASS|FAIL|ERROR|TIMEOUT|SKIPPED|CANCELLED)\b[^\]]*\][ \t]+(.+?)\s*$`)
+	runChecksBlockRE          = regexp.MustCompile("(?m)^(?:##[ \\t]+\\[(PASS|FAIL|ERROR|TIMEOUT|SKIPPED|CANCELLED)\\b[^\\]]*\\][ \\t]+(.+?)|-[ \\t]+\\[(PASS)\\b[^\\]]*\\][ \\t]+(.+?\\s+\\(`[^`]+`\\):.*?))[ \\t]*\\r?$")
 	runChecksExitRE           = regexp.MustCompile(`(?i)\bexit\s+(\d+)\b`)
 	runChecksCompactTailRE    = regexp.MustCompile("^(.+?)\\s+\\(`([^`]+)`\\):(?:\\s|$)")
 	runChecksDurationSuffixRE = regexp.MustCompile(`(?i)\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)$`)
@@ -216,10 +216,24 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 				}
 				byName[name] = append(byName[name], bc)
 			}
-			blockMatches := runChecksBlockRE.FindAllStringSubmatchIndex(c.Result.Output, -1)
+			rawMatches := runChecksBlockRE.FindAllStringSubmatchIndex(c.Result.Output, -1)
+			blockMatches := rawMatches[:0]
+			for _, loc := range rawMatches {
+				if loc[2] >= 0 && !strings.HasPrefix(c.Result.Output[loc[1]:], "\n$ ") {
+					continue
+				}
+				blockMatches = append(blockMatches, loc)
+			}
 			for idx, loc := range blockMatches {
-				status := strings.ToUpper(c.Result.Output[loc[2]:loc[3]])
-				rawTail := strings.TrimSpace(c.Result.Output[loc[4]:loc[5]])
+				status := ""
+				rawTail := ""
+				if loc[2] >= 0 {
+					status = strings.ToUpper(c.Result.Output[loc[2]:loc[3]])
+					rawTail = strings.TrimSpace(c.Result.Output[loc[4]:loc[5]])
+				} else {
+					status = strings.ToUpper(c.Result.Output[loc[6]:loc[7]])
+					rawTail = strings.TrimSpace(c.Result.Output[loc[8]:loc[9]])
+				}
 				bName := rawTail
 				bCmd := ""
 				if cm := runChecksCompactTailRE.FindStringSubmatch(rawTail); len(cm) == 3 {
@@ -265,7 +279,7 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 				case "PASS":
 					passedCmds = append(passedCmds, item)
 				case "FAIL", "ERROR":
-					headerLine := c.Result.Output[loc[0]:loc[4]]
+					headerLine := c.Result.Output[loc[0]:loc[1]]
 					if em := runChecksExitRE.FindStringSubmatch(headerLine); len(em) == 2 {
 						if code, err := strconv.Atoi(em[1]); err == nil {
 							item.ExitCode = &code
@@ -315,7 +329,7 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 	nameStr := ""
 	if isApplyEdits {
 		cmdStr, _ = strVal(toolArgs["verify"])
-		kind = "build"
+		kind = inferVerifyKind(cmdStr)
 		matchedBanner := false
 		if c.Result.Output != "" {
 			if loc := applyEditsVerifyBannerRE.FindStringSubmatchIndex(c.Result.Output); len(loc) >= 4 {
@@ -612,6 +626,14 @@ func parseMaybeJSONMap(v any) map[string]any {
 		}
 	}
 	return nil
+}
+
+func inferVerifyKind(cmd string) string {
+	lower := strings.ToLower(cmd)
+	if strings.Contains(lower, "build") || strings.Contains(lower, "tsc") || strings.Contains(lower, "compile") {
+		return "build"
+	}
+	return "test"
 }
 
 func cleanHookPath(raw string) string {

@@ -280,3 +280,22 @@ func TestDetectRuntimesAndSecretEnvInChild(t *testing.T) {
 		t.Fatalf("inferred JS file run failed: err=%v out=%q", err, out2.Stdout)
 	}
 }
+
+func TestPythonEnvAllowlistPreserved(t *testing.T) {
+	if _, err := resolvePythonBinary(); err != nil {
+		t.Skip("python not installed")
+	}
+	t.Setenv("AGY_TEST_CUSTOM_FLAG", "PRESENT_123")
+	out, err := Run(context.Background(), Job{
+		Language:     Python,
+		Code:         `import os; print(os.environ.get("AGY_TEST_CUSTOM_FLAG", ""))`,
+		EnvAllowlist: []string{"AGY_TEST_CUSTOM_FLAG"},
+		Timeout:      10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Run python: %v (stderr=%s)", err, out.Stderr)
+	}
+	if strings.TrimSpace(out.Stdout) != "PRESENT_123" {
+		t.Fatalf("python stripped allowlisted env var: got %q, want PRESENT_123", strings.TrimSpace(out.Stdout))
+	}
+}

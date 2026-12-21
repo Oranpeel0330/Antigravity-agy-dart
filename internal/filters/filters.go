@@ -51,14 +51,113 @@ type Rejection struct {
 	Pattern string `json:"pattern,omitempty"`
 }
 
-func IsSelfInvocation(cmd string) bool {
-	if strings.Contains(cmd, "cli-filter.mjs") {
-		return true
+func hasUnquotedShellChain(cmd string) bool {
+	var quote byte
+	for i := 0; i < len(cmd); i++ {
+		ch := cmd[i]
+		if quote != 0 {
+			if quote == '"' && ch == '\\' && i+1 < len(cmd) {
+				i++
+				continue
+			}
+			if quote == '"' && (ch == '`' || (ch == '$' && i+1 < len(cmd) && cmd[i+1] == '(')) {
+				return true
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		if ch == '\'' || ch == '"' {
+			quote = ch
+			continue
+		}
+		if ch == '\\' && i+1 < len(cmd) {
+			i++
+			continue
+		}
+		if ch == ';' || ch == '|' || ch == '&' || ch == '\n' || ch == '\r' || ch == '`' {
+			return true
+		}
+		if (ch == '$' || ch == '<' || ch == '>') && i+1 < len(cmd) && cmd[i+1] == '(' {
+			return true
+		}
 	}
-	return selfAgyDartRE.MatchString(cmd)
+	return false
 }
 
-var selfAgyDartRE = regexp.MustCompile(`(?:^|[\s"'/\\])agy-dart(?:\.exe)?["']?\s+cli-filter(?:\s|$)`)
+func nextShellWord(s string, pos int) (string, int) {
+	n := len(s)
+	for pos < n && (s[pos] == ' ' || s[pos] == '\t') {
+		pos++
+	}
+	if pos >= n {
+		return "", pos
+	}
+	var b strings.Builder
+	var quote byte
+	for pos < n {
+		ch := s[pos]
+		if quote != 0 {
+			if quote == '"' && ch == '\\' && pos+1 < n && (s[pos+1] == '"' || s[pos+1] == '\\' || s[pos+1] == '$' || s[pos+1] == '`') {
+				pos++
+				b.WriteByte(s[pos])
+				pos++
+				continue
+			}
+			if ch == quote {
+				quote = 0
+				pos++
+				continue
+			}
+			b.WriteByte(ch)
+			pos++
+			continue
+		}
+		if ch == ' ' || ch == '\t' {
+			break
+		}
+		if ch == '\'' || ch == '"' {
+			quote = ch
+			pos++
+			continue
+		}
+		if ch == '\\' && pos+1 < n {
+			pos++
+			b.WriteByte(s[pos])
+			pos++
+			continue
+		}
+		b.WriteByte(ch)
+		pos++
+	}
+	return b.String(), pos
+}
+
+func cmdBaseName(tok string) string {
+	s := strings.ToLower(strings.TrimSpace(tok))
+	if idx := strings.LastIndexAny(s, `/\`); idx >= 0 {
+		s = s[idx+1:]
+	}
+	return s
+}
+
+func IsSelfInvocation(cmd string) bool {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" || hasUnquotedShellChain(trimmed) {
+		return false
+	}
+	tok0, next := nextShellWord(trimmed, 0)
+	tok1, _ := nextShellWord(trimmed, next)
+	base0 := cmdBaseName(tok0)
+	if base0 == "agy-dart" || base0 == "agy-dart.exe" {
+		return tok1 == "cli-filter"
+	}
+	if base0 == "node" || base0 == "node.exe" {
+		return cmdBaseName(tok1) == "cli-filter.mjs"
+	}
+	return false
+}
 
 var skipFlagTokens = map[string]bool{
 	"--help": true, "-h": true, "--version": true, "-V": true,

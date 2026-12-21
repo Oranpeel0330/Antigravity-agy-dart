@@ -206,6 +206,22 @@ export function createMcpAppClient(options: McpAppClientOptions): McpAppClientCo
   let lastReportedWidth = 0;
   let lastReportedHeight = 0;
   let resizeObserver: ResizeObserver | null = null;
+  let lockedHostOrigin: string | null = null;
+
+  const normalizeHostOrigin = (raw: unknown): string | null => {
+    if (typeof raw !== 'string' || !raw || raw !== raw.trim()) return null;
+    if (raw.toLowerCase() === 'null') return null;
+    try {
+      const parsed = new URL(raw);
+      if (!parsed.origin || parsed.origin === 'null') return null;
+      if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+      if (parsed.pathname !== '' && parsed.pathname !== '/') return null;
+      if (parsed.origin !== raw) return null;
+      return parsed.origin;
+    } catch {
+      return null;
+    }
+  };
 
   const emitState = () => {
     options.onStateChange({
@@ -218,7 +234,7 @@ export function createMcpAppClient(options: McpAppClientOptions): McpAppClientCo
 
   const postMessageRpc = (msg: Record<string, unknown>) => {
     if (win.parent && win.parent !== win) {
-      win.parent.postMessage(msg, '*');
+      win.parent.postMessage(msg, lockedHostOrigin ?? '*');
     }
   };
 
@@ -358,7 +374,13 @@ export function createMcpAppClient(options: McpAppClientOptions): McpAppClientCo
 
   const onHostMessage = (event: MessageEvent) => {
     if (tornDown) return;
-    if (win.parent && win.parent !== win && event.source && event.source !== win.parent) return;
+    if (win.parent && win.parent !== win) {
+      if (event.source !== win.parent) return;
+      const origin = normalizeHostOrigin(event.origin);
+      if (!origin) return;
+      if (lockedHostOrigin !== null && origin !== lockedHostOrigin) return;
+      if (lockedHostOrigin === null) lockedHostOrigin = origin;
+    }
     const msg = event?.data as Record<string, unknown> | null;
     if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
 

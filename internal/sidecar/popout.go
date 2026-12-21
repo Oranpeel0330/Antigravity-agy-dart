@@ -333,6 +333,10 @@ func (m *PopoutManager) Close() {
 	srv := m.companionSv
 	m.companionSv = nil
 	m.companionLn = nil
+	if m.mode == ModeSidecarApp || srv != nil {
+		m.baseURL = ""
+		m.token = ""
+	}
 	m.mu.Unlock()
 	if srv != nil {
 		_ = srv.Close()
@@ -344,13 +348,13 @@ func (m *PopoutManager) Handle(ctx context.Context, req PopoutRequest) PopoutSta
 	if action == "" {
 		action = "status"
 	}
-	if req.AlwaysOnTop != nil {
-		m.mu.Lock()
-		m.alwaysOnTop = *req.AlwaysOnTop
-		m.mu.Unlock()
-	}
 	switch action {
 	case "status", "pin":
+		if req.AlwaysOnTop != nil {
+			m.mu.Lock()
+			m.alwaysOnTop = *req.AlwaysOnTop
+			m.mu.Unlock()
+		}
 		return m.Status()
 	case "setalwaysontop":
 		if req.Enabled == nil {
@@ -451,6 +455,23 @@ func (m *PopoutManager) Handle(ctx context.Context, req PopoutRequest) PopoutSta
 		if !isLoopbackHTTPURL(popURL) {
 			return PopoutStatus{OK: false, Error: "non_loopback_popout_url"}
 		}
+		m.mu.Lock()
+		if req.AlwaysOnTop != nil {
+			m.alwaysOnTop = *req.AlwaysOnTop
+		}
+		if req.FocusOnly != nil {
+			v := *req.FocusOnly
+			m.hostOnly = &v
+		}
+		if req.ShowQuota != nil {
+			v := *req.ShowQuota
+			m.showQuota = &v
+		}
+		if req.AutoLaunch != nil {
+			v := *req.AutoLaunch
+			m.autoLaunch = &v
+		}
+		m.mu.Unlock()
 		if v, ok := m.env.Lookup("AGY_DART_DISABLE_POPOUT_SPAWN"); ok && v == "1" {
 			m.mu.Lock()
 			if m.popoutMode == "island" {
@@ -549,7 +570,7 @@ func buildWindowsIslandEnv(baseURL, token string, st PopoutStatus, req PopoutReq
 
 // buildMacOSIslandEnv produces the exact environment contract read by sidecars/dashboard/popout-island-mac.js.
 // Target URL and preferences are passed strictly via process environment, never CLI argv.
-func buildMacOSIslandEnv(baseURL, token string, st PopoutStatus, req PopoutRequest, parentPID int) []string {
+func buildMacOSIslandEnv(baseURL, _ string, st PopoutStatus, req PopoutRequest, parentPID int) []string {
 	theme := st.Theme
 	if t := strings.ToLower(strings.TrimSpace(req.Theme)); validEffectiveThemes[t] {
 		theme = t
@@ -582,9 +603,6 @@ func buildMacOSIslandEnv(baseURL, token string, st PopoutStatus, req PopoutReque
 	}
 	if lang != "" {
 		q.Set("lang", lang)
-	}
-	if token != "" {
-		q.Set("token", token)
 	}
 	islandURL := strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/?" + q.Encode()
 

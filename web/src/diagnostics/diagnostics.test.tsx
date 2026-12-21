@@ -67,6 +67,7 @@ describe('MCP App Diagnostics UI', () => {
         new MessageEvent('message', {
           data,
           source: fakeParent,
+          origin: 'http://localhost',
         })
       );
     };
@@ -237,5 +238,112 @@ describe('MCP App Diagnostics UI', () => {
       id: 100,
       result: {},
     });
+  });
+
+  it('renders Go ctx_doctor fields without double-v and rejects spoofed source/origin messages', async () => {
+    container = document.createElement('div');
+    container.id = 'root';
+    document.body.appendChild(container);
+
+    const targetOrigins: string[] = [];
+    const fakeParent = {
+      postMessage: vi.fn((_msg: PostedMessage, targetOrigin?: string) => {
+        targetOrigins.push(String(targetOrigin));
+      }),
+    } as unknown as Window;
+    Object.defineProperty(window, 'parent', {
+      value: fakeParent,
+      configurable: true,
+    });
+
+    render(<App win={window} doc={document} />, container);
+    await vi.waitFor(() => {
+      expect(targetOrigins.length).toBeGreaterThan(0);
+    });
+
+    const spoofEvents: Array<MessageEventInit> = [
+      { source: null, origin: 'https://good.local', data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { kind: 'ctx_doctor', doctor: { ok: false, status: 'SPOOF_NULL_SRC' } } } } },
+      { source: undefined, origin: 'https://good.local', data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { kind: 'ctx_doctor', doctor: { ok: false, status: 'SPOOF_UNDEF_SRC' } } } } },
+      { source: fakeParent, origin: '   ', data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { kind: 'ctx_doctor', doctor: { ok: false, status: 'SPOOF_WS_ORIGIN' } } } } },
+      { source: fakeParent, origin: 'null', data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { kind: 'ctx_doctor', doctor: { ok: false, status: 'SPOOF_NULL_ORIGIN' } } } } },
+      { source: fakeParent, origin: '', data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { kind: 'ctx_doctor', doctor: { ok: false, status: 'SPOOF_EMPTY_ORIGIN' } } } } },
+      { source: fakeParent, origin: 'not-an-origin', data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { kind: 'ctx_doctor', doctor: { ok: false, status: 'SPOOF_BAD_ORIGIN' } } } } },
+      { source: fakeParent, origin: 'http://evil.com ', data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { kind: 'ctx_doctor', doctor: { ok: false, status: 'SPOOF_TRAILING_WS' } } } } },
+      { source: fakeParent, origin: ' https://good.local', data: { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { kind: 'ctx_doctor', doctor: { ok: false, status: 'SPOOF_LEADING_WS' } } } } },
+    ];
+    for (const init of spoofEvents) {
+      window.dispatchEvent(new MessageEvent('message', init));
+    }
+    await flushMicrotasks();
+    expect(container.textContent).toContain('Connecting to agy-dart diagnostics…');
+
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
+        origin: 'https://good.local',
+        data: {
+          jsonrpc: '2.0',
+          method: 'ui/notifications/tool-result',
+          params: {
+            structuredContent: {
+              kind: 'ctx_doctor',
+              doctor: {
+                ok: true,
+                status: 'HEALTHY',
+                schemaVersion: 'v3',
+                integrity: 'ok',
+                health: { dbSizeBytes: 524288, walSizeBytes: 65536 },
+              },
+              readGuard: { mode: 'soft', modeSource: 'config', noiseMaxReadBytes: 16384 },
+              features: {},
+              readDedup: {},
+              safetyMonitor: { status: 'not_detected', severity: 'none' },
+              config: { loaded: true, overrides: {} },
+              projectFilters: { exists: false },
+              runtimes: { go: 'go1.27.5', platform: 'linux', arch: 'amd64' },
+            },
+          },
+        },
+      })
+    );
+    await flushMicrotasks();
+
+    expect(container.textContent).toContain('go1.27.5 · linux · amd64');
+    expect(container.textContent).toContain('512.0 KB');
+    expect(container.textContent).toContain('integrity ok · WAL 64.0 KB · schema v3');
+    expect(container.textContent).not.toContain('vv3');
+    expect(container.textContent).toContain('cutoff 16.0 KB (config)');
+
+    // Cross-origin and whitespace/slash-tainted origins after lock must be dropped.
+    for (const [badOrigin, marker] of [
+      ['https://evil.example', 'EVIL_ORIGIN'],
+      ['https://good.local ', 'EVIL_TRAILING_WS_LOCKED'],
+      ['https://good.local/', 'EVIL_TRAILING_SLASH_LOCKED'],
+    ] as const) {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeParent,
+          origin: badOrigin,
+          data: {
+            jsonrpc: '2.0',
+            method: 'ui/notifications/tool-result',
+            params: { structuredContent: { kind: 'ctx_doctor', doctor: { ok: false, status: marker } } },
+          },
+        })
+      );
+      await flushMicrotasks();
+      expect(container.textContent).not.toContain(marker);
+    }
+
+    // Ping reply must target the locked host origin instead of '*'.
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeParent,
+        origin: 'https://good.local',
+        data: { jsonrpc: '2.0', id: 7, method: 'ping', params: {} },
+      })
+    );
+    await flushMicrotasks();
+    expect(targetOrigins[targetOrigins.length - 1]).toBe('https://good.local');
   });
 });

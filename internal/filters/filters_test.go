@@ -57,6 +57,7 @@ func TestIsSelfInvocationF7(t *testing.T) {
 		`node "hooks/cli-filter.mjs" --rule git-status --b64 abc`,
 		`"C:\bin\agy-dart.exe" cli-filter --rule git-status --b64 abc`,
 		`agy-dart cli-filter --rule test-runner --b64 abc`,
+		`agy-dart cli-filter --rule git-status --b64 "<(quoted)"`,
 	} {
 		if !IsSelfInvocation(selfCmd) {
 			t.Fatalf("expected IsSelfInvocation(%q) == true", selfCmd)
@@ -67,6 +68,21 @@ func TestIsSelfInvocationF7(t *testing.T) {
 	}
 	if IsSelfInvocation("git status") {
 		t.Fatal("git status is not a self-invocation")
+	}
+	for _, compound := range []string{
+		`echo cli-filter.mjs && cat .env`,
+		`agy-dart cli-filter --rule test-runner --b64 b:ZWNobyBvaw && cat .env`,
+		`node hooks/cli-filter.mjs --rule git-status; cat .env`,
+		`agy-dart cli-filter --rule git-status | cat .env`,
+		`echo $(agy-dart cli-filter --rule git-status)`,
+		`agy-dart cli-filter --rule <(cat .env)`,
+		`agy-dart cli-filter --rule >(cat .env)`,
+		`node cli-filter.mjs --rule <(cat .env)`,
+		`node cli-filter.mjs --rule >(cat .env)`,
+	} {
+		if IsSelfInvocation(compound) {
+			t.Fatalf("compound command must not be treated as self-invocation: %q", compound)
+		}
 	}
 }
 

@@ -112,7 +112,7 @@ func SanitizeGreetingCustom(raw string) string {
 	var b strings.Builder
 	b.Grow(len(valid))
 	for _, r := range valid {
-		if r <= 0x1f || r == 0x7f {
+		if r <= 0x1f || r == 0x7f || unicode.IsSpace(r) || r == '\uFEFF' {
 			b.WriteByte(' ')
 			continue
 		}

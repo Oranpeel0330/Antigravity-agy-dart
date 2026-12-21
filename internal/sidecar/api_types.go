@@ -275,13 +275,16 @@ type WatchdogActionRequest struct {
 	IntervalSec    *int                    `json:"intervalSec,omitempty"`
 	FollowGlobal   *bool                   `json:"followGlobal,omitempty"`
 	ResetCount     *bool                   `json:"resetCount,omitempty"`
+	SkipOSFocus    *bool                   `json:"skipOSFocus,omitempty"`
 }
 
 type RemoteNotifyRequest struct {
-	Action  string         `json:"action,omitempty"`
-	Channel notify.Channel `json:"channel,omitempty"`
-	Webhook string         `json:"webhook,omitempty"`
-	URL     string         `json:"url,omitempty"`
+	Action      string         `json:"action,omitempty"`
+	Channel     notify.Channel `json:"channel,omitempty"`
+	Webhook     string         `json:"webhook,omitempty"`
+	URL         string         `json:"url,omitempty"`
+	Enabled     *bool          `json:"enabled,omitempty"`
+	CooldownSec *int           `json:"cooldownSec,omitempty"`
 }
 
 type StarPromptRequest struct {
@@ -619,8 +622,9 @@ type CutoffResponse struct {
 }
 
 type ExemptionsResponse struct {
-	OK         bool     `json:"ok"`
-	Exemptions []string `json:"exemptions"`
+	OK               bool     `json:"ok"`
+	Exemptions       []string `json:"exemptions"`
+	ActiveCategories []string `json:"activeCategories,omitempty"`
 }
 
 type ToggleActiveResponse struct {
@@ -665,6 +669,12 @@ type WatchdogKeepaliveResponse struct {
 	TTLKeepaliveEnabled     *bool  `json:"ttlKeepaliveEnabled,omitempty"`
 	TTLKeepaliveMaxCount    *int   `json:"ttlKeepaliveMaxCount,omitempty"`
 	TTLKeepaliveIntervalSec *int   `json:"ttlKeepaliveIntervalSec,omitempty"`
+}
+
+type WatchdogGlobalKeepaliveResponse struct {
+	OK                         bool   `json:"ok"`
+	Action                     string `json:"action"`
+	GlobalTtlKeepaliveMaxCount int    `json:"globalTtlKeepaliveMaxCount"`
 }
 
 type WatchdogFallbackActionResponse struct {
@@ -771,6 +781,7 @@ func EndpointRegistry() []EndpointSpec {
 			ResponseVariants: []any{
 				watchdog.ActionResult{},
 				WatchdogFallbackActionResponse{},
+				WatchdogGlobalKeepaliveResponse{},
 				WatchdogKeepaliveResponse{},
 				WatchdogUIAppearanceResponse{},
 				WatchdogUILangResponse{},
@@ -803,7 +814,7 @@ func ActionOverloadRegistry() []OverloadGroup {
 				{Key: string(watchdog.ActionSetTTLKeepalive), Request: WatchdogActionRequest{}, Variants: []any{WatchdogKeepaliveResponse{}}},
 				{Key: string(watchdog.ActionResetTTLKeepalive), Request: WatchdogActionRequest{}, Variants: []any{WatchdogKeepaliveResponse{}}},
 				{Key: string(watchdog.ActionResetTTLKeepaliveOverride), Request: WatchdogActionRequest{}, Variants: []any{WatchdogKeepaliveResponse{}}},
-				{Key: string(watchdog.ActionSetGlobalKA), Request: WatchdogActionRequest{}, Variants: []any{watchdog.ActionResult{}, WatchdogFallbackActionResponse{}}},
+				{Key: string(watchdog.ActionSetGlobalKA), Request: WatchdogActionRequest{}, Variants: []any{WatchdogGlobalKeepaliveResponse{}}},
 				{Key: string(watchdog.ActionSetDesktopNotify), Request: WatchdogActionRequest{}, Variants: []any{watchdog.ActionResult{}, WatchdogFallbackActionResponse{}}},
 				{Key: string(watchdog.ActionSetUIAppearance), Request: WatchdogActionRequest{}, Variants: []any{WatchdogUIAppearanceResponse{}}},
 				{Key: string(watchdog.ActionSetUILang), Request: WatchdogActionRequest{}, Variants: []any{WatchdogUILangResponse{}}},

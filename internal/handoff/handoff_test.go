@@ -252,3 +252,10 @@ func TestFormatSemanticPrompt_Golden(t *testing.T) {
 		})
 	}
 }
+
+func TestSanitizeGreetingCustomUnicodeWhitespace(t *testing.T) {
+	got := SanitizeGreetingCustom("\u3000hi\u3000there\u00a0friend\uFEFF")
+	if got != "hi there friend" {
+		t.Fatalf("SanitizeGreetingCustom unicode whitespace = %q, want %q", got, "hi there friend")
+	}
+}
