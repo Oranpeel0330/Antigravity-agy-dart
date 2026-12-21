@@ -1,6 +1,7 @@
 package slice
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -137,12 +138,42 @@ func ReadSafe(ws *index.Workspace, sp pathutil.SafePath, ranges []Range, denySen
 		data = b
 	}
 
-	lines := strings.Split(string(data), "\n")
-	if len(lines) > 0 && lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
+	needUpTo := 0
+	for _, r := range ranges {
+		if r.End <= 0 {
+			needUpTo = -1
+			break
+		}
+		if r.End > needUpTo {
+			needUpTo = r.End
+		}
 	}
-	for i := range lines {
-		lines[i] = strings.TrimSuffix(lines[i], "\r")
+
+	lineOffsets := make([]int, 0, 64)
+	totalLines := 0
+	pos := 0
+	if len(data) > 0 {
+		lineOffsets = append(lineOffsets, 0)
+		for pos < len(data) {
+			if needUpTo >= 0 && totalLines >= needUpTo {
+				rem := data[pos:]
+				totalLines += bytes.Count(rem, []byte{'\n'})
+				if rem[len(rem)-1] != '\n' {
+					totalLines++
+				}
+				break
+			}
+			nl := bytes.IndexByte(data[pos:], '\n')
+			var next int
+			if nl < 0 {
+				next = len(data)
+			} else {
+				next = pos + nl + 1
+			}
+			lineOffsets = append(lineOffsets, next)
+			totalLines++
+			pos = next
+		}
 	}
 
 	segs := make([]Segment, 0, len(ranges))
@@ -152,20 +183,30 @@ func ReadSafe(ws *index.Workspace, sp pathutil.SafePath, ranges []Range, denySen
 		if s < 1 {
 			s = 1
 		}
-		if e <= 0 || e > len(lines) {
-			e = len(lines)
+		if e <= 0 || e > totalLines {
+			e = totalLines
 		}
-		if s > e || s > len(lines) {
+		if s > e || s > totalLines {
 			segs = append(segs, Segment{Start: s, End: e, Lines: []string{}})
 			continue
 		}
 		segLines := make([]string, e-s+1)
-		copy(segLines, lines[s-1:e])
+		for i := s; i <= e; i++ {
+			start := lineOffsets[i-1]
+			end := lineOffsets[i]
+			if end > start && data[end-1] == '\n' {
+				end--
+			}
+			if end > start && data[end-1] == '\r' {
+				end--
+			}
+			segLines[i-s] = string(data[start:end])
+		}
 		segs = append(segs, Segment{Start: s, End: e, Lines: segLines})
 	}
 	return Response{
 		File:       relPosix,
-		TotalLines: len(lines),
+		TotalLines: totalLines,
 		Segments:   segs,
 		FromIndex:  fromIndex,
 	}, nil

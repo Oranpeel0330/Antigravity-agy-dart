@@ -229,3 +229,61 @@ func TestKindGit(t *testing.T) {
 		t.Fatal("expected unsafe -c flag to be rejected")
 	}
 }
+
+func TestFastNarrowingUnicodeCRLFAndContextParity(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"a_crlf.txt":   "head\r\nAlphaBeta\r\ntail1\r\ntail2\r\n",
+		"b_kelvin.txt": "before\nvar \u212aelvin = 42\nafter\n",
+		"c_longs.txt":  "first \u017fample line\nsecond",
+		"d_cjk.txt":    "中文標記 needle_zh 結尾\n另一行\n",
+		"e_alt.txt":    "nothing here\nGammaDelta\nend",
+	}
+	for rel, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws, err := index.BuildWorkspace(pathutil.Abs(dir), 32<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	queries := []Query{
+		{Kind: KindText, Pattern: "kelvin", CaseSensitive: false},
+		{Kind: KindText, Pattern: "AlphaBeta", CaseSensitive: true, ContextLines: 1},
+		{Kind: KindText, Pattern: "needle_zh", CaseSensitive: false},
+		{Kind: KindRegex, Pattern: `AlphaBeta|GammaDelta`, CaseSensitive: true},
+		{Kind: KindRegex, Pattern: `sample`, CaseSensitive: false},
+		{Kind: KindRegex, Pattern: `kelvin`, CaseSensitive: false},
+		{Kind: KindRegex, Pattern: `Alpha\w+`, CaseSensitive: true, ContextLines: 1},
+		{Kind: KindText, Pattern: "second", CaseSensitive: true, ContextLines: 1},
+	}
+
+	for _, q := range queries {
+		idxRes, err := RunIndexed(ws, q)
+		if err != nil {
+			t.Fatalf("indexed %+v failed: %v", q, err)
+		}
+		coldRes, err := ColdSearch(dir, q)
+		if err != nil {
+			t.Fatalf("cold %+v failed: %v", q, err)
+		}
+		if idxRes.TotalMatches != coldRes.TotalMatches || len(idxRes.Files) != len(coldRes.Files) {
+			t.Fatalf("parity mismatch for %+v: indexed=%+v cold=%+v", q, idxRes, coldRes)
+		}
+		if len(idxRes.Files) == 0 {
+			t.Fatalf("expected match for %+v", q)
+		}
+		for i := range idxRes.Files {
+			if idxRes.Files[i].File != coldRes.Files[i].File || idxRes.Files[i].Count != coldRes.Files[i].Count {
+				t.Fatalf("file mismatch for %+v: indexed=%+v cold=%+v", q, idxRes.Files[i], coldRes.Files[i])
+			}
+			for j := range idxRes.Files[i].Lines {
+				if idxRes.Files[i].Lines[j] != coldRes.Files[i].Lines[j] {
+					t.Fatalf("line mismatch for %+v: indexed=%+v cold=%+v", q, idxRes.Files[i].Lines[j], coldRes.Files[i].Lines[j])
+				}
+			}
+		}
+	}
+}

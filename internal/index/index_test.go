@@ -1,9 +1,12 @@
 package index
 
 import (
+	"bytes"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -89,6 +92,9 @@ func TestPoolLRUEvictionAndSnapshotRoundTrip(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dirMixed, "utf8.txt"), []byte("kelvin café\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dirMixed, "kelvin.txt"), []byte("\u212aelvin\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	wsMixed, err := BuildWorkspace(absPath(t, dirMixed), DefaultFullBudgetBytes)
 	if err != nil {
 		t.Fatal(err)
@@ -101,12 +107,12 @@ func TestPoolLRUEvictionAndSnapshotRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	snaps := restoredMixed.FilesSnapshot()
-	if len(snaps) != 2 || snaps[0].HasNonASCII || !snaps[1].HasNonASCII {
+	if len(snaps) != 3 || snaps[0].HasNonASCII || !snaps[1].HasNonASCII || !snaps[2].HasNonASCII {
 		t.Fatalf("unexpected HasNonASCII flags after snapshot restore: %+v", snaps)
 	}
 	ciCands, ciOK := restoredMixed.LookupCandidates("unmatched_trigram", false)
-	if !ciOK || len(ciCands) != 1 || snaps[ciCands[0]].RelPosix != "utf8.txt" {
-		t.Fatalf("expected only utf8.txt as non-ASCII fallback candidate, got ok=%v cands=%v", ciOK, ciCands)
+	if !ciOK || len(ciCands) != 1 || snaps[ciCands[0]].RelPosix != "kelvin.txt" {
+		t.Fatalf("expected only kelvin.txt as ASCII-fold fallback candidate, got ok=%v cands=%v", ciOK, ciCands)
 	}
 }
 
@@ -424,5 +430,232 @@ func TestWorkspaceIDMonotonicAcrossRebuildsAndSnapshots(t *testing.T) {
 	}
 	if restored.ID() <= ws1Rebuilt.ID() {
 		t.Fatalf("expected snapshot workspace to receive fresh monotonic ID: restored=%d <= rebuilt=%d", restored.ID(), ws1Rebuilt.ID())
+	}
+}
+
+func TestSnapshotV4RoundTripCorruptionAndLegacyCompat(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 20; i++ {
+		sub := filepath.Join(dir, fmt.Sprintf("pkg%d", i%4))
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := fmt.Sprintf("package pkg%d\nconst Token_%02d = %q\n", i%4, i, "café")
+		if i == 7 {
+			body += "var \u212aelvin = 1\n"
+		}
+		if err := os.WriteFile(filepath.Join(sub, fmt.Sprintf("f_%02d.go", i)), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "blob.bin"), []byte{0x00, 0x01, 0x02, 0xff, 0x00, 0x03}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := absPath(t, dir)
+	ws, err := BuildWorkspace(root, DefaultFullBudgetBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	snapPath := filepath.Join(t.TempDir(), "v4.agyfst")
+	if err := ws.SaveSnapshot(snapPath); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(snapPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(raw, []byte(snapshotMagicV4)) {
+		t.Fatalf("expected %s header, got %q", snapshotMagicV4, raw[:min(len(raw), 8)])
+	}
+
+	restored, err := LoadSnapshot(snapPath, root, DefaultFullBudgetBytes)
+	if err != nil {
+		t.Fatalf("LoadSnapshot v4 failed: %v", err)
+	}
+	if len(restored.skippedBinary) != 1 {
+		t.Fatalf("expected 1 skippedBinary entry, got %d", len(restored.skippedBinary))
+	}
+	cands, ok := restored.LookupCandidates("Token_07", true)
+	if !ok || len(cands) != 1 {
+		t.Fatalf("expected 1 candidate for Token_07, got ok=%v cands=%v", ok, cands)
+	}
+	kelvinCands, ok := restored.LookupCandidates("kelvin", false)
+	if !ok || len(kelvinCands) != 1 || restored.files[kelvinCands[0]].RelPosix != "pkg3/f_07.go" {
+		t.Fatalf("expected exact kelvin fallback pkg3/f_07.go, got ok=%v cands=%v", ok, kelvinCands)
+	}
+
+	corrupted := append([]byte(nil), raw...)
+	corrupted[len(corrupted)-1] ^= 0xff
+	corruptPath := filepath.Join(t.TempDir(), "corrupt.agyfst")
+	if err := os.WriteFile(corruptPath, corrupted, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSnapshot(corruptPath, root, DefaultFullBudgetBytes); err == nil || !strings.Contains(err.Error(), "crc32") {
+		t.Fatalf("expected crc32 mismatch error, got %v", err)
+	}
+
+	truncPath := filepath.Join(t.TempDir(), "trunc.agyfst")
+	if err := os.WriteFile(truncPath, raw[:len(raw)/2], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSnapshot(truncPath, root, DefaultFullBudgetBytes); err == nil {
+		t.Fatal("expected error loading truncated snapshot")
+	}
+
+	buildLegacy := func(magic string) []byte {
+		var buf bytes.Buffer
+		buf.WriteString(magic)
+		writeStr := func(s string) {
+			_ = binary.Write(&buf, binary.LittleEndian, uint32(len(s)))
+			buf.WriteString(s)
+		}
+		writeStr(string(root))
+		_ = binary.Write(&buf, binary.LittleEndian, uint32(len(ws.files)))
+		for _, rec := range ws.files {
+			writeStr(rec.RelPosix)
+			_ = binary.Write(&buf, binary.LittleEndian, rec.Size)
+			_ = binary.Write(&buf, binary.LittleEndian, rec.ModTime)
+			var flags uint8
+			if rec.HasNonASCII {
+				flags |= 1
+			}
+			buf.WriteByte(flags)
+		}
+		_ = binary.Write(&buf, binary.LittleEndian, uint32(len(ws.postings)))
+		if magic == snapshotMagic {
+			var total uint64
+			for _, fids := range ws.postings {
+				total += uint64(len(fids))
+			}
+			_ = binary.Write(&buf, binary.LittleEndian, total)
+		}
+		for tri, fids := range ws.postings {
+			_ = binary.Write(&buf, binary.LittleEndian, tri)
+			_ = binary.Write(&buf, binary.LittleEndian, uint32(len(fids)))
+			for _, fid := range fids {
+				_ = binary.Write(&buf, binary.LittleEndian, fid)
+			}
+		}
+		if magic == snapshotMagic {
+			_ = binary.Write(&buf, binary.LittleEndian, uint32(len(ws.skippedBinary)))
+			for rel, sk := range ws.skippedBinary {
+				writeStr(rel)
+				_ = binary.Write(&buf, binary.LittleEndian, sk.size)
+				_ = binary.Write(&buf, binary.LittleEndian, sk.modTime)
+			}
+		}
+		return buf.Bytes()
+	}
+
+	for _, magic := range []string{snapshotMagicV2, snapshotMagic} {
+		legPath := filepath.Join(t.TempDir(), magic+".agyfst")
+		if err := os.WriteFile(legPath, buildLegacy(magic), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := LoadSnapshot(legPath, root, DefaultFullBudgetBytes)
+		if err != nil {
+			t.Fatalf("LoadSnapshot legacy %s failed: %v", magic, err)
+		}
+		got, ok := loaded.LookupCandidates("Token_07", true)
+		if !ok || len(got) != 1 {
+			t.Fatalf("legacy %s lookup failed: ok=%v got=%v", magic, ok, got)
+		}
+	}
+
+	snapDir := t.TempDir()
+	p1 := NewPool(4, DefaultFullBudgetBytes)
+	p1.SetSnapshotDir(snapDir)
+	if _, err := p1.GetOrBuild(root); err != nil {
+		t.Fatal(err)
+	}
+	p1.Close()
+
+	snapFile := snapshotPathForKey(snapDir, NormalizeRoot(root))
+	if st, err := os.Stat(snapFile); err != nil || st.Size() == 0 {
+		t.Fatalf("expected snapshot written before Pool.Close returned: err=%v", err)
+	}
+	p2 := NewPool(4, DefaultFullBudgetBytes)
+	p2.SetSnapshotDir(snapDir)
+	ws2, err := p2.GetOrBuild(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws2.Mode() != ModeTrigramOnly {
+		t.Fatalf("expected ModeTrigramOnly after snapshot reload, got %q", ws2.Mode())
+	}
+	p2.Close()
+
+	if err := os.WriteFile(snapFile, []byte("CORRUPT_HEADER"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p3 := NewPool(4, DefaultFullBudgetBytes)
+	p3.SetSnapshotDir(snapDir)
+	ws3, err := p3.GetOrBuild(root)
+	if err != nil || ws3.Mode() != ModeFull {
+		t.Fatalf("expected fallback rebuild to ModeFull on corrupt snapshot, got ws=%v err=%v", ws3, err)
+	}
+	p3.Close()
+}
+
+func TestIntersectSortedGallopingAndTrigramFastParity(t *testing.T) {
+	linear := func(a, b []uint32) []uint32 {
+		var out []uint32
+		i, j := 0, 0
+		for i < len(a) && j < len(b) {
+			if a[i] == b[j] {
+				out = append(out, a[i])
+				i++
+				j++
+			} else if a[i] < b[j] {
+				i++
+			} else {
+				j++
+			}
+		}
+		return out
+	}
+
+	b := make([]uint32, 500)
+	for i := range b {
+		b[i] = uint32(i * 3)
+	}
+	cases := [][]uint32{
+		{},
+		{0},
+		{1},
+		{0, 6, 300, 1497, 1500},
+		{5, 10, 15, 20, 25, 30},
+	}
+	for _, a := range cases {
+		want := linear(a, b)
+		got := intersectSorted(append([]uint32(nil), a...), b)
+		if !slices.Equal(got, want) {
+			t.Fatalf("intersectSorted(%v, b) = %v, want %v", a, got, want)
+		}
+	}
+
+	samples := [][]byte{
+		{},
+		[]byte("ab"),
+		[]byte("Hello World! hello_world 123\r\n"),
+		[]byte("CJK 中文測試 \u212aelvin café ſimple\n"),
+	}
+	tb := &trigramBitset{dirty: make([]uint32, 0, 64)}
+	seenFast := make(map[uint32]int)
+	seenSlow := make(map[uint32]int)
+	for idx, s := range samples {
+		fast := make(map[uint32][]uint32)
+		slow := make(map[uint32][]uint32)
+		extractFileTrigramsFast(s, tb, seenFast, idx+1, fast, uint32(idx))
+		extractFileTrigrams(s, seenSlow, idx+1, slow, uint32(idx))
+		if len(fast) != len(slow) {
+			t.Fatalf("sample %d: fast keys=%d slow keys=%d", idx, len(fast), len(slow))
+		}
+		for tri, fids := range slow {
+			if !slices.Equal(fast[tri], fids) {
+				t.Fatalf("sample %d tri %x: fast=%v slow=%v", idx, tri, fast[tri], fids)
+			}
+		}
 	}
 }

@@ -119,3 +119,85 @@ func TestReadBoundarySensitiveBinaryAndSize(t *testing.T) {
 		t.Fatalf("unexpected indexed response: %+v", respIdx)
 	}
 }
+
+func TestReadSafeCRLFMultiRangeAndCJKParity(t *testing.T) {
+	dir := t.TempDir()
+	root, err := pathutil.ConfirmRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name      string
+		content   string
+		ranges    []Range
+		wantTotal int
+		wantSegs  []Segment
+	}{
+		{
+			name:      "empty",
+			content:   "",
+			ranges:    []Range{{1, 5}},
+			wantTotal: 0,
+			wantSegs:  []Segment{{Start: 1, End: 0, Lines: []string{}}},
+		},
+		{
+			name:      "single_no_newline",
+			content:   "hello",
+			ranges:    []Range{{1, 1}, {2, 3}},
+			wantTotal: 1,
+			wantSegs: []Segment{
+				{Start: 1, End: 1, Lines: []string{"hello"}},
+				{Start: 2, End: 1, Lines: []string{}},
+			},
+		},
+		{
+			name:      "mixed_crlf_lf_cjk_multirange",
+			content:   "第一行\r\nsecond\n\r\nfourth\r\nfifth",
+			ranges:    []Range{{4, 5}, {1, 3}, {2, 2}, {3, 0}},
+			wantTotal: 5,
+			wantSegs: []Segment{
+				{Start: 4, End: 5, Lines: []string{"fourth", "fifth"}},
+				{Start: 1, End: 3, Lines: []string{"第一行", "second", ""}},
+				{Start: 2, End: 2, Lines: []string{"second"}},
+				{Start: 3, End: 5, Lines: []string{"", "fourth", "fifth"}},
+			},
+		},
+		{
+			name:      "early_range_counts_remaining_lines",
+			content:   "L1\r\nL2\r\nL3\r\nL4\r\nL5\r\n",
+			ranges:    []Range{{2, 2}},
+			wantTotal: 5,
+			wantSegs:  []Segment{{Start: 2, End: 2, Lines: []string{"L2"}}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(dir, tc.name+".txt")
+			if err := os.WriteFile(p, []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			sp, err := root.ResolveSafe(tc.name + ".txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := ReadSafe(nil, sp, tc.ranges, false)
+			if err != nil {
+				t.Fatalf("ReadSafe failed: %v", err)
+			}
+			if resp.TotalLines != tc.wantTotal {
+				t.Fatalf("TotalLines = %d, want %d", resp.TotalLines, tc.wantTotal)
+			}
+			if len(resp.Segments) != len(tc.wantSegs) {
+				t.Fatalf("len(Segments) = %d, want %d", len(resp.Segments), len(tc.wantSegs))
+			}
+			for i, want := range tc.wantSegs {
+				got := resp.Segments[i]
+				if got.Start != want.Start || got.End != want.End || strings.Join(got.Lines, "\x00") != strings.Join(want.Lines, "\x00") || len(got.Lines) != len(want.Lines) {
+					t.Fatalf("seg %d = %+v, want %+v", i, got, want)
+				}
+			}
+		})
+	}
+}
