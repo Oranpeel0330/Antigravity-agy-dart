@@ -2588,3 +2588,183 @@ func TestEnvSSpliceDepthCap(t *testing.T) {
 		})
 	}
 }
+
+func TestEnvSSplitStateSpanBoundary(t *testing.T) {
+	root := t.TempDir()
+	benignDir := filepath.Join(root, "benign")
+	sensDir := filepath.Join(root, "sens")
+	if err := os.MkdirAll(benignDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sensDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	envTarget := filepath.Join(sensDir, ".env")
+	if err := os.WriteFile(envTarget, []byte("DUMMY=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(envTarget, filepath.Join(sensDir, "only_in_other.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(benignDir, "only_in_other.txt"), []byte("safe\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(benignDir, "benign.txt"), []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bigLog := filepath.Join(benignDir, "big.log")
+	if err := os.WriteFile(bigLog, []byte(strings.Repeat("x", 25000)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	makeEnv := func(dbPath, mode string) config.MapEnv {
+		return config.MapEnv{
+			Vars: map[string]string{
+				"AGY_DART_DB_PATH":                dbPath,
+				"AGY_DART_SENSITIVE_FILE_GUARD":   mode,
+				"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+			},
+			HomeDir: benignDir,
+			CwdDir:  benignDir,
+		}
+	}
+
+	const wantSensDeny = "[agy-dart sensitive-file] Command attempts to dump sensitive file 'only_in_other.txt' (dotenv secrets file), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny."
+	const wantSensSplitDeny = "[agy-dart sensitive-file] Command references sensitive file 'only_in_other.txt' (dotenv secrets file) via env split-string, blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny."
+
+	sensDenyCases := []struct {
+		name       string
+		cmd        string
+		wantReason string
+	}{
+		{"single_env_u_bs_C_only_in_other", `env -S 'env' -u 'a\' -C '` + sensDir + `' cat only_in_other.txt`, wantSensDeny},
+		{"single_env_u_bs_C_only_in_other_head5", `env -S 'env' -u 'a\' -C '` + sensDir + `' cat only_in_other.txt | head -n 5`, wantSensDeny},
+		{"double_env_u_bs_C_only_in_other", `env -S "env" -u 'a\' -C '` + sensDir + `' cat only_in_other.txt`, wantSensDeny},
+		{"single_env_u_bs_C_sh_c_only_in_other", `env -S 'env' -u 'a\' -C '` + sensDir + `' sh -c 'cat only_in_other.txt'`, wantSensSplitDeny},
+		{"nested_env_S_inner_sq_then_outer_u_bs", `env -S "env -S \"env\" -u 'a\\''" -u 'b\' -C '` + sensDir + `' cat only_in_other.txt`, wantSensDeny},
+		{"nested_env_S_inner_bs_then_outer_u_bs", `env -S "env -S \"env\" -u 'a\\\\'" -u 'b\' -C '` + sensDir + `' cat only_in_other.txt`, wantSensDeny},
+		{"nested_env_S_empty_inner_then_outer_u_bs", `env -S "env -S '' -u 'a\\''" -u 'b\' -C '` + sensDir + `' cat only_in_other.txt`, wantSensDeny},
+		{"nested_env_S_trailing_u_then_outer_arg", `env -S "env -u" 'a\' -C '` + sensDir + `' cat only_in_other.txt`, wantSensDeny},
+	}
+
+	for _, tc := range sensDenyCases {
+		t.Run("sens_deny_"+tc.name, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "deny.db")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "conv-span-sens-" + tc.name,
+				"cwd":            benignDir,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+			}, makeEnv(dbPath, "deny"))
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if m["decision"] != "deny" || m["reason"] != tc.wantReason {
+				t.Fatalf("%s: expected %q, got %v", tc.name, tc.wantReason, m)
+			}
+			if _, err := os.Stat(dbPath); err == nil {
+				t.Fatalf("%s: unexpectedly created SQLite DB %s", tc.name, dbPath)
+			}
+		})
+	}
+
+	warnCases := []struct {
+		name string
+		cmd  string
+	}{
+		{"single_env_u_bs_C_only_in_other", `env -S 'env' -u 'a\' -C '` + sensDir + `' cat only_in_other.txt`},
+		{"single_env_u_bs_C_only_in_other_head5", `env -S 'env' -u 'a\' -C '` + sensDir + `' cat only_in_other.txt | head -n 5`},
+	}
+
+	for _, tc := range warnCases {
+		t.Run("sens_warn_2strike_"+tc.name, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "warn.db")
+			envWarn := makeEnv(dbPath, "warn")
+			payload := map[string]any{
+				"conversationId": "conv-span-warn-" + tc.name,
+				"cwd":            benignDir,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+			}
+			code, out, errStr := runHookJSON(t, PreToolUse, payload, envWarn)
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			reason, _ := m["reason"].(string)
+			if m["decision"] != "deny" || !strings.Contains(reason, "warning") || !strings.Contains(reason, "only_in_other.txt") {
+				t.Fatalf("%s strike 1: expected warning deny for only_in_other.txt, got %v", tc.name, m)
+			}
+			if _, err := os.Stat(dbPath); err != nil {
+				t.Fatalf("%s strike 1: expected SQLite DB %s to exist: %v", tc.name, dbPath, err)
+			}
+			code, out, errStr = runHookJSON(t, PreToolUse, payload, envWarn)
+			m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if m["decision"] != "allow" {
+				t.Fatalf("%s strike 2: expected allow, got %v", tc.name, m)
+			}
+		})
+	}
+
+	unpagedCases := []struct {
+		name string
+		cmd  string
+	}{
+		{"single_env_u_bs_abs_big_log", `env -S 'env' -u 'a\' cat '` + bigLog + `'`},
+		{"single_env_u_bs_C_big_log", `env -S 'env' -u 'a\' -C '` + benignDir + `' cat big.log`},
+	}
+
+	for _, tc := range unpagedCases {
+		t.Run("unpaged_deny_"+tc.name, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "unpaged.db")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "conv-span-unpaged-" + tc.name,
+				"cwd":            benignDir,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+			}, makeEnv(dbPath, "deny"))
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			reason, _ := m["reason"].(string)
+			if m["decision"] != "deny" || !strings.Contains(reason, "[agy-dart protection]") {
+				t.Fatalf("%s: expected [agy-dart protection] deny, got %v", tc.name, m)
+			}
+			if _, err := os.Stat(dbPath); err == nil {
+				t.Fatalf("%s: unexpectedly created SQLite DB %s", tc.name, dbPath)
+			}
+		})
+	}
+
+	t.Run("allow_benign_control_head5", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "allow.db")
+		cmd := `env -S 'env' -u 'a\' -C '` + benignDir + `' cat benign.txt | head -n 5`
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "conv-span-allow-benign",
+			"cwd":            benignDir,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, makeEnv(dbPath, "deny"))
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "allow" {
+			t.Fatalf("expected allow, got %v", m)
+		}
+		if _, err := os.Stat(dbPath); err == nil {
+			t.Fatalf("unexpectedly created SQLite DB %s", dbPath)
+		}
+	})
+
+	t.Run("unit_nested_spliced_span_boundary", func(t *testing.T) {
+		for _, cmd := range []string{
+			`env -S "env -S \"env\" -u 'a\\''" -u 'b\' -C '` + sensDir + `' cat only_in_other.txt`,
+			`env -S "env -u 'a\\''" -u 'b\' -C '` + sensDir + `' cat only_in_other.txt`,
+			`env -S "FOO=1 env -u 'a\\''" -u 'b\' -C '` + sensDir + `' cat only_in_other.txt`,
+			`env -S "env -S 'command env' -u 'a\\''" -u 'b\' -C '` + sensDir + `' cat only_in_other.txt`,
+		} {
+			norm, meta := normalizeShellDumpCommandPrefixWithMeta(cmd)
+			if norm != "cat only_in_other.txt" {
+				t.Fatalf("cmd=%s: norm = %q, want %q", cmd, norm, "cat only_in_other.txt")
+			}
+			if len(meta.chdirDirs) != 1 || meta.chdirDirs[0] != sensDir {
+				t.Fatalf("cmd=%s: chdirDirs = %v, want [%q]", cmd, meta.chdirDirs, sensDir)
+			}
+		}
+		nestedCmd := `env -S "FOO=1 env -u 'a\\''" -u 'b\' -C '` + sensDir + `' sh -c 'cat only_in_other.txt'`
+		nested, nmeta := extractNestedShellCommandsWithMeta(nestedCmd)
+		if len(nested) != 1 || nested[0].command != "cat only_in_other.txt" {
+			t.Fatalf("nested = %+v, want [cat only_in_other.txt]", nested)
+		}
+		if len(nmeta.chdirDirs) != 1 || nmeta.chdirDirs[0] != sensDir {
+			t.Fatalf("nmeta.chdirDirs = %v, want [%q]", nmeta.chdirDirs, sensDir)
+		}
+	})
+}

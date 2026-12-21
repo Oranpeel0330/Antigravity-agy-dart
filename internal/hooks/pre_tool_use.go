@@ -1357,18 +1357,44 @@ func matchGNUEnvLongOpt(name, full, minPrefix string) bool {
 }
 
 type envSplitState struct {
-	steps  int
-	active bool
+	steps        int
+	splicedBytes int
+}
+
+func (st *envSplitState) active() bool {
+	return st != nil && st.splicedBytes > 0
+}
+
+func (st *envSplitState) advance(before, after string) string {
+	if st != nil && st.splicedBytes > 0 {
+		if consumed := len(before) - len(after); consumed > 0 {
+			if consumed >= st.splicedBytes {
+				st.splicedBytes = 0
+			} else {
+				st.splicedBytes -= consumed
+			}
+		}
+	}
+	return after
 }
 
 func stripShellWrapperPrefixWithMeta(s string, splitState *envSplitState) (string, wrapperMeta, bool) {
 	var meta wrapperMeta
-	_, deobf, rest, ok := leadingShellTokenMode(s, splitState.active)
+	savedSpliced := 0
+	if splitState != nil {
+		savedSpliced = splitState.splicedBytes
+	}
+	restoreSpliced := func() {
+		if splitState != nil {
+			splitState.splicedBytes = savedSpliced
+		}
+	}
+	_, deobf, rest, ok := leadingShellTokenMode(s, splitState.active())
 	if !ok {
 		return s, meta, false
 	}
 	base := strings.ToLower(shellTokenBase(deobf))
-	after := strings.TrimLeft(rest, " \t\r\n")
+	after := splitState.advance(s, strings.TrimLeft(rest, " \t\r\n"))
 	switch base {
 	case "env", "env.exe":
 		lastChdir := ""
@@ -1385,15 +1411,24 @@ func stripShellWrapperPrefixWithMeta(s string, splitState *envSplitState) (strin
 			}
 			unwrapped := decodeEnvSplitString(payload)
 			meta.decodedPayloads = append(meta.decodedPayloads, unwrapped)
-			after = strings.TrimLeft(unwrapped, " \t\r\n")
-			if after != "" {
-				splitState.active = true
+			decoded := strings.TrimLeft(unwrapped, " \t\r\n")
+			remTrailing := 0
+			if splitState.splicedBytes > 0 {
+				remTrailing = min(splitState.splicedBytes, len(trailing))
 			}
-			if trailing != "" {
-				if after != "" {
-					after += " " + trailing
+			switch {
+			case decoded == "":
+				after = trailing
+				splitState.splicedBytes = remTrailing
+			case trailing == "":
+				after = decoded
+				splitState.splicedBytes = len(decoded)
+			default:
+				after = decoded + " " + trailing
+				if remTrailing > 0 {
+					splitState.splicedBytes = len(decoded) + 1 + remTrailing
 				} else {
-					after = trailing
+					splitState.splicedBytes = len(decoded)
 				}
 			}
 			return true
@@ -1407,17 +1442,17 @@ func stripShellWrapperPrefixWithMeta(s string, splitState *envSplitState) (strin
 				return after, meta, true
 			}
 			optSteps++
-			_, opt, optRest, ok := leadingShellTokenMode(after, splitState.active)
+			_, opt, optRest, ok := leadingShellTokenMode(after, splitState.active())
 			if !ok {
 				break
 			}
 			if !endOfOpts && opt == "--" {
 				flushChdir()
-				return strings.TrimLeft(optRest, " \t\r\n"), meta, true
+				return splitState.advance(after, strings.TrimLeft(optRest, " \t\r\n")), meta, true
 			}
 			if !endOfOpts && opt == "-" {
 				endOfOpts = true
-				after = strings.TrimLeft(optRest, " \t\r\n")
+				after = splitState.advance(after, strings.TrimLeft(optRest, " \t\r\n"))
 				continue
 			}
 			if !endOfOpts && strings.HasPrefix(opt, "--") && len(opt) > 2 {
@@ -1429,33 +1464,35 @@ func stripShellWrapperPrefixWithMeta(s string, splitState *envSplitState) (strin
 						if isChdir && val != "" {
 							lastChdir = val
 						}
-						after = strings.TrimLeft(optRest, " \t\r\n")
+						after = splitState.advance(after, strings.TrimLeft(optRest, " \t\r\n"))
 						continue
 					}
-					next := strings.TrimLeft(optRest, " \t\r\n")
-					_, nextVal, nextRest, ok2 := leadingShellTokenMode(next, splitState.active)
+					next := splitState.advance(after, strings.TrimLeft(optRest, " \t\r\n"))
+					_, nextVal, nextRest, ok2 := leadingShellTokenMode(next, splitState.active())
 					if !ok2 {
 						flushChdir()
+						restoreSpliced()
 						return s, meta, false
 					}
 					if isChdir && nextVal != "" {
 						lastChdir = nextVal
 					}
-					after = strings.TrimLeft(nextRest, " \t\r\n")
+					after = splitState.advance(next, strings.TrimLeft(nextRest, " \t\r\n"))
 					continue
 				}
 				if matchGNUEnvLongOpt(optName, "split-string", "s") {
 					meta.usedEnvSplitString = true
-					trailing := strings.TrimLeft(optRest, " \t\r\n")
+					trailing := splitState.advance(after, strings.TrimLeft(optRest, " \t\r\n"))
 					payload := val
 					if !hasEq {
-						_, deobfPayload, payloadRest, ok2 := leadingShellTokenMode(trailing, splitState.active)
+						_, deobfPayload, payloadRest, ok2 := leadingShellTokenMode(trailing, splitState.active())
 						if !ok2 {
 							flushChdir()
+							restoreSpliced()
 							return s, meta, false
 						}
 						payload = deobfPayload
-						trailing = strings.TrimLeft(payloadRest, " \t\r\n")
+						trailing = splitState.advance(trailing, strings.TrimLeft(payloadRest, " \t\r\n"))
 					}
 					if !spliceSplit(payload, trailing) {
 						flushChdir()
@@ -1467,13 +1504,13 @@ func stripShellWrapperPrefixWithMeta(s string, splitState *envSplitState) (strin
 					matchGNUEnvLongOpt(optName, "null", "n") ||
 					matchGNUEnvLongOpt(optName, "debug", "deb") ||
 					matchGNUEnvLongOpt(optName, "list-signal-handling", "l")) {
-					after = strings.TrimLeft(optRest, " \t\r\n")
+					after = splitState.advance(after, strings.TrimLeft(optRest, " \t\r\n"))
 					continue
 				}
 				if matchGNUEnvLongOpt(optName, "block-signal", "b") ||
 					matchGNUEnvLongOpt(optName, "default-signal", "def") ||
 					matchGNUEnvLongOpt(optName, "ignore-signal", "ignore-s") {
-					after = strings.TrimLeft(optRest, " \t\r\n")
+					after = splitState.advance(after, strings.TrimLeft(optRest, " \t\r\n"))
 					continue
 				}
 				break
@@ -1485,16 +1522,17 @@ func stripShellWrapperPrefixWithMeta(s string, splitState *envSplitState) (strin
 					ch := chars[j]
 					if ch == 'S' {
 						meta.usedEnvSplitString = true
-						trailing := strings.TrimLeft(optRest, " \t\r\n")
+						trailing := splitState.advance(after, strings.TrimLeft(optRest, " \t\r\n"))
 						payload := chars[j+1:]
 						if payload == "" {
-							_, deobfPayload, payloadRest, ok2 := leadingShellTokenMode(trailing, splitState.active)
+							_, deobfPayload, payloadRest, ok2 := leadingShellTokenMode(trailing, splitState.active())
 							if !ok2 {
 								flushChdir()
+								restoreSpliced()
 								return s, meta, false
 							}
 							payload = deobfPayload
-							trailing = strings.TrimLeft(payloadRest, " \t\r\n")
+							trailing = splitState.advance(trailing, strings.TrimLeft(payloadRest, " \t\r\n"))
 						}
 						if !spliceSplit(payload, trailing) {
 							flushChdir()
@@ -1505,16 +1543,17 @@ func stripShellWrapperPrefixWithMeta(s string, splitState *envSplitState) (strin
 					}
 					if ch == 'u' || ch == 'C' {
 						if j == len(chars)-1 {
-							next := strings.TrimLeft(optRest, " \t\r\n")
-							_, nextVal, nextRest, ok2 := leadingShellTokenMode(next, splitState.active)
+							next := splitState.advance(after, strings.TrimLeft(optRest, " \t\r\n"))
+							_, nextVal, nextRest, ok2 := leadingShellTokenMode(next, splitState.active())
 							if !ok2 {
 								flushChdir()
+								restoreSpliced()
 								return s, meta, false
 							}
 							if ch == 'C' && nextVal != "" {
 								lastChdir = nextVal
 							}
-							after = strings.TrimLeft(nextRest, " \t\r\n")
+							after = splitState.advance(next, strings.TrimLeft(nextRest, " \t\r\n"))
 							consumedNext = true
 						} else if ch == 'C' {
 							lastChdir = chars[j+1:]
@@ -1523,12 +1562,12 @@ func stripShellWrapperPrefixWithMeta(s string, splitState *envSplitState) (strin
 					}
 				}
 				if !consumedNext {
-					after = strings.TrimLeft(optRest, " \t\r\n")
+					after = splitState.advance(after, strings.TrimLeft(optRest, " \t\r\n"))
 				}
 				continue
 			}
 			if posixEnvAssignPrefixRE.MatchString(after) {
-				after = strings.TrimLeft(optRest, " \t\r\n")
+				after = splitState.advance(after, strings.TrimLeft(optRest, " \t\r\n"))
 				continue
 			}
 			break
@@ -1539,18 +1578,19 @@ func stripShellWrapperPrefixWithMeta(s string, splitState *envSplitState) (strin
 		}
 	case "command":
 		for after != "" {
-			_, opt, optRest, ok := leadingShellTokenMode(after, splitState.active)
+			_, opt, optRest, ok := leadingShellTokenMode(after, splitState.active())
 			if !ok {
 				break
 			}
 			if opt == "-v" || opt == "-V" {
+				restoreSpliced()
 				return s, meta, false
 			}
 			if opt == "--" {
-				return strings.TrimLeft(optRest, " \t\r\n"), meta, true
+				return splitState.advance(after, strings.TrimLeft(optRest, " \t\r\n")), meta, true
 			}
 			if opt == "-p" {
-				after = strings.TrimLeft(optRest, " \t\r\n")
+				after = splitState.advance(after, strings.TrimLeft(optRest, " \t\r\n"))
 				continue
 			}
 			break
@@ -1560,24 +1600,25 @@ func stripShellWrapperPrefixWithMeta(s string, splitState *envSplitState) (strin
 		}
 	case "exec":
 		for after != "" {
-			_, opt, optRest, ok := leadingShellTokenMode(after, splitState.active)
+			_, opt, optRest, ok := leadingShellTokenMode(after, splitState.active())
 			if !ok {
 				break
 			}
 			if opt == "--" {
-				return strings.TrimLeft(optRest, " \t\r\n"), meta, true
+				return splitState.advance(after, strings.TrimLeft(optRest, " \t\r\n")), meta, true
 			}
 			if opt == "-a" {
-				next := strings.TrimLeft(optRest, " \t\r\n")
-				_, _, nextRest, ok2 := leadingShellTokenMode(next, splitState.active)
+				next := splitState.advance(after, strings.TrimLeft(optRest, " \t\r\n"))
+				_, _, nextRest, ok2 := leadingShellTokenMode(next, splitState.active())
 				if !ok2 {
+					restoreSpliced()
 					return s, meta, false
 				}
-				after = strings.TrimLeft(nextRest, " \t\r\n")
+				after = splitState.advance(next, strings.TrimLeft(nextRest, " \t\r\n"))
 				continue
 			}
 			if opt == "-c" || opt == "-l" || opt == "-cl" || opt == "-lc" {
-				after = strings.TrimLeft(optRest, " \t\r\n")
+				after = splitState.advance(after, strings.TrimLeft(optRest, " \t\r\n"))
 				continue
 			}
 			break
@@ -1586,6 +1627,7 @@ func stripShellWrapperPrefixWithMeta(s string, splitState *envSplitState) (strin
 			return after, meta, true
 		}
 	}
+	restoreSpliced()
 	return s, meta, false
 }
 
@@ -1609,10 +1651,10 @@ func normalizeShellDumpCommandPrefixWithMeta(cmd string) (string, wrapperMeta) {
 	for ; s != "" && iter < maxLinearWrapperStripSteps; iter++ {
 		prev := s
 		if s[0] == '&' && len(s) > 1 && s[1] != '&' {
-			s = strings.TrimLeft(s[1:], " \t\r\n")
+			s = splitState.advance(s, strings.TrimLeft(s[1:], " \t\r\n"))
 		}
 		if loc := posixEnvAssignPrefixRE.FindStringIndex(s); loc != nil {
-			s = strings.TrimLeft(s[loc[1]:], " \t\r\n")
+			s = splitState.advance(s, strings.TrimLeft(s[loc[1]:], " \t\r\n"))
 		}
 		unwrapped, wmeta, changed := stripShellWrapperPrefixWithMeta(s, &splitState)
 		if wmeta.hitCap {
@@ -1654,6 +1696,7 @@ func normalizeShellDumpCommandPrefixWithMeta(cmd string) (string, wrapperMeta) {
 		if s == prev {
 			break
 		}
+		splitState.splicedBytes = 0
 	}
 	if iter >= maxLinearWrapperStripSteps && s != "" {
 		meta.hitCap = true
@@ -2228,9 +2271,9 @@ func extractNestedShellCommandsWithMeta(seg string) ([]nestedShellCmd, wrapperMe
 	var splitState envSplitState
 	iter := 0
 	for ; iter < maxLinearWrapperStripSteps; iter++ {
-		trimmedSeg := strings.TrimLeft(shellSeg, " \t\r\n")
+		trimmedSeg := splitState.advance(shellSeg, strings.TrimLeft(shellSeg, " \t\r\n"))
 		if loc := posixEnvAssignPrefixRE.FindStringIndex(trimmedSeg); loc != nil {
-			shellSeg = trimmedSeg[loc[1]:]
+			shellSeg = splitState.advance(trimmedSeg, trimmedSeg[loc[1]:])
 			continue
 		}
 		next, wmeta, changed := stripShellWrapperPrefixWithMeta(trimmedSeg, &splitState)
