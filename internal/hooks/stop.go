@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -18,6 +17,7 @@ import (
 	"agy-dart/internal/hostapi"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/keepalive"
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/lease"
 	"agy-dart/internal/memorybank"
 	"agy-dart/internal/notify"
@@ -27,8 +27,8 @@ import (
 )
 
 var (
-	terminalCustomHookRE = regexp.MustCompile(`(?i)^(?:EXECUTOR_TERMINATION_REASON_)?TERMINAL_CUSTOM_HOOK$`)
-	headlessPromptRE     = regexp.MustCompile(`(?i)\b(?:invoke_subagent|send_message|subagent\b|headless\s+worker|you\s+are\s+a\s+(?:subagent|worker))\b`)
+	terminalCustomHookRE = lazyre.New(`(?i)^(?:EXECUTOR_TERMINATION_REASON_)?TERMINAL_CUSTOM_HOOK$`)
+	headlessPromptRE     = lazyre.New(`(?i)\b(?:invoke_subagent|send_message|subagent\b|headless\s+worker|you\s+are\s+a\s+(?:subagent|worker))\b`)
 )
 
 type stopHandler struct {

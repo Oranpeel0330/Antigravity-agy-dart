@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/security"
 	"agy-dart/internal/utf8cap"
@@ -21,7 +23,7 @@ const (
 	maxCustomCmdChars      = 2048
 )
 
-var customRuleIDRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$`)
+var customRuleIDRE = lazyre.New(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$`)
 
 type FilterOptions struct {
 	Command  string
@@ -59,7 +61,7 @@ func IsSelfInvocation(cmd string) bool {
 	return selfCmdStartRE.MatchString(trimmed)
 }
 
-var selfCmdStartRE = regexp.MustCompile(`^(?:["']?(?:[^"'\s]*[/\\])?agy-dart(?:\.exe)?["']?\s+cli-filter(?:\s|$)|(?:["']?(?:[^"'\s]*[/\\])?node(?:\.exe)?["']?\s+)?["']?(?:[^"'\s]*[/\\])?cli-filter\.mjs["']?(?:\s|$))`)
+var selfCmdStartRE = lazyre.New(`^(?:["']?(?:[^"'\s]*[/\\])?agy-dart(?:\.exe)?["']?\s+cli-filter(?:\s|$)|(?:["']?(?:[^"'\s]*[/\\])?node(?:\.exe)?["']?\s+)?["']?(?:[^"'\s]*[/\\])?cli-filter\.mjs["']?(?:\s|$))`)
 
 func hasTopLevelShellControl(cmd string) bool {
 	var quote byte
@@ -141,7 +143,7 @@ func hasGlobalSkipFlag(cmd string) bool {
 }
 
 func Builtin() []Rule {
-	return append([]Rule(nil), builtinRules...)
+	return append([]Rule(nil), builtinRules()...)
 }
 
 func Match(rules []Rule, cmd string, sh security.Shell) (Rule, bool) {
@@ -549,109 +551,111 @@ func filterDeclarativeRule(r Rule, combined string, exitCode int) string {
 }
 
 var (
-	gitStatusRE   = regexp.MustCompile(`(?i)^git(?:\.exe)?\s+status(?:\s|$)`)
-	gitDiffRE     = regexp.MustCompile(`(?i)^git(?:\.exe)?\s+diff(?:\s|$)`)
-	gitLogRE      = regexp.MustCompile(`(?i)^git(?:\.exe)?\s+log(?:\s|$)`)
-	testRunnerRE  = regexp.MustCompile(`(?i)^(?:(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:run\s+)?test(?:\s|$)|node(?:\.exe)?\s+--test(?:\s|$)|(?:npx(?:\.cmd)?\s+)?(?:vitest|jest|mocha|ava)(?:\s|$)|pytest(?:\s|$)|python(?:3)?(?:\.exe)?\s+-m\s+(?:pytest|unittest)(?:\s|$)|go(?:\.exe)?\s+test(?:\s|$)|cargo(?:\.exe)?\s+test(?:\s|$)|dotnet(?:\.exe)?\s+test(?:\s|$))`)
-	buildLintRE   = regexp.MustCompile(`(?i)^(?:(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:run\s+)?(?:build|lint|typecheck|check)(?:\s|$)|(?:npx(?:\.cmd)?\s+)?(?:tsc|eslint|biome|vite\s+build|next\s+build|webpack)(?:\s|$)|ruff\s+check(?:\s|$)|mypy(?:\s|$)|flake8(?:\s|$)|cargo(?:\.exe)?\s+(?:build|check|clippy)(?:\s|$)|go(?:\.exe)?\s+(?:build|vet)(?:\s|$)|dotnet(?:\.exe)?\s+build(?:\s|$))`)
-	pkgInstallRE  = regexp.MustCompile(`(?i)^(?:(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:install|i|ci|add|update)(?:\s|$)|(?:pip|pip3|uv\s+pip)(?:\.exe)?\s+install(?:\s|$))`)
-	dockerBuildRE = regexp.MustCompile(`(?i)^docker(?:\.exe)?\s+(?:compose\s+)?build(?:\s|$)`)
-	ghCliRE       = regexp.MustCompile(`(?i)^gh(?:\.exe)?\s+(?:pr\s+(?:view|diff|checks)|run\s+view|issue\s+view)(?:\s|$)`)
-	kubectlRE     = regexp.MustCompile(`(?i)^kubectl(?:\.exe)?\s+(?:logs|describe|get)(?:\s|$)`)
-	terraformRE   = regexp.MustCompile(`(?i)^terraform(?:\.exe)?\s+(?:plan|apply|validate)(?:\s|$)`)
-	playwrightRE  = regexp.MustCompile(`(?i)^(?:(?:npx|pnpm|yarn|bunx)(?:\.cmd|\.exe)?\s+)?playwright(?:\.cmd|\.exe)?\s+test(?:\s|$)`)
+	gitStatusRE   = lazyre.New(`(?i)^git(?:\.exe)?\s+status(?:\s|$)`)
+	gitDiffRE     = lazyre.New(`(?i)^git(?:\.exe)?\s+diff(?:\s|$)`)
+	gitLogRE      = lazyre.New(`(?i)^git(?:\.exe)?\s+log(?:\s|$)`)
+	testRunnerRE  = lazyre.New(`(?i)^(?:(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:run\s+)?test(?:\s|$)|node(?:\.exe)?\s+--test(?:\s|$)|(?:npx(?:\.cmd)?\s+)?(?:vitest|jest|mocha|ava)(?:\s|$)|pytest(?:\s|$)|python(?:3)?(?:\.exe)?\s+-m\s+(?:pytest|unittest)(?:\s|$)|go(?:\.exe)?\s+test(?:\s|$)|cargo(?:\.exe)?\s+test(?:\s|$)|dotnet(?:\.exe)?\s+test(?:\s|$))`)
+	buildLintRE   = lazyre.New(`(?i)^(?:(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:run\s+)?(?:build|lint|typecheck|check)(?:\s|$)|(?:npx(?:\.cmd)?\s+)?(?:tsc|eslint|biome|vite\s+build|next\s+build|webpack)(?:\s|$)|ruff\s+check(?:\s|$)|mypy(?:\s|$)|flake8(?:\s|$)|cargo(?:\.exe)?\s+(?:build|check|clippy)(?:\s|$)|go(?:\.exe)?\s+(?:build|vet)(?:\s|$)|dotnet(?:\.exe)?\s+build(?:\s|$))`)
+	pkgInstallRE  = lazyre.New(`(?i)^(?:(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:install|i|ci|add|update)(?:\s|$)|(?:pip|pip3|uv\s+pip)(?:\.exe)?\s+install(?:\s|$))`)
+	dockerBuildRE = lazyre.New(`(?i)^docker(?:\.exe)?\s+(?:compose\s+)?build(?:\s|$)`)
+	ghCliRE       = lazyre.New(`(?i)^gh(?:\.exe)?\s+(?:pr\s+(?:view|diff|checks)|run\s+view|issue\s+view)(?:\s|$)`)
+	kubectlRE     = lazyre.New(`(?i)^kubectl(?:\.exe)?\s+(?:logs|describe|get)(?:\s|$)`)
+	terraformRE   = lazyre.New(`(?i)^terraform(?:\.exe)?\s+(?:plan|apply|validate)(?:\s|$)`)
+	playwrightRE  = lazyre.New(`(?i)^(?:(?:npx|pnpm|yarn|bunx)(?:\.cmd|\.exe)?\s+)?playwright(?:\.cmd|\.exe)?\s+test(?:\s|$)`)
 
-	gitLogSkipRE    = regexp.MustCompile(`(?:^|\s)(?:-p|--patch|-u|--raw|--graph|--cc)(?:\s|$)`)
-	ghSkipRE        = regexp.MustCompile(`(?:^|\s)(?:--web|--jq(?:=|\s)\S+|--template(?:=|\s)\S+)(?:\s|$)`)
-	kubectlSkipRE   = regexp.MustCompile(`(?:^|\s)(?:-f|--follow)(?:\s|$)`)
-	terraformSkipRE = regexp.MustCompile(`(?:^|\s)-json(?:\s|$)`)
+	gitLogSkipRE    = lazyre.New(`(?:^|\s)(?:-p|--patch|-u|--raw|--graph|--cc)(?:\s|$)`)
+	ghSkipRE        = lazyre.New(`(?:^|\s)(?:--web|--jq(?:=|\s)\S+|--template(?:=|\s)\S+)(?:\s|$)`)
+	kubectlSkipRE   = lazyre.New(`(?:^|\s)(?:-f|--follow)(?:\s|$)`)
+	terraformSkipRE = lazyre.New(`(?:^|\s)-json(?:\s|$)`)
 )
 
-var builtinRules = []Rule{
-	{
-		ID:           "git-status",
-		MatchPattern: gitStatusRE,
-		filterFn:     filterGitStatus,
-	},
-	{
-		ID:           "git-diff",
-		MatchPattern: gitDiffRE,
-		matchFn: func(cmd string) (bool, string) {
-			if !gitDiffRE.MatchString(cmd) {
-				return false, ""
-			}
-			for _, tok := range strings.Fields(cmd) {
-				if tok == "--" {
-					break
-				}
-				if tok == "--color-words" || strings.HasPrefix(tok, "--color-words=") {
+var builtinRules = sync.OnceValue(func() []Rule {
+	return []Rule{
+		{
+			ID:           "git-status",
+			MatchPattern: gitStatusRE.Get(),
+			filterFn:     filterGitStatus,
+		},
+		{
+			ID:           "git-diff",
+			MatchPattern: gitDiffRE.Get(),
+			matchFn: func(cmd string) (bool, string) {
+				if !gitDiffRE.MatchString(cmd) {
 					return false, ""
 				}
-			}
-			return true, cmd
+				for _, tok := range strings.Fields(cmd) {
+					if tok == "--" {
+						break
+					}
+					if tok == "--color-words" || strings.HasPrefix(tok, "--color-words=") {
+						return false, ""
+					}
+				}
+				return true, cmd
+			},
+			filterFn: func(combined string, exitCode int, opts *FilterOptions) string {
+				return FilterGitDiff(combined, exitCode, opts)
+			},
 		},
-		filterFn: func(combined string, exitCode int, opts *FilterOptions) string {
-			return FilterGitDiff(combined, exitCode, opts)
+		{
+			ID:           "git-log",
+			MatchPattern: gitLogRE.Get(),
+			skipFn:       func(s string) bool { return gitLogSkipRE.MatchString(s) },
+			filterFn:     filterGitLog,
 		},
-	},
-	{
-		ID:           "git-log",
-		MatchPattern: gitLogRE,
-		skipFn:       func(s string) bool { return gitLogSkipRE.MatchString(s) },
-		filterFn:     filterGitLog,
-	},
-	{
-		ID:                 "test-runner",
-		PreserveTailOnFail: true,
-		MatchPattern:       testRunnerRE,
-		filterFn:           filterTestRunner,
-	},
-	{
-		ID:                 "build-lint",
-		PreserveTailOnFail: true,
-		MatchPattern:       buildLintRE,
-		filterFn:           filterBuildLint,
-	},
-	{
-		ID:                 "pkg-install",
-		PreserveTailOnFail: true,
-		MatchPattern:       pkgInstallRE,
-		filterFn:           filterPkgInstall,
-	},
-	{
-		ID:                 "docker-build",
-		PreserveTailOnFail: true,
-		MatchPattern:       dockerBuildRE,
-		filterFn:           filterDockerBuild,
-	},
-	{
-		ID:                 "gh-cli",
-		PreserveTailOnFail: true,
-		MatchPattern:       ghCliRE,
-		skipFn:             func(s string) bool { return ghSkipRE.MatchString(s) },
-		filterFn:           filterGhCli,
-	},
-	{
-		ID:                 "kubectl",
-		PreserveTailOnFail: true,
-		MatchPattern:       kubectlRE,
-		skipFn:             func(s string) bool { return kubectlSkipRE.MatchString(s) },
-		filterFn:           filterKubectl,
-	},
-	{
-		ID:                 "terraform",
-		PreserveTailOnFail: true,
-		MatchPattern:       terraformRE,
-		skipFn:             func(s string) bool { return terraformSkipRE.MatchString(s) },
-		filterFn:           filterTerraform,
-	},
-	{
-		ID:                 "playwright",
-		PreserveTailOnFail: true,
-		MatchPattern:       playwrightRE,
-		filterFn:           filterPlaywright,
-	},
-}
+		{
+			ID:                 "test-runner",
+			PreserveTailOnFail: true,
+			MatchPattern:       testRunnerRE.Get(),
+			filterFn:           filterTestRunner,
+		},
+		{
+			ID:                 "build-lint",
+			PreserveTailOnFail: true,
+			MatchPattern:       buildLintRE.Get(),
+			filterFn:           filterBuildLint,
+		},
+		{
+			ID:                 "pkg-install",
+			PreserveTailOnFail: true,
+			MatchPattern:       pkgInstallRE.Get(),
+			filterFn:           filterPkgInstall,
+		},
+		{
+			ID:                 "docker-build",
+			PreserveTailOnFail: true,
+			MatchPattern:       dockerBuildRE.Get(),
+			filterFn:           filterDockerBuild,
+		},
+		{
+			ID:                 "gh-cli",
+			PreserveTailOnFail: true,
+			MatchPattern:       ghCliRE.Get(),
+			skipFn:             func(s string) bool { return ghSkipRE.MatchString(s) },
+			filterFn:           filterGhCli,
+		},
+		{
+			ID:                 "kubectl",
+			PreserveTailOnFail: true,
+			MatchPattern:       kubectlRE.Get(),
+			skipFn:             func(s string) bool { return kubectlSkipRE.MatchString(s) },
+			filterFn:           filterKubectl,
+		},
+		{
+			ID:                 "terraform",
+			PreserveTailOnFail: true,
+			MatchPattern:       terraformRE.Get(),
+			skipFn:             func(s string) bool { return terraformSkipRE.MatchString(s) },
+			filterFn:           filterTerraform,
+		},
+		{
+			ID:                 "playwright",
+			PreserveTailOnFail: true,
+			MatchPattern:       playwrightRE.Get(),
+			filterFn:           filterPlaywright,
+		},
+	}
+})
 
 func startsLikeJSON(s string) bool {
 	trimmed := strings.TrimSpace(s)
@@ -679,6 +683,12 @@ func filterGitStatus(combined string, exitCode int, _ *FilterOptions) string {
 	return strings.Join(keep, "\n")
 }
 
+var (
+	diffExplicitCtxRE = lazyre.New(`(?:^|\s)(?:-U\s*\d+|--unified(?:=\d+)?|-W|--function-context|--word-diff(?:=\S+)?)(?:\s|$)`)
+	diffWordDiffRE    = lazyre.New(`(?:^|\s)--word-diff(?:=\S+)?(?:\s|$)`)
+	diffDiagLineRE    = lazyre.New(`(?i)^(?:warning|error|fatal):`)
+)
+
 func FilterGitDiff(combined string, exitCode int, opts *FilterOptions) string {
 	if exitCode != 0 {
 		return combined
@@ -693,8 +703,8 @@ func FilterGitDiff(combined string, exitCode int, opts *FilterOptions) string {
 		}
 		sourceID = opts.SourceID
 	}
-	hasExplicitCtx := regexp.MustCompile(`(?:^|\s)(?:-U\s*\d+|--unified(?:=\d+)?|-W|--function-context|--word-diff(?:=\S+)?)(?:\s|$)`).MatchString(cmdStr)
-	isWordDiff := regexp.MustCompile(`(?:^|\s)--word-diff(?:=\S+)?(?:\s|$)`).MatchString(cmdStr)
+	hasExplicitCtx := diffExplicitCtxRE.MatchString(cmdStr)
+	isWordDiff := diffWordDiffRE.MatchString(cmdStr)
 
 	type diffFile struct {
 		name           string
@@ -712,7 +722,7 @@ func FilterGitDiff(combined string, exitCode int, opts *FilterOptions) string {
 	inHunk := false
 
 	for _, line := range lines {
-		if (!isWordDiff || !inHunk) && regexp.MustCompile(`(?i)^(?:warning|error|fatal):`).MatchString(line) {
+		if (!isWordDiff || !inHunk) && diffDiagLineRE.MatchString(line) {
 			entries = append(entries, diffEntry{text: line, kind: "meta"})
 			continue
 		}
@@ -878,7 +888,7 @@ func parseGitDiffPath(line string) string {
 	return strings.TrimPrefix(rest, "a/")
 }
 
-var gitCommitHeaderRE = regexp.MustCompile(`(?i)^commit\s+([0-9a-f]{7,40})`)
+var gitCommitHeaderRE = lazyre.New(`(?i)^commit\s+([0-9a-f]{7,40})`)
 
 func filterGitLog(combined string, exitCode int, opts *FilterOptions) string {
 	if exitCode != 0 || len(combined) <= opts.MaxBytes {
@@ -956,9 +966,9 @@ func filterGitLog(combined string, exitCode int, opts *FilterOptions) string {
 }
 
 var (
-	passReporterRE = regexp.MustCompile(`^\s*(?:TAP version \d+$|# Subtest: |ok \d+(?:\s+-\s|$)|[✔✓]\s+.*\([\d.]+\s*(?:ms|s)\)\s*$|--- PASS: |PASS\s+\S+\.(?:[cm]?[jt]sx?|py)\b|test \S+ \.\.\. ok$|---$|\.\.\.$|\d+\.\.\d+$)`)
-	passNoiseRE    = regexp.MustCompile(`(?i)^\s*(?:✔|✓|ok\s+\d+|PASS\s+|test\s+\S+\s+\.\.\.\s+ok\s*$|---\s+PASS:|passed\b.*\[100%\]|\.\s*$)`)
-	warnWordRE     = regexp.MustCompile(`(?i)\bwarn(?:ing)?\b`)
+	passReporterRE = lazyre.New(`^\s*(?:TAP version \d+$|# Subtest: |ok \d+(?:\s+-\s|$)|[✔✓]\s+.*\([\d.]+\s*(?:ms|s)\)\s*$|--- PASS: |PASS\s+\S+\.(?:[cm]?[jt]sx?|py)\b|test \S+ \.\.\. ok$|---$|\.\.\.$|\d+\.\.\d+$)`)
+	passNoiseRE    = lazyre.New(`(?i)^\s*(?:✔|✓|ok\s+\d+|PASS\s+|test\s+\S+\s+\.\.\.\s+ok\s*$|---\s+PASS:|passed\b.*\[100%\]|\.\s*$)`)
+	warnWordRE     = lazyre.New(`(?i)\bwarn(?:ing)?\b`)
 )
 
 func filterTestRunner(combined string, exitCode int, opts *FilterOptions) string {
@@ -1010,9 +1020,9 @@ func filterTestRunner(combined string, exitCode int, opts *FilterOptions) string
 }
 
 var (
-	buildMilestoneRE = regexp.MustCompile(`(?i)built in|compiled|finished|done in|succeeded|bundle|dist/`)
-	diagnosticWordRE = regexp.MustCompile(`(?i)\b(?:warn(?:ing)?s?|deprecated|fallback|falling back|vulnerabilit(?:y|ies)|CrashLoopBackOff|OOMKilled|ImagePullBackOff|Unhealthy)\b`)
-	buildProgressRE  = regexp.MustCompile(`(?i)^\s*(?:Compiling\s+|Downloading\s+|Updating\s+|Checking\s+|Fetching\s+|transforming\s*\(|rendering chunks|computing gzip)`)
+	buildMilestoneRE = lazyre.New(`(?i)built in|compiled|finished|done in|succeeded|bundle|dist/`)
+	diagnosticWordRE = lazyre.New(`(?i)\b(?:warn(?:ing)?s?|deprecated|fallback|falling back|vulnerabilit(?:y|ies)|CrashLoopBackOff|OOMKilled|ImagePullBackOff|Unhealthy)\b`)
+	buildProgressRE  = lazyre.New(`(?i)^\s*(?:Compiling\s+|Downloading\s+|Updating\s+|Checking\s+|Fetching\s+|transforming\s*\(|rendering chunks|computing gzip)`)
 )
 
 func isCommandDiagnostic(line string) bool {
@@ -1074,7 +1084,7 @@ func filterBuildLint(combined string, exitCode int, opts *FilterOptions) string 
 	return strings.Join(kept, "\n")
 }
 
-func selectCommandEvidence(text string, exitCode int, maxBytes int, summaryRE *regexp.Regexp) string {
+func selectCommandEvidence(text string, exitCode int, maxBytes int, summaryRE *lazyre.Regexp) string {
 	if exitCode != 0 || len(text) <= maxBytes {
 		return text
 	}
@@ -1101,15 +1111,15 @@ func selectCommandEvidence(text string, exitCode int, maxBytes int, summaryRE *r
 }
 
 var (
-	fundingNoiseRE = regexp.MustCompile(`(?i)^\s*\d+ packages? (?:are|is) looking for funding\s*$`)
-	pkgSummaryRE   = regexp.MustCompile(`(?i)added|removed|changed|audited|up to date|done in|installed|successfully|resolved|packages`)
-	dockerSummary  = regexp.MustCompile(`(?i)^#\d+\s+\[|naming to|exporting to image|FINISHED|Successfully built|Successfully tagged`)
-	ghImportantRE  = regexp.MustCompile(`(?i)(?:^(?:title|state|author|labels|assignees|reviewers|projects|milestone|number|url|branch|head|base|status|conclusion|workflow|job|step|checks?):|\b(?:FAIL|FAILED|ERROR|WARN|WARNING|CANCELLED|TIMED_OUT|SKIPPED|PENDING|PASS|PASSED|SUCCESS)\b|[✓✔✘×✗])`)
-	kubeProbeRE    = regexp.MustCompile(`(?i)(?:kube-probe|GET\s+\/(?:healthz|livez|readyz|metrics)\b).*\s200\b`)
-	kubeSummaryRE  = regexp.MustCompile(`(?i)kube-probe|ErrImagePull|Evicted|BackOff|Pending|Terminating|Events:|Conditions:|Status:|State:|Restart Count:`)
-	tfRefreshRE    = regexp.MustCompile(`(?i)^\s*\S+:\s+(?:Refreshing state|Reading\.\.\.|Read complete after|Still reading|Still creating|Still modifying|Still destroying)\b`)
-	tfKeepRE       = regexp.MustCompile(`(?i)(?:^\s*#\s+\S+\s+(?:will be|must be|has changed|is tainted)|^\s*[+\-~!]\s+(?:resource|module|data)|^Plan:|^Apply complete!|^Destroy complete!|^No changes\.|^Success!|^Outputs:|^(?:│\s*)?(?:Error|Warning):|^[╷╵])`)
-	pwPassLineRE   = regexp.MustCompile(`(?i)^\s*(?:✓|✔|ok\s+\d+)\s+\d+\s+\[[^\]]+\]`)
+	fundingNoiseRE = lazyre.New(`(?i)^\s*\d+ packages? (?:are|is) looking for funding\s*$`)
+	pkgSummaryRE   = lazyre.New(`(?i)added|removed|changed|audited|up to date|done in|installed|successfully|resolved|packages`)
+	dockerSummary  = lazyre.New(`(?i)^#\d+\s+\[|naming to|exporting to image|FINISHED|Successfully built|Successfully tagged`)
+	ghImportantRE  = lazyre.New(`(?i)(?:^(?:title|state|author|labels|assignees|reviewers|projects|milestone|number|url|branch|head|base|status|conclusion|workflow|job|step|checks?):|\b(?:FAIL|FAILED|ERROR|WARN|WARNING|CANCELLED|TIMED_OUT|SKIPPED|PENDING|PASS|PASSED|SUCCESS)\b|[✓✔✘×✗])`)
+	kubeProbeRE    = lazyre.New(`(?i)(?:kube-probe|GET\s+\/(?:healthz|livez|readyz|metrics)\b).*\s200\b`)
+	kubeSummaryRE  = lazyre.New(`(?i)kube-probe|ErrImagePull|Evicted|BackOff|Pending|Terminating|Events:|Conditions:|Status:|State:|Restart Count:`)
+	tfRefreshRE    = lazyre.New(`(?i)^\s*\S+:\s+(?:Refreshing state|Reading\.\.\.|Read complete after|Still reading|Still creating|Still modifying|Still destroying)\b`)
+	tfKeepRE       = lazyre.New(`(?i)(?:^\s*#\s+\S+\s+(?:will be|must be|has changed|is tainted)|^\s*[+\-~!]\s+(?:resource|module|data)|^Plan:|^Apply complete!|^Destroy complete!|^No changes\.|^Success!|^Outputs:|^(?:│\s*)?(?:Error|Warning):|^[╷╵])`)
+	pwPassLineRE   = lazyre.New(`(?i)^\s*(?:✓|✔|ok\s+\d+)\s+\d+\s+\[[^\]]+\]`)
 )
 
 func filterPkgInstall(combined string, exitCode int, opts *FilterOptions) string {

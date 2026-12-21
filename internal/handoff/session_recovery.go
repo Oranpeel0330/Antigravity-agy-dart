@@ -7,13 +7,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 	"time"
 
 	"agy-dart/internal/identity"
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/store"
 	"agy-dart/internal/transcript"
@@ -28,8 +28,8 @@ var preferredTranscriptCandidates = [][]string{
 	{"transcript_full.jsonl"},
 }
 
-var reKeepaliveBody = regexp.MustCompile(`(?i)\[agy-dart TTL(?:保活| Keepalive)(?:\s|\])|^Keepalive ping\s*\(ignore;\s*reply with a single dot\)\.?$`)
-var reBatchFailedSummary = regexp.MustCompile(`,\s*(\d+)\s+failed\b`)
+var reKeepaliveBody = lazyre.New(`(?i)\[agy-dart TTL(?:保活| Keepalive)(?:\s|\])|^Keepalive ping\s*\(ignore;\s*reply with a single dot\)\.?$`)
+var reBatchFailedSummary = lazyre.New(`,\s*(\d+)\s+failed\b`)
 
 type BrainDirInfo struct {
 	Root        pathutil.Abs

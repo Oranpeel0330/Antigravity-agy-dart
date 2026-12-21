@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"agy-dart/internal/identity"
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/sqlite"
 )
@@ -23,9 +23,9 @@ const (
 )
 
 var (
-	rePbtxtArchived = regexp.MustCompile(`(?i)(?:^|[\s;,])archived\s*:\s*(true|false|1|0)(?:$|[\s;,])`)
-	rePbtxtSeconds  = regexp.MustCompile(`(?i)(?:^|[\s;,])seconds\s*:\s*(-?\d+)(?:$|[\s;,])`)
-	rePbtxtNanos    = regexp.MustCompile(`(?i)(?:^|[\s;,])nanos\s*:\s*(\d+)(?:$|[\s;,])`)
+	rePbtxtArchived = lazyre.New(`(?i)(?:^|[\s;,])archived\s*:\s*(true|false|1|0)(?:$|[\s;,])`)
+	rePbtxtSeconds  = lazyre.New(`(?i)(?:^|[\s;,])seconds\s*:\s*(-?\d+)(?:$|[\s;,])`)
+	rePbtxtNanos    = lazyre.New(`(?i)(?:^|[\s;,])nanos\s*:\s*(\d+)(?:$|[\s;,])`)
 )
 
 func (c *client) Summary(convID identity.ConvID) (Summary, bool) {

@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"agy-dart/internal/identity"
+	"agy-dart/internal/lazyre"
 )
 
 const (
@@ -210,26 +210,26 @@ func (StaleRetire) isEvent()   {}
 func (UserClear) isEvent()     {}
 
 var (
-	subagentToolRE = regexp.MustCompile(
+	subagentToolRE = lazyre.New(
 		`(?i)^(?:subagent|task|agent|delegate|call_subagent|invoke_subagent|run_workflow|schedule|manage_task|send_message|browser_subagent|spawn_subagent|run_subagent)$`,
 	)
-	subagentSuffixRE = regexp.MustCompile(`(?i)(?:^|_)(?:subagent|delegate|schedule|manage_task)$`)
-	longMcpToolRE    = regexp.MustCompile(`(?i)^(?:ctx_execute|ctx_batch|run_checks)$`)
-	slowGenToolRE    = regexp.MustCompile(`(?i)^(?:generate_image|image_generator)$`)
-	knownMcpToolRE   = regexp.MustCompile(
+	subagentSuffixRE = lazyre.New(`(?i)(?:^|_)(?:subagent|delegate|schedule|manage_task)$`)
+	longMcpToolRE    = lazyre.New(`(?i)^(?:ctx_execute|ctx_batch|run_checks)$`)
+	slowGenToolRE    = lazyre.New(`(?i)^(?:generate_image|image_generator)$`)
+	knownMcpToolRE   = lazyre.New(
 		`(?i)^(?:ctx_execute|ctx_batch|ctx_index|ctx_search|ctx_resume|ctx_stats|ctx_doctor|ctx_purge|batch_search|apply_edits|read_slices|run_checks|list_resources|read_resource)$`,
 	)
-	hostNamespaceRE = regexp.MustCompile(`(?i)^(?:default_api|builtin|host|antigravity|core|native)$`)
-	bgCapableToolRE = regexp.MustCompile(`(?i)^(?:run_command|schedule|manage_task|invoke_subagent|run_workflow|swarm)$`)
-	bgResponseRE    = regexp.MustCompile(
+	hostNamespaceRE = lazyre.New(`(?i)^(?:default_api|builtin|host|antigravity|core|native)$`)
+	bgCapableToolRE = lazyre.New(`(?i)^(?:run_command|schedule|manage_task|invoke_subagent|run_workflow|swarm)$`)
+	bgResponseRE    = lazyre.New(
 		`(?i)\b(?:tool is running as a background task|running as a background task|background task with task id|running in the background as (?:a )?task|running in the background|background task id\s*:|task id\s*:\s*[A-Za-z0-9._-]+)\b`,
 	)
-	mcpPrefixRE     = regexp.MustCompile(`^mcp_+[^_]+_+(.+)$`)
-	knownMcpTailRE  = regexp.MustCompile(`(?:^|_)(ctx_execute|ctx_batch|ctx_index|ctx_search|ctx_resume|ctx_stats|ctx_doctor|ctx_purge|batch_search|apply_edits|read_slices|run_checks)$`)
-	swarmBgActionRE = regexp.MustCompile(`(?i)^(?:add|wait|spawn|start)$`)
+	mcpPrefixRE     = lazyre.New(`^mcp_+[^_]+_+(.+)$`)
+	knownMcpTailRE  = lazyre.New(`(?:^|_)(ctx_execute|ctx_batch|ctx_index|ctx_search|ctx_resume|ctx_stats|ctx_doctor|ctx_purge|batch_search|apply_edits|read_slices|run_checks)$`)
+	swarmBgActionRE = lazyre.New(`(?i)^(?:add|wait|spawn|start)$`)
 
-	lowOrMedEffortRE     = regexp.MustCompile(`(?i)(?:^|[-_/\s(])(?:low|medium|med|minimal)(?:$|[-_/\s)])`)
-	highReasoningModelRE = regexp.MustCompile(
+	lowOrMedEffortRE     = lazyre.New(`(?i)(?:^|[-_/\s(])(?:low|medium|med|minimal)(?:$|[-_/\s)])`)
+	highReasoningModelRE = lazyre.New(
 		`(?i)(?:^|[-_/\s(])(?:high|xhigh)(?:$|[-_/\s)])|thinking|(?:^|[-_/\s(])o[134](?:$|[-_/\s.)])|deepseek[-_/\s]?r1|(?:^|[-_/\s(])(?:opus|fable)(?:$|[-_/\s).\d])|gemini[-_/\s]?4(?:[-_/\s.])?(?:carbon|argon|neon)(?:$|[-_/\s.\d])|orchestrator[-_/\s._]*neon`,
 	)
 )

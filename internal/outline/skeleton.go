@@ -4,11 +4,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
 	"agy-dart/internal/ignore"
+	"agy-dart/internal/lazyre"
 )
 
 type TreeNode struct {
@@ -323,15 +323,15 @@ func readDartPkgName(root string) string {
 }
 
 var (
-	jsImportRE   = regexp.MustCompile(`(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]`)
-	jsRequireRE  = regexp.MustCompile(`\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)`)
-	goImportRE   = regexp.MustCompile(`"([^"\s]+)"`)
-	pyFromRE     = regexp.MustCompile(`(?m)^[ \t]*from\s+(\.+[A-Za-z0-9_.]*|[A-Za-z0-9_.]+)\s+import\b`)
-	pyImportRE   = regexp.MustCompile(`(?m)^[ \t]*import\s+([A-Za-z0-9_.]+)`)
-	rsModRE2     = regexp.MustCompile(`(?m)^[ \t]*(?:pub\s+)?mod\s+([A-Za-z0-9_]+)\s*;`)
-	rsUseRE      = regexp.MustCompile(`(?m)^[ \t]*(?:pub\s+)?use\s+crate::([A-Za-z0-9_:]+)`)
-	dartImportRE = regexp.MustCompile(`(?m)^[ \t]*(?:import|export)\s+['"]([^'"]+)['"]`)
-	javaImportRE = regexp.MustCompile(`(?m)^[ \t]*import\s+(?:static\s+)?([A-Za-z0-9_.]+)\s*;`)
+	jsImportRE   = lazyre.New(`(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]`)
+	jsRequireRE  = lazyre.New(`\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)`)
+	goImportRE   = lazyre.New(`"([^"\s]+)"`)
+	pyFromRE     = lazyre.New(`(?m)^[ \t]*from\s+(\.+[A-Za-z0-9_.]*|[A-Za-z0-9_.]+)\s+import\b`)
+	pyImportRE   = lazyre.New(`(?m)^[ \t]*import\s+([A-Za-z0-9_.]+)`)
+	rsModRE2     = lazyre.New(`(?m)^[ \t]*(?:pub\s+)?mod\s+([A-Za-z0-9_]+)\s*;`)
+	rsUseRE      = lazyre.New(`(?m)^[ \t]*(?:pub\s+)?use\s+crate::([A-Za-z0-9_:]+)`)
+	dartImportRE = lazyre.New(`(?m)^[ \t]*(?:import|export)\s+['"]([^'"]+)['"]`)
+	javaImportRE = lazyre.New(`(?m)^[ \t]*import\s+(?:static\s+)?([A-Za-z0-9_.]+)\s*;`)
 )
 
 func extractImportSpecs(rel, content string) []string {

@@ -5,10 +5,11 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
+
+	"agy-dart/internal/lazyre"
 )
 
 type Env interface {
@@ -292,9 +293,9 @@ type keySpec struct {
 }
 
 var (
-	extRe     = regexp.MustCompile(`(?i)^\.[a-z0-9][a-z0-9._+-]{0,31}$`)
-	envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
-	ctrlRe    = regexp.MustCompile(`[\x00-\x1f\x7f]`)
+	extRe     = lazyre.New(`(?i)^\.[a-z0-9][a-z0-9._+-]{0,31}$`)
+	envNameRe = lazyre.New(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+	ctrlRe    = lazyre.New(`[\x00-\x1f\x7f]`)
 )
 
 func parseBoolVal(raw any, _ bool) (any, bool) {

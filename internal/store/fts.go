@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -18,20 +17,21 @@ import (
 	"unicode/utf8"
 
 	"agy-dart/internal/identity"
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/utf8cap"
 )
 
 var sourceCounter atomic.Int64
 
 var (
-	porterQueryTokRE  = regexp.MustCompile(`[a-zA-Z0-9_\x{0080}-\x{ffff}]+`)
-	triQueryTokRE     = regexp.MustCompile(`[a-zA-Z0-9_\x{0080}-\x{ffff}]{3,}`)
-	shortCJKExtractRE = regexp.MustCompile(`[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]+`)
-	shortCJKExactRE   = regexp.MustCompile(`^[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]{2}$`)
-	mdHeadingSignalRE = regexp.MustCompile(`(?m)^#{1,6}\s+\S`)
-	mdExtRE           = regexp.MustCompile(`(?i)\.(?:md|mdx|markdown|mdown|mkd)$`)
-	mdFenceRE         = regexp.MustCompile("^(\\s*)(`{3,}|~{3,})(.*)$")
-	snippetTokenRE    = regexp.MustCompile(`[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]{2,}`)
+	porterQueryTokRE  = lazyre.New(`[a-zA-Z0-9_\x{0080}-\x{ffff}]+`)
+	triQueryTokRE     = lazyre.New(`[a-zA-Z0-9_\x{0080}-\x{ffff}]{3,}`)
+	shortCJKExtractRE = lazyre.New(`[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]+`)
+	shortCJKExactRE   = lazyre.New(`^[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]{2}$`)
+	mdHeadingSignalRE = lazyre.New(`(?m)^#{1,6}\s+\S`)
+	mdExtRE           = lazyre.New(`(?i)\.(?:md|mdx|markdown|mdown|mkd)$`)
+	mdFenceRE         = lazyre.New("^(\\s*)(`{3,}|~{3,})(.*)$")
+	snippetTokenRE    = lazyre.New(`[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]{2,}`)
 )
 
 type Chunk struct {

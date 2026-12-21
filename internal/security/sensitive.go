@@ -2,21 +2,21 @@ package security
 
 import (
 	"path"
-	"regexp"
 	"strings"
 
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/pathutil"
 )
 
 var (
 	safeDotenvSuffixes = []string{".example", ".sample", ".template", ".schema", ".dist", ".defaults"}
-	safeDotenvStemRE   = regexp.MustCompile(`(?:^|[._-])(?:example|sample|template|schema|dist|defaults)$`)
-	sshKeyBaseRE       = regexp.MustCompile(`^id_(?:rsa|ed25519|ecdsa|dsa)$`)
-	sshDirKeyRE        = regexp.MustCompile(`(?:^|/)\.ssh/id_`)
-	awsCredRE          = regexp.MustCompile(`(?:^|/)\.aws/credentials$`)
-	kubeConfigRE       = regexp.MustCompile(`(?:^|/)\.kube/config$`)
-	serviceAccountRE   = regexp.MustCompile(`^service[-_]?account.*\.json$`)
-	secretsFileRE      = regexp.MustCompile(`^secrets?\.(?:ya?ml|json|toml)$`)
+	safeDotenvStemRE   = lazyre.New(`(?:^|[._-])(?:example|sample|template|schema|dist|defaults)$`)
+	sshKeyBaseRE       = lazyre.New(`^id_(?:rsa|ed25519|ecdsa|dsa)$`)
+	sshDirKeyRE        = lazyre.New(`(?:^|/)\.ssh/id_`)
+	awsCredRE          = lazyre.New(`(?:^|/)\.aws/credentials$`)
+	kubeConfigRE       = lazyre.New(`(?:^|/)\.kube/config$`)
+	serviceAccountRE   = lazyre.New(`^service[-_]?account.*\.json$`)
+	secretsFileRE      = lazyre.New(`^secrets?\.(?:ya?ml|json|toml)$`)
 )
 
 func detectSensitiveNormalized(lower string) (bool, string) {

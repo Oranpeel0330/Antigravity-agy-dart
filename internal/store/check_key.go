@@ -9,24 +9,25 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strings"
+
+	"agy-dart/internal/lazyre"
 )
 
 var (
-	checkDirPrefixRE      = regexp.MustCompile(`^cwd:(?:[0-9a-f]{32}|unknown):`)
-	selectionKeyRE        = regexp.MustCompile(`:selection:[a-f0-9]{64}$`)
-	targetLineSubRE       = regexp.MustCompile(`^(.+?[./][^:]+)(:\d+(?::\d+)?)$`)
-	longFlagNameRE        = regexp.MustCompile(`^--[a-z0-9][a-z0-9_-]*$`)
-	runScriptSubRE        = regexp.MustCompile(`(?i)^run(?:-script)?$`)
-	scriptOrNameSelRE     = regexp.MustCompile(`^(?:script|name):`)
-	boundarySelectorRE    = regexp.MustCompile(`^(?:discovery|ws|project):`)
-	nonPathTargetPrefixRE = regexp.MustCompile(`^(?:filter|shard|narrow|script|ws|project|name|cargo-target|discovery):`)
-	testRunnerCmdRE       = regexp.MustCompile(`(?i)\b(?:vitest|jest|pytest|mocha|ava|playwright|cypress|unittest|rspec|phpunit|ctest|node\s+--test|cargo\s+test|go\s+test|dotnet\s+test|bun\s+test|npm\s+(?:t|test|run\s+[a-z0-9_.:/-]*test[a-z0-9_.:/-]*)|pnpm\s+(?:run\s+)?[a-z0-9_.:/-]*test[a-z0-9_.:/-]*|yarn\s+(?:run\s+)?[a-z0-9_.:/-]*test[a-z0-9_.:/-]*)\b`)
-	buildCheckKindRE      = regexp.MustCompile(`(?i)\b(?:build|bundle|compile|tsc|vue-tsc|svelte-check|typecheck|type-check|lint|eslint|oxlint|biome|ruff|flake8|mypy|pyright|basedpyright|pylint|stylelint|shellcheck|clippy|vet|webpack|rollup|tsup|esbuild|vite\s+build|electron-vite\s+build|next\s+build|nuxt\s+build|astro\s+build|cargo\s+(?:build|check|clippy)|go\s+(?:build|vet)|dotnet\s+build|gradle\s+build|mvn\s+(?:compile|package))\b`)
-	testOverrideRE        = regexp.MustCompile(`(?i)\b(?:vitest|jest|pytest|mocha|ava|playwright|cypress|unittest|rspec|phpunit|node\s+--test|npm\s+(?:t|test))\b`)
+	checkDirPrefixRE      = lazyre.New(`^cwd:(?:[0-9a-f]{32}|unknown):`)
+	selectionKeyRE        = lazyre.New(`:selection:[a-f0-9]{64}$`)
+	targetLineSubRE       = lazyre.New(`^(.+?[./][^:]+)(:\d+(?::\d+)?)$`)
+	longFlagNameRE        = lazyre.New(`^--[a-z0-9][a-z0-9_-]*$`)
+	runScriptSubRE        = lazyre.New(`(?i)^run(?:-script)?$`)
+	scriptOrNameSelRE     = lazyre.New(`^(?:script|name):`)
+	boundarySelectorRE    = lazyre.New(`^(?:discovery|ws|project):`)
+	nonPathTargetPrefixRE = lazyre.New(`^(?:filter|shard|narrow|script|ws|project|name|cargo-target|discovery):`)
+	testRunnerCmdRE       = lazyre.New(`(?i)\b(?:vitest|jest|pytest|mocha|ava|playwright|cypress|unittest|rspec|phpunit|ctest|node\s+--test|cargo\s+test|go\s+test|dotnet\s+test|bun\s+test|npm\s+(?:t|test|run\s+[a-z0-9_.:/-]*test[a-z0-9_.:/-]*)|pnpm\s+(?:run\s+)?[a-z0-9_.:/-]*test[a-z0-9_.:/-]*|yarn\s+(?:run\s+)?[a-z0-9_.:/-]*test[a-z0-9_.:/-]*)\b`)
+	buildCheckKindRE      = lazyre.New(`(?i)\b(?:build|bundle|compile|tsc|vue-tsc|svelte-check|typecheck|type-check|lint|eslint|oxlint|biome|ruff|flake8|mypy|pyright|basedpyright|pylint|stylelint|shellcheck|clippy|vet|webpack|rollup|tsup|esbuild|vite\s+build|electron-vite\s+build|next\s+build|nuxt\s+build|astro\s+build|cargo\s+(?:build|check|clippy)|go\s+(?:build|vet)|dotnet\s+build|gradle\s+build|mvn\s+(?:compile|package))\b`)
+	testOverrideRE        = lazyre.New(`(?i)\b(?:vitest|jest|pytest|mocha|ava|playwright|cypress|unittest|rspec|phpunit|node\s+--test|npm\s+(?:t|test))\b`)
 )
 
 var (
@@ -55,7 +56,7 @@ var (
 		"--select": true, "--test-match": true, "--test-filter": true,
 		"-run": true, "-skip": true, "--skip": true,
 	}
-	syntheticCheckNameRE      = regexp.MustCompile(`^check-\d+$`)
+	syntheticCheckNameRE      = lazyre.New(`^check-\d+$`)
 	defaultSelectorValueFlags = map[string]bool{
 		"-p": true, "--project": true, "-w": true, "--workspace": true,
 	}
