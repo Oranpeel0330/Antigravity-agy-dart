@@ -138,3 +138,41 @@ func TestMainPreservesExitCodeIndexesFTSAndCheckpoints(t *testing.T) {
 		t.Fatalf("expected FTS5 source indexed, got len=%d err=%v", len(sources), err)
 	}
 }
+
+func TestCompactVerdict(t *testing.T) {
+	cases := []struct {
+		name     string
+		filtered string
+		exitCode int
+		want     string
+	}{
+		{"empty pass", "", 0, "passed (exit 0)"},
+		{"empty fail", "  \r\n[agy-dart cli-filter: truncated]\r\n", 2, "failed (exit 2)"},
+		{"pass last clean line crlf", "line 1\r\nok pkg/a 0.01s\r\n[agy-dart cli-filter: ok]\r\n", 0, "ok pkg/a 0.01s"},
+		{"fail prefers anchor line", "FAIL: TestAlpha\r\nsummary tail line\r\n", 1, "FAIL: TestAlpha"},
+		{"fail falls back to last clean", "ordinary tail\r\n", 1, "ordinary tail"},
+		{"pass truncates 200", strings.Repeat("x", 260), 0, strings.Repeat("x", 200)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := compactVerdict(tc.filtered, tc.exitCode); got != tc.want {
+				t.Fatalf("compactVerdict() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	var b strings.Builder
+	for i := 0; i < 65000; i++ {
+		b.WriteString("PASS line\n")
+	}
+	b.WriteString("FAIL: TestNeedle\n")
+	b.WriteString("tail line\n")
+	allocs := testing.AllocsPerRun(5, func() {
+		if got := compactVerdict(b.String(), 1); got != "FAIL: TestNeedle" {
+			t.Fatalf("got %q, want FAIL: TestNeedle", got)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("compactVerdict allocated %.1f times per run on 65k lines, want 0", allocs)
+	}
+}

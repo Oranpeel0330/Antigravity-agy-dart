@@ -227,29 +227,23 @@ func Main(args []string, ioStreams proc.Stdio, env config.Env) int {
 	}
 
 	safeOrig, _ := security.Redact(inv.Original)
-	safeOut, redOut := redactCaptured(res.Stdout)
-	safeErr, redErr := redactCaptured(res.Stderr)
-
-	rawCombined := safeOut
-	if mergeStderr {
+	rawCombined, redHits := redactCaptured(res.Stdout)
+	if res.Stderr.TotalBytes != 0 || len(res.Stderr.Head) != 0 || len(res.Stderr.Tail) != 0 {
+		safeErr, redErr := redactCaptured(res.Stderr)
+		redHits += redErr
 		if safeErr != "" {
 			if rawCombined != "" && !strings.HasSuffix(rawCombined, "\n") {
 				rawCombined += "\n"
 			}
 			rawCombined += safeErr
 		}
-	} else if safeErr != "" {
-		if rawCombined != "" && !strings.HasSuffix(rawCombined, "\n") {
-			rawCombined += "\n"
-		}
-		rawCombined += safeErr
 	}
 	rawBytes := len(rawCombined)
 
 	rule := resolveRule(inv.Rule, execCwd)
 	budget := utf8cap.Budget(utf8cap.MaxWireBytes - 1)
 	filtered := filters.Apply(rule, []byte(rawCombined), res.ExitCode, budget)
-	if redOut+redErr > 0 && filtered != "" {
+	if redHits > 0 && filtered != "" {
 		filtered = utf8cap.Truncate(filtered, int(budget))
 	}
 
@@ -497,29 +491,38 @@ func recordTelemetry(
 }
 
 func compactVerdict(filtered string, exitCode int) string {
-	lines := strings.Split(strings.ReplaceAll(filtered, "\r\n", "\n"), "\n")
-	var clean []string
-	for _, l := range lines {
-		t := strings.TrimSpace(l)
-		if t == "" || strings.HasPrefix(t, "[agy-dart cli-filter:") {
-			continue
+	var lastClean string
+	end := len(filtered)
+	for {
+		nl := strings.LastIndexByte(filtered[:end], '\n')
+		start := 0
+		if nl >= 0 {
+			start = nl + 1
 		}
-		clean = append(clean, t)
+		t := strings.TrimSpace(filtered[start:end])
+		if t != "" && !strings.HasPrefix(t, "[agy-dart cli-filter:") {
+			if lastClean == "" {
+				lastClean = t
+				if exitCode == 0 {
+					return utf8cap.Truncate(lastClean, 200)
+				}
+			}
+			if exitCode != 0 && filters.IsFailureAnchorLine(t, true) {
+				return utf8cap.Truncate(t, 200)
+			}
+		}
+		if nl < 0 {
+			break
+		}
+		end = nl
 	}
-	if len(clean) == 0 {
+	if lastClean == "" {
 		if exitCode == 0 {
 			return "passed (exit 0)"
 		}
 		return fmt.Sprintf("failed (exit %d)", exitCode)
 	}
-	if exitCode != 0 {
-		for i := len(clean) - 1; i >= 0; i-- {
-			if filters.IsFailureAnchorLine(clean[i], true) {
-				return utf8cap.Truncate(clean[i], 200)
-			}
-		}
-	}
-	return utf8cap.Truncate(clean[len(clean)-1], 200)
+	return utf8cap.Truncate(lastClean, 200)
 }
 
 func orDefault(s, d string) string {
