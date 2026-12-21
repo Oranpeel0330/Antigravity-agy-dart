@@ -588,9 +588,6 @@ func parsedQuotaBucketValues(b parsedQuotaBucket) (pct int, resetAtMs int64, lev
 	return pct, resetAtMs, level
 }
 
-// applyParsedStatusPrefs applies the status block: pin, prefsSeq-gated
-// preferences (bools sync on the first sequence unless touched locally;
-// palette/theme/lang only on a newer sequence) and focusSeq requests.
 func (s *IslandState) applyParsedStatusPrefs(st parsedStatus, out *SnapshotApplyOutcome) {
 	if st.hasAlwaysOnTop && s.Topmost != st.alwaysOnTop {
 		s.Topmost = st.alwaysOnTop

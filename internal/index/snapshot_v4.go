@@ -651,7 +651,6 @@ func loadSnapshotV4(data []byte, expectedRoot pathutil.Abs, budgetBytes int64) (
 		hi := fileCount - 1
 		for i := uint32(0); i < triCount; i++ {
 			n := int(triCounts[i])
-			// Cap slice capacity to exact length so append in Invalidate cannot overwrite adjacent postings.
 			fids := arena[arenaPos : arenaPos+n : arenaPos+n]
 			arenaPos += n
 			bicDecodePostings(br, fids, 0, hi)

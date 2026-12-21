@@ -671,7 +671,6 @@ func TestPoolWaitBriefSnapshotGated(t *testing.T) {
 	}
 	snapDir := t.TempDir()
 
-	// Cold build with no snapshot file on disk must return nil immediately.
 	pCold := NewPool(4, DefaultFullBudgetBytes)
 	defer pCold.Close()
 	pCold.SetSnapshotDir(snapDir)
@@ -685,7 +684,6 @@ func TestPoolWaitBriefSnapshotGated(t *testing.T) {
 		t.Fatalf("cold WaitBrief waited too long: %v", elapsedCold)
 	}
 
-	// Build and persist a snapshot to disk.
 	pSave := NewPool(4, DefaultFullBudgetBytes)
 	pSave.SetSnapshotDir(snapDir)
 	if _, err := pSave.GetOrBuild(root); err != nil {
@@ -698,7 +696,6 @@ func TestPoolWaitBriefSnapshotGated(t *testing.T) {
 		t.Fatalf("expected snapshot file at %s: %v", snapFile, err)
 	}
 
-	// Warm pool with snapshot file on disk must wait briefly and return the loaded workspace.
 	pWarm := NewPool(4, DefaultFullBudgetBytes)
 	defer pWarm.Close()
 	pWarm.SetSnapshotDir(snapDir)

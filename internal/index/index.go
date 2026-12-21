@@ -224,7 +224,6 @@ func asciiLower(b byte) byte {
 	return asciiLowerTab[b]
 }
 
-// trigramBitset deduplicates 7-bit ASCII trigrams in 256 KiB and tracks dirty words for O(unique) reset.
 type trigramBitset struct {
 	words [1 << 15]uint64
 	dirty []uint32
