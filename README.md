@@ -92,13 +92,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.11/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.12/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.11/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.12/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -106,13 +106,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.22.11 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.22.12 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.22.11 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.22.12 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -234,6 +234,32 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## Changelog
+
+### v1.22.12
+
+#### 本次更新了什么
+
+- 缓存即将过期时，中英文提醒会给出一致的建议。要继续工作，请尽快发消息保热。准备暂停时，建议在缓存过期前执行 `/compact`，避免等到缓存失效后再处理整段上下文。[#45](https://github.com/zou172866/Antigravity-agy-dart/pull/45)
+- 手动或自动压缩后，插件会跳过基于旧上下文的自动续温和重试，不消耗续温次数。即使续温次数已用完，也不会再为压缩前的缓存发送桌面或远程提醒。下一轮对话完成后，插件会根据新上下文重新判断是否续温。[#48](https://github.com/zou172866/Antigravity-agy-dart/pull/48)
+
+#### 怎么更新
+
+在 agy-dart Context 面板点击「检查更新」，再点「立即更新」。也可以重新运行安装命令，然后重启 Antigravity。更新保留现有设置和历史记录。
+
+#### English Summary
+
+- Expiry alerts now give consistent advice in English and Chinese. Reply soon to keep working, or run `/compact` before the cache expires if you plan to pause.
+- After manual or automatic compaction, agy-dart skips stale keepalives and retries without using your allowance. Desktop and remote alerts for the old cache stop even if the allowance is exhausted. The next completed turn determines whether keepalive resumes.
+- To update, select **Check for updates** in the agy-dart Context panel or rerun the installer, then restart Antigravity. Your settings and history are preserved.
+
+<details>
+<summary>技术细节与验证 / Technical Details & Verification</summary>
+
+回归测试覆盖高缓存命中率与临期提示同时触发、续温次数耗尽、长缓存有效期下的远程提醒、发送失败后在重试前压缩，以及新一轮对话完成后恢复续温。
+
+Regression tests cover overlapping cache warnings, exhausted keepalives, remote alerts with long cache lifetimes, compaction during a retry delay, and resuming keepalives after a new turn.
+
+</details>
 
 ### v1.22.11
 
