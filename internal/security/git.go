@@ -2,8 +2,9 @@ package security
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
+
+	"agy-dart/internal/lazyre"
 )
 
 var SafeGitConfigArgs = []string{
@@ -74,8 +75,8 @@ var (
 	allowedTagValueFlags    = map[string]bool{"--sort": true, "--format": true}
 	allowedTagShortChars    = map[byte]bool{'l': true, 'i': true}
 
-	tagNFlagRE   = regexp.MustCompile(`^-n\d*$`)
-	remoteNameRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	tagNFlagRE   = lazyre.New(`^-n\d*$`)
+	remoteNameRE = lazyre.New(`^[A-Za-z0-9._-]+$`)
 )
 
 func ValidateReadOnlyGitArgs(rawArgs []string) ([]string, error) {

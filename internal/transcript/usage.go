@@ -6,9 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"agy-dart/internal/lazyre"
 )
 
 type StepUsage struct {
@@ -24,14 +25,14 @@ type StepUsage struct {
 }
 
 var (
-	reNonOpenAIModel = regexp.MustCompile(`(?i)\b(?:claude|anthropic|sonnet|opus|haiku|fable|gemini|neon|carbon|argon|hydrogen|helix)\b|claude[-_/\s]|gemini[-_/\s]`)
+	reNonOpenAIModel = lazyre.New(`(?i)\b(?:claude|anthropic|sonnet|opus|haiku|fable|gemini|neon|carbon|argon|hydrogen|helix)\b|claude[-_/\s]|gemini[-_/\s]`)
 
-	reSystemMsgPreamble = regexp.MustCompile(`(?i)The following is a <SYSTEM_MESSAGE> not actually sent by the user\.[^\n]*`)
-	reSystemMsgBlock    = regexp.MustCompile(`(?is)<SYSTEM_MESSAGE>.*?</SYSTEM_MESSAGE>`)
-	reUserReqBlock      = regexp.MustCompile(`(?is)<USER_REQUEST>(.*?)</USER_REQUEST>`)
-	reSlashCompact      = regexp.MustCompile(`(?i)^\s*/compact(?:\s|$)`)
-	reExplicitCompact   = regexp.MustCompile(`(?i)(?:COMPACT|TRUNCAT|CHECKPOINT|CONTEXT_SUMMARY|CONVERSATION_SUMMARY|CONTEXT_RESET)`)
-	reCompactionSystem  = regexp.MustCompile(`(?i)(?:(?:^|\n)\s*(?:(?:checkpoint:\s*)?#\s*resuming\s+from\s+a\s+compaction\b|conversation\s+(?:was\s+|has\s+been\s+)?compacted|context\s+(?:was\s+|has\s+been\s+)?(?:compacted|summarized|truncated)|summary\s+of\s+(?:the\s+)?(?:previous|earlier)\s+conversation|earlier\s+conversation\s+summary|<conversation_summary>|<context_summary>|\[(?:conversation\s+)?compacted\b|\[conversation\s+summary\b)|this\s+session\s+is\s+being\s+continued\s+from\s+a\s+previous\s+conversation|the\s+conversation\s+history\s+(?:was|has\s+been)\s+(?:compacted|truncated|summarized))`)
+	reSystemMsgPreamble = lazyre.New(`(?i)The following is a <SYSTEM_MESSAGE> not actually sent by the user\.[^\n]*`)
+	reSystemMsgBlock    = lazyre.New(`(?is)<SYSTEM_MESSAGE>.*?</SYSTEM_MESSAGE>`)
+	reUserReqBlock      = lazyre.New(`(?is)<USER_REQUEST>(.*?)</USER_REQUEST>`)
+	reSlashCompact      = lazyre.New(`(?i)^\s*/compact(?:\s|$)`)
+	reExplicitCompact   = lazyre.New(`(?i)(?:COMPACT|TRUNCAT|CHECKPOINT|CONTEXT_SUMMARY|CONVERSATION_SUMMARY|CONTEXT_RESET)`)
+	reCompactionSystem  = lazyre.New(`(?i)(?:(?:^|\n)\s*(?:(?:checkpoint:\s*)?#\s*resuming\s+from\s+a\s+compaction\b|conversation\s+(?:was\s+|has\s+been\s+)?compacted|context\s+(?:was\s+|has\s+been\s+)?(?:compacted|summarized|truncated)|summary\s+of\s+(?:the\s+)?(?:previous|earlier)\s+conversation|earlier\s+conversation\s+summary|<conversation_summary>|<context_summary>|\[(?:conversation\s+)?compacted\b|\[conversation\s+summary\b)|this\s+session\s+is\s+being\s+continued\s+from\s+a\s+previous\s+conversation|the\s+conversation\s+history\s+(?:was|has\s+been)\s+(?:compacted|truncated|summarized))`)
 )
 
 func toNonNegInt(v any) (int, bool) {

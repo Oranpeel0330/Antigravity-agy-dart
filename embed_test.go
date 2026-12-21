@@ -51,7 +51,7 @@ func TestBundleMatchesTrackedFiles(t *testing.T) {
 }
 
 func TestDiagnosticsVersionReplacement(t *testing.T) {
-	matches := diagnosticsAppInfoRe.FindAllIndex(diagnostics, -1)
+	matches := diagnosticsAppInfoRe().FindAllIndex(diagnostics, -1)
 	if len(matches) != 1 {
 		t.Fatalf("expected exactly 1 appInfo.version match in diagnostics.html, got %d", len(matches))
 	}

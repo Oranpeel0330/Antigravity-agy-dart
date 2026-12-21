@@ -113,6 +113,10 @@ func runMCP(cmd cli.Command, io proc.Stdio, env config.Env) int {
 	mcpEnv := config.WithSandboxTmp(env, cmd.SandboxTmp)
 	cfgProv := config.NewProvider(mcpEnv)
 	pool := index.NewPool(0, 0)
+	if home := strings.TrimSpace(mcpEnv.Home()); home != "" {
+		pool.SetSnapshotDir(filepath.Join(home, ".agy-dart", "index-snapshots"))
+	}
+	defer pool.Close()
 	ws := workspace.NewResolver(cfgProv, mcpEnv)
 	host := hostapi.New(hostapi.Options{})
 

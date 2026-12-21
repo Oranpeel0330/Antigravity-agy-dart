@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -18,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"agy-dart/internal/identity"
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/proc"
 	"agy-dart/internal/security"
@@ -684,10 +684,10 @@ func cleanStringList(items []string, limit int) []string {
 }
 
 var (
-	reProhibitionZH = regexp.MustCompile(`禁止|不得|不能|不要|不可|切勿|严禁|不许|勿|仅限|只能|必须先|务必先`)
-	reProhibitionEN = regexp.MustCompile(`(?i)\b(?:do not|don't|never|must not|mustn't|cannot|can't|forbid|prohibit|disallow|avoid|until|unless)\b`)
-	reListHeaderZH  = regexp.MustCompile(`(?:约束|限制|禁区|禁止|规则|边界|原则|要求|注意事项)`)
-	reListHeaderEN  = regexp.MustCompile(`(?i)\b(?:constraints?|rules?|restrictions?|boundaries|forbidden|requirements?|do not|don't)\b`)
+	reProhibitionZH = lazyre.New(`禁止|不得|不能|不要|不可|切勿|严禁|不许|勿|仅限|只能|必须先|务必先`)
+	reProhibitionEN = lazyre.New(`(?i)\b(?:do not|don't|never|must not|mustn't|cannot|can't|forbid|prohibit|disallow|avoid|until|unless)\b`)
+	reListHeaderZH  = lazyre.New(`(?:约束|限制|禁区|禁止|规则|边界|原则|要求|注意事项)`)
+	reListHeaderEN  = lazyre.New(`(?i)\b(?:constraints?|rules?|restrictions?|boundaries|forbidden|requirements?|do not|don't)\b`)
 )
 
 type quotePair struct {
@@ -1408,8 +1408,8 @@ var (
 		"[agy-dart startup snapshot] Workspace:",
 		"[agy-fast startup snapshot] Workspace:",
 	}
-	reHostDeliveryMessage = regexp.MustCompile(`(?im)(?:^|\n)\s*\[Message\][ \t]+timestamp=\S+[ \t]+sender=\S+`)
-	reSubagentMsgWrapper  = regexp.MustCompile(`(?i)\[Message\]\s+timestamp=\S+\s+sender=[0-9a-f-]{8,}|<original_task>|<subagent_reminder>|\brunning as a subagent,\s*invoked by a caller agent\b`)
+	reHostDeliveryMessage = lazyre.New(`(?im)(?:^|\n)\s*\[Message\][ \t]+timestamp=\S+[ \t]+sender=\S+`)
+	reSubagentMsgWrapper  = lazyre.New(`(?i)\[Message\]\s+timestamp=\S+\s+sender=[0-9a-f-]{8,}|<original_task>|<subagent_reminder>|\brunning as a subagent,\s*invoked by a caller agent\b`)
 )
 
 func ExtractWorkspaceFromTranscript(txPath pathutil.Abs, conversationID string) string {

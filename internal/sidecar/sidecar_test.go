@@ -1156,3 +1156,130 @@ func TestUIPathTraversalRejected(t *testing.T) {
 		}
 	}
 }
+
+func TestHeaderMatchersValidAndAdversarial(t *testing.T) {
+	hostCases := []struct {
+		in   string
+		want bool
+	}{
+		{"127.0.0.1", true},
+		{"127.0.0.1:8765", true},
+		{" 127.0.0.1:1 ", true},
+		{"localhost", true},
+		{"LOCALHOST:65535", true},
+		{"LoCaLhOsT:80", true},
+		{"[::1]", true},
+		{"[::1]:8765", true},
+		{"", false},
+		{"127.0.0.1:", false},
+		{"127.0.0.1:123456", false},
+		{"127.0.0.1:80a", false},
+		{"127.0.0.2:8765", false},
+		{"127.0.0.1.evil.com", false},
+		{"evil.com", false},
+		{"localhost@evil.com", false},
+		{"localho\u017ft:8765", false},
+		{"[::2]:8765", false},
+		{"[::1]:", false},
+		{"0.0.0.0:8765", false},
+	}
+	for _, tc := range hostCases {
+		if got := IsAllowedHostHeader(tc.in); got != tc.want {
+			t.Fatalf("IsAllowedHostHeader(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+
+	originCases := []struct {
+		origin string
+		host   string
+		want   bool
+	}{
+		{"", "127.0.0.1:8765", true},
+		{"http://127.0.0.1:8765", "127.0.0.1:8765", true},
+		{"HTTP://LOCALHOST:80", "localhost", true},
+		{"http://localhost", "localhost:80", true},
+		{"http://[::1]:8765", "[::1]:8765", true},
+		{"https://127.0.0.1:8765", "127.0.0.1:8765", false},
+		{"HTTPS://localhost:8765", "localhost:8765", false},
+		{"http://127.0.0.1:9999", "127.0.0.1:8765", false},
+		{"http://localhost:8765", "127.0.0.1:8765", false},
+		{"http://127.0.0.1:8765/path", "127.0.0.1:8765", false},
+		{"http://127.0.0.1:8765?q=1", "127.0.0.1:8765", false},
+		{"http://localho\u017ft:8765", "localhost:8765", false},
+		{"http://evil.com:8765", "127.0.0.1:8765", false},
+		{"null", "127.0.0.1:8765", false},
+		{"ftp://127.0.0.1:8765", "127.0.0.1:8765", false},
+		{"http://127.0.0.1:123456", "127.0.0.1:123456", false},
+	}
+	for _, tc := range originCases {
+		if got := IsAllowedOriginHeader(tc.origin, tc.host); got != tc.want {
+			t.Fatalf("IsAllowedOriginHeader(%q, %q) = %v, want %v", tc.origin, tc.host, got, tc.want)
+		}
+	}
+
+	if !isLocalOrigin("https://127.0.0.1:443") || !isLocalOrigin("HTTPS://[::1]:8443") || isLocalOrigin("ws://127.0.0.1:80") {
+		t.Fatal("isLocalOrigin scheme check mismatch")
+	}
+
+	ctCases := []struct {
+		in   string
+		want bool
+	}{
+		{"application/json", true},
+		{"APPLICATION/JSON", true},
+		{"  Application/Json ; charset=utf-8  ", true},
+		{"application/json\t;charset=utf-8", true},
+		{"application/json;", true},
+		{"", false},
+		{"text/plain", false},
+		{"application/json-patch+json", false},
+		{"application/jsonx", false},
+		{"application/json foo", false},
+		{"text/html; application/json", false},
+		{"application/j\u017fon", false},
+	}
+	for _, tc := range ctCases {
+		if got := IsJSONContentType(tc.in); got != tc.want {
+			t.Fatalf("IsJSONContentType(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestPageRendererDefaultAndPreCachedUIAssets(t *testing.T) {
+	assets := agydart.Dashboard()
+	page, err := NewPageRenderer(assets, "1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !page.hasMarkers {
+		t.Fatal("expected dashboard index.html to use pre-split fast path")
+	}
+
+	plain := string(page.Render(store.UIAppearance{}, false, Token("tok<>&"), false))
+	if !strings.Contains(plain, `<html lang="en">`) {
+		t.Fatal("expected plain <html lang=\"en\"> without trailing space")
+	}
+	if !strings.Contains(plain, `<title>agy-dart Context Inspector</title>`) {
+		t.Fatal("expected default title")
+	}
+	if !strings.Contains(plain, `<meta name="agy-dart-token" content="tok&lt;&gt;&amp;">`) {
+		t.Fatal("expected escaped token meta tag")
+	}
+
+	h := NewHandler(nil, StandaloneFront("tok"), assets, page, nil)
+	reqOK := httptest.NewRequest(http.MethodGet, "/ui/styles.css", nil)
+	reqOK.Host = "127.0.0.1:8765"
+	recOK := httptest.NewRecorder()
+	h.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusOK || !strings.Contains(recOK.Header().Get("Content-Type"), "text/css") || recOK.Body.Len() == 0 {
+		t.Fatalf("GET /ui/styles.css: code=%d ct=%q len=%d", recOK.Code, recOK.Header().Get("Content-Type"), recOK.Body.Len())
+	}
+
+	reqMiss := httptest.NewRequest(http.MethodGet, "/ui/does-not-exist.js", nil)
+	reqMiss.Host = "127.0.0.1:8765"
+	recMiss := httptest.NewRecorder()
+	h.ServeHTTP(recMiss, reqMiss)
+	if recMiss.Code != http.StatusNotFound {
+		t.Fatalf("GET /ui/does-not-exist.js: code=%d, want 404", recMiss.Code)
+	}
+}

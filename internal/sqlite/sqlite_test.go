@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestFTS5PorterTrigramAndWAL(t *testing.T) {
@@ -237,5 +238,77 @@ func TestReadOnlyURIPathEscapesHashAndPercent(t *testing.T) {
 	}
 	if _, err := ro.Exec(`INSERT INTO notes VALUES ('should-fail')`); err == nil {
 		t.Fatal("expected write to fail on ReadOnly DB")
+	}
+}
+
+func TestBatchedPragmasApplied(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "pragmas.db")
+	rw, err := Open(dbPath, Options{BusyTimeout: 1234 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("Open rw: %v", err)
+	}
+	if _, err := rw.Exec(`CREATE TABLE seed (id INT)`); err != nil {
+		_ = rw.Close()
+		t.Fatalf("seed: %v", err)
+	}
+
+	var (
+		busyTimeout int
+		syncMode    int
+		autockpt    int
+		tempStore   int
+		cacheSize   int
+		journalMode string
+		queryOnly   int
+	)
+	if err := rw.QueryRow("PRAGMA busy_timeout").Scan(&busyTimeout); err != nil || busyTimeout != 1234 {
+		t.Fatalf("rw busy_timeout=%d err=%v, want 1234", busyTimeout, err)
+	}
+	if err := rw.QueryRow("PRAGMA synchronous").Scan(&syncMode); err != nil || syncMode != 1 {
+		t.Fatalf("rw synchronous=%d err=%v, want 1 (NORMAL)", syncMode, err)
+	}
+	if err := rw.QueryRow("PRAGMA wal_autocheckpoint").Scan(&autockpt); err != nil || autockpt != 1000 {
+		t.Fatalf("rw wal_autocheckpoint=%d err=%v, want 1000", autockpt, err)
+	}
+	if err := rw.QueryRow("PRAGMA temp_store").Scan(&tempStore); err != nil || tempStore != 2 {
+		t.Fatalf("rw temp_store=%d err=%v, want 2 (MEMORY)", tempStore, err)
+	}
+	if err := rw.QueryRow("PRAGMA cache_size").Scan(&cacheSize); err != nil || cacheSize != -16000 {
+		t.Fatalf("rw cache_size=%d err=%v, want -16000", cacheSize, err)
+	}
+	if err := rw.QueryRow("PRAGMA journal_mode").Scan(&journalMode); err != nil || !strings.EqualFold(journalMode, "wal") {
+		t.Fatalf("rw journal_mode=%q err=%v, want wal", journalMode, err)
+	}
+	_ = rw.Close()
+
+	ro, err := Open(dbPath, Options{ReadOnly: true, BusyTimeout: 4321 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("Open ro: %v", err)
+	}
+	defer ro.Close()
+
+	if err := ro.QueryRow("PRAGMA busy_timeout").Scan(&busyTimeout); err != nil || busyTimeout != 4321 {
+		t.Fatalf("ro busy_timeout=%d err=%v, want 4321", busyTimeout, err)
+	}
+	if err := ro.QueryRow("PRAGMA query_only").Scan(&queryOnly); err != nil || queryOnly != 1 {
+		t.Fatalf("ro query_only=%d err=%v, want 1", queryOnly, err)
+	}
+	if err := ro.QueryRow("PRAGMA temp_store").Scan(&tempStore); err != nil || tempStore != 2 {
+		t.Fatalf("ro temp_store=%d err=%v, want 2 (MEMORY)", tempStore, err)
+	}
+
+	mem, err := Open(":memory:", Options{BusyTimeout: 777 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("Open :memory:: %v", err)
+	}
+	defer mem.Close()
+	if err := mem.QueryRow("PRAGMA busy_timeout").Scan(&busyTimeout); err != nil || busyTimeout != 777 {
+		t.Fatalf("mem busy_timeout=%d err=%v, want 777", busyTimeout, err)
+	}
+	if err := mem.QueryRow("PRAGMA temp_store").Scan(&tempStore); err != nil || tempStore != 2 {
+		t.Fatalf("mem temp_store=%d err=%v, want 2 (MEMORY)", tempStore, err)
+	}
+	if err := mem.QueryRow("PRAGMA cache_size").Scan(&cacheSize); err != nil || cacheSize != -16000 {
+		t.Fatalf("mem cache_size=%d err=%v, want -16000", cacheSize, err)
 	}
 }

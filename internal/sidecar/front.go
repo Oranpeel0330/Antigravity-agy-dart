@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -22,12 +21,6 @@ import (
 )
 
 const MaxRequestBodyBytes int64 = 64 * 1024
-
-var (
-	localHostRe   = regexp.MustCompile(`^(?i)(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$`)
-	localOriginRe = regexp.MustCompile(`^(?i)https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$`)
-	jsonCTRe      = regexp.MustCompile(`^(?i)application/json(?:\s*;|$)`)
-)
 
 type Mode uint8
 
@@ -335,8 +328,69 @@ func guardSidecarMethod(r *http.Request, route Route) *Refusal {
 	return nil
 }
 
+func hasPrefixFoldASCII(s, lowerPrefix string) bool {
+	if len(s) < len(lowerPrefix) {
+		return false
+	}
+	for i := 0; i < len(lowerPrefix); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerPrefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f'
+}
+
+func isLocalHostPort(s string) bool {
+	var rest string
+	switch {
+	case hasPrefixFoldASCII(s, "127.0.0.1"):
+		rest = s[len("127.0.0.1"):]
+	case hasPrefixFoldASCII(s, "localhost"):
+		rest = s[len("localhost"):]
+	case strings.HasPrefix(s, "[::1]"):
+		rest = s[len("[::1]"):]
+	default:
+		return false
+	}
+	if rest == "" {
+		return true
+	}
+	if rest[0] != ':' {
+		return false
+	}
+	port := rest[1:]
+	if len(port) < 1 || len(port) > 5 {
+		return false
+	}
+	for i := 0; i < len(port); i++ {
+		if port[i] < '0' || port[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isLocalOrigin(s string) bool {
+	switch {
+	case hasPrefixFoldASCII(s, "http://"):
+		return isLocalHostPort(s[len("http://"):])
+	case hasPrefixFoldASCII(s, "https://"):
+		return isLocalHostPort(s[len("https://"):])
+	default:
+		return false
+	}
+}
+
 func IsAllowedHostHeader(hostHeader string) bool {
-	return localHostRe.MatchString(strings.TrimSpace(hostHeader))
+	return isLocalHostPort(strings.TrimSpace(hostHeader))
 }
 
 func IsAllowedOriginHeader(originHeader, hostHeader string) bool {
@@ -344,7 +398,7 @@ func IsAllowedOriginHeader(originHeader, hostHeader string) bool {
 	if trimmed == "" {
 		return true
 	}
-	if !localOriginRe.MatchString(trimmed) {
+	if !isLocalOrigin(trimmed) {
 		return false
 	}
 	originURL, err := url.Parse(trimmed)
@@ -399,7 +453,20 @@ func IsCrossSiteFetchHeader(secFetchSite string, allowSameSite bool) bool {
 }
 
 func IsJSONContentType(ct string) bool {
-	return jsonCTRe.MatchString(strings.TrimSpace(ct))
+	s := strings.TrimSpace(ct)
+	const prefix = "application/json"
+	if !hasPrefixFoldASCII(s, prefix) {
+		return false
+	}
+	rest := s[len(prefix):]
+	if rest == "" {
+		return true
+	}
+	i := 0
+	for i < len(rest) && isASCIIWhitespace(rest[i]) {
+		i++
+	}
+	return i < len(rest) && rest[i] == ';'
 }
 
 func TimingSafeTokenMatch(provided, expected string) bool {
@@ -477,6 +544,27 @@ func NewHandler(
 		routeMap[rt.Path] = rt
 	}
 
+	type cachedAsset struct {
+		data        []byte
+		contentType string
+	}
+	var uiAssets map[string]cachedAsset
+	if assets != nil {
+		uiAssets = make(map[string]cachedAsset)
+		_ = fs.WalkDir(assets, "ui", func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			if data, readErr := fs.ReadFile(assets, p); readErr == nil {
+				uiAssets[p] = cachedAsset{
+					data:        data,
+					contentType: assetContentType(p),
+				}
+			}
+			return nil
+		})
+	}
+
 	runGuards := func(w http.ResponseWriter, r *http.Request, rt Route) bool {
 		for _, g := range f.Guards {
 			if ref := g(r, rt); ref != nil {
@@ -544,16 +632,16 @@ func NewHandler(
 				http.Error(w, f.NotFoundBody, http.StatusNotFound)
 				return
 			}
-			data, err := fs.ReadFile(assets, cleanRel)
-			if err != nil {
+			asset, ok := uiAssets[cleanRel]
+			if !ok {
 				http.Error(w, f.NotFoundBody, http.StatusNotFound)
 				return
 			}
-			w.Header().Set("Content-Type", assetContentType(cleanRel))
+			w.Header().Set("Content-Type", asset.contentType)
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(data)
+			_, _ = w.Write(asset.data)
 			return
 		}
 

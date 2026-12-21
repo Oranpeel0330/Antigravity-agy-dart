@@ -2,9 +2,10 @@ package edit
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"agy-dart/internal/lazyre"
 )
 
 func (r Receipt) Markdown() string {
@@ -77,8 +78,8 @@ func writeAppliedLine(b *strings.Builder, a AppliedFile) {
 }
 
 var (
-	appliedCreatedRE = regexp.MustCompile(`^-\s+(.+?):\s+created,\s+lines\s+([+-]?\d+)$`)
-	appliedUpdatedRE = regexp.MustCompile(`^-\s+(.+?):\s+updated\s+\((\d+)\s+match(?:es)?\),\s+lines\s+([+-]?\d+)$`)
+	appliedCreatedRE = lazyre.New(`^-\s+(.+?):\s+created,\s+lines\s+([+-]?\d+)$`)
+	appliedUpdatedRE = lazyre.New(`^-\s+(.+?):\s+updated\s+\((\d+)\s+match(?:es)?\),\s+lines\s+([+-]?\d+)$`)
 )
 
 func ParseReceipt(markdown string) (Receipt, bool) {

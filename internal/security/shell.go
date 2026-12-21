@@ -1,9 +1,10 @@
 package security
 
 import (
-	"regexp"
 	"runtime"
 	"strings"
+
+	"agy-dart/internal/lazyre"
 )
 
 type Shell uint8
@@ -16,13 +17,13 @@ const (
 )
 
 var (
-	unsafeShellMetaRE = regexp.MustCompile("[\r\n\\x00|;&<>`$()%!{}]")
-	unsafeAtSplatRE   = regexp.MustCompile(`(?:^|\s)@|@[({"']`)
-	leadingSafeCDRE   = regexp.MustCompile(`(?i)^(cd(?:\s+/d)?\s+)("(?:[^"\x60$%()|;&<>!^{}@\x00\r\n]+)"|'(?:[^'\x60$%()|;&<>!^{}@\x00\r\n]+)'|[^\s"'\x60$%()|;&<>!^{}@\x00\r\n]+)(\s+&&\s+)([\s\S]+)$`)
-	trailingStderrRE  = regexp.MustCompile(`^([\s\S]+?)\s+(2>&1)$`)
-	winGluedCDRE      = regexp.MustCompile(`(?i)^/d(?:[A-Za-z]:|\\)`)
-	winGluedCDExtraRE = regexp.MustCompile(`(?i)^/d[^/]`)
-	gitCmdHeadRE      = regexp.MustCompile(`(?i)^git(?:\s+-\S+(?:\s+\S+)?)*\s+(diff|log|show)\b`)
+	unsafeShellMetaRE = lazyre.New("[\r\n\\x00|;&<>`$()%!{}]")
+	unsafeAtSplatRE   = lazyre.New(`(?:^|\s)@|@[({"']`)
+	leadingSafeCDRE   = lazyre.New(`(?i)^(cd(?:\s+/d)?\s+)("(?:[^"\x60$%()|;&<>!^{}@\x00\r\n]+)"|'(?:[^'\x60$%()|;&<>!^{}@\x00\r\n]+)'|[^\s"'\x60$%()|;&<>!^{}@\x00\r\n]+)(\s+&&\s+)([\s\S]+)$`)
+	trailingStderrRE  = lazyre.New(`^([\s\S]+?)\s+(2>&1)$`)
+	winGluedCDRE      = lazyre.New(`(?i)^/d(?:[A-Za-z]:|\\)`)
+	winGluedCDExtraRE = lazyre.New(`(?i)^/d[^/]`)
+	gitCmdHeadRE      = lazyre.New(`(?i)^git(?:\s+-\S+(?:\s+\S+)?)*\s+(diff|log|show)\b`)
 )
 
 func hasUnquotedHash(cmd string) bool {

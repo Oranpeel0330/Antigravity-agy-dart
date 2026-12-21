@@ -229,3 +229,138 @@ func TestKindGit(t *testing.T) {
 		t.Fatal("expected unsafe -c flag to be rejected")
 	}
 }
+
+func TestFastSearchKelvinUnicodeCJKCRLFAndRegexNarrowing(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"kelvin.txt": "line1\r\nvar \u212aelvin = 300\r\nline3\r\n",
+		"dotted.txt": "city \u0130stanbul\r\n",
+		"longs.txt":  "token \u017felect\r\n",
+		"cjk.txt":    "第一行\r\n關鍵字搜尋目標\r\n第三行\r\n",
+		"ctx.txt":    "l1\r\nhit alpha\r\nl3\r\nhit alpha\r\nl5\r\nhit alpha\r\nl7\r\n",
+		"plain.txt":  "nothing here\r\nFooBarBaz\r\n",
+	}
+	for rel, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, rel), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws, err := index.BuildWorkspace(pathutil.Abs(dir), 32<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resK, err := RunIndexed(ws, Query{Kind: KindText, Pattern: "kelvin"})
+	if err != nil || len(resK.Files) != 1 || resK.Files[0].File != "kelvin.txt" {
+		t.Fatalf("expected Kelvin U+212A text match, got %+v err=%v", resK, err)
+	}
+	resKR, err := RunIndexed(ws, Query{Kind: KindRegex, Pattern: "kelvin"})
+	if err != nil || len(resKR.Files) != 1 || resKR.Files[0].File != "kelvin.txt" {
+		t.Fatalf("expected Kelvin U+212A regex match, got %+v err=%v", resKR, err)
+	}
+	resI, err := RunIndexed(ws, Query{Kind: KindText, Pattern: "i"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundDotted := false
+	for _, fm := range resI.Files {
+		if fm.File == "dotted.txt" {
+			foundDotted = true
+		}
+	}
+	if !foundDotted {
+		t.Fatalf("expected dotted I U+0130 match for 'i', got %+v", resI.Files)
+	}
+	resS, err := RunIndexed(ws, Query{Kind: KindRegex, Pattern: "select"})
+	if err != nil || len(resS.Files) != 1 || resS.Files[0].File != "longs.txt" {
+		t.Fatalf("expected long-s U+017F regex match for 'select', got %+v err=%v", resS, err)
+	}
+	resCJK, err := RunIndexed(ws, Query{Kind: KindText, Pattern: "關鍵字搜尋", ContextLines: 1})
+	if err != nil || len(resCJK.Files) != 1 || resCJK.Files[0].File != "cjk.txt" || len(resCJK.Files[0].Lines) != 3 {
+		t.Fatalf("expected CJK CRLF match with 1-line context, got %+v err=%v", resCJK, err)
+	}
+	for _, lm := range resCJK.Files[0].Lines {
+		if strings.Contains(lm.Text, "\r") {
+			t.Fatalf("expected CR stripped from %q", lm.Text)
+		}
+	}
+	resCtx, err := RunIndexed(ws, Query{Kind: KindText, Pattern: "hit alpha", SubPath: "ctx.txt", ContextLines: 1, MaxResults: 2})
+	if err != nil || !resCtx.Truncated || resCtx.TotalMatches != 2 {
+		t.Fatalf("expected truncated 2 matches with context, got %+v err=%v", resCtx, err)
+	}
+	resAlt, err := RunIndexed(ws, Query{Kind: KindRegex, Pattern: "FooBarBaz|kelvin"})
+	if err != nil || len(resAlt.Files) != 2 {
+		t.Fatalf("expected 2 files for alternate regex, got %+v err=%v", resAlt, err)
+	}
+	resConcat, err := RunIndexed(ws, Query{Kind: KindRegex, Pattern: `Foo\w+Baz`, CaseSensitive: true})
+	if err != nil || len(resConcat.Files) != 1 || resConcat.Files[0].File != "plain.txt" {
+		t.Fatalf("expected plain.txt for concat regex, got %+v err=%v", resConcat, err)
+	}
+}
+
+func TestSearchLineAnchoredRegexUnicodeFoldMultilineCRLF(t *testing.T) {
+	cases := []struct {
+		name     string
+		file     string
+		content  string
+		pattern  string
+		wantText string
+	}{
+		{"kelvin_lf", "kelvin_lf.txt", "line1\n\u212aelvin\nline3\n", `^kelvin$`, "\u212aelvin"},
+		{"socks_lf", "socks_lf.txt", "line1\n\u017focks\nline3\n", `^socks$`, "\u017focks"},
+		{"kelvin_crlf", "kelvin_crlf.txt", "line1\r\n\u212aelvin\r\nline3\r\n", `^kelvin$`, "\u212aelvin"},
+		{"socks_crlf", "socks_crlf.txt", "line1\r\n\u017focks\r\nline3\r\n", `^socks$`, "\u017focks"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			ws, err := index.BuildWorkspace(pathutil.Abs(dir), 32<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := Query{Kind: KindRegex, Pattern: tc.pattern, CaseSensitive: false, Multiline: false}
+			for _, run := range []struct {
+				mode string
+				fn   func(Query) (Result, error)
+			}{
+				{"indexed", func(q Query) (Result, error) { return RunIndexed(ws, q) }},
+				{"cold", func(q Query) (Result, error) { return ColdSearch(dir, q) }},
+			} {
+				res, err := run.fn(q)
+				if err != nil {
+					t.Fatalf("%s: search %q failed: %v", run.mode, tc.pattern, err)
+				}
+				if len(res.Files) != 1 || res.Files[0].File != tc.file || len(res.Files[0].Lines) != 1 {
+					t.Fatalf("%s: expected 1 hit in %s, got %+v", run.mode, tc.file, res.Files)
+				}
+				got := res.Files[0].Lines[0]
+				if got.LineNumber != 2 || got.Text != tc.wantText || !got.IsMatch {
+					t.Fatalf("%s: expected line 2 %q (IsMatch=true), got %+v", run.mode, tc.wantText, got)
+				}
+			}
+		})
+	}
+	t.Run("no_false_positive_literal_branch", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "nonmatch.txt"), []byte("300\u212a\r\n\u017foup\r\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ws, err := index.BuildWorkspace(pathutil.Abs(dir), 32<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pat := range []string{"kelvin", "socks", "^kelvin$", "^socks$"} {
+			q := Query{Kind: KindRegex, Pattern: pat, CaseSensitive: false, Multiline: false}
+			res, err := RunIndexed(ws, q)
+			if err != nil {
+				t.Fatalf("search %q failed: %v", pat, err)
+			}
+			if res.TotalMatches != 0 || len(res.Files) != 0 {
+				t.Fatalf("expected 0 matches for %q on non-matching unicode-fold lines, got %+v", pat, res)
+			}
+		}
+	})
+}

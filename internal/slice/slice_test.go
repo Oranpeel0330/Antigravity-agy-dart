@@ -1,9 +1,11 @@
 package slice
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -117,5 +119,92 @@ func TestReadBoundarySensitiveBinaryAndSize(t *testing.T) {
 	}
 	if !respIdx.FromIndex || strings.Join(respIdx.Segments[0].Lines, ",") != "line1,line2" {
 		t.Fatalf("unexpected indexed response: %+v", respIdx)
+	}
+}
+
+func referenceSlice(data []byte, ranges []Range) (int, []Segment) {
+	lines := strings.Split(string(data), "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	for i := range lines {
+		lines[i] = strings.TrimSuffix(lines[i], "\r")
+	}
+	segs := make([]Segment, 0, len(ranges))
+	for _, r := range ranges {
+		s := r.Start
+		e := r.End
+		if s < 1 {
+			s = 1
+		}
+		if e <= 0 || e > len(lines) {
+			e = len(lines)
+		}
+		if s > e || s > len(lines) {
+			segs = append(segs, Segment{Start: s, End: e, Lines: []string{}})
+			continue
+		}
+		segLines := make([]string, e-s+1)
+		copy(segLines, lines[s-1:e])
+		segs = append(segs, Segment{Start: s, End: e, Lines: segLines})
+	}
+	return len(lines), segs
+}
+
+func TestReadSafeEdgeCasesAndMultiRangeParity(t *testing.T) {
+	dir := t.TempDir()
+	root, err := pathutil.ConfirmRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var bigBuf strings.Builder
+	for i := 1; i <= 2000; i++ {
+		if i%3 == 0 {
+			fmt.Fprintf(&bigBuf, "row %d 中文測試\r\n", i)
+		} else {
+			fmt.Fprintf(&bigBuf, "row %d plain\n", i)
+		}
+	}
+
+	files := map[string]string{
+		"empty.txt":     "",
+		"single_lf.txt": "\n",
+		"single_cl.txt": "\r\n",
+		"bare_cr.txt":   "alpha\r",
+		"no_eol.txt":    "a\nb\nc",
+		"crlf_eol.txt":  "a\r\n\r\nb\r\n",
+		"big.txt":       bigBuf.String(),
+	}
+	rangeSets := [][]Range{
+		{{1, 1}},
+		{{0, 0}},
+		{{2, 3}, {1, 2}, {2, 2}},
+		{{5, 2}, {100, 200}},
+		{{1995, 2005}, {1, 3}, {500, 502}},
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sp, err := root.ResolveSafe(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rs := range rangeSets {
+			wantTotal, wantSegs := referenceSlice([]byte(content), rs)
+			got, err := ReadSafe(nil, sp, rs, false)
+			if err != nil {
+				t.Fatalf("%s ranges=%v ReadSafe error: %v", name, rs, err)
+			}
+			if got.TotalLines != wantTotal || len(got.Segments) != len(wantSegs) {
+				t.Fatalf("%s ranges=%v total/segs mismatch: got (%d,%d) want (%d,%d)", name, rs, got.TotalLines, len(got.Segments), wantTotal, len(wantSegs))
+			}
+			for i := range wantSegs {
+				if got.Segments[i].Start != wantSegs[i].Start || got.Segments[i].End != wantSegs[i].End || !slices.Equal(got.Segments[i].Lines, wantSegs[i].Lines) {
+					t.Fatalf("%s ranges=%v seg %d mismatch: got %+v want %+v", name, rs, i, got.Segments[i], wantSegs[i])
+				}
+			}
+		}
 	}
 }

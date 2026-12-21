@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -8,9 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -18,20 +19,21 @@ import (
 	"unicode/utf8"
 
 	"agy-dart/internal/identity"
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/utf8cap"
 )
 
 var sourceCounter atomic.Int64
 
 var (
-	porterQueryTokRE  = regexp.MustCompile(`[a-zA-Z0-9_\x{0080}-\x{ffff}]+`)
-	triQueryTokRE     = regexp.MustCompile(`[a-zA-Z0-9_\x{0080}-\x{ffff}]{3,}`)
-	shortCJKExtractRE = regexp.MustCompile(`[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]+`)
-	shortCJKExactRE   = regexp.MustCompile(`^[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]{2}$`)
-	mdHeadingSignalRE = regexp.MustCompile(`(?m)^#{1,6}\s+\S`)
-	mdExtRE           = regexp.MustCompile(`(?i)\.(?:md|mdx|markdown|mdown|mkd)$`)
-	mdFenceRE         = regexp.MustCompile("^(\\s*)(`{3,}|~{3,})(.*)$")
-	snippetTokenRE    = regexp.MustCompile(`[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]{2,}`)
+	porterQueryTokRE  = lazyre.New(`[a-zA-Z0-9_\x{0080}-\x{ffff}]+`)
+	triQueryTokRE     = lazyre.New(`[a-zA-Z0-9_\x{0080}-\x{ffff}]{3,}`)
+	shortCJKExtractRE = lazyre.New(`[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]+`)
+	shortCJKExactRE   = lazyre.New(`^[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]{2}$`)
+	mdHeadingSignalRE = lazyre.New(`(?m)^#{1,6}\s+\S`)
+	mdExtRE           = lazyre.New(`(?i)\.(?:md|mdx|markdown|mdown|mkd)$`)
+	mdFenceRE         = lazyre.New("^(\\s*)(`{3,}|~{3,})(.*)$")
+	snippetTokenRE    = lazyre.New(`[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]{2,}`)
 )
 
 type Chunk struct {
@@ -489,6 +491,16 @@ func computeWorkspaceMemorySessionIDs(worktree string) []string {
 	return out
 }
 
+func (db *DB) IndexContent(in IndexInput) (SourceRef, error) {
+	var ref SourceRef
+	err := db.Update(context.Background(), func(tx *Tx) error {
+		var idxErr error
+		ref, idxErr = tx.IndexContent(in)
+		return idxErr
+	})
+	return ref, err
+}
+
 func (q Q) IndexContent(in IndexInput) (SourceRef, error) {
 	sid := string(in.SessionID)
 	if sid == "" {
@@ -512,8 +524,10 @@ func (q Q) IndexContent(in IndexInput) (SourceRef, error) {
 		lbl = "untitled"
 	}
 
-	sum := sha256.Sum256([]byte(in.Content))
-	contentHash := hex.EncodeToString(sum[:])
+	h := sha256.New()
+	_, _ = io.WriteString(h, in.Content)
+	var sum [sha256.Size]byte
+	contentHash := hex.EncodeToString(h.Sum(sum[:0]))
 	totalBytes := len(in.Content)
 	now := time.Now().UnixMilli()
 
@@ -568,22 +582,34 @@ func (q Q) IndexContent(in IndexInput) (SourceRef, error) {
 		return SourceRef{}, err
 	}
 
-	for i, ch := range chunks {
-		title := ch.Title
-		if title == "" {
-			title = lbl
-		}
-		if _, err := q.qe.Exec(
+	if len(chunks) > 0 {
+		chunkStmt, err := q.qe.Prepare(
 			"INSERT INTO chunks (source_id, session_id, worktree, agent, ord, body, title) VALUES (?, ?, ?, ?, ?, ?, ?)",
-			id, sid, wt, ag, i, ch.Body, title,
-		); err != nil {
+		)
+		if err != nil {
 			return SourceRef{}, err
 		}
-		if _, err := q.qe.Exec(
+		defer chunkStmt.Close()
+
+		triStmt, err := q.qe.Prepare(
 			"INSERT INTO chunks_tri (source_id, session_id, ord, body) VALUES (?, ?, ?, ?)",
-			id, sid, i, ch.Body,
-		); err != nil {
+		)
+		if err != nil {
 			return SourceRef{}, err
+		}
+		defer triStmt.Close()
+
+		for i, ch := range chunks {
+			title := ch.Title
+			if title == "" {
+				title = lbl
+			}
+			if _, err := chunkStmt.Exec(id, sid, wt, ag, i, ch.Body, title); err != nil {
+				return SourceRef{}, err
+			}
+			if _, err := triStmt.Exec(id, sid, i, ch.Body); err != nil {
+				return SourceRef{}, err
+			}
 		}
 	}
 
