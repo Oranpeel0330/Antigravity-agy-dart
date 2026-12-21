@@ -991,6 +991,18 @@ func TestInspectionCapBoundaries(t *testing.T) {
 		}
 		return cmd
 	}
+	wrapAlternating := func(inner string, startWithEnv bool, levels int) string {
+		cmd := inner
+		for i := levels - 1; i >= 0; i-- {
+			isEnv := (i%2 == 0) == startWithEnv
+			if isEnv {
+				cmd = "env -S '" + strings.ReplaceAll(cmd, "'", `'\''`) + "'"
+			} else {
+				cmd = "sh -c '" + strings.ReplaceAll(cmd, "'", `'\''`) + "'"
+			}
+		}
+		return cmd
+	}
 
 	const capDenyMsg = "[agy-dart sensitive-file] Command exceeds wrapper/shell inspection depth limit and cannot be verified, blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny."
 	for _, tc := range []struct {
@@ -1000,12 +1012,18 @@ func TestInspectionCapBoundaries(t *testing.T) {
 	}{
 		{"env_511_i_allow", "env " + strings.Repeat("-i ", 511) + "echo ok", "allow"},
 		{"env_512_i_deny", "env " + strings.Repeat("-i ", 512) + "echo ok", "deny"},
+		{"env_8_assigns_allow", "A=1 B=2 C=3 D=4 E=5 F=6 G=7 H=8 echo ok", "allow"},
+		{"env_4_command_allow", "env command env command env command env command echo ok", "allow"},
 		{"sh_5_allow", wrapSingleSh("echo ok", 5), "allow"},
 		{"sh_6_deny", wrapSingleSh("echo ok", 6), "deny"},
 		{"env_5_nested_s_single_allow", wrapSingleEnvS("echo ok", 5), "allow"},
 		{"env_6_nested_s_single_deny", wrapSingleEnvS("echo ok", 6), "deny"},
 		{"env_5_nested_s_double_allow", wrapDoubleEnvS("echo ok", 5), "allow"},
 		{"env_6_nested_s_double_deny", wrapDoubleEnvS("echo ok", 6), "deny"},
+		{"alt_5_env_first_allow", wrapAlternating("echo ok", true, 5), "allow"},
+		{"alt_5_sh_first_allow", wrapAlternating("echo ok", false, 5), "allow"},
+		{"alt_6_env_first_deny", wrapAlternating("echo ok", true, 6), "deny"},
+		{"alt_6_sh_first_deny", wrapAlternating("echo ok", false, 6), "deny"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env, dbPath := newEnv("deny")
@@ -1032,10 +1050,39 @@ func TestInspectionCapBoundaries(t *testing.T) {
 		name string
 		cmd  string
 	}{
-		{"single", wrapSingleEnvS("echo ok", 6)},
-		{"double", wrapDoubleEnvS("echo ok", 6)},
+		{"alt_5_env_first_cat_env", wrapAlternating("cat .env", true, 5)},
+		{"alt_5_sh_first_cat_env", wrapAlternating("cat .env", false, 5)},
 	} {
-		t.Run("env_6_nested_s_"+tc.name+"_warn_and_off", func(t *testing.T) {
+		t.Run(tc.name+"_direct_sensitive_deny", func(t *testing.T) {
+			env, dbPath := newEnv("deny")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            ws,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+			}, env)
+			assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if dec := extractDecision(t, out); dec != "deny" {
+				t.Fatalf("%s: got %q, want deny (raw=%s)", tc.name, dec, out)
+			}
+			if !strings.Contains(out, "[agy-dart sensitive-file]") || strings.Contains(out, "inspection depth limit") {
+				t.Fatalf("%s: want direct sensitive-file deny without depth limit message (raw=%s)", tc.name, out)
+			}
+			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+				t.Fatalf("%s broke 0-SQLite fast path (db stat err=%v)", tc.name, err)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		cmd  string
+	}{
+		{"env_6_nested_s_single", wrapSingleEnvS("echo ok", 6)},
+		{"env_6_nested_s_double", wrapDoubleEnvS("echo ok", 6)},
+		{"alt_6_env_first", wrapAlternating("echo ok", true, 6)},
+		{"alt_6_sh_first", wrapAlternating("echo ok", false, 6)},
+	} {
+		t.Run(tc.name+"_warn_and_off", func(t *testing.T) {
 			warnEnv, warnDB := newEnv("warn")
 			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
 				"conversationId": "c1",
@@ -1317,6 +1364,110 @@ func TestEnvSplitFallbackActiveCwdOnly(t *testing.T) {
 		assertSingleJSONLineZeroStderr(t, code, out, errStr)
 		if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "Sensitive file guard warning") {
 			t.Fatalf("sens_dir warn: got %q, want warning deny (raw=%s)", dec, out)
+		}
+	})
+}
+
+func TestStandaloneAmpersandAndEscapedSplitRegression(t *testing.T) {
+	ws := t.TempDir()
+	newEnv := func(mode string) (config.MapEnv, string) {
+		dbPath := filepath.Join(t.TempDir(), "context.db")
+		return config.MapEnv{
+			Vars: map[string]string{
+				"AGY_DART_DB_PATH":                dbPath,
+				"AGY_DART_CONFIG_PATH":            filepath.Join(t.TempDir(), "missing.json"),
+				"AGY_DART_SENSITIVE_FILE_GUARD":   mode,
+				"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+			},
+			HomeDir: ws,
+			CwdDir:  ws,
+		}, dbPath
+	}
+	wrapSingleSh := func(inner string, levels int) string {
+		cmd := inner
+		for range levels {
+			cmd = "sh -c '" + strings.ReplaceAll(cmd, "'", `'\''`) + "'"
+		}
+		return cmd
+	}
+
+	const capDenyMsg = "[agy-dart sensitive-file] Command exceeds wrapper/shell inspection depth limit and cannot be verified, blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny."
+	for _, tc := range []struct {
+		name    string
+		cmd     string
+		want    string
+		wantSub string
+	}{
+		{"bg_cat_env", `echo ok & cat .env`, "deny", "[agy-dart sensitive-file]"},
+		{"bg_sh_cat_env", `echo ok & sh -c 'cat .env'`, "deny", "[agy-dart sensitive-file]"},
+		{"bg_sh_6_cap", `echo ok & ` + wrapSingleSh("echo ok", 6), "deny", capDenyMsg},
+		{"esc_pipe_amp_cat_env", `echo ok \|& cat .env`, "deny", "[agy-dart sensitive-file]"},
+		{"esc_gt_amp_cat_env", `echo ok \>& cat .env`, "deny", "[agy-dart sensitive-file]"},
+		{"esc_lt_amp_cat_env", `echo ok \<& cat .env`, "deny", "[agy-dart sensitive-file]"},
+		{"esc_pipe_amp_sh_cat_env", `echo ok \|& sh -c 'cat .env'`, "deny", "[agy-dart sensitive-file]"},
+		{"esc_pipe_amp_sh_6_cap", `echo ok \|& ` + wrapSingleSh("echo ok", 6), "deny", capDenyMsg},
+		{"double_bs_pipe_amp_sh_cat_env", `echo ok \\|& sh -c 'cat .env'`, "deny", "[agy-dart sensitive-file]"},
+		{"pipe_amp_cat_env", `echo ok |& cat .env`, "deny", "[agy-dart sensitive-file]"},
+		{"pipe_amp_sh_cat_env", `echo ok |& sh -c 'cat .env'`, "deny", "[agy-dart sensitive-file]"},
+		{"redir_2_gt_amp_1", `echo ok 2>&1`, "allow", ""},
+		{"redir_amp_gt_devnull", `echo ok &> /dev/null`, "allow", ""},
+		{"esc_pipe_amp_echo_hi", `echo ok \|& echo hi`, "allow", ""},
+		{"pipe_amp_echo_hi", `echo ok |& echo hi`, "allow", ""},
+	} {
+		t.Run("deny_mode_"+tc.name, func(t *testing.T) {
+			env, dbPath := newEnv("deny")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            ws,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+			}, env)
+			assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if dec := extractDecision(t, out); dec != tc.want {
+				t.Fatalf("%s: got %q, want %q (raw=%s)", tc.name, dec, tc.want, out)
+			}
+			if tc.wantSub != "" && !strings.Contains(out, tc.wantSub) {
+				t.Fatalf("%s: missing substring %q (raw=%s)", tc.name, tc.wantSub, out)
+			}
+			if tc.name == "bg_cat_env" || tc.name == "bg_sh_cat_env" || tc.name == "esc_pipe_amp_cat_env" || tc.name == "esc_gt_amp_cat_env" || tc.name == "esc_lt_amp_cat_env" || tc.name == "esc_pipe_amp_sh_cat_env" || tc.name == "double_bs_pipe_amp_sh_cat_env" {
+				if strings.Contains(out, "inspection depth limit") {
+					t.Fatalf("%s: expected direct sensitive-file deny, not cap deny (raw=%s)", tc.name, out)
+				}
+			}
+			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+				t.Fatalf("%s broke 0-SQLite fast path (db stat err=%v)", tc.name, err)
+			}
+		})
+	}
+
+	t.Run("warn_two_strike_bg_cat_env", func(t *testing.T) {
+		warnWS := t.TempDir()
+		if err := os.WriteFile(filepath.Join(warnWS, ".env"), []byte("PLACEHOLDER=1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env, dbPath := newEnv("warn")
+		env.HomeDir = warnWS
+		env.CwdDir = warnWS
+		cmd := `echo ok & cat .env`
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            warnWS,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, env)
+		assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if dec := extractDecision(t, out); dec != "deny" || !strings.Contains(out, "Sensitive file guard warning") {
+			t.Fatalf("warn strike 1: got %q, want warning deny (raw=%s)", dec, out)
+		}
+		if _, err := os.Stat(dbPath); err != nil {
+			t.Fatalf("warn strike 1 did not persist confirm DB (err=%v)", err)
+		}
+		code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c1",
+			"cwd":            warnWS,
+			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
+		}, env)
+		assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if dec := extractDecision(t, out); dec != "allow" {
+			t.Fatalf("warn strike 2: got %q, want allow (raw=%s)", dec, out)
 		}
 	})
 }
