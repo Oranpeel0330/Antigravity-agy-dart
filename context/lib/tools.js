@@ -1671,10 +1671,11 @@ export function createTools({
         path: expandedFile || null,
         ok: result.ok ? 1 : 0,
         exitCode: result.exitCode,
-        bytes: emittedRawBytes,
+        bytes: resultRawBytes,
         body: returnedText,
-        sandboxBytes: emittedRawBytes,
-        returnedBytes
+        sandboxBytes: archiveIncomplete ? 0 : resultRawBytes,
+        returnedBytes,
+        outputBytes: Buffer.byteLength(JSON.stringify(responseObj))
       });
 
       return responseObj;
@@ -1691,7 +1692,7 @@ export function createTools({
       const cmdList = (Array.isArray(commands) ? commands : [commands]).filter(Boolean);
       const outputs = [];
       let failures = 0, firstFailure = "";
-      let captureByteDelta = 0;
+      let totalRawBytes = 0;
       let pemRedactions = 0;
       let archiveIncomplete = false;
       const spills = new Map();
@@ -1712,7 +1713,7 @@ export function createTools({
         if (spill) spills.set(outputs.length, { spill, header: redactSecrets(header, { force: true }).text });
         archiveIncomplete ||= incomplete;
         const text = `${header}${stdout}${stderr ? "\n[stderr]\n" + stderr : ""}\n`;
-        if (res.truncated) captureByteDelta += res.rawBytes - Buffer.byteLength(stdout) - Buffer.byteLength(stderr);
+        totalRawBytes += res.rawBytes;
         outputs.push(text);
       }
 
@@ -1723,7 +1724,6 @@ export function createTools({
       redactedBatch.redactedCount += pemRedactions;
       const sections = redactedBatch.text.split(boundary);
       const combined = sections.join("\n");
-      const totalRawBytes = Buffer.byteLength(combined, "utf8") + captureByteDelta;
       const executionReceipt = isAnonymousSession(sessionId) ? randomBytes(16).toString("hex") : null;
       const indexed = indexExecutionArchive(store, {
         sessionId,
@@ -1800,8 +1800,9 @@ export function createTools({
         ok: failures ? 0 : 1,
         bytes: totalRawBytes,
         body: returnedContent,
-        sandboxBytes: totalRawBytes,
-        returnedBytes
+        sandboxBytes: archiveIncomplete ? 0 : totalRawBytes,
+        returnedBytes,
+        outputBytes: Buffer.byteLength(JSON.stringify(batchResp))
       });
 
       return batchResp;
@@ -2503,17 +2504,18 @@ export function createTools({
 
       const s = { ...store.getStats(sessionId), ...await idleWakeupDiagnostics(store, sessionId) };
       const ghost = store.getGhostStats(sessionId);
-      const featureRoi = store.getFeatureRoi(sessionId);
+      const featureRoi = store.getFeatureRoi(sessionId, { ghost });
       const bd = s.breakdown || {};
       const reportLines = [
         "────────────────────────────────────────────────────────────────────────────────",
         ` agy-dart context stats [session: ${sessionId}]`,
         "────────────────────────────────────────────────────────────────────────────────",
         `  Total Operations:      ${s.calls} (exec:${bd.executions || 0}, idx:${bd.indexes || 0}, fast:${bd.fastTools || 0}, cli-filter:${bd.cliFilters || 0}, dedup:${bd.dedups || 0}, blocked:${bd.interceptions || 0})`,
-        `  Raw Data Handled:      ${formatBytes(s.totalRawBytes)}`,
-        `  Data Fed into LLM:     ${formatBytes(s.totalReturnedBytes)}`,
-        `  Tokens Kept Out:       ~${s.tokensKeptOut.toLocaleString()} tokens (${formatBytes(s.keptOutBytes)})`,
-        `  Reduction Rate:        ${s.savingsPercent}% saved`
+        `  Comparable output:     ${formatBytes(s.totalRawBytes)}`,
+        `  Tool replies:          ${formatBytes(s.totalReturnedBytes)} (retrieved ${formatBytes(bd.retrievedBytes)})`,
+        `  Output balance:        ${s.netBytes} B (${s.savingsPercent}% reduction)`,
+        `  Rough equivalent:      ~${s.tokensKeptOut.toLocaleString()} tokens (${s.tokenEstimate})`,
+        `  Excluded:              ${bd.legacyCalls} legacy calls, ${formatBytes(bd.hintBytes)} of guard hints`
       ];
       if (ghost.totalBlocked > 0) {
         reportLines.push(
@@ -2522,8 +2524,8 @@ export function createTools({
       }
       reportLines.push(
         "",
-        `  Without agy-dart       ${renderBar(1.0)}  ${formatBytes(s.totalRawBytes)}`,
-        `  With agy-dart          ${renderBar(s.totalRawBytes > 0 ? s.totalReturnedBytes / s.totalRawBytes : 0)}  ${formatBytes(s.totalReturnedBytes)}`,
+        `  Baseline output        ${renderBar(1.0)}  ${formatBytes(s.totalRawBytes)}`,
+        `  Tool replies           ${renderBar(s.totalRawBytes > 0 ? s.totalReturnedBytes / s.totalRawBytes : 0)}  ${formatBytes(s.totalReturnedBytes)}`,
         "────────────────────────────────────────────────────────────────────────────────"
       );
       const report = reportLines.join("\n");

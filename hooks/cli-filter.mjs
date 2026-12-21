@@ -657,6 +657,11 @@ async function main() {
     missingTail: Boolean(missingTail || drainNote),
     sourceId
   });
+  const text = filtered.filteredText;
+  const output = text && !text.endsWith("\n") ? text + "\n" : text;
+  // Directory and spawn errors have a diagnostic but no child output.
+  const { outTotalBytes = 0, errTotalBytes = 0 } = res;
+  const emittedBytes = outTotalBytes + (res.mergedStderr ? 0 : errTotalBytes);
 
   // Record telemetry & session verification checkpoint for Sidecar dashboard, ctx_stats & ctx_resume
   try {
@@ -666,23 +671,22 @@ async function main() {
         effectiveSessionId = store.resolveRootSessionId(sessionId);
       }
     }
-    if (filtered.wasFiltered || rawBytes > 0) {
-      store.recordEvent({
-        sessionId: effectiveSessionId,
-        worktree: effectiveCwd,
-        agent: "antigravity",
-        kind: "cli_filter",
-        tool: "run_command",
-        key: ruleId || "generic",
-        path: safeOriginalCommand.slice(0, 120),
-        ok: res.exitCode === 0 ? 1 : 0,
-        exitCode: res.exitCode,
-        bytes: filtered.rawBytes,
-        body: filtered.filteredText.slice(0, 500),
-        sandboxBytes: filtered.rawBytes,
-        returnedBytes: filtered.filteredBytes
-      });
-    }
+    store.recordEvent({
+      sessionId: effectiveSessionId,
+      worktree: effectiveCwd,
+      agent: "antigravity",
+      kind: "cli_filter",
+      tool: "run_command",
+      key: ruleId || "generic",
+      path: safeOriginalCommand.slice(0, 120),
+      ok: res.exitCode === 0 ? 1 : 0,
+      exitCode: res.exitCode,
+      bytes: emittedBytes,
+      body: filtered.filteredText.slice(0, 500),
+      // A missing middle or a cut pipe is not a recoverable reduction.
+      sandboxBytes: res.truncatedCapture || drainWarning ? 0 : emittedBytes,
+      returnedBytes: Buffer.byteLength(output)
+    });
     if (
       ruleId === "test-runner" ||
       ruleId === "playwright" ||
@@ -803,11 +807,7 @@ async function main() {
     }
   }
 
-  if (filtered.filteredText) {
-    process.stdout.write(
-      filtered.filteredText.endsWith("\n") ? filtered.filteredText : `${filtered.filteredText}\n`
-    );
-  }
+  if (output) process.stdout.write(output);
   process.exit(res.exitCode);
 }
 

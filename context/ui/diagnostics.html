@@ -458,6 +458,8 @@ tr:last-child td { border-bottom: none; }
     const bd = s.breakdown || {};
     const ghost = data.ghost || {};
     const roi = data.featureRoi || {};
+    const delta = s.netBytes ?? s.keptOutBytes ?? 0;
+    const rate = s.savingsPercent || 0;
 
     clear(rootEl);
     rootEl.appendChild(
@@ -465,7 +467,7 @@ tr:last-child td { border-bottom: none; }
         "agy-dart Context Stats",
         [
           { text: shortSession(s.sessionId), cls: "mono" },
-          { text: (s.savingsPercent || 0) + "% saved", cls: (s.savingsPercent || 0) >= 50 ? "ok" : "info" }
+          { text: delta < 0 ? fmtBytes(-delta) + " extra" : rate + "% less", cls: rate >= 50 ? "ok" : "info" }
         ],
         true
       )
@@ -474,9 +476,9 @@ tr:last-child td { border-bottom: none; }
     const grid = el("div", "grid");
     const kpis = [
       {
-        label: "Tokens Kept Out",
+        label: "Est. tokens saved",
         val: "~" + fmtNum(s.tokensKeptOut),
-        sub: fmtBytes(s.keptOutBytes) + " saved"
+        sub: fmtBytes(s.keptOutBytes) + " at 4 B/token"
       },
       {
         label: "Operations",
@@ -484,9 +486,9 @@ tr:last-child td { border-bottom: none; }
         sub: "exec:" + (bd.executions || 0) + " idx:" + (bd.indexes || 0) + " fast:" + (bd.fastTools || 0) + " cli:" + (bd.cliFilters || 0) + " dedup:" + (bd.dedups || 0) + " guard:" + (bd.interceptions || 0)
       },
       {
-        label: "Raw Handled",
+        label: "Output baseline",
         val: fmtBytes(s.totalRawBytes),
-        sub: "Fed to LLM: " + fmtBytes(s.totalReturnedBytes)
+        sub: "Tool replies " + fmtBytes(s.totalReturnedBytes)
       }
     ];
     if (ghost.totalBlocked > 0) {
@@ -507,22 +509,27 @@ tr:last-child td { border-bottom: none; }
     rootEl.appendChild(grid);
 
     const bars = el("div", "panel");
-    bars.appendChild(el("div", "sec-title", "Context Footprint"));
-    const ratio = s.totalRawBytes > 0 ? Math.min(1, Math.max(0, Number(s.totalReturnedBytes || 0) / Number(s.totalRawBytes))) : 0;
+    bars.appendChild(el("div", "sec-title", "Tool output"));
+    const scale = Math.max(1, s.totalRawBytes || 0, s.totalReturnedBytes || 0);
     const rows = [
-      { label: "Without agy-dart", pct: s.totalRawBytes > 0 ? 100 : 0, cls: "muted", val: fmtBytes(s.totalRawBytes) },
-      { label: "With agy-dart", pct: Math.round(ratio * 100), cls: "ok", val: fmtBytes(s.totalReturnedBytes) }
+      { label: "Baseline", bytes: s.totalRawBytes || 0, cls: "muted" },
+      { label: "Recorded replies", bytes: s.totalReturnedBytes || 0, cls: delta < 0 ? "" : "ok" }
     ];
     for (const r of rows) {
       const row = el("div", "bar-row");
       row.appendChild(el("span", "", r.label));
       const track = el("div", "bar-track");
       const fill = el("div", "bar-fill " + r.cls);
-      fill.style.width = r.pct + "%";
+      fill.style.width = (r.bytes / scale * 100) + "%";
       track.appendChild(fill);
       row.appendChild(track);
-      row.appendChild(el("span", "bar-num", r.val));
+      row.appendChild(el("span", "bar-num", fmtBytes(r.bytes)));
       bars.appendChild(row);
+    }
+    if (s.netBytes != null) {
+      bars.appendChild(el("div", "kpi-sub", "The baseline counts command output and search results before trimming. Replies include slices, indexing and lookups. Actual model usage and billing can differ."));
+      bars.appendChild(el("div", "kpi-sub", "Indexed " + fmtBytes(bd.indexedBytes) + " · Retrieved " + fmtBytes(bd.retrievedBytes)
+        + " · " + fmtNum(bd.bypasses) + " bypasses · " + fmtNum(bd.unknownRequests) + " unknown sizes · " + fmtNum(bd.legacyCalls) + " legacy records excluded"));
     }
     rootEl.appendChild(bars);
 
@@ -537,7 +544,7 @@ tr:last-child td { border-bottom: none; }
         .sort((a, b) => Number(b[1].savedBytes || 0) - Number(a[1].savedBytes || 0));
       if (entries.length > 0) {
         const panel = el("div", "panel");
-        panel.appendChild(el("div", "sec-title", "Feature ROI Breakdown"));
+        panel.appendChild(el("div", "sec-title", "Output by feature"));
         const tbl = el("table");
         const thead = el("thead");
         const hr = el("tr");
@@ -556,7 +563,7 @@ tr:last-child td { border-bottom: none; }
           const stTd = el("td");
           const st = String(info.status || "active");
           const stCls = st === "high_roi" ? "ok" : st === "low_roi" ? "warn" : "info";
-          stTd.appendChild(el("span", "badge " + stCls, st));
+          stTd.appendChild(el("span", "badge " + stCls, st === "high_roi" ? "high reduction" : st));
           tr.appendChild(stTd);
           tbody.appendChild(tr);
         }

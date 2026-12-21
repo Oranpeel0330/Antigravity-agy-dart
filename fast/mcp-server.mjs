@@ -651,7 +651,7 @@ var McpStdioServer = class {
           ? makeToolRpcResponse(id, res.text, Boolean(res.isError))
           : buildBoundedToolRpcResponse(id, res.text, Boolean(res.isError), DEFAULT_INLINE_MAX_BYTES - 1);
         const finalText = rpcResp.result.content[0].text;
-        if (!res.isError && res.telemetry && res.telemetry.rawBytes > 0) {
+        if (!res.isError && res.telemetry) {
           try {
             await recordFastSavingsEvent({
               toolName: name,
@@ -1539,6 +1539,7 @@ function captureProcessStream(stream, limit, keepTail) {
   });
   return {
     get truncated() { return overflow > 0; },
+    get bytes() { return captured + overflow; },
     text() {
       const head = Buffer.concat(chunks, captured);
       if (!ring) return decodeProcessOutput(head, overflow > 0);
@@ -1616,6 +1617,7 @@ function spawnAndCollect(commandOrBin, args, shell, options) {
         durationMs: Date.now() - startMs,
         stdout: stdout.text(),
         stderr: stderr.text(),
+        rawBytes: stdout.bytes + stderr.bytes,
         truncated: stdout.truncated || stderr.truncated,
         error
       });
@@ -3836,6 +3838,7 @@ ${summaryLines.join("\n")}`];
   return {
     text: finalText,
     isError: false,
+    telemetry: { kind: "fast_edit", worktree: baseCwd, rawBytes: 0 },
     ...(verifySpec && !input.dryRun ? { verifyWorktree: baseCwd, ...(verifyResult ? { verifyResult } : {}) } : {})
   };
 }
@@ -5071,12 +5074,7 @@ async function formatGlobWalkResult(walked, searchRoot, baseCwd, maxResults, sor
   const dirSummary = topDirs.length > 0 ? `; omitted dirs: ${topDirs.join(", ")}` : "";
   const suffix = `
 ... [truncated at ${maxResults} of ${totalLabel} files${dirSummary}]`;
-  if (statsCtx && omitted.length > 0) {
-    const suffixBytes = Buffer.byteLength(suffix, "utf8");
-    if (omittedBytes > suffixBytes) {
-      statsCtx.extraCompactedBytes += omittedBytes - suffixBytes;
-    }
-  }
+  if (statsCtx) statsCtx.extraCompactedBytes += omittedBytes - Buffer.byteLength(suffix, "utf8");
   return `${header}${items.join("\n")}${suffix}`;
 }
 async function runGlobQuery(query, searchRoot, baseCwd, isFileTarget, trackCtx = null, statsCtx = null, ignoreInfo = null) {
@@ -5412,9 +5410,7 @@ function formatFileMatches(files, totalMatches, truncated, statsCtx = null) {
       if (statsCtx && typeof l.text === "string" && l.text.length > SEARCH_LINE_CHARS) {
         const rawLineBytes = Buffer.byteLength(l.text, "utf8");
         const fmtLineBytes = Buffer.byteLength(formatted, "utf8");
-        if (rawLineBytes > fmtLineBytes) {
-          statsCtx.extraCompactedBytes += rawLineBytes - fmtLineBytes;
-        }
+        statsCtx.extraCompactedBytes += rawLineBytes - fmtLineBytes;
       }
       return `  ${l.lineNumber}${sep} ${formatted}`;
     });
@@ -6040,63 +6036,36 @@ async function lookupFastUniqueActiveWorkspace() {
     return null;
   }
 }
-async function recordFastSavingsEvent({ toolName, telemetry, finalText, hostSessionId = null, directConvId = null }) {
-  if (!telemetry || !Number.isFinite(telemetry.rawBytes) || telemetry.rawBytes <= 0) return;
-  const returnedBytes = Buffer.byteLength(typeof finalText === "string" ? finalText : "", "utf8");
-  // Strictly non-inflated: record only when raw input/output genuinely exceeded returned bytes.
-  if (telemetry.rawBytes <= returnedBytes) return;
+async function recordFastSavingsEvent({ toolName, telemetry, finalText, hostSessionId, directConvId }) {
+  // Read-only calls respect the outline cache opt-out. Verification has its
+  // own store. Never provision a profile DB for a config-only sandbox.
+  const readOnly = toolName === "read_slices" || toolName === "batch_search";
+  if (readOnly && isOutlineDbDisabled()) return;
+  if (process.env.AGY_DART_CONFIG_PATH && !getEffectiveConfig().dbPath) return;
   const store = await getFastTelemetryStore();
   if (!store) return;
-  const worktree = telemetry.worktree || process.cwd();
+  const { kind, key, rawBytes, worktree = process.cwd(), ok = 1 } = telemetry;
+  const returnedBytes = Buffer.byteLength(finalText, "utf8");
   const receiptsMod = await loadFastReceiptsMod();
-  const claimFingerprint =
-    typeof receiptsMod?.fastToolFingerprint === "function"
-      ? receiptsMod.fastToolFingerprint(toolName, finalText)
-      : null;
+  let sessionId = "default";
   if (hostSessionId) {
-    const rootSid =
-      typeof store.resolveRootSessionId === "function"
-        ? store.resolveRootSessionId(hostSessionId)
-        : hostSessionId;
-    store.recordEvent({
-      sessionId: rootSid,
-      worktree,
-      agent: "antigravity",
-      kind: telemetry.kind,
-      tool: toolName,
-      key: telemetry.key || null,
-      path: telemetry.path || null,
-      ok: telemetry.ok ?? 1,
-      bytes: telemetry.rawBytes,
-      body: "",
-      sandboxBytes: telemetry.rawBytes,
-      returnedBytes,
-      claimFingerprint,
-      claimedConv: directConvId || rootSid
-    });
-    return;
-  }
-  let anonSessionId = "default";
-  if (worktree) {
+    sessionId = store.resolveRootSessionId?.(hostSessionId) || hostSessionId;
+  } else {
     try {
       const canonicalDir = fsSyncNode.realpathSync.native(worktree);
-      anonSessionId = "workspace:" + createHashNode("sha256").update(canonicalDir).digest("hex");
+      sessionId = "workspace:" + createHashNode("sha256").update(canonicalDir).digest("hex");
     } catch {}
   }
   store.recordEvent({
-    sessionId: anonSessionId,
-    worktree,
-    agent: "antigravity",
-    kind: telemetry.kind,
+    sessionId, worktree, kind, key, ok,
     tool: toolName,
-    key: telemetry.key || null,
-    path: telemetry.path || null,
-    ok: telemetry.ok ?? 1,
-    bytes: telemetry.rawBytes,
-    body: "",
-    sandboxBytes: telemetry.rawBytes,
+    // Extra usage-only records do not need a copy of the command or search term.
+    path: rawBytes > returnedBytes ? telemetry.path : null,
+    bytes: rawBytes,
+    sandboxBytes: telemetry.incomplete ? 0 : rawBytes,
     returnedBytes,
-    claimFingerprint
+    claimFingerprint: receiptsMod?.fastToolFingerprint?.(toolName, finalText),
+    claimedConv: hostSessionId ? directConvId || sessionId : null
   });
 }
 var fastPostToolVerifyModPromise = null;
@@ -6875,14 +6844,6 @@ async function runChecks(input, options = {}) {
       ? fitCompactFailure(body, bodyCharLimit, bodyByteLimit, lazyFilterMod)
       : fitToolText(body, bodyCharLimit, bodyByteLimit, true));
   });
-  let totalCheckRawBytes = 0;
-  for (const { skippedForBudget, result } of outcomes) {
-    if (skippedForBudget || result.error) continue;
-    const rawOut = (result.stdout || "").replace(/\r\n/g, "\n");
-    const rawErr = (result.stderr || "").replace(/\r\n/g, "\n");
-    const combinedRaw = rawOut + (rawErr ? (rawOut && !rawOut.endsWith("\n") ? "\n" : "") + rawErr : "");
-    totalCheckRawBytes += Buffer.byteLength(combinedRaw, "utf8");
-  }
   const checkPathSummary = redactSecrets(
     normalized
       .slice(0, 3)
@@ -6898,7 +6859,8 @@ async function runChecks(input, options = {}) {
       key: outputMode,
       path: checkPathSummary,
       worktree: baseCwd,
-      rawBytes: totalCheckRawBytes,
+      rawBytes: outcomes.reduce((n, { result }) => n + (result.rawBytes ?? 0), 0),
+      incomplete: outcomes.some(({ result }) => result.truncated),
       ok: failedCount === 0 ? 1 : 0
     }
   };

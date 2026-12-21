@@ -372,6 +372,8 @@ function buildCompactStatsModelSummary(result) {
     keptOutBytes: s.keptOutBytes || 0,
     tokensKeptOut: s.tokensKeptOut || 0,
     savingsPercent: s.savingsPercent || 0,
+    netBytes: s.netBytes,
+    tokenEstimate: s.tokenEstimate,
     uiRendered: true
   };
   if (g.totalBlocked > 0) {
@@ -524,7 +526,9 @@ function requestClientRootsList(timeoutMs = 1000) {
 const MAX_TOOL_CALL_WIRE_BYTES = 8800;
 
 function sendToolCallResponse(id, response) {
-  sendResponse(id, enforceToolCallWireBudget(id, response, MAX_TOOL_CALL_WIRE_BYTES));
+  const bounded = enforceToolCallWireBudget(id, response, MAX_TOOL_CALL_WIRE_BYTES);
+  sendResponse(id, bounded);
+  return bounded;
 }
 
 function sendResponse(id, result) {
@@ -840,10 +844,26 @@ rl.on("line", async (line) => {
             },
             () => tools[toolName](toolArgs)
           );
-          sendToolCallResponse(
+          const delivered = sendToolCallResponse(
             id,
             formatToolCallResponse(toolName, result, { uiSupported: clientSupportsMcpUi })
           );
+          // Charge the caller, never the owner of a cross-session lookup.
+          // Retain only a byte count, not the query, reference or returned text.
+          if (toolName === "ctx_search" && !delivered.isError) {
+            try {
+              const caller = hostIds.map(normalizeSessionId).find(Boolean) || resolveHostSessionId();
+              const cwd = isExplicitAbsoluteCwdArg(toolArgs.cwd) ? toolArgs.cwd : resolveActiveWorkspaceCwd();
+              const sessionId = caller || callContext.run(
+                { explicitPath: isExplicitAbsoluteCwdArg(toolArgs.cwd) },
+                () => resolveSessionIdForCall(cwd, { optional: true })
+              );
+              if (sessionId) store.recordEvent({
+                sessionId, worktree: cwd, kind: "retrieval", tool: toolName,
+                returnedBytes: Buffer.byteLength(delivered.content[0].text)
+              });
+            } catch {}
+          }
         } catch (toolErr) {
           const rawErrMsg = toolErr?.message || String(toolErr);
           const safeErrMsg = isSecretRedactionEnabled()

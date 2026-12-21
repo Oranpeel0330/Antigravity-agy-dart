@@ -187,7 +187,7 @@ test("P0: agy-dart_fast records accurate, non-inflated byte savings for read_sli
 
     const sid = "conv-fast-direct-1";
 
-    // 1. read_slices outline on 28 KB file -> accurate savings = bigSize - returnedBytes
+    // 1. An outline has no evidence that the whole file would have been delivered.
     const outlineResp = await fastClient.request("tools/call", {
       name: "read_slices",
       arguments: { cwd: wsDir, outlines: ["metrics.js"] },
@@ -204,11 +204,11 @@ test("P0: agy-dart_fast records accurate, non-inflated byte savings for read_sli
       const s1 = store.getStats(sid);
       assert.equal(s1.calls, 1);
       assert.equal(s1.breakdown.fastTools, 1);
-      assert.equal(s1.totalRawBytes, bigSize);
+      assert.equal(s1.totalRawBytes, 0);
       assert.equal(s1.totalReturnedBytes, Buffer.byteLength(outlineText, "utf8"));
-      assert.equal(s1.keptOutBytes, bigSize - Buffer.byteLength(outlineText, "utf8"));
+      assert.equal(s1.keptOutBytes, 0);
 
-      // 2. read_slices outline + lineRanges on SAME file -> must count bigSize ONCE, not 2x
+      // 2. Combined and separate slices cost only their actual replies.
       const comboResp = await fastClient.request("tools/call", {
         name: "read_slices",
         arguments: { cwd: wsDir, outlines: ["metrics.js"], lineRanges: ["metrics.js:1-4"] },
@@ -218,10 +218,10 @@ test("P0: agy-dart_fast records accurate, non-inflated byte savings for read_sli
       const comboBytes = Buffer.byteLength(comboResp.result.content[0].text, "utf8");
       const s2 = store.getStats(sid);
       assert.equal(s2.calls, 2);
-      assert.equal(s2.totalRawBytes, bigSize * 2);
-      assert.equal(s2.keptOutBytes, (bigSize - Buffer.byteLength(outlineText, "utf8")) + (bigSize - comboBytes));
+      assert.equal(s2.totalRawBytes, 0);
+      assert.equal(s2.netBytes, -Buffer.byteLength(outlineText) - comboBytes);
 
-      // 3. Non-inflated cases: tiny file full slice, missing file, invalid args -> 0 new events
+      // 3. Tiny/missing files yield replies. Invalid arguments return an error.
       const tinyResp = await fastClient.request("tools/call", {
         name: "read_slices",
         arguments: { cwd: wsDir, lineRanges: ["tiny.js:1-2"] },
@@ -240,7 +240,8 @@ test("P0: agy-dart_fast records accurate, non-inflated byte savings for read_sli
         _meta: { conversationId: sid }
       });
       assert.equal(errResp.result.isError, true);
-      assert.equal(store.getStats(sid).calls, 2, "Tiny/missing/errored read_slices must NOT record fake savings");
+      assert.equal(store.getStats(sid).calls, 4);
+      assert.equal(store.getStats(sid).keptOutBytes, 0);
 
       // 4. run_checks: tiny output -> 0 savings; noisy 20 KB compact output -> real savings
       const tinyCheck = await fastClient.request("tools/call", {
@@ -253,7 +254,8 @@ test("P0: agy-dart_fast records accurate, non-inflated byte savings for read_sli
         _meta: { conversationId: sid }
       });
       assert.equal(tinyCheck.result.isError, false);
-      assert.equal(store.getStats(sid).calls, 2, "Uncompacted tiny run_checks must NOT inflate savings");
+      assert.equal(store.getStats(sid).calls, 5);
+      assert.equal(store.getStats(sid).keptOutBytes, 0);
 
       const noisyCheck = await fastClient.request("tools/call", {
         name: "run_checks",
@@ -273,8 +275,8 @@ test("P0: agy-dart_fast records accurate, non-inflated byte savings for read_sli
       const noisyRetBytes = Buffer.byteLength(noisyCheck.result.content[0].text, "utf8");
       assert.ok(noisyRetBytes < 1000);
       const s3 = store.getStats(sid);
-      assert.equal(s3.calls, 3);
-      assert.ok(s3.keptOutBytes - s2.keptOutBytes > 15000, "Compact run_checks must record real byte savings");
+      assert.equal(s3.calls, 6);
+      assert.ok(s3.netBytes - s2.netBytes > 15000, "Compact run_checks must record real byte savings");
 
       // 5. batch_search: tiny search -> 0 savings; minified 14 KB line compaction -> real savings
       const tinySearch = await fastClient.request("tools/call", {
@@ -283,7 +285,8 @@ test("P0: agy-dart_fast records accurate, non-inflated byte savings for read_sli
         _meta: { conversationId: sid }
       });
       assert.equal(tinySearch.result.isError, false);
-      assert.equal(store.getStats(sid).calls, 3, "Uncompacted tiny batch_search must NOT inflate savings");
+      assert.equal(store.getStats(sid).calls, 7);
+      assert.ok(store.getStats(sid).netBytes <= s3.netBytes, "Tiny search must not inflate savings");
 
       const minSearch = await fastClient.request("tools/call", {
         name: "batch_search",
@@ -292,8 +295,8 @@ test("P0: agy-dart_fast records accurate, non-inflated byte savings for read_sli
       });
       assert.equal(minSearch.result.isError, false);
       const s4 = store.getStats(sid);
-      assert.equal(s4.calls, 4);
-      assert.equal(s4.breakdown.fastTools, 4);
+      assert.equal(s4.calls, 8);
+      assert.equal(s4.breakdown.fastTools, 8);
       assert.ok(s4.keptOutBytes - s3.keptOutBytes > 12000, "Compacted minified search line must record real byte savings");
 
       // 6. batch_search glob truncation (>maxResults) records exact omitted filename bytes
@@ -309,11 +312,11 @@ test("P0: agy-dart_fast records accurate, non-inflated byte savings for read_sli
       });
       assert.equal(globSearch.result.isError, false);
       const s5 = store.getStats(sid);
-      assert.equal(s5.calls, 5);
+      assert.equal(s5.calls, 9);
       assert.ok(s5.keptOutBytes - s4.keptOutBytes > 1000, "Truncated glob result must record omitted path byte savings");
 
       const roi = store.getFeatureRoi(sid);
-      assert.equal(roi.features.fast_tools.calls, 5);
+      assert.equal(roi.features.fast_tools.calls, 9);
       assert.equal(roi.features.fast_tools.savedBytes, s5.keptOutBytes);
     } finally {
       store.close();
@@ -579,8 +582,9 @@ test("P1-2: executionReceipt covers ctx_index & ctx_batch (plus ctx_execute), cl
       assert.equal(idxStats.calls, 1);
       assert.equal(idxStats.sourcesCount, 1);
       assert.ok(idxStats.chunksCount >= 1);
-      assert.equal(idxStats.totalRawBytes, idxJson.bytesTotal, "Must NOT double-count claimed ctx_index source in unrecordedSources");
-      assert.ok(idxStats.keptOutBytes > 4000);
+      assert.equal(idxStats.totalRawBytes, 0);
+      assert.equal(idxStats.breakdown.indexedBytes, idxJson.bytesTotal);
+      assert.equal(idxStats.netBytes, -Buffer.byteLength(idxText));
       assert.ok(store.search({ sessionId: "conv-idx", scope: "session", queries: ["INVOICE_TOKEN_DELTA_909"] }).hits.length >= 1);
 
       const beStats = store.getStats("conv-batch-exec");
@@ -588,7 +592,7 @@ test("P1-2: executionReceipt covers ctx_index & ctx_batch (plus ctx_execute), cl
       assert.equal(beStats.sourcesCount, 2);
       assert.equal(
         beStats.keptOutBytes,
-        (batchJson.rawBytes - batchJson.returnedBytes) + (execJson.rawBytes - execJson.returnedBytes)
+        batchJson.rawBytes + execJson.rawBytes - Buffer.byteLength(batchText) - Buffer.byteLength(execText)
       );
       assert.ok(beStats.keptOutBytes > 5000);
       assert.ok(store.search({ sessionId: "conv-batch-exec", scope: "session", queries: ["BATCH_TOKEN_OMEGA_505"] }).hits.length >= 1);
@@ -694,8 +698,7 @@ test("P1-3: Unified rootSessionId attribution & subagent rollup across PostToolU
       fastClient.request("tools/call", { name: "read_slices", arguments: { cwd: wsDir, outlines: ["module.js"] } })
     ]);
     const fastText = fastP.result.content[0].text;
-    const fastSavedEach = fs.statSync(bigFile).size - Buffer.byteLength(fastText, "utf8");
-    assert.ok(fastSavedEach > 10000);
+    const sliceBytes = Buffer.byteLength(fastText) + Buffer.byteLength(fastC.result.content[0].text);
 
     // Child calls ctx_execute (claimed via PostToolUse with ONLY childId -> resolves to parentId via lease)
     const childExecRaw = await ctxClient.request("tools/call", {
@@ -704,7 +707,7 @@ test("P1-3: Unified rootSessionId attribution & subagent rollup across PostToolU
     });
     const childExecText = childExecRaw.result.content[0].text;
     const childExecJson = JSON.parse(childExecText);
-    const execSaved = childExecJson.rawBytes - childExecJson.returnedBytes;
+    const execSaved = childExecJson.rawBytes - Buffer.byteLength(childExecText);
     assert.ok(execSaved > 4000);
 
     // Child ALSO finishes a final ctx_index whose response is ONLY in childTx (synced by Sidecar server.mjs!)
@@ -714,8 +717,7 @@ test("P1-3: Unified rootSessionId attribution & subagent rollup across PostToolU
     });
     const childIdxText = childIdxRaw.result.content[0].text;
     const childIdxJson = JSON.parse(childIdxText);
-    const idxSaved = childIdxJson.bytesTotal - Buffer.byteLength(JSON.stringify(childIdxJson), "utf8");
-    assert.ok(idxSaved > 5000);
+    assert.ok(childIdxJson.bytesTotal > 5000);
 
     // Parent claims its read_slices via PostToolUse
     runHook(
@@ -803,7 +805,9 @@ test("P1-3: Unified rootSessionId attribution & subagent rollup across PostToolU
     assert.equal(parentResp1.status, 200);
     assert.equal(parentResp2.status, 200);
 
-    const expectedKeptOut = 20000 + 10000 + fastSavedEach + fastSavedEach + execSaved + idxSaved;
+    const expectedKeptOut = 10000 + execSaved - sliceBytes - Buffer.byteLength(childIdxText);
+    assert.equal(parentResp1.json.breakdown.requestedBytes, 20000);
+    assert.equal(parentResp1.json.breakdown.indexedBytes, childIdxJson.bytesTotal);
     assert.equal(parentResp1.json.keptOutBytes, expectedKeptOut, "Parent rollup must include parent + child + grandchild with zero double-counting");
     assert.equal(parentResp2.json.keptOutBytes, expectedKeptOut, "Repeated Sidecar /api/stats polls must be idempotent");
     assert.equal(parentResp1.json.breakdown.fastTools, 2);
@@ -818,7 +822,8 @@ test("P1-3: Unified rootSessionId attribution & subagent rollup across PostToolU
 
     // Unrelated tab stays strictly isolated
     const otherResp = await httpPostJson(port, "/api/stats", { scope: "conversation", conversationId: otherId }, token);
-    assert.equal(otherResp.json.keptOutBytes, 99000);
+    assert.equal(otherResp.json.keptOutBytes, 0);
+    assert.equal(otherResp.json.breakdown.requestedBytes, 99000);
   } finally {
     if (sidecarChild) {
       sidecarChild.kill("SIGTERM");
@@ -1119,7 +1124,7 @@ test("P0/P1 Hardening: anon ctx_search without sourceId, concurrent anon ctx_ind
       const rootDoc = "ROOT_FAMILY_VISIBLE_TOKEN_551";
       store.indexContent({ sessionId: "root-u", worktree: wsA, kind: "file", label: "r-doc", content: rootDoc });
       assert.equal(store.getStats("child-u").calls, 1);
-      assert.equal(store.getStats("child-u").keptOutBytes, 17400 + Buffer.byteLength(rootDoc, "utf8"));
+      assert.equal(store.getStats("child-u").keptOutBytes, 17400);
       assert.equal(store.getStats("child-u").keptOutBytes, store.getStats("root-u").keptOutBytes);
       assert.equal(store.getFeatureRoi("child-u").features.sandbox_execute.calls, 1);
       assert.equal(store.getGhostStats("child-u").totalBlocked, 1);

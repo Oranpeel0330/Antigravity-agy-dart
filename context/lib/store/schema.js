@@ -179,7 +179,7 @@ export class SchemaMethods {
             WHERE type = 'table'
               AND (
                 name IN ('meta', 'repo_cache', 'session_checkpoints', 'outline_cache', 'chunks', 'chunks_tri')
-                OR (name = 'events' AND sql LIKE '%execution_receipt%' AND sql LIKE '%source_id%' AND sql LIKE '%claim_fingerprint%' AND sql LIKE '%claimed_conv%')
+                OR (name = 'events' AND sql LIKE '%execution_receipt%' AND sql LIKE '%source_id%' AND sql LIKE '%claim_fingerprint%' AND sql LIKE '%claimed_conv%' AND sql LIKE '%output_bytes%')
                 OR (name = 'sources' AND sql LIKE '%content_hash%' AND sql LIKE '%origin_session_id%')
                 OR (name = 'file_reads' AND sql LIKE '%ctime_ms%' AND sql LIKE '%ino%' AND sql LIKE '%read_step%' AND sql LIKE '%read_turn_seq%' AND sql LIKE '%read_context_tokens%')
                 OR (name = 'file_snapshots' AND sql LIKE '%full_read_ts%' AND sql LIKE '%full_read_seq%' AND sql LIKE '%ino%' AND sql LIKE '%read_step%')
@@ -238,6 +238,7 @@ export class SchemaMethods {
         turn INTEGER NOT NULL DEFAULT 0,
         sandbox_bytes INTEGER NOT NULL DEFAULT 0,
         returned_bytes INTEGER NOT NULL DEFAULT 0,
+        output_bytes INTEGER,
         execution_receipt TEXT,
         source_id TEXT,
         claim_fingerprint TEXT,
@@ -359,6 +360,7 @@ export class SchemaMethods {
 
       const eventCols = this.db.prepare("PRAGMA table_info(events)").all();
       for (const colDef of [
+        { name: "output_bytes", sql: "ALTER TABLE events ADD COLUMN output_bytes INTEGER" },
         { name: "execution_receipt", sql: "ALTER TABLE events ADD COLUMN execution_receipt TEXT" },
         { name: "source_id", sql: "ALTER TABLE events ADD COLUMN source_id TEXT" },
         { name: "claim_fingerprint", sql: "ALTER TABLE events ADD COLUMN claim_fingerprint TEXT" },

@@ -13,6 +13,99 @@ import {
   FILE_CATEGORIES
 } from "./schema.js";
 
+// Only paired output streams and pre-budget search results supply a baseline.
+// Index sizes and denied requests are volume indicators, never avoided output.
+const OUTPUT_FEATURES = {
+  execution: "sandbox_execute", batch: "sandbox_execute", cli_filter: "cli_filter",
+  fast_search: "fast_tools", fast_check: "fast_tools"
+};
+const OTHER_FEATURES = {
+  fast_slice: "fast_tools", fast_edit: "fast_tools", index: "fts_index", retrieval: "retrieval",
+  interception: "large_file_guard", command_guard: "command_guard",
+  dedup: "read_dedup", modified_diff: "diff_read"
+};
+
+function byteBalance(raw, returned) {
+  const netBytes = raw - returned;
+  const keptOutBytes = Math.max(0, netBytes);
+  const pct = raw ? Math.round(1000 * keptOutBytes / raw) / 10 : 0;
+  return {
+    netBytes, keptOutBytes,
+    savingsPercent: returned > 0 ? Math.min(99.9, pct) : pct,
+    tokensKeptOut: Math.round(keptOutBytes / 4)
+  };
+}
+
+function accountingScope(store, sid, sinceTs, sources = false) {
+  if (sid === "all" || sid === "lifetime") return ["", []];
+  if (sid === "app" && Number.isFinite(sinceTs)) {
+    const iso = new Date(sinceTs).toISOString();
+    return sources ? ["WHERE created_at >= ? OR created_ts >= ?", [iso, sinceTs]] : ["WHERE created_at >= ?", [iso]];
+  }
+  const ids = store.getSessionFamilyIds(store.resolveRootSessionId(sid));
+  return [`WHERE session_id IN (${ids.map(() => "?").join(",")})`, ids];
+}
+
+function outputLedger(store, sid, sinceTs) {
+  const [where, params] = accountingScope(store, sid, sinceTs);
+  // A bounded set of groups, independent of the number of files, commands or calls.
+  const rows = store.db.prepare(`
+    SELECT CASE
+        WHEN output_bytes IS NULL THEN 'legacy'
+        WHEN kind = 'dedup' AND key IN ('dedup_bypass','modified_diff') THEN key
+        WHEN kind = 'interception' AND key = 'command_guard' THEN key
+        ELSE kind END AS category,
+      COUNT(*) AS calls, SUM(sandbox_bytes) AS volume, SUM(output_bytes) AS delivered,
+      SUM(sandbox_bytes = 0) AS unknown, SUM(bytes > 0 AND sandbox_bytes = 0) AS incomplete
+    FROM events ${where} GROUP BY category
+  `).all(...params);
+  const features = {};
+  for (const name of new Set([...Object.values(OUTPUT_FEATURES), ...Object.values(OTHER_FEATURES)])) {
+    features[name] = { calls: 0, raw: 0, returned: 0 };
+  }
+  const breakdown = {
+    dedupSavedBytes: 0,
+    requestedBytes: 0, unknownRequests: 0, hintBytes: 0, indexedBytes: 0, retrievedBytes: 0,
+    bypasses: 0, guardRetries: 0, legacyCalls: 0, incompleteCalls: 0, directNetBytes: 0
+  };
+  let calls = 0, totalRawBytes = 0, totalReturnedBytes = 0;
+  for (const { category, calls: count, volume, delivered, unknown, incomplete } of rows) {
+    if (category === "dedup_bypass") { breakdown.bypasses = count; continue; }
+    if (category === "guard_retry") { breakdown.guardRetries = count; continue; }
+    calls += count;
+    if (category === "legacy") { breakdown.legacyCalls = count; continue; }
+    const direct = OUTPUT_FEATURES[category];
+    const feature = features[direct || OTHER_FEATURES[category]];
+    if (!feature) continue;
+    feature.calls += count;
+    if (["interception", "command_guard", "dedup", "modified_diff"].includes(category)) {
+      breakdown.requestedBytes += volume;
+      breakdown.unknownRequests += unknown;
+      breakdown.hintBytes += delivered;
+      continue;
+    }
+    if (direct) {
+      feature.raw += volume;
+      totalRawBytes += volume;
+      breakdown.directNetBytes += volume - delivered;
+      breakdown.incompleteCalls += incomplete;
+    }
+    if (category === "index") breakdown.indexedBytes += volume;
+    if (category === "retrieval") breakdown.retrievedBytes += delivered;
+    totalReturnedBytes += delivered;
+    feature.returned += delivered;
+  }
+  const saved = f => Math.max(0, f.raw - f.returned);
+  Object.assign(breakdown, {
+    interceptions: features.large_file_guard.calls + features.command_guard.calls,
+    cliFilters: features.cli_filter.calls, cliFilterSavedBytes: saved(features.cli_filter),
+    dedups: features.read_dedup.calls + features.diff_read.calls,
+    executions: features.sandbox_execute.calls, indexes: features.fts_index.calls,
+    fastTools: features.fast_tools.calls, fastToolSavedBytes: saved(features.fast_tools)
+  });
+  return { calls, totalRawBytes, totalReturnedBytes, features, breakdown };
+}
+
 // Lazy-load summary/annotation parsers ONLY when historical summary sweeps actually run,
 // preserving hook startup isolation so loading store.js never pulls watchdog modules.
 let watchdogSummariesMod = null;
@@ -871,292 +964,44 @@ export class SettingsMaintenanceMethods {
     return Array.from(family);
   }
 
-  /** Calculate token savings & statistics */
   getStats(sessionId, options = {}) {
     this.open();
     const sid = sessionId || "default";
-    const sinceTs = options.sinceTs || null;
-    const sinceIso = sinceTs ? new Date(sinceTs).toISOString() : null;
-    const isGlobalOrApp = sid === "all" || sid === "lifetime" || (sid === "app" && sinceIso);
-    const effectiveSid = isGlobalOrApp ? sid : this.resolveRootSessionId(sid);
-    const familyIds = isGlobalOrApp ? null : this.getSessionFamilyIds(effectiveSid);
-    const inClause = familyIds && familyIds.length > 1 ? `IN (${familyIds.map(() => "?").join(",")})` : "= ?";
-    const sidParams = familyIds && familyIds.length > 1 ? familyIds : [effectiveSid];
-
-    let eventStats;
-    let sourceStats;
-    let unrecordedSources;
-
-    if (sid === "all" || sid === "lifetime") {
-      eventStats = this.db.prepare(`
-        SELECT
-          COUNT(*) AS total_calls,
-          SUM(MAX(sandbox_bytes, bytes, returned_bytes)) AS total_raw_bytes,
-          SUM(returned_bytes) AS total_returned_bytes,
-          SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)) AS total_kept_out_bytes
-        FROM events
-        WHERE COALESCE(key, '') != 'dedup_bypass'
-      `).get();
-
-      sourceStats = this.db.prepare(`
-        SELECT
-          COUNT(*) AS total_sources,
-          SUM(bytes_total) AS total_source_bytes,
-          SUM(chunk_count) AS total_chunks
-        FROM sources
-      `).get();
-
-      unrecordedSources = this.db.prepare(`
-        SELECT COALESCE(SUM(bytes_total), 0) AS unrecorded_source_bytes
-        FROM sources s
-        WHERE s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec', 'memory')
-          AND NOT EXISTS (
-            SELECT 1 FROM events e
-            WHERE e.tool = 'ctx_index'
-              AND (e.source_id = s.id OR e.sandbox_bytes = s.bytes_total)
-          )
-      `).get();
-    } else if (sid === "app" && sinceIso) {
-      eventStats = this.db.prepare(`
-        SELECT
-          COUNT(*) AS total_calls,
-          SUM(MAX(sandbox_bytes, bytes, returned_bytes)) AS total_raw_bytes,
-          SUM(returned_bytes) AS total_returned_bytes,
-          SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)) AS total_kept_out_bytes
-        FROM events
-        WHERE created_at >= ? AND COALESCE(key, '') != 'dedup_bypass'
-      `).get(sinceIso);
-
-      sourceStats = this.db.prepare(`
-        SELECT
-          COUNT(*) AS total_sources,
-          SUM(bytes_total) AS total_source_bytes,
-          SUM(chunk_count) AS total_chunks
-        FROM sources
-        WHERE created_at >= ? OR created_ts >= ?
-      `).get(sinceIso, sinceTs);
-
-      unrecordedSources = this.db.prepare(`
-        SELECT COALESCE(SUM(bytes_total), 0) AS unrecorded_source_bytes
-        FROM sources s
-        WHERE (created_at >= ? OR created_ts >= ?)
-          AND s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec', 'memory')
-          AND NOT EXISTS (
-            SELECT 1 FROM events e
-            WHERE e.tool = 'ctx_index'
-              AND (e.source_id = s.id OR e.sandbox_bytes = s.bytes_total)
-          )
-      `).get(sinceIso, sinceTs);
-    } else {
-      eventStats = this.db.prepare(`
-        SELECT
-          COUNT(*) AS total_calls,
-          SUM(MAX(sandbox_bytes, bytes, returned_bytes)) AS total_raw_bytes,
-          SUM(returned_bytes) AS total_returned_bytes,
-          SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)) AS total_kept_out_bytes
-        FROM events
-        WHERE session_id ${inClause} AND COALESCE(key, '') != 'dedup_bypass'
-      `).get(...sidParams);
-
-      sourceStats = this.db.prepare(`
-        SELECT
-          COUNT(*) AS total_sources,
-          SUM(bytes_total) AS total_source_bytes,
-          SUM(chunk_count) AS total_chunks
-        FROM sources
-        WHERE session_id ${inClause}
-      `).get(...sidParams);
-
-      unrecordedSources = this.db.prepare(`
-        SELECT COALESCE(SUM(bytes_total), 0) AS unrecorded_source_bytes
-        FROM sources s
-        WHERE s.session_id ${inClause}
-          AND s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec')
-          AND NOT EXISTS (
-            SELECT 1 FROM events e
-            WHERE e.session_id ${inClause}
-              AND e.tool = 'ctx_index'
-              AND (e.source_id = s.id OR e.sandbox_bytes = s.bytes_total)
-          )
-      `).get(...sidParams, ...sidParams);
-    }
-
-    const unrecordedBytes = unrecordedSources?.unrecorded_source_bytes || 0;
-    const totalRawBytes = (eventStats?.total_raw_bytes || 0) + unrecordedBytes;
-    const totalReturnedBytes = eventStats?.total_returned_bytes || 0;
-    const keptOutBytes = (eventStats?.total_kept_out_bytes || 0) + unrecordedBytes;
-    const savingsPercent = totalRawBytes > 0 ? Number(((keptOutBytes / totalRawBytes) * 100).toFixed(1)) : 0;
-    const tokensKeptOut = Math.round(keptOutBytes / 4);
-
-    let breakdownRows = [];
-    try {
-      if (sid === "all" || sid === "lifetime") {
-        breakdownRows = this.db.prepare(`
-          SELECT kind, COUNT(*) AS cnt,
-            COALESCE(SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)), 0) AS saved_bytes
-          FROM events WHERE COALESCE(key, '') != 'dedup_bypass' GROUP BY kind
-        `).all();
-      } else if (sid === "app" && sinceIso) {
-        breakdownRows = this.db.prepare(`
-          SELECT kind, COUNT(*) AS cnt,
-            COALESCE(SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)), 0) AS saved_bytes
-          FROM events WHERE created_at >= ? AND COALESCE(key, '') != 'dedup_bypass' GROUP BY kind
-        `).all(sinceIso);
-      } else {
-        breakdownRows = this.db.prepare(`
-          SELECT kind, COUNT(*) AS cnt,
-            COALESCE(SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)), 0) AS saved_bytes
-          FROM events WHERE session_id ${inClause} AND COALESCE(key, '') != 'dedup_bypass' GROUP BY kind
-        `).all(...sidParams);
-      }
-    } catch {}
-
-    const breakdown = {
-      interceptions: 0,
-      cliFilters: 0,
-      dedups: 0,
-      executions: 0,
-      indexes: 0,
-      fastTools: 0,
-      cliFilterSavedBytes: 0,
-      dedupSavedBytes: 0,
-      fastToolSavedBytes: 0
-    };
-    for (const row of breakdownRows) {
-      if (row.kind === "interception") breakdown.interceptions = row.cnt;
-      else if (row.kind === "cli_filter") {
-        breakdown.cliFilters = row.cnt;
-        breakdown.cliFilterSavedBytes = row.saved_bytes || 0;
-      } else if (row.kind === "dedup") {
-        breakdown.dedups = row.cnt;
-        breakdown.dedupSavedBytes = row.saved_bytes || 0;
-      } else if (row.kind === "execution" || row.kind === "batch") {
-        breakdown.executions += row.cnt;
-      } else if (row.kind === "index") {
-        breakdown.indexes = row.cnt;
-      } else if (row.kind === "fast_slice" || row.kind === "fast_check" || row.kind === "fast_search") {
-        breakdown.fastTools += row.cnt;
-        breakdown.fastToolSavedBytes += row.saved_bytes || 0;
-      }
-    }
-
+    const { calls, totalRawBytes, totalReturnedBytes, breakdown } = outputLedger(this, sid, options.sinceTs);
+    const [where, params] = accountingScope(this, sid, options.sinceTs, true);
+    const sources = this.db.prepare(`
+      SELECT COUNT(*) AS sourcesCount, COALESCE(SUM(chunk_count), 0) AS chunksCount FROM sources ${where}
+    `).get(...params);
     return {
-      sessionId: sid,
-      calls: eventStats?.total_calls || 0,
-      totalRawBytes,
-      totalReturnedBytes,
-      keptOutBytes,
-      savingsPercent,
-      tokensKeptOut,
-      sourcesCount: sourceStats?.total_sources || 0,
-      chunksCount: sourceStats?.total_chunks || 0,
-      breakdown
+      sessionId: sid, calls, totalRawBytes, totalReturnedBytes,
+      ...byteBalance(totalRawBytes, totalReturnedBytes),
+      tokenEstimate: "4 B/token equivalent, not billed usage",
+      ...sources, breakdown
     };
   }
 
-  /**
-   * Quantify per-feature telemetry ROI from `events` + `ghost_interceptions`
-   * so low-value or unused features can be measured objectively.
-   */
+  /** Compatibility statuses describe local output reduction only. */
   getFeatureRoi(sessionId, options = {}) {
     this.open();
     const sid = sessionId || "default";
-    const sinceTs = Number.isFinite(options.sinceTs) ? options.sinceTs : null;
-    const sinceIso = sinceTs !== null ? new Date(sinceTs).toISOString() : null;
-
-    let rows = [];
-    try {
-      const baseSql = `
-        SELECT kind, COALESCE(key, '') AS key, COUNT(*) AS cnt,
-          COALESCE(SUM(MAX(sandbox_bytes, bytes, returned_bytes)), 0) AS raw_bytes,
-          COALESCE(SUM(returned_bytes), 0) AS returned_bytes,
-          COALESCE(SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)), 0) AS saved_bytes
-        FROM events
-      `;
-      if (sid === "all" || sid === "lifetime") {
-        rows = this.db.prepare(`${baseSql} GROUP BY kind, COALESCE(key, '')`).all();
-      } else if (sid === "app" && sinceIso) {
-        rows = this.db.prepare(`${baseSql} WHERE created_at >= ? GROUP BY kind, COALESCE(key, '')`).all(sinceIso);
-      } else {
-        const effectiveSid = this.resolveRootSessionId(sid);
-        const familyIds = this.getSessionFamilyIds(effectiveSid);
-        if (familyIds.length > 1) {
-          const placeholders = familyIds.map(() => "?").join(",");
-          rows = this.db.prepare(`${baseSql} WHERE session_id IN (${placeholders}) GROUP BY kind, COALESCE(key, '')`).all(...familyIds);
-        } else {
-          rows = this.db.prepare(`${baseSql} WHERE session_id = ? GROUP BY kind, COALESCE(key, '')`).all(effectiveSid);
-        }
-      }
-    } catch {}
-
-    const buckets = {
-      cli_filter: { calls: 0, rawBytes: 0, returnedBytes: 0, savedBytes: 0 },
-      read_dedup: { calls: 0, rawBytes: 0, returnedBytes: 0, savedBytes: 0 },
-      diff_read: { calls: 0, rawBytes: 0, returnedBytes: 0, savedBytes: 0 },
-      large_file_guard: { calls: 0, rawBytes: 0, returnedBytes: 0, savedBytes: 0 },
-      sandbox_execute: { calls: 0, rawBytes: 0, returnedBytes: 0, savedBytes: 0 },
-      fts_index: { calls: 0, rawBytes: 0, returnedBytes: 0, savedBytes: 0 },
-      fast_tools: { calls: 0, rawBytes: 0, returnedBytes: 0, savedBytes: 0 }
-    };
-
-    const add = (name, r) => {
-      const b = buckets[name];
-      b.calls += Number(r.cnt || 0);
-      b.rawBytes += Number(r.raw_bytes || 0);
-      b.returnedBytes += Number(r.returned_bytes || 0);
-      b.savedBytes += Number(r.saved_bytes || 0);
-    };
-
-    let dedupBypasses = 0;
-    for (const r of rows) {
-      if (r.kind === "cli_filter") add("cli_filter", r);
-      else if (r.kind === "dedup" && r.key === "dedup_bypass") dedupBypasses += Number(r.cnt || 0);
-      else if (r.kind === "dedup" && r.key === "modified_diff") add("diff_read", r);
-      else if (r.kind === "dedup") add("read_dedup", r);
-      else if (r.kind === "interception") add("large_file_guard", r);
-      else if (r.kind === "execution" || r.kind === "batch") add("sandbox_execute", r);
-      else if (r.kind === "index") add("fts_index", r);
-      else if (r.kind === "fast_slice" || r.kind === "fast_check" || r.kind === "fast_search") add("fast_tools", r);
-    }
-
-    const ghost =
-      options && options.ghost && typeof options.ghost === "object"
-        ? options.ghost
-        : this.getGhostStats(sid, sinceTs !== null ? { sinceTs } : {});
+    const { features: buckets, breakdown } = outputLedger(this, sid, options.sinceTs);
+    const ghost = options.ghost || this.getGhostStats(sid, options);
     const features = {};
-    for (const [name, b] of Object.entries(buckets)) {
-      const estTokensSaved = Math.round(b.savedBytes / 4);
-      const avgSavedBytesPerCall = b.calls > 0 ? Math.round(b.savedBytes / b.calls) : 0;
-      const reductionPct = b.rawBytes > 0 ? Number(((b.savedBytes / b.rawBytes) * 100).toFixed(1)) : 0;
-      const status =
-        b.calls === 0
-          ? "unused"
-          : estTokensSaved >= 1000 || reductionPct >= 50
-            ? "high_roi"
-            : "active";
+    for (const [name, { calls, raw, returned }] of Object.entries(buckets)) {
+      const { keptOutBytes, netBytes, tokensKeptOut, savingsPercent } = byteBalance(raw, returned);
       features[name] = {
-        calls: b.calls,
-        savedBytes: b.savedBytes,
-        estTokensSaved,
-        avgSavedBytesPerCall,
-        reductionPct,
-        status,
-        ...(name === "read_dedup"
-          ? {
-              bypasses: dedupBypasses,
-              bypassRate: b.calls > 0 ? Number((dedupBypasses / b.calls).toFixed(4)) : 0
-            }
-          : {}),
-        ...(name === "large_file_guard"
-          ? { evictionEfficiency: ghost.evictionEfficiency, ghostRecalls: ghost.ghostRecalls }
-          : {})
+        calls, savedBytes: keptOutBytes, netBytes, estTokensSaved: tokensKeptOut,
+        avgSavedBytesPerCall: calls ? Math.round(keptOutBytes / calls) : 0,
+        reductionPct: savingsPercent,
+        status: !calls ? "unused" : tokensKeptOut >= 1000 || savingsPercent >= 50 ? "high_roi" : "active"
       };
     }
-
-    return {
-      sessionId: sid,
-      features
-    };
+    const dedup = features.read_dedup;
+    dedup.bypasses = breakdown.bypasses;
+    dedup.bypassRate = dedup.calls ? Number((dedup.bypasses / dedup.calls).toFixed(4)) : 0;
+    features.large_file_guard.evictionEfficiency = ghost.evictionEfficiency;
+    features.large_file_guard.ghostRecalls = ghost.ghostRecalls;
+    return { sessionId: sid, features };
   }
 
   _tableExists(tableName) {

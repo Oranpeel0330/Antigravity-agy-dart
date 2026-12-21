@@ -1594,9 +1594,11 @@ test("P1-Hardening 7: Token estimator empirical calibration + per-feature ROI te
     assert.equal(f.cli_filter.savedBytes, 22800);
     assert.equal(f.cli_filter.status, "high_roi");
     assert.equal(f.read_dedup.calls, 1);
-    assert.equal(f.read_dedup.savedBytes, 12000);
+    assert.equal(f.read_dedup.savedBytes, 0);
     assert.equal(f.diff_read.calls, 1);
-    assert.equal(f.diff_read.savedBytes, 9000);
+    assert.equal(f.diff_read.savedBytes, 0);
+    assert.equal(statsRes.stats.breakdown.requestedBytes, 62000);
+    assert.equal(statsRes.stats.keptOutBytes, 22800);
     assert.equal(f.large_file_guard.calls, 1);
     assert.equal(f.large_file_guard.evictionEfficiency, 1);
     assert.equal(f.sandbox_execute.status, "unused");

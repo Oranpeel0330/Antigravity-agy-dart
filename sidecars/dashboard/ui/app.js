@@ -2706,16 +2706,7 @@
           const capEl = document.getElementById('sandbox-cap');
           if (capEl) capEl.innerText = t('capFormat', { size: formatBytes(cachedStats.sandboxCapBytes) });
         }
-        const totalRaw = Number(cachedStats.totalRawBytes || 0);
-        const totalRet = Number(cachedStats.totalReturnedBytes || 0);
-        const keptOut = Number(cachedStats.keptOutBytes !== undefined ? cachedStats.keptOutBytes : Math.max(0, totalRaw - totalRet));
-        const rawRate = totalRaw > 0 ? ((keptOut / totalRaw) * 100) : Number(cachedStats.savingsPercent || 0);
-        const rateStr = rawRate.toFixed(1) + '%';
-        const sources = Number(cachedStats.sourcesCount || 0);
-        const srcCntEl = document.getElementById('sources-count');
-        if (srcCntEl) srcCntEl.innerText = sources === 1 ? t('inSourcesOne') : t('inSourcesMany', { n: sources });
-        const badgeEl = document.getElementById('comparison-badge');
-        if (badgeEl) badgeEl.innerText = t('pctSaved', { rate: totalRaw > 0 || rawRate > 0 ? rateStr : '0.0%' });
+        renderOutputStats(cachedStats);
       } else {
         const cutoffSelect = document.getElementById('cutoff-select');
         if (cutoffSelect && Array.isArray(cutoffSelect.options)) {
@@ -4019,40 +4010,7 @@
               document.getElementById('sandbox-cap').innerText = t('capFormat', { size: formatBytes(s.sandboxCapBytes) });
             }
 
-            const totalRaw = Number(s.totalRawBytes || 0);
-            const totalRet = Number(s.totalReturnedBytes || 0);
-            const keptOut = Number(s.keptOutBytes !== undefined ? s.keptOutBytes : Math.max(0, totalRaw - totalRet));
-            const rawRate = totalRaw > 0 ? ((keptOut / totalRaw) * 100) : Number(s.savingsPercent || 0);
-            const rateStr = rawRate.toFixed(1) + "%";
-            const tokensPreserved = Number(s.tokensKeptOut !== undefined ? s.tokensKeptOut : Math.round(keptOut / 4));
-            const chunks = Number(s.chunksCount || 0);
-            const sources = Number(s.sourcesCount || 0);
-
-            document.getElementById('reduction-rate').innerText = rateStr;
-            document.getElementById('tokens-preserved').innerText = "~" + tokensPreserved.toLocaleString();
-            document.getElementById('kept-out-kb').innerText = formatBytes(keptOut);
-            document.getElementById('total-raw').innerText = formatBytes(totalRaw);
-            document.getElementById('total-returned').innerText = formatBytes(totalRet);
-            document.getElementById('chunks-count').innerText = chunks;
-            document.getElementById('sources-count').innerText = sources === 1 ? t('inSourcesOne') : t('inSourcesMany', { n: sources });
-
-            const badgeEl = document.getElementById('comparison-badge');
-            const savedFillEl = document.getElementById('bar-saved-fill');
-            const usedFillEl = document.getElementById('bar-used-fill');
-
-            if (totalRaw > 0) {
-              const savedPct = Math.max(0, Math.min(100, rawRate));
-              const usedPct = Math.max(0, 100 - savedPct);
-
-              if (badgeEl) badgeEl.innerText = t('pctSaved', { rate: rateStr });
-              if (savedFillEl) savedFillEl.style.width = `${savedPct}%`;
-              if (usedFillEl) usedFillEl.style.width = `${usedPct}%`;
-            } else {
-              const savedPct = Math.max(0, Math.min(100, rawRate));
-              if (badgeEl) badgeEl.innerText = t('pctSaved', { rate: rawRate > 0 ? rateStr : '0.0%' });
-              if (savedFillEl) savedFillEl.style.width = `${savedPct}%`;
-              if (usedFillEl) usedFillEl.style.width = '0%';
-            }
+            renderOutputStats(s);
             renderSynthesizedContextSummary({ preserveCtxWhenMissing: !kvAppliedInRefresh });
             statsConsecutiveFailures = 0;
             statsLastError = null;
@@ -6861,6 +6819,46 @@
       blHudHitTimer = setTimeout(clearHit, 560);
     }
 
+    // One measurement for refresh, language changes and the compact summary.
+    function outputMeasures(s) {
+      const raw = Number(s.totalRawBytes || 0);
+      const returned = Number(s.totalReturnedBytes || 0);
+      const net = Number(s.netBytes ?? s.keptOutBytes ?? (raw - returned));
+      const saved = Math.max(0, net);
+      const pct = Number(s.savingsPercent ?? (raw > 0 ? saved / raw * 100 : 0));
+      const rate = Math.max(0, Math.min(returned > 0 ? 99.9 : 100, pct || 0));
+      const tokens = Math.max(0, Math.round(s.tokensKeptOut ?? saved / 4) || 0);
+      const extra = net < 0 ? t('outputExtra', { size: formatBytes(-net) }) : '';
+      return { raw, returned, saved, rate, rateStr: rate.toFixed(1) + '%', tokens, extra };
+    }
+
+    function renderOutputStats(s) {
+      const { raw, returned, saved, rate, rateStr, tokens, extra } = outputMeasures(s);
+      const sources = Number(s.sourcesCount || 0);
+      const set = (id, value) => {
+        const el = document.getElementById(id);
+        if (el) el.innerText = value;
+      };
+      set('reduction-rate', rateStr);
+      set('tokens-preserved', '~' + tokens.toLocaleString());
+      set('kept-out-kb', formatBytes(saved));
+      set('total-raw', formatBytes(raw));
+      set('total-returned', formatBytes(returned));
+      set('chunks-count', Number(s.chunksCount || 0));
+      set('sources-count', sources === 1 ? t('inSourcesOne') : t('inSourcesMany', { n: sources }));
+      set('comparison-badge', extra || t('pctSaved', { rate: rateStr }));
+      const savedFill = document.getElementById('bar-saved-fill');
+      const usedFill = document.getElementById('bar-used-fill');
+      if (savedFill) savedFill.style.width = rateStr;
+      if (usedFill) usedFill.style.width = returned > 0 ? (100 - rate).toFixed(1) + '%' : '0%';
+      const badge = document.getElementById('comparison-badge');
+      const bd = s.breakdown;
+      if (badge) badge.title = bd ? t('outputDetails', {
+        indexed: formatBytes(bd.indexedBytes), retrieved: formatBytes(bd.retrievedBytes),
+        guards: Number(bd.interceptions || 0), legacy: Number(bd.legacyCalls || 0)
+      }) : '';
+    }
+
     function renderSynthesizedContextSummary({ preserveCtxWhenMissing = false } = {}) {
       const boxEl = document.getElementById('ctx-overview-box');
       const pctEl = document.getElementById('kv-ctx-pct');
@@ -6870,26 +6868,13 @@
       const savedSumEl = document.getElementById('kv-saved-summary');
       const savedSubEl = document.getElementById('kv-saved-sub');
 
-      const totalRaw = Number(cachedStats?.totalRawBytes || 0);
-      const totalRet = Number(cachedStats?.totalReturnedBytes || 0);
-      const keptOut = Number(
-        cachedStats?.keptOutBytes !== undefined ? cachedStats.keptOutBytes : Math.max(0, totalRaw - totalRet)
-      );
-      const rawRate = totalRaw > 0 ? (keptOut / totalRaw) * 100 : Number(cachedStats?.savingsPercent || 0);
-      const safeRate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 0;
-      const rateStr = `${safeRate.toFixed(1)}%`;
-      const tokensPreserved = Math.max(
-        0,
-        Math.round(
-          Number(cachedStats?.tokensKeptOut !== undefined ? cachedStats.tokensKeptOut : Math.round(keptOut / 4)) || 0
-        )
-      );
+      const { rateStr, tokens, extra } = outputMeasures(cachedStats || {});
 
       if (savedSumEl) {
-        savedSumEl.innerText = `~${tokensPreserved.toLocaleString()} tok`;
+        savedSumEl.innerText = `~${tokens.toLocaleString()} tok`;
       }
       if (savedSubEl) {
-        savedSubEl.innerText = t('guardSavedSub', { rate: rateStr });
+        savedSubEl.innerText = extra || t('guardSavedSub', { rate: rateStr });
       }
       if (preserveCtxWhenMissing && !cachedKv) {
         renderKvCacheHealth();
@@ -6959,10 +6944,8 @@
         }
       }
       if (synthEl) {
-        const nextBase = hasKv
-          ? t('ctxSynthActive', { pct: pctStr, tok: tokensPreserved.toLocaleString(), rate: rateStr })
-          : t('ctxSynthIdle', { tok: tokensPreserved.toLocaleString(), rate: rateStr });
-        synthEl.textContent = nextBase;
+        const result = extra || t('ctxSynthIdle', { tok: tokens.toLocaleString(), rate: rateStr });
+        synthEl.textContent = hasKv ? t('ctxSynthActive', { pct: pctStr, result }) : result;
         if (synthEl.dataset) {
           delete synthEl.dataset.kvBaseText;
         }

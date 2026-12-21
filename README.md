@@ -77,6 +77,8 @@ When Antigravity sends a background idle notice while your machine is unattended
 8. **Usage breakdown, inline diagnostic cards & one-click updates**: Inspect how much context goes to file reads, terminal output, or subagents, view 15-turn cache trends, see interactive inline cards when running `ctx_stats` / `ctx_doctor` (with one-click jump pills to open the side panel on Antigravity `v2.35.1+`), update right from the panel top bar, or replay past chats via CLI to estimate cache hits and warming cost.
 9. **Plays nicely with your Skills + Skills & Quota Audits**: Your Skills handle workflows while `agy-dart` quietly guards file reads, trims logs, and watches cache underneath; run `node bin/agy-dart.mjs audit skills` to inspect Skill startup tax or `node bin/agy-dart.mjs audit quota` (with `--mark-gemini <pct>` / `--mark-claude-gpt <pct>` and `--calibrate-baseline`) to separate 1× work by model pool, thinking-token cost attribution & per-model breakdown (`modelBreakdown`), `#1890` 4× custom-agent calls, and `#1886` background reviews.
 
+**Reading output statistics** — `ctx_stats` subtracts recorded tool replies, including slices, indexing, edits and lookups, from measured command output and pre-trim search results. A negative balance means replies exceeded that baseline. Guard hints, requests and indexing volume are reported separately. Older records remain available. Missing capture segments and legacy rows without a measured reply earn no credit. The 4 bytes/token equivalent cannot predict model usage, cache hits or charges.
+
 > Antigravity updates frequently — click **Star** at the top right to follow compatibility updates.
 
 ---

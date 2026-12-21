@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 export const CONTEXT_RECEIPT_TOOLS = new Set(["ctx_execute", "ctx_index", "ctx_batch"]);
-export const FAST_SAVINGS_TOOLS = new Set(["read_slices", "run_checks", "batch_search"]);
+export const FAST_SAVINGS_TOOLS = new Set(["read_slices", "run_checks", "batch_search", "apply_edits"]);
 
 const TIMESTAMP_HEADER_BLOCK_RE = /^(?:(?:Created At|Completed At):[^\r\n]*\r?\n)+/;
 const FAST_FINGERPRINT_PREFIX_CHARS = 2048;
@@ -23,7 +23,7 @@ function unquoteScalar(val) {
 }
 
 const CONTEXT_RECEIPT_TOOL_RE = /^(?:mcp_+agy[-_]dart_context_+)?(ctx_execute|ctx_index|ctx_batch)$/;
-const FAST_SAVINGS_TOOL_RE = /^(?:mcp_+agy[-_]dart_fast_+)?(read_slices|run_checks|batch_search)$/;
+const FAST_SAVINGS_TOOL_RE = /^(?:mcp_+agy[-_]dart_fast_+)?(read_slices|run_checks|batch_search|apply_edits)$/;
 
 // Antigravity can JSON-quote individual wrapper arguments in a transcript.
 export function isContextExecution(call) {

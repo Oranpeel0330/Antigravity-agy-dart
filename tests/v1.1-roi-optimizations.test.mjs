@@ -791,7 +791,7 @@ test("Shared ctx_execute savings follow the host conversation exactly once", asy
     post("wrong", a, { name: "call_mcp_tool", args: { ServerName: "other", ToolName: "ctx_execute" } });
     post("conv-a", a);
     post("conv-a", a);
-    assert.equal(store.getStats("conv-a").keptOutBytes, a.rawBytes - a.returnedBytes);
+    assert.equal(store.getStats("conv-a").keptOutBytes, a.rawBytes - Buffer.byteLength(JSON.stringify(a)));
     assert.equal(store.getStats("conv-b").calls, 0);
     assert.equal(store.getStats("wrong").calls, 0);
 
@@ -814,7 +814,7 @@ test("Shared ctx_execute savings follow the host conversation exactly once", asy
     fs.writeFileSync(tx, steps.map(s => JSON.stringify(s)).join("\n"));
     invocation();
     invocation();
-    assert.equal(store.getStats("conv-b").keptOutBytes, b.rawBytes - b.returnedBytes);
+    assert.equal(store.getStats("conv-b").keptOutBytes, b.rawBytes - Buffer.byteLength(JSON.stringify(b)));
     assert.equal(store.getStats("already-bound").calls, 1);
     assert.equal(store.getStats("default").calls, 1);
     assert.equal(store.getStats("default").keptOutBytes, 20);
@@ -890,9 +890,9 @@ test("Shared MCP server per-call sessionId isolation (AsyncLocalStorage prevents
       const statsA = JSON.parse(statsAOut.result.content[0].text);
       const statsB = JSON.parse(statsBOut.result.content[0].text);
       assert.equal(statsA.stats.sessionId, convA);
-      assert.equal(statsA.stats.totalRawBytes, 20000);
+      assert.equal(statsA.stats.breakdown.requestedBytes, 20000);
       assert.equal(statsB.stats.sessionId, convB);
-      assert.equal(statsB.stats.totalRawBytes, 30000);
+      assert.equal(statsB.stats.breakdown.requestedBytes, 30000);
 
       // 4. Scoped ctx_purge({ scope: "session", sessionId: convA }) purges ONLY convA (convB & default stay intact)
       await client.request("tools/call", { name: "ctx_purge", arguments: { scope: "session", sessionId: convA } });

@@ -395,8 +395,8 @@
             <span class="kpi-label" data-i18n="kpiCacheHit">CACHE HIT</span>
             <span id="kv-hit-rate" class="kpi-value">--%</span>
           </div>
-          <div class="kpi-cell" data-i18n-title="metricTokensTip" title="Calculated tokens saved (~4 bytes per token) by keeping large files and outputs out of context">
-            <span class="kpi-label" data-i18n="kpiGuardSaved">GUARD SAVED</span>
+          <div class="kpi-cell" data-i18n-title="metricTokensTip" title="Approximate equivalent at 4 bytes per token. Actual usage and costs depend on the model and host.">
+            <span class="kpi-label" data-i18n="kpiGuardSaved">EST. SAVINGS</span>
             <span id="kv-saved-summary" class="kpi-value val-ok">~0 tok</span>
             <span id="kv-saved-sub" class="kpi-sub">0.0%</span>
           </div>
@@ -644,32 +644,32 @@
 
     <!-- Band 2b: Context Savings Breakdown -->
     <section id="savings-breakdown-card" class="band">
-      <div class="ttl-row" data-i18n-title="savingsBarTip" title="Context Savings: Kept out of context (Green) vs Returned to context (Rose)">
+      <div class="ttl-row" data-i18n-title="savingsBarTip" title="Green shows the reduction in bytes. Red shows recorded tool replies, including lookups.">
         <div class="progress-head">
-          <span class="progress-label" data-i18n="contextSaved">Context Saved</span>
-          <span id="comparison-badge" class="progress-val">--% saved</span>
+          <span class="progress-label" data-i18n="contextSaved">Tool output</span>
+          <span id="comparison-badge" class="progress-val">--%</span>
         </div>
         <div class="progress-track">
-          <div id="bar-saved-fill" class="progress-fill-saved" style="width: 0%;" data-i18n-title="keptOutTip" title="Kept out of context"></div>
-          <div id="bar-used-fill" class="progress-fill-used" style="width: 0%;" data-i18n-title="returnedTip" title="Returned to context"></div>
+          <div id="bar-saved-fill" class="progress-fill-saved" style="width: 0%;" data-i18n-title="keptOutTip" title="Fewer bytes returned"></div>
+          <div id="bar-used-fill" class="progress-fill-used" style="width: 0%;" data-i18n-title="returnedTip" title="Recorded replies"></div>
         </div>
       </div>
 
       <div class="kpi-strip">
-        <div class="kpi-cell" data-i18n-title="metricReductionTip" title="Percentage of large files and command outputs kept out of context">
+        <div class="kpi-cell" data-i18n-title="metricReductionTip" title="Compares command output and full search results with recorded tool replies. Interceptions and file sizes receive no credit.">
           <span class="kpi-label" data-i18n="metricReductionTitle">Reduction Rate</span>
           <span class="kpi-value val-ok"><span id="reduction-rate">--%</span></span>
-          <span class="kpi-sub" data-i18n="metricReductionDesc">Context window preserved</span>
+          <span class="kpi-sub" data-i18n="metricReductionDesc">By byte count</span>
         </div>
-        <div class="kpi-cell" data-i18n-title="metricTokensTip" title="Calculated tokens saved (~4 bytes per token) by keeping large files and outputs out of context">
-          <span class="kpi-label" data-i18n="metricTokensTitle">Tokens Preserved</span>
+        <div class="kpi-cell" data-i18n-title="metricTokensTip" title="Approximate equivalent at 4 bytes per token. Actual usage and costs depend on the model and host.">
+          <span class="kpi-label" data-i18n="metricTokensTitle">Est. tokens saved</span>
           <span id="tokens-preserved" class="kpi-value">~--</span>
-          <span class="kpi-sub"><span data-i18n="metricTokensDescPrefix">Context reduced by</span> <span id="kept-out-kb" class="mono">-- KB</span></span>
+          <span class="kpi-sub"><span data-i18n="metricTokensDescPrefix">Reduced by</span> <span id="kept-out-kb" class="mono">-- KB</span></span>
         </div>
-        <div class="kpi-cell" data-i18n-title="metricFilteredTip" title="Total raw data intercepted versus the compact slice actually returned into context">
-          <span class="kpi-label" data-i18n="metricFilteredTitle">Data Filtered</span>
+        <div class="kpi-cell" data-i18n-title="metricFilteredTip" title="The baseline includes command output and search results before trimming. Replies include indexing, slices and lookups.">
+          <span class="kpi-label" data-i18n="metricFilteredTitle">Output bytes</span>
           <span class="kpi-value kpi-value-sm"><span id="total-raw">-- KB</span> → <span id="total-returned">-- B</span></span>
-          <span class="kpi-sub" data-i18n="metricFilteredDesc">Raw intercepted → Context returned</span>
+          <span class="kpi-sub" data-i18n="metricFilteredDesc">Baseline → Returned</span>
         </div>
         <div class="kpi-cell" data-i18n-title="metricChunksTip" title="Searchable content segments indexed locally so the model can retrieve exact details on demand">
           <span class="kpi-label" data-i18n="metricChunksTitle">Search Index Chunks</span>

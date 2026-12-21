@@ -1168,6 +1168,8 @@ export class FtsMethods {
     turn = 0,
     sandboxBytes = 0,
     returnedBytes = 0,
+    // NULL in pre-measurement rows. The original body length remains available for replay.
+    outputBytes = returnedBytes,
     executionReceipt = null,
     sourceId = null,
     claimFingerprint = null,
@@ -1177,8 +1179,8 @@ export class FtsMethods {
     const now = new Date().toISOString();
     const insert = this.db.prepare(`
       INSERT INTO events (
-        session_id, worktree, agent, kind, tool, key, path, ok, exit_code, bytes, body, turn, sandbox_bytes, returned_bytes, execution_receipt, source_id, claim_fingerprint, claimed_conv, created_at, accessed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        session_id, worktree, agent, kind, tool, key, path, ok, exit_code, bytes, body, turn, sandbox_bytes, returned_bytes, output_bytes, execution_receipt, source_id, claim_fingerprint, claimed_conv, created_at, accessed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const result = this._withBusyRetry(() =>
@@ -1197,6 +1199,7 @@ export class FtsMethods {
         turn,
         sandboxBytes,
         returnedBytes,
+        outputBytes,
         executionReceipt,
         sourceId || null,
         claimFingerprint || null,
@@ -1284,7 +1287,7 @@ export class FtsMethods {
         : owner;
     const normWt = normalizeWorktreePathForMatch(worktree);
     const wtMatch = worktreeMatchExpr("worktree");
-    const toolFilter = typeof tool === "string" && ["read_slices", "run_checks", "batch_search"].includes(tool) ? tool : "";
+    const toolFilter = typeof tool === "string" && ["read_slices", "run_checks", "batch_search", "apply_edits"].includes(tool) ? tool : "";
 
     let candidate;
     if (toolFilter) {
@@ -1298,7 +1301,7 @@ export class FtsMethods {
     } else {
       candidate = this.db
         .prepare(
-          "SELECT seq FROM events WHERE claim_fingerprint = ? AND tool IN ('read_slices', 'run_checks', 'batch_search') " +
+          "SELECT seq FROM events WHERE claim_fingerprint = ? AND tool IN ('read_slices', 'run_checks', 'batch_search', 'apply_edits') " +
           "AND (session_id = 'default' OR session_id GLOB 'workspace:*') " +
           `ORDER BY CASE WHEN ? != '' AND ${wtMatch} THEN 0 ELSE 1 END ASC, seq DESC LIMIT 1`
         )
@@ -1351,7 +1354,7 @@ export class FtsMethods {
           );
     const listPendingStmt = this.db.prepare(
       "SELECT seq, tool, created_at FROM events WHERE claim_fingerprint = ? " +
-      "AND tool IN ('read_slices', 'run_checks', 'batch_search') " +
+      "AND tool IN ('read_slices', 'run_checks', 'batch_search', 'apply_edits') " +
       "AND (session_id = 'default' OR session_id GLOB 'workspace:*') " +
       "ORDER BY seq ASC"
     );
@@ -1510,6 +1513,9 @@ export class FtsMethods {
 
     let sources;
     let events;
+    // Pure delivery counters must not evict the last failure from the resume window.
+    const journal = `kind NOT IN ('retrieval', 'fast_edit', 'guard_retry')
+      AND NOT (kind IN ('fast_check', 'fast_search', 'fast_slice') AND bytes <= returned_bytes)`;
 
     if (sid === "all" || sid === "lifetime") {
       sources = this.db
@@ -1523,7 +1529,7 @@ export class FtsMethods {
       events = this.db
         .prepare(`
           SELECT seq, tool, kind, key, path, ok, sandbox_bytes, returned_bytes, agent, created_at
-          FROM events
+          FROM events WHERE ${journal}
           ORDER BY seq DESC
           LIMIT ?
         `)
@@ -1542,7 +1548,7 @@ export class FtsMethods {
         .prepare(`
           SELECT seq, tool, kind, key, path, ok, sandbox_bytes, returned_bytes, agent, created_at
           FROM events
-          WHERE created_at >= ?
+          WHERE created_at >= ? AND ${journal}
           ORDER BY seq DESC
           LIMIT ?
         `)
@@ -1565,7 +1571,7 @@ export class FtsMethods {
         .prepare(`
           SELECT seq, tool, kind, key, path, ok, sandbox_bytes, returned_bytes, agent, created_at
           FROM events
-          WHERE session_id ${inClause}
+          WHERE session_id ${inClause} AND ${journal}
           ORDER BY seq DESC
           LIMIT ?
         `)

@@ -1279,6 +1279,17 @@ test("v1.5.4-ka-6: Sidecar index.html — hidden scope bar (conversation-only), 
   assert.ok(getEl("kv-ctx-synth-note").textContent.includes("Window 68.4% used"));
   assert.equal(getEl("kv-saved-sub").innerText, "80.0% filtered");
 
+  // Both cards share the server's precision, including after a language switch.
+  vm.runInContext("cachedStats = { totalRawBytes: 1000000, totalReturnedBytes: 4, savingsPercent: 99.9 }", ctx);
+  ctx.setLanguage("zh", false);
+  assert.equal(getEl("reduction-rate").innerText, "99.9%");
+  assert.equal(getEl("kv-saved-sub").innerText, "已省 99.9%");
+  vm.runInContext("cachedStats = { totalRawBytes: 0, totalReturnedBytes: 61, netBytes: -61, keptOutBytes: 0 }", ctx);
+  ctx.setLanguage("en", false);
+  assert.equal(getEl("comparison-badge").innerText, "61 B extra");
+  assert.equal(getEl("kv-saved-sub").innerText, "61 B extra");
+  assert.equal(getEl("bar-used-fill").style.width, "100.0%");
+
   // Native host conversation switch clears any prior jump override so stats always track the active conversation
   await ctx.jumpToConversation("conv-jumped-temp", { fromPendingJump: true, jumpId: "j1" });
   assert.equal(ctx.getActiveConversationId(), "conv-jumped-temp");

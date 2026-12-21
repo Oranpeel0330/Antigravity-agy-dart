@@ -406,7 +406,9 @@ test("Three-state PreToolUse lifecycle: State 1/2/3, 2-strike bypass, incrementa
     assert.ok(diffEv.returned_bytes > 0 && diffEv.returned_bytes < diffEv.sandbox_bytes * 0.4);
     const stats = store.getStats("s-tri");
     assert.ok(stats.breakdown.dedups >= 2);
-    assert.ok(stats.breakdown.dedupSavedBytes > 5000);
+    assert.equal(stats.breakdown.dedupSavedBytes, 0);
+    assert.ok(stats.breakdown.requestedBytes >= diffEv.sandbox_bytes);
+    assert.ok(stats.breakdown.hintBytes >= diffEv.returned_bytes);
     store.close();
 
     // 2-strike full-file bypass after diff delivery: immediate retry returns allow (full file verbatim)

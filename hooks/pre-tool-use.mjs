@@ -376,6 +376,8 @@ export function cleanFilePath(val) {
     const base = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
     return joinExpandedTail(base, localAppMatch[1]);
   }
+  const roaming = p.match(/^(?:\$\{env:APPDATA\}|\$env:APPDATA|%APPDATA%)(?=$|[\\/])(.*)$/i);
+  if (roaming && process.env.APPDATA) return joinExpandedTail(process.env.APPDATA, roaming[1]);
   return path.normalize(p);
 }
 
@@ -1060,7 +1062,8 @@ function recordInterception({
       bytes: size || 0,
       body: reason,
       sandboxBytes: size || 0,
-      returnedBytes: returnedBytes || 0
+      returnedBytes: returnedBytes || 0,
+      outputBytes: key === "dedup_bypass" ? 0 : Buffer.byteLength(reason || "")
     });
   } catch {}
 }
@@ -2119,7 +2122,7 @@ function inspectSingleCommandSegment({
         reason:
           `[agy-dart protection] 'git log' without a count limiter risks dumping thousands of commits into context. ` +
           `Use ${FAST_SERVER} batch_search(type:"git", pattern:"log -n 10 --oneline"), add '-n 10', or run inside call_mcp_tool(ServerName:"${CTX_SERVER}", ToolName:"ctx_execute").`,
-        size: 32768,
+        size: 0,
         targetPath: "git log"
       };
     }
@@ -2150,7 +2153,7 @@ function inspectSingleCommandSegment({
         reason:
           `[agy-dart protection] Direct curl/wget output to stdout risks flooding the context window. ` +
           `Use call_mcp_tool(ServerName:"${CTX_SERVER}", ToolName:"ctx_execute" or "ctx_index"), save to disk ('-o <file>'), or append '| head -n 50'.`,
-        size: 32768,
+        size: 0,
         targetPath: urlMatch ? urlMatch[0] : cleanCmd
       };
     }
@@ -2257,7 +2260,7 @@ function inspectSingleCommandSegment({
               shouldDeny: true,
               reason:
                 `[agy-dart sensitive-file] Command attempts to dump sensitive file '${rawTarget}' (${wildHit.reason}), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.`,
-              size: 4096,
+              size: 0,
               targetPath: wildHit.matchedPath
             };
           }
@@ -2270,7 +2273,7 @@ function inspectSingleCommandSegment({
               shouldDeny: true,
               reason:
                 `[agy-dart sensitive-file] Command attempts to dump sensitive file '${cleanTarget}' (${sens.reason}), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.`,
-              size: 4096,
+              size: 0,
               targetPath: cleanTarget
             };
           }
@@ -2300,7 +2303,7 @@ function inspectSingleCommandSegment({
           reason:
             `[agy-dart protection] Wildcard file dump ('${rawTarget}') risks flooding the context window. ` +
             `Use call_mcp_tool(ServerName:"${CTX_SERVER}", ToolName:"ctx_execute") or append '| Select-Object -First 50'.`,
-          size: 32768,
+          size: 0,
           targetPath: rawTarget
         };
       }
@@ -2341,9 +2344,8 @@ function inspectSingleCommandSegment({
       } catch {}
 
       if (!checked) {
-        const candidateVar = (cleanTarget || rawTarget || "").trim();
         if (
-          PS_LOOP_VAR_TARGET_RE.test(candidateVar) &&
+          PS_LOOP_VAR_TARGET_RE.test(rawTarget) &&
           (parentContext?.isCapturedExpr || hasFilteredLoopPipe)
         ) {
           continue;
@@ -2353,7 +2355,7 @@ function inspectSingleCommandSegment({
           reason:
             `[agy-dart protection] Command matches an un-paged file dump ('${rawTarget}') that could flood the context window. ` +
             `Use call_mcp_tool(ServerName:"${CTX_SERVER}", ToolName:"ctx_execute") or append '| Select-Object -First 50' / '| head -n 50'.`,
-          size: 32768,
+          size: 0,
           targetPath: cleanTarget || rawTarget
         };
       }
@@ -3850,6 +3852,7 @@ export async function evaluatePreToolPayload(rawPayload) {
                         } else if (confirmScope.refreshOnAllow) {
                           st.setTimedMeta(confirmKey, fileSig);
                         }
+                        st.recordEvent({ sessionId, worktree: cwd, tool: toolName, kind: "guard_retry" });
                       } catch {}
                     }
                   } catch {
@@ -4106,12 +4109,10 @@ export async function evaluatePreToolPayload(rawPayload) {
                     lineInfo.lines > 0
                       ? `, ${lineInfo.exact ? "" : "~"}${lineInfo.lines.toLocaleString()} lines`
                       : "";
-                  const reportedBytes =
-                    isMinifiedDenseSlice ||
-                    isOversizedMultiLineSlice ||
-                    (isBoundedSlice && sliceMeasure.kind !== "fallback" && slicedRangeBytes > 0)
-                      ? slicedRangeBytes
-                      : remainingBytes;
+                  const reportedBytes = isBoundedSlice && sliceMeasure.kind !== "fallback"
+                    ? slicedRangeBytes
+                    : Math.min(estBytes, remainingBytes);
+                  const measured = isBoundedSlice ? sliceMeasure.exact : startLine === 1 || estBytes < stat.size;
                   const subjectLabel = isBoundedSlice
                     ? `File slice (lines ${startLine}-${endLine})`
                     : "File";
@@ -4236,7 +4237,7 @@ export async function evaluatePreToolPayload(rawPayload) {
                     cwd,
                     toolName,
                     path: filePath,
-                    size: stat.size,
+                    size: measured ? reportedBytes : 0,
                     returnedBytes: Buffer.byteLength(outlineBlock),
                     reason,
                     storeCtx
@@ -4481,7 +4482,8 @@ export async function evaluatePreToolPayload(rawPayload) {
         cwd,
         toolName,
         path: inspection.targetPath || cleanStringArg(rawCommandLine),
-        size: inspection.size || 32768,
+        size: inspection.size,
+        key: "command_guard",
         reason: inspection.reason,
         storeCtx
       });
