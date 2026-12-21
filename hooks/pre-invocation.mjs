@@ -525,18 +525,22 @@ export function evaluateCacheAlerts(
             : `High-reasoning context reached **${formatK(diag.currentContextTokens)} tokens** (${windowLabel.replace(/^,\s*/, "") || `>= ${formatK(effectiveWarn)}`}). Copy the Sidecar \`/compact\` command at the next milestone to purify context, then call \`ctx_resume\`.`
         );
       } else if (diag.compactAdvice === "delay_hot_cache" && !suppressDelayHotCache) {
+        // Keep the watermark details, but let the expiry alert give the only timing advice.
+        const adviseDelay = diag.ttlStatus !== "expiring";
         const tempRaw = String(diag.cacheTemperature || "warm").toLowerCase();
         if (isZh) {
           const tempZh = tempRaw === "hot" ? "热缓存" : "温缓存";
           const savedHint = savedUsdStr ? `，已省约 ${savedUsdStr}` : "";
+          const delayHint = adviseDelay ? "缓存正热时建议**暂缓 `/compact`** 以免触发全量冷重算。" : "";
           alerts.push(
-            `当前上下文已达 **${formatK(diag.currentContextTokens)} tokens**（**${tempZh}**，命中率 ${hitPct}%${savedHint}${windowLabel}）。缓存正热时建议**暂缓 \`/compact\`** 以免触发全量冷重算；请继续通过 \`agy-dart_fast\` / \`ctx_execute\` 控制单次工具输出体积。`
+            `当前上下文已达 **${formatK(diag.currentContextTokens)} tokens**（**${tempZh}**，命中率 ${hitPct}%${savedHint}${windowLabel}）。${delayHint}请继续通过 \`agy-dart_fast\` / \`ctx_execute\` 控制单次工具输出体积。`
           );
         } else {
           const tempLabel = tempRaw.toUpperCase();
           const savedHint = savedUsdStr ? `, ~${savedUsdStr} saved` : "";
+          const delayHint = adviseDelay ? "**Delay `/compact`** while cache is hot to avoid re-prefill. " : "";
           alerts.push(
-            `Context reached **${formatK(diag.currentContextTokens)} tokens** (cache **${tempLabel}**, hit ${hitPct}%${savedHint}${windowLabel}). **Delay \`/compact\`** while cache is hot to avoid re-prefill; keep tool outputs compact via \`agy-dart_fast\` / \`ctx_execute\`.`
+            `Context reached **${formatK(diag.currentContextTokens)} tokens** (cache **${tempLabel}**, hit ${hitPct}%${savedHint}${windowLabel}). ${delayHint}Keep tool outputs compact via \`agy-dart_fast\` / \`ctx_execute\`.`
           );
         }
       } else if (diag.compactAdvice === "opportunistic_cold_compact") {
@@ -638,8 +642,8 @@ export function evaluateCacheAlerts(
         const costHint = estimateColdReprefillHint(diag, isZh);
         alerts.push(
           isZh
-            ? `**${formatK(diag.currentContextTokens)} tokens** 热缓存将在 **${remLabel}** 后过期${costHint}——尽快发送下一句可续热，或在过期后复制右侧面板「**交接简报**」执行 \`/compact <focus>\`。`
-            : `KV-cache expiring in **${remLabel}** at **${formatK(diag.currentContextTokens)} tokens**${costHint} — send your next turn soon to stay warm, or copy Sidecar **Handoff Brief** before \`/compact <focus>\`.`
+            ? `**${formatK(diag.currentContextTokens)} tokens** 热缓存将在 **${remLabel}** 后过期${costHint}。若要继续工作，请尽快发消息保热。若准备暂停，请先复制右侧面板的「**交接简报**」，在过期前执行 \`/compact <focus>\`。`
+            : `KV-cache expiring in **${remLabel}** at **${formatK(diag.currentContextTokens)} tokens**${costHint}. To keep working, reply soon to keep the cache warm. If you plan to pause, copy the Sidecar **Handoff Brief** and run \`/compact <focus>\` before expiry.`
         );
       }
     }
