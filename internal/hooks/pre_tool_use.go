@@ -1193,7 +1193,7 @@ func extractFallbackCandidates(payload string) []string {
 		addCand(tok)
 		if strings.ContainsRune(tok, '\\') {
 			addCand(unescapePOSIXBackslashes(tok))
-			if runtime.GOOS != "windows" && !isWinStylePath(tok) {
+			if !isWinStylePath(tok) {
 				if trimmed := strings.Trim(tok, "\\"); trimmed != tok {
 					addCand(trimmed)
 				}
@@ -1209,7 +1209,7 @@ func extractFallbackCandidates(payload string) []string {
 				addCand(tail)
 				if strings.ContainsRune(tail, '\\') {
 					addCand(unescapePOSIXBackslashes(tail))
-					if runtime.GOOS != "windows" && !isWinStylePath(tail) {
+					if !isWinStylePath(tail) {
 						if trimmed := strings.Trim(tail, "\\"); trimmed != tail {
 							addCand(trimmed)
 						}
@@ -1314,7 +1314,7 @@ func isWinStylePath(s string) bool {
 
 func normalizeShellVerbToken(unq string) string {
 	s := unq
-	if runtime.GOOS != "windows" && strings.ContainsRune(s, '\\') && !isWinStylePath(s) {
+	if strings.ContainsRune(s, '\\') && !isWinStylePath(s) {
 		unesc := unescapePOSIXBackslashes(s)
 		base := unesc
 		if idx := strings.LastIndexByte(base, '/'); idx >= 0 {
@@ -1377,7 +1377,7 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 		}
 		for _, rawTarget := range rawTargets {
 			candidates := []string{rawTarget}
-			if runtime.GOOS != "windows" && strings.ContainsRune(rawTarget, '\\') {
+			if !isWinStylePath(rawTarget) && strings.ContainsRune(rawTarget, '\\') {
 				if unesc := unescapePOSIXBackslashes(rawTarget); unesc != rawTarget && unesc != "" {
 					candidates = append(candidates, unesc)
 				}
