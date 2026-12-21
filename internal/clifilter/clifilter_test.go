@@ -138,3 +138,51 @@ func TestMainPreservesExitCodeIndexesFTSAndCheckpoints(t *testing.T) {
 		t.Fatalf("expected FTS5 source indexed, got len=%d err=%v", len(sources), err)
 	}
 }
+
+func TestCompactVerdictBackwardScan(t *testing.T) {
+	cases := []struct {
+		name     string
+		filtered string
+		exitCode int
+		want     string
+	}{
+		{
+			name:     "empty pass",
+			filtered: "",
+			exitCode: 0,
+			want:     "passed (exit 0)",
+		},
+		{
+			name:     "only marker fail",
+			filtered: "\r\n[agy-dart cli-filter: truncated]\r\n   \n",
+			exitCode: 2,
+			want:     "failed (exit 2)",
+		},
+		{
+			name:     "last clean line on pass with crlf",
+			filtered: "first\r\nok  pkg 0.1s\r\n[agy-dart cli-filter: summary]\r\n",
+			exitCode: 0,
+			want:     "ok  pkg 0.1s",
+		},
+		{
+			name:     "failure anchor preferred over trailing clean line",
+			filtered: "start\nFAIL: TestBoom\ntrailing info\n",
+			exitCode: 1,
+			want:     "FAIL: TestBoom",
+		},
+		{
+			name:     "last clean line when no failure anchor",
+			filtered: "first\nsecond\n\n",
+			exitCode: 3,
+			want:     "second",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := compactVerdict(tc.filtered, tc.exitCode); got != tc.want {
+				t.Fatalf("compactVerdict() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

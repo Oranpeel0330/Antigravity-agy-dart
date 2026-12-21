@@ -497,29 +497,40 @@ func recordTelemetry(
 }
 
 func compactVerdict(filtered string, exitCode int) string {
-	lines := strings.Split(strings.ReplaceAll(filtered, "\r\n", "\n"), "\n")
-	var clean []string
-	for _, l := range lines {
-		t := strings.TrimSpace(l)
-		if t == "" || strings.HasPrefix(t, "[agy-dart cli-filter:") {
-			continue
+	lastClean := ""
+	rem := filtered
+	for {
+		var line string
+		idx := strings.LastIndexByte(rem, '\n')
+		if idx < 0 {
+			line = rem
+		} else {
+			line = rem[idx+1:]
 		}
-		clean = append(clean, t)
-	}
-	if len(clean) == 0 {
-		if exitCode == 0 {
-			return "passed (exit 0)"
-		}
-		return fmt.Sprintf("failed (exit %d)", exitCode)
-	}
-	if exitCode != 0 {
-		for i := len(clean) - 1; i >= 0; i-- {
-			if filters.IsFailureAnchorLine(clean[i], true) {
-				return utf8cap.Truncate(clean[i], 200)
+		t := strings.TrimSpace(line)
+		if t != "" && !strings.HasPrefix(t, "[agy-dart cli-filter:") {
+			if exitCode == 0 {
+				return utf8cap.Truncate(t, 200)
+			}
+			if lastClean == "" {
+				lastClean = t
+			}
+			if filters.IsFailureAnchorLine(t, true) {
+				return utf8cap.Truncate(t, 200)
 			}
 		}
+		if idx < 0 {
+			break
+		}
+		rem = rem[:idx]
 	}
-	return utf8cap.Truncate(clean[len(clean)-1], 200)
+	if lastClean != "" {
+		return utf8cap.Truncate(lastClean, 200)
+	}
+	if exitCode == 0 {
+		return "passed (exit 0)"
+	}
+	return fmt.Sprintf("failed (exit %d)", exitCode)
 }
 
 func orDefault(s, d string) string {
