@@ -460,3 +460,193 @@ func TestPruneDeletedFilesEnforceMaxSizeAndTrueLRU(t *testing.T) {
 		t.Fatalf("expected probeFastPath=true after auto-creating chunk_meta")
 	}
 }
+
+func TestIsMarkdownLinesParityAndLargeSingleLineJSON(t *testing.T) {
+	refIsMarkdownLines := func(lines []string) bool {
+		if len(lines) == 0 {
+			return false
+		}
+		lineAt := func(idx int) string {
+			if idx == 0 {
+				return strings.TrimPrefix(lines[0], "\xef\xbb\xbf")
+			}
+			return lines[idx]
+		}
+		firstNonEmpty := -1
+		for i := range lines {
+			if strings.TrimSpace(lineAt(i)) != "" {
+				firstNonEmpty = i
+				break
+			}
+		}
+		if firstNonEmpty < 0 || strings.HasPrefix(strings.TrimSpace(lineAt(firstNonEmpty)), "#!") {
+			return false
+		}
+		startIdx := 0
+		if strings.TrimSpace(lineAt(firstNonEmpty)) == "---" {
+			for j := firstNonEmpty + 1; j < len(lines) && j < firstNonEmpty+40; j++ {
+				if strings.TrimSpace(lineAt(j)) == "---" {
+					startIdx = j + 1
+					break
+				}
+			}
+		}
+		inFence := false
+		hasCompleteFence := false
+		var fenceChar byte
+		fenceLen := 0
+		headings := 0
+		mdSignals := 0
+		kvSignals := 0
+		hasTabRecipe := false
+		hasYamlHeader := false
+		for i := startIdx; i < len(lines); i++ {
+			line := lineAt(i)
+			if marker, rest, ok := parseMarkdownFence(line); ok {
+				if !inFence {
+					if marker[0] == '~' || !strings.Contains(rest, "`") {
+						inFence = true
+						fenceChar = marker[0]
+						fenceLen = len(marker)
+						mdSignals++
+						continue
+					}
+				} else if marker[0] == fenceChar && len(marker) >= fenceLen && strings.TrimSpace(rest) == "" {
+					inFence = false
+					hasCompleteFence = true
+					fenceChar = 0
+					fenceLen = 0
+					continue
+				}
+			}
+			if inFence {
+				continue
+			}
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" {
+				continue
+			}
+			if _, _, ok := parseMarkdownHeading(line); ok {
+				headings++
+				continue
+			}
+			if mdLinkSignalRE.MatchString(trimmed) {
+				mdSignals++
+			}
+			if mdListSignalRE.MatchString(trimmed) {
+				mdSignals++
+			}
+			if mdTableSignalRE.MatchString(trimmed) || mdBlockquoteRE.MatchString(trimmed) || mdHRRE.MatchString(trimmed) {
+				mdSignals++
+			}
+			if codeHintLineRE.MatchString(trimmed) || tomlIniHeaderRE.MatchString(trimmed) {
+				return false
+			}
+			if envAssignLineRE.MatchString(trimmed) && !strings.Contains(trimmed, "://") {
+				return false
+			}
+			if codeAssignLineRE.MatchString(trimmed) && !strings.Contains(trimmed, "://") {
+				kvSignals++
+			}
+			if strings.HasPrefix(line, "\t") && len(trimmed) > 0 {
+				hasTabRecipe = true
+			}
+			if makefileTargetRE.MatchString(trimmed) {
+				hasYamlHeader = true
+			}
+			if yamlKVLineRE.MatchString(trimmed) && !strings.HasPrefix(trimmed, "http:") && !strings.HasPrefix(trimmed, "https:") {
+				if strings.HasPrefix(line, "  ") || strings.HasSuffix(trimmed, ":") {
+					return false
+				}
+				kvSignals++
+			}
+			if strings.HasSuffix(trimmed, "{") || strings.HasSuffix(trimmed, ";") {
+				return false
+			}
+			if strings.Contains(trimmed, "<-") && !strings.Contains(trimmed, "-->") {
+				return false
+			}
+			if kvSignals >= 2 || (hasTabRecipe && hasYamlHeader) {
+				return false
+			}
+		}
+		if hasTabRecipe && hasYamlHeader {
+			return false
+		}
+		if kvSignals >= 2 {
+			return false
+		}
+		if headings >= 2 {
+			return true
+		}
+		return headings >= 1 && (hasCompleteFence || mdSignals >= 2)
+	}
+
+	var jsonBuf strings.Builder
+	jsonBuf.Grow(2700000)
+	jsonBuf.WriteString(`{"results":[`)
+	for i := 0; jsonBuf.Len() < 2600000; i++ {
+		if i > 0 {
+			jsonBuf.WriteByte(',')
+		}
+		fmt.Fprintf(&jsonBuf, `{"id":%d,"status":"ok","items":["a","b","c"],"msg":"entry payload text"}`, i)
+	}
+	jsonBuf.WriteString(`]}`)
+	bigDoc := "## [PASS] run_checks\n" + jsonBuf.String() + "\n## [PASS] summary\nall green\n"
+	bigLines := strings.Split(bigDoc, "\n")
+
+	cases := []struct {
+		name  string
+		lines []string
+	}{
+		{"empty", nil},
+		{"heading_link_list", []string{"# Title", "See [doc](https://example.com) here", "- item one"}},
+		{"heading_table", []string{"# Title", "| a | b |", "| - | - |"}},
+		{"heading_blockquote_hr", []string{"# Title", "> quote", "---"}},
+		{"heading_plus_code_hint", []string{"# Title", "import os", "## Two"}},
+		{"heading_plus_toml", []string{"# Title", "[section]", "## Two"}},
+		{"heading_plus_env", []string{"# Title", "FOO=bar", "## Two"}},
+		{"heading_plus_kv", []string{"# Title", "a = 1", "b = 2", "## Two"}},
+		{"heading_plus_yaml_nested", []string{"# Title", "  host: localhost", "## Two"}},
+		{"heading_plus_yaml_header", []string{"# Title", "service:", "## Two"}},
+		{"heading_plus_arrow", []string{"# Title", "x <- c(1,2)", "## Two"}},
+		{"heading_plus_comment_arrow", []string{"# Title", "a --> b", "## Two"}},
+		{"heading_plus_tab_makefile", []string{"# Title", "build:", "\tgo build", "## Two"}},
+		{"heading_plus_json_line_with_link", []string{"# Title", `{"url":"[click](https://example.com)"}`, "extra"}},
+		{"heading_plus_json_line_with_arrow", []string{"# Title", `{"expr":"x <- 1"}`, "## Two"}},
+		{"heading_plus_numbered_list", []string{"# Title", "1. first", "2. second"}},
+		{"big_pass_wrapped_json", bigLines},
+		{"big_pass_wrapped_json_single_heading", []string{"## [PASS] run_checks", jsonBuf.String()}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want := refIsMarkdownLines(tc.lines)
+			got := isMarkdownLines(tc.lines)
+			if got != want {
+				t.Fatalf("isMarkdownLines(%s) = %v, want %v", tc.name, got, want)
+			}
+		})
+	}
+
+	start := time.Now()
+	chunks := ChunkContentDetailed(bigDoc, MaxChunkBytes, "run_checks", nil)
+	elapsed := time.Since(start)
+	t.Logf("ChunkContentDetailed(2.6MB ## [PASS] + single-line JSON): %v (%d chunks)", elapsed, len(chunks))
+	if elapsed >= 10*time.Millisecond {
+		t.Fatalf("ChunkContentDetailed took %v, want < 10ms", elapsed)
+	}
+	wantMD := refIsMarkdownLines(bigLines)
+	if gotMD := isMarkdownLines(bigLines); gotMD != wantMD {
+		t.Fatalf("isMarkdownLines(bigDoc) = %v, want %v", gotMD, wantMD)
+	}
+	refChunks := ChunkContentDetailed(bigDoc, MaxChunkBytes, "run_checks", &wantMD)
+	if len(chunks) != len(refChunks) {
+		t.Fatalf("chunk count = %d, want %d", len(chunks), len(refChunks))
+	}
+	for i := range chunks {
+		if chunks[i] != refChunks[i] {
+			t.Fatalf("chunk[%d] mismatch:\ngot:  %+v\nwant: %+v", i, chunks[i], refChunks[i])
+		}
+	}
+}

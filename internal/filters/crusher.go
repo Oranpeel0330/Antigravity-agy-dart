@@ -3,11 +3,13 @@ package filters
 import (
 	"agy-dart/internal/lazyre"
 	"bytes"
+	stdjson "encoding/json"
 	"fmt"
 	"math"
 	"sort"
 	"strconv"
 	"strings"
+	"unsafe"
 
 	json "github.com/goccy/go-json"
 
@@ -183,8 +185,92 @@ type parsedJSON struct {
 	invalidLines int
 }
 
+func validJSONString(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	return stdjson.Valid(unsafe.Slice(unsafe.StringData(s), len(s)))
+}
+
+func isJSONLLike(trimmed string) bool {
+	nonEmptyCount := 0
+	rem := trimmed
+	for {
+		var line string
+		if nl := strings.IndexByte(rem, '\n'); nl >= 0 {
+			line = rem[:nl]
+			rem = rem[nl+1:]
+		} else {
+			line = rem
+			rem = ""
+		}
+		lt := strings.TrimSpace(line)
+		if lt != "" {
+			if nonEmptyCount == 0 && (lt[0] != '{' || lt[len(lt)-1] != '}') {
+				return false
+			}
+			nonEmptyCount++
+		}
+		if len(rem) == 0 {
+			break
+		}
+	}
+	if nonEmptyCount < minJSONLLines {
+		return false
+	}
+	validObjects := 0
+	invalidLines := 0
+	maxInvalid := nonEmptyCount / 10
+	rem = trimmed
+	for {
+		var line string
+		if nl := strings.IndexByte(rem, '\n'); nl >= 0 {
+			line = rem[:nl]
+			rem = rem[nl+1:]
+		} else {
+			line = rem
+			rem = ""
+		}
+		lt := strings.TrimSpace(line)
+		if lt != "" {
+			if lt[0] != '{' || lt[len(lt)-1] != '}' || !validJSONString(lt) {
+				invalidLines++
+				if invalidLines > maxInvalid {
+					return false
+				}
+			} else {
+				validObjects++
+			}
+		}
+		if len(rem) == 0 {
+			break
+		}
+	}
+	return validObjects >= minJSONLLines && float64(validObjects)/float64(nonEmptyCount) >= 0.9
+}
+
 func IsJSONLike(raw string) bool {
-	return parseJSONInput(raw) != nil
+	if len(raw) == 0 || len(raw) > maxCrusherParseBytes {
+		return false
+	}
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return false
+	}
+	first := trimmed[0]
+	last := trimmed[len(trimmed)-1]
+	if first != '{' && first != '[' {
+		return false
+	}
+	if (first == '{' && last == '}') || (first == '[' && last == ']') {
+		if validJSONString(trimmed) {
+			return true
+		}
+	}
+	if first == '{' {
+		return isJSONLLike(trimmed)
+	}
+	return false
 }
 
 func CrushJSON(raw string, maxBytes int) (CrushedResult, bool) {

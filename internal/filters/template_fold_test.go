@@ -379,3 +379,105 @@ func TestCollapseRepetitiveLogTemplates64KLines(t *testing.T) {
 		t.Fatalf("expected underscore-joined unique test names not to fold")
 	}
 }
+
+func TestIsJSONLikeParityAndLargeNonJSONLog(t *testing.T) {
+	jsonl := func(valid, invalid int, firstInvalid bool) string {
+		var sb strings.Builder
+		if firstInvalid {
+			sb.WriteString("not json\n")
+			invalid--
+		}
+		for i := 0; i < valid; i++ {
+			fmt.Fprintf(&sb, "{\"id\":%d,\"ok\":true}\n", i)
+		}
+		for i := 0; i < invalid; i++ {
+			sb.WriteString("not-json-line\n")
+		}
+		return sb.String()
+	}
+
+	var largeLogNoBracket strings.Builder
+	largeLogNoBracket.Grow(2600000)
+	largeLogNoBracket.WriteString("[2026-12-20T10:00:00Z] INFO startup complete\n")
+	for largeLogNoBracket.Len() < 2500000 {
+		largeLogNoBracket.WriteString("[2026-12-20T10:00:01Z] INFO worker processed batch ok latency=12ms\n")
+	}
+	largeLogWithBracket := largeLogNoBracket.String() + "[end]"
+
+	largeJSON := "[" + strings.Repeat(`{"a":1},`, 300000) + `{"a":1}]`
+
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"empty", ""},
+		{"spaces", "   \t\r\n  "},
+		{"empty_obj", "{}"},
+		{"empty_arr", "[]"},
+		{"obj_ws", "  \n{\"a\":1, \"b\":[true,null,\"hi\"]}\n  "},
+		{"arr_ws", " [1, 2, 3] "},
+		{"scalar_str", `"hello"`},
+		{"scalar_num", "123"},
+		{"scalar_bool", "true"},
+		{"scalar_null", "null"},
+		{"bad_obj", "{bad}"},
+		{"trailing_comma", `[1,2,]`},
+		{"two_objs_one_line", `{"a":1} {"b":2}`},
+		{"trailing_garbage", `{"a":1} trailing`},
+		{"unclosed_obj", `{"a":1`},
+		{"unclosed_arr", `[1,2`},
+		{"leading_zero", `[01]`},
+		{"single_quotes", `{'a':1}`},
+		{"log_bracket_prefix", `[2026-12-20 10:00:00] ok`},
+		{"log_bracket_both", `[2026-12-20 10:00:00] [ok]`},
+		{"jsonl_4_valid", jsonl(4, 0, false)},
+		{"jsonl_5_valid", jsonl(5, 0, false)},
+		{"jsonl_5_with_blanks", "\n{\"a\":1}\n\n{\"a\":2}\r\n\n{\"a\":3}\n{\"a\":4}\n\n{\"a\":5}\n"},
+		{"jsonl_9_valid_1_invalid", jsonl(9, 1, false)},
+		{"jsonl_8_valid_2_invalid", jsonl(8, 2, false)},
+		{"jsonl_10_valid_1_invalid", jsonl(10, 1, false)},
+		{"jsonl_9_valid_2_invalid", jsonl(9, 2, false)},
+		{"jsonl_first_invalid", jsonl(10, 1, true)},
+		{"jsonl_mixed_arrays", "[1]\n[2]\n[3]\n[4]\n[5]\n"},
+		{"jsonl_obj_then_arr", "{\"a\":1}\n[2]\n{\"a\":3}\n{\"a\":4}\n{\"a\":5}\n{\"a\":6}\n{\"a\":7}\n{\"a\":8}\n{\"a\":9}\n{\"a\":10}\n"},
+		{"jsonl_crlf", "{\"a\":1}\r\n{\"a\":2}\r\n{\"a\":3}\r\n{\"a\":4}\r\n{\"a\":5}\r\n"},
+		{"jsonl_obj_then_bad_brace", "{\"a\":1}\n{bad}\n{\"a\":3}\n{\"a\":4}\n{\"a\":5}\n"},
+		{"jsonl_obj_two_per_line", "{\"a\":1} {\"b\":2}\n{\"a\":3}\n{\"a\":4}\n{\"a\":5}\n{\"a\":6}\n"},
+		{"json_obj_multiline_not_single", "{\n  \"a\": 1\n}"},
+		{"large_non_json_log_no_bracket", largeLogNoBracket.String()},
+		{"large_non_json_log_with_bracket", largeLogWithBracket},
+		{"large_valid_json", largeJSON},
+		{"invalid_utf8_in_str", "{\"a\":\"\xff\"}"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want := parseJSONInput(tc.raw) != nil
+			got := IsJSONLike(tc.raw)
+			if got != want {
+				t.Fatalf("IsJSONLike(%s) = %v, want %v (from parseJSONInput)", tc.name, got, want)
+			}
+		})
+	}
+
+	// Ensure oversized input (> maxCrusherParseBytes) returns false.
+	oversized := "{" + strings.Repeat("a", maxCrusherParseBytes) + "}"
+	if IsJSONLike(oversized) {
+		t.Fatalf("expected oversized input to return false")
+	}
+
+	// Measure 2.5 MB non-JSON log starting with [2026-12-20...].
+	start := time.Now()
+	for i := 0; i < 10; i++ {
+		if IsJSONLike(largeLogWithBracket) {
+			t.Fatalf("expected largeLogWithBracket to be non-JSON")
+		}
+	}
+	t.Logf("IsJSONLike(2.5MB non-JSON log starting with [2026-12-20...]) x10: %v", time.Since(start))
+
+	startValid := time.Now()
+	if !IsJSONLike(largeJSON) {
+		t.Fatalf("expected largeJSON to be JSON")
+	}
+	t.Logf("IsJSONLike(2.4MB valid JSON) x1: %v", time.Since(startValid))
+}

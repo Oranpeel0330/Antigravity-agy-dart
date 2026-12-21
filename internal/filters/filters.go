@@ -513,6 +513,10 @@ func Apply(r Rule, out []byte, exitCode int, b utf8cap.Budget) string {
 }
 
 func ApplyWithOptions(r Rule, out []byte, exitCode int, b utf8cap.Budget, inOpts FilterOptions) string {
+	return ApplyStringWithOptions(r, string(out), exitCode, b, inOpts)
+}
+
+func ApplyStringWithOptions(r Rule, rawCombined string, exitCode int, b utf8cap.Budget, inOpts FilterOptions) string {
 	maxBytes := int(b)
 	if maxBytes <= 0 {
 		if inOpts.MaxBytes > 0 {
@@ -521,7 +525,6 @@ func ApplyWithOptions(r Rule, out []byte, exitCode int, b utf8cap.Budget, inOpts
 			maxBytes = MaxFilteredOutputBytes
 		}
 	}
-	rawCombined := string(out)
 	rawBytes := len(rawCombined)
 	cleaned := StripANSIAndProgress(rawCombined)
 	cleanedBytes := len(cleaned)
@@ -573,7 +576,16 @@ func ApplyWithOptions(r Rule, out []byte, exitCode int, b utf8cap.Budget, inOpts
 	crushedJSON := false
 	truncated := false
 	hasExplicitLineFilters := r.Custom && (r.KeepPattern != nil || r.DropPattern != nil)
-	if !hasExplicitLineFilters && len(cleaned) > jsonCrushThreshold && IsJSONLike(cleaned) {
+	cleanedJSONChecked := false
+	cleanedIsJSON := false
+	checkCleanedJSON := func() bool {
+		if !cleanedJSONChecked {
+			cleanedIsJSON = IsJSONLike(cleaned)
+			cleanedJSONChecked = true
+		}
+		return cleanedIsJSON
+	}
+	if !hasExplicitLineFilters && len(cleaned) > jsonCrushThreshold && checkCleanedJSON() {
 		if crushed, ok := CrushJSONWithOptions(cleaned, CrushOptions{
 			MaxBytes: crushBudget,
 			SourceID: sourceID,
@@ -582,6 +594,19 @@ func ApplyWithOptions(r Rule, out []byte, exitCode int, b utf8cap.Budget, inOpts
 			crushedJSON = true
 			opts.Notes = append(opts.Notes, "json-crushed")
 		}
+	}
+
+	filteredJSONChecked := false
+	filteredIsJSON := false
+	checkFilteredJSON := func() bool {
+		if filtered == cleaned {
+			return checkCleanedJSON()
+		}
+		if !filteredJSONChecked {
+			filteredIsJSON = IsJSONLike(filtered)
+			filteredJSONChecked = true
+		}
+		return filteredIsJSON
 	}
 
 	if !crushedJSON {
@@ -595,7 +620,7 @@ func ApplyWithOptions(r Rule, out []byte, exitCode int, b utf8cap.Budget, inOpts
 		if filtered == "" && cleaned != "" {
 			filtered = cleaned
 		}
-		if len(filtered) > jsonCrushThreshold && IsJSONLike(filtered) {
+		if len(filtered) > jsonCrushThreshold && checkFilteredJSON() {
 			if crushed, ok := CrushJSONWithOptions(filtered, CrushOptions{
 				MaxBytes: crushBudget,
 				SourceID: sourceID,
@@ -631,7 +656,7 @@ func ApplyWithOptions(r Rule, out []byte, exitCode int, b utf8cap.Budget, inOpts
 
 	templateFolded := false
 	skipTemplateFold := r.ID == "git-diff" || r.ID == "git-status"
-	if !crushedJSON && !skipTemplateFold && len(filtered) > bodyBudget && !IsJSONLike(filtered) {
+	if !crushedJSON && !skipTemplateFold && len(filtered) > bodyBudget && !checkFilteredJSON() {
 		if tpl := CollapseRepetitiveLogTemplates(filtered); tpl.Folded {
 			filtered = tpl.Text
 			templateFolded = true

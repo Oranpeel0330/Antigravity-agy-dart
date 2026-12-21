@@ -283,35 +283,44 @@ func isMarkdownLines(lines []string) bool {
 			continue
 		}
 
-		if mdLinkSignalRE.MatchString(trimmed) {
+		c0 := trimmed[0]
+		isLower := c0 >= 'a' && c0 <= 'z'
+		isUpper := c0 >= 'A' && c0 <= 'Z'
+		isAlpha := isLower || isUpper
+		isDigit := c0 >= '0' && c0 <= '9'
+
+		if strings.Contains(trimmed, "](") && mdLinkSignalRE.MatchString(trimmed) {
 			mdSignals++
 		}
-		if mdListSignalRE.MatchString(trimmed) {
+		if (c0 == '-' || c0 == '*' || c0 == '+' || isDigit) && mdListSignalRE.MatchString(trimmed) {
 			mdSignals++
 		}
-		if mdTableSignalRE.MatchString(trimmed) || mdBlockquoteRE.MatchString(trimmed) || mdHRRE.MatchString(trimmed) {
+		if (c0 == '|' && mdTableSignalRE.MatchString(trimmed)) ||
+			(c0 == '>' && mdBlockquoteRE.MatchString(trimmed)) ||
+			((c0 == '-' || c0 == '*' || c0 == '_') && mdHRRE.MatchString(trimmed)) {
 			mdSignals++
 		}
 
-		if codeHintLineRE.MatchString(trimmed) {
+		if isAlpha && codeHintLineRE.MatchString(trimmed) {
 			return false
 		}
-		if tomlIniHeaderRE.MatchString(trimmed) {
+		if c0 == '[' && tomlIniHeaderRE.MatchString(trimmed) {
 			return false
 		}
-		if envAssignLineRE.MatchString(trimmed) && !strings.Contains(trimmed, "://") {
+		if (isAlpha || c0 == '_') && envAssignLineRE.MatchString(trimmed) && !strings.Contains(trimmed, "://") {
 			return false
 		}
-		if codeAssignLineRE.MatchString(trimmed) && !strings.Contains(trimmed, "://") {
+		if (isAlpha || c0 == '_') && codeAssignLineRE.MatchString(trimmed) && !strings.Contains(trimmed, "://") {
 			kvSignals++
 		}
-		if strings.HasPrefix(line, "\t") && len(trimmed) > 0 {
+		if line[0] == '\t' {
 			hasTabRecipe = true
 		}
-		if makefileTargetRE.MatchString(trimmed) {
+		if (isAlpha || isDigit || c0 == '_' || c0 == '.' || c0 == '/' || c0 == '-') && makefileTargetRE.MatchString(trimmed) {
 			hasYamlHeader = true
 		}
-		if yamlKVLineRE.MatchString(trimmed) && !strings.HasPrefix(trimmed, "http:") && !strings.HasPrefix(trimmed, "https:") {
+		if (isLower || isDigit || c0 == '_' || c0 == '.' || c0 == '-') &&
+			yamlKVLineRE.MatchString(trimmed) && !strings.HasPrefix(trimmed, "http:") && !strings.HasPrefix(trimmed, "https:") {
 			if strings.HasPrefix(line, "  ") || strings.HasSuffix(trimmed, ":") {
 				return false
 			}

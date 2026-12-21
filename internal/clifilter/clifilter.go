@@ -293,7 +293,7 @@ func Main(args []string, ioStreams proc.Stdio, env config.Env) int {
 	}
 
 	budget := utf8cap.Budget(utf8cap.MaxWireBytes - 1)
-	filtered := filters.ApplyWithOptions(rule, []byte(rawCombined), res.ExitCode, budget, filters.FilterOptions{
+	filtered := filters.ApplyStringWithOptions(rule, rawCombined, res.ExitCode, budget, filters.FilterOptions{
 		Command:       inv.Command,
 		SourceID:      sourceID,
 		PartialOutput: missingTail,
