@@ -1,6 +1,7 @@
 package checkid
 
 import (
+	"agy-dart/internal/lazyre"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -64,27 +64,27 @@ type FailureRef struct {
 }
 
 var (
-	envAssignRE            = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-	psAbortClauseRE        = regexp.MustCompile(`(?i)^if\s*\(\s*\$LASTEXITCODE\s*-ne\s*0\s*\)\s*\{\s*exit\b`)
-	verifyCommandRE        = regexp.MustCompile(`(?i)^(?:\.[\\/])?(?:go|npm|pnpm|yarn|bun|npx|pytest|python3?|py|cargo|mvn|mvnw|gradle|gradlew|dotnet|jest|vitest|mocha|tsc|eslint|biome|ruff|mypy|flake8|golangci-lint|make|cmake|ctest|xcodebuild|swift|flutter|dart|playwright|phpunit|rspec|bundle|rake|mix|zig)(?:\.(?:exe|cmd|bat|ps1))?(?:\s|$)`)
-	nodeTestRunnerRE       = regexp.MustCompile(`(?i)\bnode(?:\.exe)?\b[^\r\n]*(?:--test\b|\btest[s]?[\\/][^\s]+|\.(?:test|spec)\.[cm]?[jt]sx?\b|verify|check|audit|smoke)`)
-	runScriptVerifyRE      = regexp.MustCompile(`(?i)\b(?:test|check|lint|typecheck|build|verify|ci|spec|fmt|vet|audit)\b`)
-	buildVerifyKindRE      = regexp.MustCompile(`(?i)\b(?:build|compile|tsc|vue-tsc|svelte-check|typecheck|type-check|check-types|lint|eslint|oxlint|biome|ruff|flake8|mypy|pyright|basedpyright|pylint|stylelint|shellcheck|clippy|webpack|rollup|tsup|esbuild|vite\s+build|next\s+build|go\s+(?:build|vet)|cargo\s+(?:build|check|clippy)|dotnet\s+build|gradle\s+build|mvn\s+(?:compile|package))\b`)
-	testRunnerVerifyKindRE = regexp.MustCompile(`(?i)\b(?:vitest|jest|pytest|mocha|ava|playwright|cypress|unittest|rspec|phpunit|ctest|node\s+--test|go\s+test|cargo\s+test|dotnet\s+test|bun\s+test)\b`)
-	runnerPrefixRE         = regexp.MustCompile(`(?i)^(?:(?:npx(?:\.cmd)?(?:\s+(?:-y|--yes|--no-install|-p\s+\S+))*|npm(?:\.cmd)?\s+exec(?:\s+--)?|(?:pnpm|yarn|bun)(?:\.cmd)?\s+(?:exec|dlx)(?:\s+--)?|bunx(?:\.cmd)?|(?:uv|poetry|pipenv|pdm|hatch)(?:\.exe)?\s+run|(?:python3?|py)(?:\.exe)?(?:\s+-[a-zA-Z0-9]+)*\s+-m|dotnet(?:\.exe)?\s+tool\s+run)\s+)+`)
-	runScriptSubRE         = regexp.MustCompile(`(?i)^run(?:-script)?$`)
-	lineSubSelectorRE      = regexp.MustCompile(`^(.+?[./][^:]+)(:\d+(?::\d+)?)$`)
-	longFlagNameRE         = regexp.MustCompile(`(?i)^--[a-z0-9][a-z0-9_-]*$`)
-	pathSubOrSepRE         = regexp.MustCompile(`::|[|,]`)
-	selectionKeyRE         = regexp.MustCompile(`:selection:[a-f0-9]{64}$`)
-	lossyLegacyKeyRE       = regexp.MustCompile(`:(?:vitest|jest|pkg-[\w-]+):|[:|]filter:`)
-	typedTargetPrefixRE    = regexp.MustCompile(`^(?:filter|shard|narrow|script|ws|project|name|cargo-target|discovery):`)
-	scopeBoundaryPrefixRE  = regexp.MustCompile(`^(?:discovery|ws|project):`)
-	scriptOrNamePrefixRE   = regexp.MustCompile(`^(?:script|name):`)
-	checkDirPrefixRE       = regexp.MustCompile(`^cwd:(?:[0-9a-f]{32}|unknown):`)
-	adhocProbeNameRE       = regexp.MustCompile(`(?i)(?:^|[\s_.-])(?:probe|expected[-_ ]fail(?:ure)?)(?:$|[\s_.-])|预期失败`)
-	adhocValidationNameRE  = regexp.MustCompile(`(?i)^(?:validate|reject)[-_ ](?:name|arg(?:ument)?s?|input|id)$`)
-	durationSuffixRE       = regexp.MustCompile(`(?i)\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)$`)
+	envAssignRE            = lazyre.New(`^[A-Za-z_][A-Za-z0-9_]*=`)
+	psAbortClauseRE        = lazyre.New(`(?i)^if\s*\(\s*\$LASTEXITCODE\s*-ne\s*0\s*\)\s*\{\s*exit\b`)
+	verifyCommandRE        = lazyre.New(`(?i)^(?:\.[\\/])?(?:go|npm|pnpm|yarn|bun|npx|pytest|python3?|py|cargo|mvn|mvnw|gradle|gradlew|dotnet|jest|vitest|mocha|tsc|eslint|biome|ruff|mypy|flake8|golangci-lint|make|cmake|ctest|xcodebuild|swift|flutter|dart|playwright|phpunit|rspec|bundle|rake|mix|zig)(?:\.(?:exe|cmd|bat|ps1))?(?:\s|$)`)
+	nodeTestRunnerRE       = lazyre.New(`(?i)\bnode(?:\.exe)?\b[^\r\n]*(?:--test\b|\btest[s]?[\\/][^\s]+|\.(?:test|spec)\.[cm]?[jt]sx?\b|verify|check|audit|smoke)`)
+	runScriptVerifyRE      = lazyre.New(`(?i)\b(?:test|check|lint|typecheck|build|verify|ci|spec|fmt|vet|audit)\b`)
+	buildVerifyKindRE      = lazyre.New(`(?i)\b(?:build|compile|tsc|vue-tsc|svelte-check|typecheck|type-check|check-types|lint|eslint|oxlint|biome|ruff|flake8|mypy|pyright|basedpyright|pylint|stylelint|shellcheck|clippy|webpack|rollup|tsup|esbuild|vite\s+build|next\s+build|go\s+(?:build|vet)|cargo\s+(?:build|check|clippy)|dotnet\s+build|gradle\s+build|mvn\s+(?:compile|package))\b`)
+	testRunnerVerifyKindRE = lazyre.New(`(?i)\b(?:vitest|jest|pytest|mocha|ava|playwright|cypress|unittest|rspec|phpunit|ctest|node\s+--test|go\s+test|cargo\s+test|dotnet\s+test|bun\s+test)\b`)
+	runnerPrefixRE         = lazyre.New(`(?i)^(?:(?:npx(?:\.cmd)?(?:\s+(?:-y|--yes|--no-install|-p\s+\S+))*|npm(?:\.cmd)?\s+exec(?:\s+--)?|(?:pnpm|yarn|bun)(?:\.cmd)?\s+(?:exec|dlx)(?:\s+--)?|bunx(?:\.cmd)?|(?:uv|poetry|pipenv|pdm|hatch)(?:\.exe)?\s+run|(?:python3?|py)(?:\.exe)?(?:\s+-[a-zA-Z0-9]+)*\s+-m|dotnet(?:\.exe)?\s+tool\s+run)\s+)+`)
+	runScriptSubRE         = lazyre.New(`(?i)^run(?:-script)?$`)
+	lineSubSelectorRE      = lazyre.New(`^(.+?[./][^:]+)(:\d+(?::\d+)?)$`)
+	longFlagNameRE         = lazyre.New(`(?i)^--[a-z0-9][a-z0-9_-]*$`)
+	pathSubOrSepRE         = lazyre.New(`::|[|,]`)
+	selectionKeyRE         = lazyre.New(`:selection:[a-f0-9]{64}$`)
+	lossyLegacyKeyRE       = lazyre.New(`:(?:vitest|jest|pkg-[\w-]+):|[:|]filter:`)
+	typedTargetPrefixRE    = lazyre.New(`^(?:filter|shard|narrow|script|ws|project|name|cargo-target|discovery):`)
+	scopeBoundaryPrefixRE  = lazyre.New(`^(?:discovery|ws|project):`)
+	scriptOrNamePrefixRE   = lazyre.New(`^(?:script|name):`)
+	checkDirPrefixRE       = lazyre.New(`^cwd:(?:[0-9a-f]{32}|unknown):`)
+	adhocProbeNameRE       = lazyre.New(`(?i)(?:^|[\s_.-])(?:probe|expected[-_ ]fail(?:ure)?)(?:$|[\s_.-])|预期失败`)
+	adhocValidationNameRE  = lazyre.New(`(?i)^(?:validate|reject)[-_ ](?:name|arg(?:ument)?s?|input|id)$`)
+	durationSuffixRE       = lazyre.New(`(?i)\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)$`)
 )
 
 // ClassifyVerificationKind classifies a verification command as "build" or "test".
@@ -96,9 +96,9 @@ func ClassifyVerificationKind(cmd string) string {
 }
 
 var (
-	nodeCheckTestCmdRE    = regexp.MustCompile(`(?i)\b(?:vitest|jest|pytest|mocha|ava|playwright|cypress|unittest|rspec|phpunit|ctest|node\s+--test|cargo\s+test|go\s+test|dotnet\s+test|bun\s+test|npm\s+(?:t|test|run\s+[a-z0-9_.:/-]*test[a-z0-9_.:/-]*)|pnpm\s+(?:run\s+)?[a-z0-9_.:/-]*test[a-z0-9_.:/-]*|yarn\s+(?:run\s+)?[a-z0-9_.:/-]*test[a-z0-9_.:/-]*)\b`)
-	nodeCheckBuildKindRE  = regexp.MustCompile(`(?i)\b(?:build|bundle|compile|tsc|vue-tsc|svelte-check|typecheck|type-check|lint|eslint|oxlint|biome|ruff|flake8|mypy|pyright|basedpyright|pylint|stylelint|shellcheck|clippy|vet|webpack|rollup|tsup|esbuild|vite\s+build|electron-vite\s+build|next\s+build|nuxt\s+build|astro\s+build|cargo\s+(?:build|check|clippy)|go\s+(?:build|vet)|dotnet\s+build|gradle\s+build|mvn\s+(?:compile|package))\b`)
-	nodeCheckTestOverride = regexp.MustCompile(`(?i)\b(?:vitest|jest|pytest|mocha|ava|playwright|cypress|unittest|rspec|phpunit|node\s+--test|npm\s+(?:t|test))\b`)
+	nodeCheckTestCmdRE    = lazyre.New(`(?i)\b(?:vitest|jest|pytest|mocha|ava|playwright|cypress|unittest|rspec|phpunit|ctest|node\s+--test|cargo\s+test|go\s+test|dotnet\s+test|bun\s+test|npm\s+(?:t|test|run\s+[a-z0-9_.:/-]*test[a-z0-9_.:/-]*)|pnpm\s+(?:run\s+)?[a-z0-9_.:/-]*test[a-z0-9_.:/-]*|yarn\s+(?:run\s+)?[a-z0-9_.:/-]*test[a-z0-9_.:/-]*)\b`)
+	nodeCheckBuildKindRE  = lazyre.New(`(?i)\b(?:build|bundle|compile|tsc|vue-tsc|svelte-check|typecheck|type-check|lint|eslint|oxlint|biome|ruff|flake8|mypy|pyright|basedpyright|pylint|stylelint|shellcheck|clippy|vet|webpack|rollup|tsup|esbuild|vite\s+build|electron-vite\s+build|next\s+build|nuxt\s+build|astro\s+build|cargo\s+(?:build|check|clippy)|go\s+(?:build|vet)|dotnet\s+build|gradle\s+build|mvn\s+(?:compile|package))\b`)
+	nodeCheckTestOverride = lazyre.New(`(?i)\b(?:vitest|jest|pytest|mocha|ava|playwright|cypress|unittest|rspec|phpunit|node\s+--test|npm\s+(?:t|test))\b`)
 )
 
 // ClassifyCheckKind matches Node v1.22.7 classifyCheckKind ("test", "build", or "check").

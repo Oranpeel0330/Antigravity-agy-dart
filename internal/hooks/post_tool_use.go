@@ -1,10 +1,10 @@
 package hooks
 
 import (
+	"agy-dart/internal/lazyre"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -21,9 +21,9 @@ import (
 )
 
 var (
-	applyPatchPathRE         = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
-	runChecksHeaderRE        = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
-	applyEditsVerifyBannerRE = regexp.MustCompile(`(?i)Verify\s+\[?(PASS|FAIL|TIMEOUT)(?:\b|[^\]\n]*)\]?[^\n]*:`)
+	applyPatchPathRE         = lazyre.New(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
+	runChecksHeaderRE        = lazyre.New(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
+	applyEditsVerifyBannerRE = lazyre.New(`(?i)Verify\s+\[?(PASS|FAIL|TIMEOUT)(?:\b|[^\]\n]*)\]?[^\n]*:`)
 )
 
 type postToolUseHandler struct{}

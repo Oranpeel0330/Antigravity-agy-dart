@@ -1,10 +1,10 @@
 package filters
 
 import (
+	"agy-dart/internal/lazyre"
 	"bytes"
 	"fmt"
 	"math"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,8 +23,8 @@ const (
 )
 
 var (
-	crErrorValRE  = regexp.MustCompile(`(?i)\b(?:error|err|fail|failed|exception|fatal)\b`)
-	crBenignErrRE = regexp.MustCompile(`(?i)\b(?:no|zero|0|without)\s+(?:err|error|errors|fail|failed|failures|exceptions?)\b|\berror[-_ ]?free\b`)
+	crErrorValRE  = lazyre.New(`(?i)\b(?:error|err|fail|failed|exception|fatal)\b`)
+	crBenignErrRE = lazyre.New(`(?i)\b(?:no|zero|0|without)\s+(?:err|error|errors|fail|failed|failures|exceptions?)\b|\berror[-_ ]?free\b`)
 )
 
 func asciiLowerSmall(s string) string {

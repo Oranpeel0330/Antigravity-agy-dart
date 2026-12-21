@@ -1,6 +1,7 @@
 package outline
 
 import (
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/utf8cap"
 	"fmt"
 	"regexp"
@@ -10,10 +11,10 @@ import (
 )
 
 var (
-	shellHeredocRE  = regexp.MustCompile(`^<<(-?)\s*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z_][\w-]*))`)
-	shellSameFnRE   = regexp.MustCompile(`^[ \t]*(?:function\s+([A-Za-z_][\w.:-]*)(?:\s*\(\s*\))?|([A-Za-z_][\w.:-]*)\s*\(\s*\))\s*([{(])`)
-	shellHeaderFnRE = regexp.MustCompile(`^[ \t]*(?:function\s+([A-Za-z_][\w.:-]*)(?:\s*\(\s*\))?|([A-Za-z_][\w.:-]*)\s*\(\s*\))\s*$`)
-	shellSigParenRE = regexp.MustCompile(`\(\s*\)`)
+	shellHeredocRE  = lazyre.New(`^<<(-?)\s*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z_][\w-]*))`)
+	shellSameFnRE   = lazyre.New(`^[ \t]*(?:function\s+([A-Za-z_][\w.:-]*)(?:\s*\(\s*\))?|([A-Za-z_][\w.:-]*)\s*\(\s*\))\s*([{(])`)
+	shellHeaderFnRE = lazyre.New(`^[ \t]*(?:function\s+([A-Za-z_][\w.:-]*)(?:\s*\(\s*\))?|([A-Za-z_][\w.:-]*)\s*\(\s*\))\s*$`)
+	shellSigParenRE = lazyre.New(`\(\s*\)`)
 	shellReserved   = map[string]bool{
 		"if": true, "for": true, "while": true, "until": true,
 		"case": true, "select": true, "function": true, "time": true, "coproc": true,
@@ -222,11 +223,11 @@ func extractShell(lines []string) []Symbol {
 }
 
 var (
-	cssAtRuleRE      = regexp.MustCompile(`(?i)^@(layer|media|keyframes|supports|container|font-face|theme|mixin)\b([^{;]*)`)
-	cssTokenBlockRE  = regexp.MustCompile(`^(:root\b|html(?:\[[^\]]+\]|\.[A-Za-z_-][\w-]*)?(?:\s|[,{])|\[data-theme[^\]]*\]|body\b)[^{;]*\{`)
-	cssSectionCmtRE  = regexp.MustCompile(`^/\*\s*[=\-*#]*\s*([^*/=][^*/]{1,70}?)\s*[=\-*#]*\s*\*/$`)
-	cssSectionTextRE = regexp.MustCompile(`[A-Za-z0-9\x{4e00}-\x{9fff}]`)
-	cssRuleLeadRE    = regexp.MustCompile(`^[.#\[a-zA-Z*:]`)
+	cssAtRuleRE      = lazyre.New(`(?i)^@(layer|media|keyframes|supports|container|font-face|theme|mixin)\b([^{;]*)`)
+	cssTokenBlockRE  = lazyre.New(`^(:root\b|html(?:\[[^\]]+\]|\.[A-Za-z_-][\w-]*)?(?:\s|[,{])|\[data-theme[^\]]*\]|body\b)[^{;]*\{`)
+	cssSectionCmtRE  = lazyre.New(`^/\*\s*[=\-*#]*\s*([^*/=][^*/]{1,70}?)\s*[=\-*#]*\s*\*/$`)
+	cssSectionTextRE = lazyre.New(`[A-Za-z0-9\x{4e00}-\x{9fff}]`)
+	cssRuleLeadRE    = lazyre.New(`^[.#\[a-zA-Z*:]`)
 )
 
 func scanCSSBraces(line string, inBlockComment *bool) (openB, closeB int) {
@@ -357,10 +358,10 @@ var (
 	htmlContainerTags = map[string]bool{
 		"div": true, "ul": true, "ol": true, "table": true, "fieldset": true, "details": true,
 	}
-	componentLandmarkRE = regexp.MustCompile(`^(?:[A-Z][A-Za-z0-9]*\.)?(?:[A-Z][A-Za-z0-9]*)?(?:Modal|Drawer|Dialog|Panel|Tabs?|View|Page|Form)$`)
-	htmlSkipDirectiveRE = regexp.MustCompile(`(?i)^(?:eslint|prettier|istanbul|c8|v8|@ts-)`)
-	htmlLandmarkTextRE  = regexp.MustCompile(`[A-Za-z0-9\x{4e00}-\x{9fff}]`)
-	astroFenceRE        = regexp.MustCompile(`^---\s*$`)
+	componentLandmarkRE = lazyre.New(`^(?:[A-Z][A-Za-z0-9]*\.)?(?:[A-Z][A-Za-z0-9]*)?(?:Modal|Drawer|Dialog|Panel|Tabs?|View|Page|Form)$`)
+	htmlSkipDirectiveRE = lazyre.New(`(?i)^(?:eslint|prettier|istanbul|c8|v8|@ts-)`)
+	htmlLandmarkTextRE  = lazyre.New(`[A-Za-z0-9\x{4e00}-\x{9fff}]`)
+	astroFenceRE        = lazyre.New(`^---\s*$`)
 )
 
 func extractHTML(lines []string) []Symbol {
@@ -1431,8 +1432,8 @@ func computeLineStartsTemplate(lines []string) []int {
 }
 
 var (
-	swiftTypeRE = regexp.MustCompile(`^\s*(?:(?:public|private|internal|fileprivate|open|final|indirect|nonisolated|distributed)\s+)*(class|struct|enum|protocol|actor|extension)\s+([A-Za-z_]\w*)`)
-	swiftFuncRE = regexp.MustCompile(`^[ \t]*(?:(?:public|private|internal|fileprivate|open|static|class|final|override|mutating|nonmutating|nonisolated|convenience|required|dynamic|@objc|@MainActor)\s+)*(?:func\s+([A-Za-z_]\w*)|(init|deinit|subscript)\b)`)
+	swiftTypeRE = lazyre.New(`^\s*(?:(?:public|private|internal|fileprivate|open|final|indirect|nonisolated|distributed)\s+)*(class|struct|enum|protocol|actor|extension)\s+([A-Za-z_]\w*)`)
+	swiftFuncRE = lazyre.New(`^[ \t]*(?:(?:public|private|internal|fileprivate|open|static|class|final|override|mutating|nonmutating|nonisolated|convenience|required|dynamic|@objc|@MainActor)\s+)*(?:func\s+([A-Za-z_]\w*)|(init|deinit|subscript)\b)`)
 )
 
 func extractSwift(lines []string) []Symbol {

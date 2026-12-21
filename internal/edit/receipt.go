@@ -1,8 +1,8 @@
 package edit
 
 import (
+	"agy-dart/internal/lazyre"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -81,8 +81,8 @@ func writeAppliedLine(b *strings.Builder, a AppliedFile) {
 }
 
 var (
-	appliedCreatedRE = regexp.MustCompile(`^-\s+(.+?):\s+created,\s+lines\s+([+-]?\d+)$`)
-	appliedUpdatedRE = regexp.MustCompile(`^-\s+(.+?):\s+updated\s+\((\d+)\s+match(?:es)?(?:;\s+auto-shifted\s+([^)]+))?\),\s+lines\s+([+-]?\d+)$`)
+	appliedCreatedRE = lazyre.New(`^-\s+(.+?):\s+created,\s+lines\s+([+-]?\d+)$`)
+	appliedUpdatedRE = lazyre.New(`^-\s+(.+?):\s+updated\s+\((\d+)\s+match(?:es)?(?:;\s+auto-shifted\s+([^)]+))?\),\s+lines\s+([+-]?\d+)$`)
 )
 
 func ParseReceipt(markdown string) (Receipt, bool) {

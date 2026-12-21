@@ -1,6 +1,7 @@
 package proc
 
 import (
+	"agy-dart/internal/lazyre"
 	"bytes"
 	"context"
 	"fmt"
@@ -8,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -245,7 +245,7 @@ const (
 	psExitEpilogue = "$__agyOk = $?; if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; if (-not $__agyOk) { exit 1 }"
 )
 
-var leadingPsParamRe = regexp.MustCompile(`(?is)^\s*(?:<#[\s\S]*?#>|\s|#[^\r\n]*)*param\s*\(`)
+var leadingPsParamRe = lazyre.New(`(?is)^\s*(?:<#[\s\S]*?#>|\s|#[^\r\n]*)*param\s*\(`)
 
 func withPsUtf8Prelude(code string) string {
 	trimmed := strings.TrimSpace(code)

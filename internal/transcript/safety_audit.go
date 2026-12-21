@@ -1,10 +1,10 @@
 package transcript
 
 import (
+	"agy-dart/internal/lazyre"
 	"bytes"
 	"io"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -38,17 +38,17 @@ var (
 		"429",
 	}
 
-	reGlogHeaderGlobal   = regexp.MustCompile(`(?:ERROR: logging before google\.Init:\s*)?[IWEF]\d{4} \d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+[A-Za-z0-9_.-]+:\d+\]`)
-	reGlogHeaderLine     = regexp.MustCompile(`^(?:ERROR: logging before google\.Init:\s*)?([IWEF])(\d{4}) (\d{2}:\d{2}:\d{2}\.\d+)\s+(\d+)\s+([A-Za-z0-9_.-]+):(\d+)\]\s*(.*)$`)
-	reRecognizedGlog     = regexp.MustCompile(`^(?:ERROR:\s+logging before google\.Init:\s*)?[IWEF]\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+`)
-	reISOTimestamp       = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b`)
-	reMonitorFinished    = regexp.MustCompile(`^Monitor (\S+) FINISHED: triggered=(true|false)(?:, reason="(.*)")?, duration=`)
-	reLLMMonitorCalling  = regexp.MustCompile(`^LLM Monitor (\S+): Calling LLM \(model: ([^)]+)\)`)
-	reLLMMonitorTraj     = regexp.MustCompile(`^LLM Monitor (\S+): Trajectory formatted, length: (\d+)`)
-	reLLMMonitorComplete = regexp.MustCompile(`^LLM Monitor (\S+): Evaluation complete\. Triggered: (true|false)`)
-	reHTTP429Strict      = regexp.MustCompile(`(?i)(?:RESOURCE_EXHAUSTED|Too Many Requests|(?:HTTP|status|code|err(?:or)?)[=:\s(]+429\b)`)
-	reParentFailed       = regexp.MustCompile(`(?i)(?:parent\s+sir_flash_lite\s+failed|running it anyway)`)
-	reFallbackHeavyModel = regexp.MustCompile(`(?i)\b(?:severe_internal_risks_agy|gemini-4-hydrogen-sonar|hydrogen-sonar)\b`)
+	reGlogHeaderGlobal   = lazyre.New(`(?:ERROR: logging before google\.Init:\s*)?[IWEF]\d{4} \d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+[A-Za-z0-9_.-]+:\d+\]`)
+	reGlogHeaderLine     = lazyre.New(`^(?:ERROR: logging before google\.Init:\s*)?([IWEF])(\d{4}) (\d{2}:\d{2}:\d{2}\.\d+)\s+(\d+)\s+([A-Za-z0-9_.-]+):(\d+)\]\s*(.*)$`)
+	reRecognizedGlog     = lazyre.New(`^(?:ERROR:\s+logging before google\.Init:\s*)?[IWEF]\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+`)
+	reISOTimestamp       = lazyre.New(`\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b`)
+	reMonitorFinished    = lazyre.New(`^Monitor (\S+) FINISHED: triggered=(true|false)(?:, reason="(.*)")?, duration=`)
+	reLLMMonitorCalling  = lazyre.New(`^LLM Monitor (\S+): Calling LLM \(model: ([^)]+)\)`)
+	reLLMMonitorTraj     = lazyre.New(`^LLM Monitor (\S+): Trajectory formatted, length: (\d+)`)
+	reLLMMonitorComplete = lazyre.New(`^LLM Monitor (\S+): Evaluation complete\. Triggered: (true|false)`)
+	reHTTP429Strict      = lazyre.New(`(?i)(?:RESOURCE_EXHAUSTED|Too Many Requests|(?:HTTP|status|code|err(?:or)?)[=:\s(]+429\b)`)
+	reParentFailed       = lazyre.New(`(?i)(?:parent\s+sir_flash_lite\s+failed|running it anyway)`)
+	reFallbackHeavyModel = lazyre.New(`(?i)\b(?:severe_internal_risks_agy|gemini-4-hydrogen-sonar|hydrogen-sonar)\b`)
 )
 
 type SafetyLogCursor struct {

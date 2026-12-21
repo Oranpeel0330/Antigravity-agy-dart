@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"agy-dart/internal/ignore"
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/security"
 	"agy-dart/internal/utf8cap"
@@ -15,7 +16,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -191,9 +191,9 @@ type parsedStep struct {
 }
 
 var (
-	rePathMention = regexp.MustCompile(`(?i)(?:[a-z]:[\\/]|[./~]|[\w.-]+[\\/])[\w./\\-]+\.[a-z0-9]{1,10}\b`)
-	reNamedFile   = regexp.MustCompile(`(?:^|[\s` + "`" + `"'(\[])((?:[\w.-]+[\\/])*(?:SKILL\.md|AGENTS\.md|GEMINI\.md|Makefile|Dockerfile|go\.mod|package\.json|Cargo\.toml|pyproject\.toml))(?:$|[\s` + "`" + `"'),;:!?\]])`)
-	reRangeSuffix = regexp.MustCompile(`^\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$`)
+	rePathMention = lazyre.New(`(?i)(?:[a-z]:[\\/]|[./~]|[\w.-]+[\\/])[\w./\\-]+\.[a-z0-9]{1,10}\b`)
+	reNamedFile   = lazyre.New(`(?:^|[\s` + "`" + `"'(\[])((?:[\w.-]+[\\/])*(?:SKILL\.md|AGENTS\.md|GEMINI\.md|Makefile|Dockerfile|go\.mod|package\.json|Cargo\.toml|pyproject\.toml))(?:$|[\s` + "`" + `"'),;:!?\]])`)
+	reRangeSuffix = lazyre.New(`^\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$`)
 )
 
 // ScanActiveSegment streams txPath once, prunes abandoned rewind branches,

@@ -2,6 +2,7 @@ package contexttools
 
 import (
 	"agy-dart/internal/ignore"
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/security"
 	"agy-dart/internal/transcript"
@@ -15,7 +16,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -28,25 +28,25 @@ const (
 )
 
 var (
-	reNativeReadHeader      = regexp.MustCompile(`^Created At: ([^\r\n]+)\r?\nCompleted At: ([^\r\n]+)\r?\n(?:Showing lines (\d+)-(\d+) of (\d+)|Partial read \(lines (\d+)-(\d+) of (\d+)\)\. Showing bytes [^\r\n]*)\r?\n\s*(\d+): `)
-	reTruncatedGap          = regexp.MustCompile(`\r?\n<truncated ([1-9]\d*) bytes>\r?\n`)
-	reRHDeliveryHeader      = regexp.MustCompile(`^\[Message\][ \t]+timestamp=(\S+)[ \t]+sender=([A-Za-z0-9._-]+)[ \t]+(?:priority=\S+[ \t]+)?content=([\s\S]+)$`)
-	reCompactionStep        = regexp.MustCompile(`^(?:CHECKPOINT|CONTEXT_(?:COMPACTION|RESET|SUMMARY)|CONVERSATION_SUMMARY)$`)
-	reRHFailedStatus        = regexp.MustCompile(`(?i)^(?:error|failed|failure|cancelled|canceled|aborted|denied|rejected|interrupted)$`)
-	reRHFailedNative        = regexp.MustCompile(`(?i)^\s*(?:error(?:\s+in\b|:)|ENOENT\b|EACCES\b|permission denied\b|(?:tool|read|operation)\s+(?:was\s+)?(?:failed|cancelled|canceled|denied)\b)`)
-	reRHUnconfirmedNotFound = regexp.MustCompile(`(?i)^\s*(?:no such file:|file not found:|open\s+[^:\r\n]+:\s*(?:no such file|permission denied)\b)`)
-	reRHSliceSection        = regexp.MustCompile(`^## (?:Slice|Outline): ([^\r\n]+?) \(\d+ lines\)( \[encoding: (?:utf-16le|utf-16be|gb18030), read-only\])?(?:\r?\n|$)`)
-	reRHSliceLineHead       = regexp.MustCompile(`^## (Slice|Outline): ([^\r\n]+?) \((\d+) lines\)( \[encoding: (?:utf-16le|utf-16be|gb18030), read-only\])?\r?$`)
-	reRHErrorLineHead       = regexp.MustCompile(`^## (Slice|Outline): (.+)$`)
-	reRHRangeHeader         = regexp.MustCompile(`^--- L(\d+)-L(\d+) \(of (\d+)\) ---$`)
-	reRHNumberedFirst       = regexp.MustCompile(`^\s*(\d+): `)
-	reRHLineRange           = regexp.MustCompile(`^(.*):\s*[Ll]?\d+(?:\s*[-,]\s*[Ll]?\d+)*\s*$`)
-	reRHSliceError          = regexp.MustCompile(`(?im)^## (?:Slice|Outline): [^\n]+\r?\nERROR:`)
-	reRHSliceRangeStart     = regexp.MustCompile(`(?m)^--- L(\d+)-L\d+ \(of \d+\) ---\r?\n`)
-	reRHDotSecretDir        = regexp.MustCompile(`(?i)(?:^|/)\.(?:git|gemini|ssh|gnupg|aws)(?:/|$)`)
-	reRHSubagentChildID     = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-	reRHReservedChildID     = regexp.MustCompile(`(?i)^(?:system|user|default|all|none|null|unknown|__unbound__)$`)
-	reRHCatEnvelope         = regexp.MustCompile(`\n[ \t]*\[Message\][ \t]+timestamp=`)
+	reNativeReadHeader      = lazyre.New(`^Created At: ([^\r\n]+)\r?\nCompleted At: ([^\r\n]+)\r?\n(?:Showing lines (\d+)-(\d+) of (\d+)|Partial read \(lines (\d+)-(\d+) of (\d+)\)\. Showing bytes [^\r\n]*)\r?\n\s*(\d+): `)
+	reTruncatedGap          = lazyre.New(`\r?\n<truncated ([1-9]\d*) bytes>\r?\n`)
+	reRHDeliveryHeader      = lazyre.New(`^\[Message\][ \t]+timestamp=(\S+)[ \t]+sender=([A-Za-z0-9._-]+)[ \t]+(?:priority=\S+[ \t]+)?content=([\s\S]+)$`)
+	reCompactionStep        = lazyre.New(`^(?:CHECKPOINT|CONTEXT_(?:COMPACTION|RESET|SUMMARY)|CONVERSATION_SUMMARY)$`)
+	reRHFailedStatus        = lazyre.New(`(?i)^(?:error|failed|failure|cancelled|canceled|aborted|denied|rejected|interrupted)$`)
+	reRHFailedNative        = lazyre.New(`(?i)^\s*(?:error(?:\s+in\b|:)|ENOENT\b|EACCES\b|permission denied\b|(?:tool|read|operation)\s+(?:was\s+)?(?:failed|cancelled|canceled|denied)\b)`)
+	reRHUnconfirmedNotFound = lazyre.New(`(?i)^\s*(?:no such file:|file not found:|open\s+[^:\r\n]+:\s*(?:no such file|permission denied)\b)`)
+	reRHSliceSection        = lazyre.New(`^## (?:Slice|Outline): ([^\r\n]+?) \(\d+ lines\)( \[encoding: (?:utf-16le|utf-16be|gb18030), read-only\])?(?:\r?\n|$)`)
+	reRHSliceLineHead       = lazyre.New(`^## (Slice|Outline): ([^\r\n]+?) \((\d+) lines\)( \[encoding: (?:utf-16le|utf-16be|gb18030), read-only\])?\r?$`)
+	reRHErrorLineHead       = lazyre.New(`^## (Slice|Outline): (.+)$`)
+	reRHRangeHeader         = lazyre.New(`^--- L(\d+)-L(\d+) \(of (\d+)\) ---$`)
+	reRHNumberedFirst       = lazyre.New(`^\s*(\d+): `)
+	reRHLineRange           = lazyre.New(`^(.*):\s*[Ll]?\d+(?:\s*[-,]\s*[Ll]?\d+)*\s*$`)
+	reRHSliceError          = lazyre.New(`(?im)^## (?:Slice|Outline): [^\n]+\r?\nERROR:`)
+	reRHSliceRangeStart     = lazyre.New(`(?m)^--- L(\d+)-L\d+ \(of \d+\) ---\r?\n`)
+	reRHDotSecretDir        = lazyre.New(`(?i)(?:^|/)\.(?:git|gemini|ssh|gnupg|aws)(?:/|$)`)
+	reRHSubagentChildID     = lazyre.New(`^[A-Za-z0-9._-]+$`)
+	reRHReservedChildID     = lazyre.New(`(?i)^(?:system|user|default|all|none|null|unknown|__unbound__)$`)
+	reRHCatEnvelope         = lazyre.New(`\n[ \t]*\[Message\][ \t]+timestamp=`)
 )
 
 type readHistoryMeta struct {

@@ -3,6 +3,7 @@ package handoff
 import (
 	"agy-dart/internal/checkid"
 	"agy-dart/internal/identity"
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/store"
 	"agy-dart/internal/transcript"
@@ -12,7 +13,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -29,7 +29,7 @@ var preferredTranscriptCandidates = [][]string{
 	{"transcript_full.jsonl"},
 }
 
-var reBatchFailedSummary = regexp.MustCompile(`,\s*(\d+)\s+failed\b`)
+var reBatchFailedSummary = lazyre.New(`,\s*(\d+)\s+failed\b`)
 
 // BrainDirInfo holds both the caller-supplied root and canonical real root for a conversation.
 type BrainDirInfo struct {
@@ -1273,10 +1273,10 @@ func stripPrivateCheckpointMarkers(cp *store.SessionCheckpoint) {
 const maxLegacyTranscriptTailBytes = 2 * 1024 * 1024
 
 var (
-	reLegacyApplyVerifyBanner = regexp.MustCompile(`(?i)Verify\s+\[(PASS|FAIL|TIMEOUT)[^\]]*\]\s*[^\n]*:`)
-	reLegacyChecksHeader      = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
-	reLegacyWordToken         = regexp.MustCompile(`[\p{L}\p{N}_-]+`)
-	reLegacyHiddenFlag        = regexp.MustCompile(`(?i)(?:^|\s)--?[a-z]`)
+	reLegacyApplyVerifyBanner = lazyre.New(`(?i)Verify\s+\[(PASS|FAIL|TIMEOUT)[^\]]*\]\s*[^\n]*:`)
+	reLegacyChecksHeader      = lazyre.New(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
+	reLegacyWordToken         = lazyre.New(`[\p{L}\p{N}_-]+`)
+	reLegacyHiddenFlag        = lazyre.New(`(?i)(?:^|\s)--?[a-z]`)
 )
 
 // LegacyCheckEvidenceOptions configures historical transcript lookup for legacy check rows.

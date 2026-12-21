@@ -1,6 +1,7 @@
 package search
 
 import (
+	"agy-dart/internal/lazyre"
 	"bytes"
 	"context"
 	"fmt"
@@ -220,9 +221,9 @@ var (
 		"podfile.lock":      true,
 	}
 	defaultMinifiedSuffixes = []string{".min.js", ".min.css", ".min.mjs", ".min.cjs"}
-	globTargetsLockRE       = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])lock(?:file|b|(?:$|[^a-z0-9/\\]))|go\.sum|\.sum\b`)
-	globTargetsMinRE        = regexp.MustCompile(`(?i)\.min(?:\.|[*?[{}]|,|$)|\.\{(?:[^}]*,)?min(?:\.|[*?[{]|[,}])`)
-	globTargetsMapRE        = regexp.MustCompile(`(?i)\.map(?:[^a-z0-9]|$)|\.\{(?:[^}]*,)?map(?:[*?[{]|[,}])`)
+	globTargetsLockRE       = lazyre.New(`(?i)(?:^|[^a-z0-9])lock(?:file|b|(?:$|[^a-z0-9/\\]))|go\.sum|\.sum\b`)
+	globTargetsMinRE        = lazyre.New(`(?i)\.min(?:\.|[*?[{}]|,|$)|\.\{(?:[^}]*,)?min(?:\.|[*?[{]|[,}])`)
+	globTargetsMapRE        = lazyre.New(`(?i)\.map(?:[^a-z0-9]|$)|\.\{(?:[^}]*,)?map(?:[*?[{]|[,}])`)
 )
 
 type noiseExcludeFlags struct {

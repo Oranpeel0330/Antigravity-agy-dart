@@ -1,9 +1,9 @@
 package transcript
 
 import (
+	"agy-dart/internal/lazyre"
 	"encoding/json"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -44,64 +44,64 @@ type StepRecord struct {
 }
 
 var (
-	commandFailureLineRE = regexp.MustCompile(
+	commandFailureLineRE = lazyre.New(
 		`(?m)^[^\S\r\n\x{2028}\x{2029}]*(?:AssertionError|TypeError|SyntaxError|ReferenceError|ImportError|ModuleNotFoundError|ValueError|NameError|AttributeError|KeyError|IndexError|FileNotFoundError|RuntimeError|IndentationError|ZeroDivisionError|ZodError|✖\s+|not ok\s+\d+|FAIL\s+\S)`,
 	)
-	harnessExitCodeRE = regexp.MustCompile(
+	harnessExitCodeRE = lazyre.New(
 		`(?i)(?:^|\n)\s*(?:Command\s+)?exited with code\s+(\d+)\.?(?:\s*(?:</SYSTEM_MESSAGE>)?\s*(?:\n|$))`,
 	)
-	harnessOutputSplitRE = regexp.MustCompile(`(?i)(?:^|\n)(?:Log output|Command output):\s*(?:\n|$)`)
-	explicitRunCmdErrRE  = regexp.MustCompile(`(?i)^(?:error|failed|failure)$`)
-	canceledStatusRE     = regexp.MustCompile(`(?i)^(?:cancelled|canceled|aborted|interrupted)$`)
-	pendingStatusRE      = regexp.MustCompile(`(?i)^(?:RUNNING|PENDING|QUEUED|IN_PROGRESS)$`)
-	stepCanceledTextRE   = regexp.MustCompile(
+	harnessOutputSplitRE = lazyre.New(`(?i)(?:^|\n)(?:Log output|Command output):\s*(?:\n|$)`)
+	explicitRunCmdErrRE  = lazyre.New(`(?i)^(?:error|failed|failure)$`)
+	canceledStatusRE     = lazyre.New(`(?i)^(?:cancelled|canceled|aborted|interrupted)$`)
+	pendingStatusRE      = lazyre.New(`(?i)^(?:RUNNING|PENDING|QUEUED|IN_PROGRESS)$`)
+	stepCanceledTextRE   = lazyre.New(
 		`(?i)(?:tool execution was cancel(?:ed|led)|user cancel(?:ed|led)|operation (?:was )?cancel(?:ed|led)|command (?:was )?cancel(?:ed|led)|request (?:was )?(?:cancel(?:ed|led)|aborted)|execution (?:was )?(?:cancel(?:ed|led)|aborted))`,
 	)
-	harnessCanceledLineRE = regexp.MustCompile(
+	harnessCanceledLineRE = lazyre.New(
 		`(?i)^\s*(?:(?:the\s+)?(?:tool\s+execution|operation|command|request|execution)\s+(?:was\s+)?(?:cancel(?:ed|led)|aborted)|user\s+cancel(?:ed|led))\b`,
 	)
-	harnessTimeoutLineRE = regexp.MustCompile(
+	harnessTimeoutLineRE = lazyre.New(
 		`(?i)^\s*(?:(?:error:\s*)?(?:(?:command|execution|operation|process|request|task)\s+timed\s*out\b|timed\s*out\s+after\b)|(?:error:\s*)?(?:context\s+)?deadline\s+exceeded\b|TIMED\s*OUT\b|Status:\s*(?:TIMED_OUT|TIMEOUT)\b|(?:命令|执行|操作|进程|任务|检查)(?:已|在\s*\d+\s*[秒sS]后)?超时|\d+\s*(?:秒|s|ms)\s*超时|Verify\s*\[TIMEOUT\b|##\s*\[TIMEOUT\b)`,
 	)
-	stepPureTimeoutTextRE = regexp.MustCompile(
+	stepPureTimeoutTextRE = lazyre.New(
 		`(?i)(?:^|\n)\s*(?:(?:error:\s*)?(?:(?:command|execution|operation|process|request|task)\s+)?timed\s*out\b|(?:error:\s*)?(?:context\s+)?deadline\s+exceeded\b|TIMED\s*OUT\b|Status:\s*(?:TIMED_OUT|TIMEOUT)\b|(?:(?:命令|执行|操作|进程|任务|检查)(?:已|在\s*\d+\s*[秒sS]后)?超时|(?:\d+\s*(?:秒|s|ms)\s*)?超时(?:\s*[（(][^)\n]*[）)])?)\s*[.。!！]?\s*(?:\n|$))`,
 	)
-	bgTaskLaunchLineRE = regexp.MustCompile(
+	bgTaskLaunchLineRE = lazyre.New(
 		`(?i)^\s*(?:tool is running as a background task|command is still running in the background|running as a background task|background task with task id)\b`,
 	)
-	bgTaskIDFromLaunchRE = regexp.MustCompile(`(?i)\btask\s+id\s*[:=]\s*["']?([^\s"'<>]+)["']?`)
-	bgTaskSystemFinishRE = regexp.MustCompile(`(?i)Task\s+id\s+"([^"]+)"\s+(finished with result|failed with error|was cancel(?:ed|led) with result)\s*:`)
-	bgTaskSenderRE       = regexp.MustCompile(`(?i)\bsender=([^\s\]]+/task-[^\s\]]+)`)
-	bgSegmentSplitRE     = regexp.MustCompile(`(?i)(?:^|\n)\s*(?:\[Message\]\s+(?:timestamp|sender|priority|content)=|Task\s+id\s+"[^"]+"\s+(?:finished|failed|was cancel(?:ed|led))\b)`)
-	realCodeErrorTextRE  = regexp.MustCompile(
+	bgTaskIDFromLaunchRE = lazyre.New(`(?i)\btask\s+id\s*[:=]\s*["']?([^\s"'<>]+)["']?`)
+	bgTaskSystemFinishRE = lazyre.New(`(?i)Task\s+id\s+"([^"]+)"\s+(finished with result|failed with error|was cancel(?:ed|led) with result)\s*:`)
+	bgTaskSenderRE       = lazyre.New(`(?i)\bsender=([^\s\]]+/task-[^\s\]]+)`)
+	bgSegmentSplitRE     = lazyre.New(`(?i)(?:^|\n)\s*(?:\[Message\]\s+(?:timestamp|sender|priority|content)=|Task\s+id\s+"[^"]+"\s+(?:finished|failed|was cancel(?:ed|led))\b)`)
+	realCodeErrorTextRE  = lazyre.New(
 		`(?m)(?:Encountered error in step execution|Atomic edit aborted|Partial edit applied|Tool error \(|Verify \[FAIL|## \[FAIL|## \[ERROR|(?:^|\n)\s*(?:AssertionError|TypeError|SyntaxError|ReferenceError|RangeError|ImportError|ModuleNotFoundError|ValueError|NameError|AttributeError|KeyError|IndexError|FileNotFoundError|RuntimeError|IndentationError|ZeroDivisionError|ZodError|ValidationError|CompileError|ParseError|✖\s+(?:[^0]|0\s*[^p\s])|✘\s*\[ERROR\]|not ok\s+\d+|FAIL(?:ED)?\s+\S|E\s+assert\b|Assertion\s+failed\b|Traceback \(most recent call last\):|FATAL ERROR:|Compilation failed\b|Build failed\b|Transform failed\b|error(?:\[E\d{4}\]|\s+(?:TS|CS)\d{4})\s*:|Syntax error\b|ℹ\s+fail\s+[1-9]\d*\b)|(?:^|\n)\s*[^\n]+?(?:\(\d+,\d+\)|:\d+(?::\d+)?)\s*[-:]\s*error(?:\s+[A-Z]+\d+)?\s*:|(?:^|\n)\s*Error:\s+)`,
 	)
-	errorFallbackLineRE   = regexp.MustCompile(`(?i)\b(?:error|fail(?:ed|ure)?|exception|assert|panic|fatal)\b`)
-	zeroErrFailedLineRE   = regexp.MustCompile(`(?i)\b0\s+(?:errors?|failed|failures?)\b`)
-	positiveFailedCountRE = regexp.MustCompile(`(?i)\b([1-9]\d*)\s+failed\b`)
-	exitCodeTextRE        = regexp.MustCompile(`(?i)(?:exit(?:ed)?(?:\s+with)?\s+code|FAIL\s*\(exit)\s*:?\s*[1-9]\d*`)
-	logMetaLineRE         = regexp.MustCompile(`(?i)^Log:\s+(?:file:///?.+|\[[^\]]+\]\(file://[^)]+\)|(?:[a-zA-Z]:[\\/]|/)[^\n]*\.(?:log|txt))$`)
-	createdCompletedRE    = regexp.MustCompile(`(?i)^(?:Created At|Completed At):\s+`)
-	headerMetaPrefixRE    = regexp.MustCompile(`(?i)^(?:Created At|Completed At|Task|Status|Task Description):`)
-	headerMsgPrefixRE     = regexp.MustCompile(`(?i)^\[Message\]`)
-	headerHookPrefixRE    = regexp.MustCompile(`(?i)^A pre-tool hook changed`)
-	headerTruncPrefixRE   = regexp.MustCompile(`(?i)^(?:The tool's output was truncated|Here is a preview)`)
-	headerNoOutputRE      = regexp.MustCompile(`(?i)^No output from the command\.?$`)
-	headerExitLineRE      = regexp.MustCompile(`(?i)^(?:Command\s+)?exited with code\s+\d+\.?$`)
-	headerOutputLabelRE   = regexp.MustCompile(`(?i)^(?:Command output|Log output):\s*$`)
-	killedByUserRE        = regexp.MustCompile(`(?i)\b(?:was killed|killed by user|terminated by user)\b`)
-	trustedCancelStatusRE = regexp.MustCompile(`(?im)^\s*Status:\s*(?:CANCELED|CANCELLED|KILLED|ABORTED)\b`)
-	stripSysMsgTagRE      = regexp.MustCompile(`(?i)</?SYSTEM_MESSAGE>`)
-	zeroMatchCmdRE        = regexp.MustCompile(`(?i)^(?:grep|rg|ripgrep|ag|ack|findstr|select-string|diff|cmp)(?:\.exe)?(?:\s|$)`)
-	timeoutExit124RE      = regexp.MustCompile(`(?i)\bexit\s+(\d+)\b`)
+	errorFallbackLineRE   = lazyre.New(`(?i)\b(?:error|fail(?:ed|ure)?|exception|assert|panic|fatal)\b`)
+	zeroErrFailedLineRE   = lazyre.New(`(?i)\b0\s+(?:errors?|failed|failures?)\b`)
+	positiveFailedCountRE = lazyre.New(`(?i)\b([1-9]\d*)\s+failed\b`)
+	exitCodeTextRE        = lazyre.New(`(?i)(?:exit(?:ed)?(?:\s+with)?\s+code|FAIL\s*\(exit)\s*:?\s*[1-9]\d*`)
+	logMetaLineRE         = lazyre.New(`(?i)^Log:\s+(?:file:///?.+|\[[^\]]+\]\(file://[^)]+\)|(?:[a-zA-Z]:[\\/]|/)[^\n]*\.(?:log|txt))$`)
+	createdCompletedRE    = lazyre.New(`(?i)^(?:Created At|Completed At):\s+`)
+	headerMetaPrefixRE    = lazyre.New(`(?i)^(?:Created At|Completed At|Task|Status|Task Description):`)
+	headerMsgPrefixRE     = lazyre.New(`(?i)^\[Message\]`)
+	headerHookPrefixRE    = lazyre.New(`(?i)^A pre-tool hook changed`)
+	headerTruncPrefixRE   = lazyre.New(`(?i)^(?:The tool's output was truncated|Here is a preview)`)
+	headerNoOutputRE      = lazyre.New(`(?i)^No output from the command\.?$`)
+	headerExitLineRE      = lazyre.New(`(?i)^(?:Command\s+)?exited with code\s+\d+\.?$`)
+	headerOutputLabelRE   = lazyre.New(`(?i)^(?:Command output|Log output):\s*$`)
+	killedByUserRE        = lazyre.New(`(?i)\b(?:was killed|killed by user|terminated by user)\b`)
+	trustedCancelStatusRE = lazyre.New(`(?im)^\s*Status:\s*(?:CANCELED|CANCELLED|KILLED|ABORTED)\b`)
+	stripSysMsgTagRE      = lazyre.New(`(?i)</?SYSTEM_MESSAGE>`)
+	zeroMatchCmdRE        = lazyre.New(`(?i)^(?:grep|rg|ripgrep|ag|ack|findstr|select-string|diff|cmp)(?:\.exe)?(?:\s|$)`)
+	timeoutExit124RE      = lazyre.New(`(?i)\bexit\s+(\d+)\b`)
 	readOnlyTools         = map[string]bool{
 		"read_file": true, "view_file": true, "read_slices": true, "batch_search": true,
 		"grep_search": true, "find_by_name": true, "list_dir": true, "view_file_outline": true,
 		"view_code_item": true, "ctx_search": true, "ctx_stats": true, "ctx_doctor": true,
 		"search_web": true, "read_url_content": true,
 	}
-	nonConvergingReadOnlyHeadRE = regexp.MustCompile(`(?i)^(?:echo|printf|cat|type|head|tail|more|less|ls|dir|pwd|whoami|date|which|where|env|printenv|true|false|grep|rg|ripgrep|ag|ack|findstr|select-string|git\s+(?:status|diff|log|show|rev-parse|branch|tag|ls-files|remote|config\s+--get)|test\s+-[a-z]|wc|stat|file|du|df)(?:\s|$)`)
-	filterStageCmdRE            = regexp.MustCompile(`(?i)^(?:head|tail|grep|rg|ripgrep|findstr|select-string|wc|cut|awk|sed|jq|sort|uniq|tr|more|less)(?:\s|$)`)
+	nonConvergingReadOnlyHeadRE = lazyre.New(`(?i)^(?:echo|printf|cat|type|head|tail|more|less|ls|dir|pwd|whoami|date|which|where|env|printenv|true|false|grep|rg|ripgrep|ag|ack|findstr|select-string|git\s+(?:status|diff|log|show|rev-parse|branch|tag|ls-files|remote|config\s+--get)|test\s+-[a-z]|wc|stat|file|du|df)(?:\s|$)`)
+	filterStageCmdRE            = lazyre.New(`(?i)^(?:head|tail|grep|rg|ripgrep|findstr|select-string|wc|cut|awk|sed|jq|sort|uniq|tr|more|less)(?:\s|$)`)
 )
 
 func hasExplicitToolError(step map[string]any, bareTool string) bool {
@@ -729,6 +729,8 @@ type bgTaskCompletion struct {
 	body     string
 }
 
+var bgTaskMessageLineRE = lazyre.New(`(?i)^\s*\[Message\][^\n]*(?:\n|$)`)
+
 func parseBackgroundTaskCompletions(msgText string) []bgTaskCompletion {
 	if msgText == "" {
 		return nil
@@ -776,7 +778,7 @@ func parseBackgroundTaskCompletions(msgText string) []bgTaskCompletion {
 		sp := splitHarnessHeaderAndOutput(afterBanner)
 		cmdOut := sp.outputPart
 		if !sp.hasOutputSection && fm == nil {
-			cmdOut = regexp.MustCompile(`(?i)^\s*\[Message\][^\n]*(?:\n|$)`).ReplaceAllString(cmdOut, "")
+			cmdOut = bgTaskMessageLineRE.ReplaceAllString(cmdOut, "")
 		}
 		sp.outputPart = cmdOut
 		classified := classifyCheckCompletionOutcome(verb, afterBanner, sp, nil, nil, nil, nil)

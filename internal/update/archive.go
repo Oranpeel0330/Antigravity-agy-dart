@@ -1,6 +1,7 @@
 package update
 
 import (
+	"agy-dart/internal/lazyre"
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
@@ -15,7 +16,6 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -49,9 +49,9 @@ var AllowedDownloadHosts = map[string]bool{
 }
 
 var (
-	sha256HexRE     = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
-	winReservedRE   = regexp.MustCompile(`(?i)^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)`)
-	invalidPathChar = regexp.MustCompile(`[\\:*?"<>|\x00-\x1f\x7f]`)
+	sha256HexRE     = lazyre.New(`^[0-9a-fA-F]{64}$`)
+	winReservedRE   = lazyre.New(`(?i)^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)`)
+	invalidPathChar = lazyre.New(`[\\:*?"<>|\x00-\x1f\x7f]`)
 )
 
 func VerifySHA256(data []byte, expectedHex string) error {

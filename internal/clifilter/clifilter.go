@@ -1,6 +1,7 @@
 package clifilter
 
 import (
+	"agy-dart/internal/lazyre"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -9,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -490,9 +490,9 @@ func resolveRule(ruleID, cmd, execCwd, callerCwd string, env config.Env) filters
 }
 
 var (
-	gradleProjectDirRE  = regexp.MustCompile(`(?i)(?:^|\s)(?:-p|--project-dir)(?:=|\s+)(?:"[^"]*"|'[^']*'|\S+)`)
-	gradleTestSegmentRE = regexp.MustCompile(`^[a-z0-9_-]*tests?[a-z0-9_-]*$`)
-	passPriorityRE      = regexp.MustCompile(`(?i)(?:pass|passed|tests\s+\d+|ok\b|built|compiled|0\s+errors|succeeded|build\s+successful|actionable\s+tasks|done)`)
+	gradleProjectDirRE  = lazyre.New(`(?i)(?:^|\s)(?:-p|--project-dir)(?:=|\s+)(?:"[^"]*"|'[^']*'|\S+)`)
+	gradleTestSegmentRE = lazyre.New(`^[a-z0-9_-]*tests?[a-z0-9_-]*$`)
+	passPriorityRE      = lazyre.New(`(?i)(?:pass|passed|tests\s+\d+|ok\b|built|compiled|0\s+errors|succeeded|build\s+successful|actionable\s+tasks|done)`)
 )
 
 var gradleNonTestTaskPrefixes = []string{

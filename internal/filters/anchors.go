@@ -1,8 +1,8 @@
 package filters
 
 import (
+	"agy-dart/internal/lazyre"
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -11,12 +11,12 @@ import (
 )
 
 var (
-	failErrorLineRE    = regexp.MustCompile(`(?i)(?:(?:^|\b)(?:error|err!|fail(?:ed|ure)?|fatal|panic|exception|traceback|assertionerror|syntaxerror|typeerror|referenceerror|rangeerror|enoent|eacces|econnrefused|not\s+ok|segmentation fault|segfault)(?:\b|:|$)|(?:^|\s)[✖✗](?:\s|$)|\bERR_[A-Z0-9_]{3,}\b)`)
-	pascalErrorClassRE = regexp.MustCompile(`\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)\b(?:\s*[:\[(]|$)`)
-	kotlinErrorLineRE  = regexp.MustCompile(`^\s*e:\s+(?:file:///|[^\r\n]+\.kts?:\s*(?:\d+|\(\d+,\s*\d+\)))`)
-	zeroErrorCountRE   = regexp.MustCompile(`(?i)\b0\s+(?:errors?|fail(?:ed|ures?)?)\b`)
-	zeroErrorKVRE      = regexp.MustCompile(`(?i)\b(?:errors?|fail(?:ed|ures?)?)\s*[:=]?\s*0(?:\s+(?:pass(?:ed)?|fail(?:ed|ures?)?|errors?|warnings?|skipped?|ignored|todo|total|ok|tests?|suites?|assertions?|duration)\b|[.,;)\]\}|/(]|$)`)
-	failureTimeoutRE   = regexp.MustCompile(`(?i)\btimed\s+out\b`)
+	failErrorLineRE    = lazyre.New(`(?i)(?:(?:^|\b)(?:error|err!|fail(?:ed|ure)?|fatal|panic|exception|traceback|assertionerror|syntaxerror|typeerror|referenceerror|rangeerror|enoent|eacces|econnrefused|not\s+ok|segmentation fault|segfault)(?:\b|:|$)|(?:^|\s)[✖✗](?:\s|$)|\bERR_[A-Z0-9_]{3,}\b)`)
+	pascalErrorClassRE = lazyre.New(`\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)\b(?:\s*[:\[(]|$)`)
+	kotlinErrorLineRE  = lazyre.New(`^\s*e:\s+(?:file:///|[^\r\n]+\.kts?:\s*(?:\d+|\(\d+,\s*\d+\)))`)
+	zeroErrorCountRE   = lazyre.New(`(?i)\b0\s+(?:errors?|fail(?:ed|ures?)?)\b`)
+	zeroErrorKVRE      = lazyre.New(`(?i)\b(?:errors?|fail(?:ed|ures?)?)\s*[:=]?\s*0(?:\s+(?:pass(?:ed)?|fail(?:ed|ures?)?|errors?|warnings?|skipped?|ignored|todo|total|ok|tests?|suites?|assertions?|duration)\b|[.,;)\]\}|/(]|$)`)
+	failureTimeoutRE   = lazyre.New(`(?i)\btimed\s+out\b`)
 )
 
 func stripANSIFast(s string) string {

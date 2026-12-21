@@ -1,8 +1,8 @@
 package checkid
 
 import (
+	"agy-dart/internal/lazyre"
 	"fmt"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,11 +28,11 @@ type RunCheckBlock struct {
 }
 
 var (
-	compactPassLineRE = regexp.MustCompile(`^-\s+\[(PASS|SKIPPED|CANCELLED)[^\]]*\]\s+(.+)$`)
-	compactPartsRE    = regexp.MustCompile("^(.+?)(?:\\s+\\(`(.+?)`\\))?:\\s*(.*)$")
-	headingBlockRE    = regexp.MustCompile(`^##\s+\[(PASS|FAIL|TIMEOUT|ERROR|SKIPPED|CANCELLED)([^\]]*)\]\s*(.*)$`)
-	headingExitRE     = regexp.MustCompile(`(?i)\bexit\s+(\d+)\b`)
-	echoCmdPrefixRE   = regexp.MustCompile(`^\$\s+`)
+	compactPassLineRE = lazyre.New(`^-\s+\[(PASS|SKIPPED|CANCELLED)[^\]]*\]\s+(.+)$`)
+	compactPartsRE    = lazyre.New("^(.+?)(?:\\s+\\(`(.+?)`\\))?:\\s*(.*)$")
+	headingBlockRE    = lazyre.New(`^##\s+\[(PASS|FAIL|TIMEOUT|ERROR|SKIPPED|CANCELLED)([^\]]*)\]\s*(.*)$`)
+	headingExitRE     = lazyre.New(`(?i)\bexit\s+(\d+)\b`)
+	echoCmdPrefixRE   = lazyre.New(`^\$\s+`)
 )
 
 // ParseRunCheckBlocks parses compact and full run_checks blocks, matching multiline

@@ -1,6 +1,7 @@
 package memorybank
 
 import (
+	"agy-dart/internal/lazyre"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -11,7 +12,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -57,11 +57,11 @@ var (
 )
 
 var (
-	validTopicSlugRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
-	validWsHashRE    = regexp.MustCompile(`^[0-9a-f]{12}$`)
-	memoryHeaderRE   = regexp.MustCompile(`^<!--\s*agy-dart-memory\s+rev:(\d+)\s+sha256:([0-9a-f]{12})\s+updated:([^\s>]+)(?:\s+workspace:([^\s>]+))?(?:\s+ws:([0-9a-f]{12}))?\s*-->\r?\n?`)
-	entryMetaRE      = regexp.MustCompile(`(?m)^<!--\s*entry:([0-9a-f]{12})((?:\s+(?:slot:[a-z0-9][a-z0-9:._-]{0,63}|ws:[0-9a-f]{12}))*)\s*-->\s*$`)
-	relativeTimeRE   = regexp.MustCompile(`(?i)\b(?:yesterday|today|tomorrow|last\s+(?:week|month|year)|this\s+(?:week|month|morning|afternoon)|ago)\b`)
+	validTopicSlugRE = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,47}$`)
+	validWsHashRE    = lazyre.New(`^[0-9a-f]{12}$`)
+	memoryHeaderRE   = lazyre.New(`^<!--\s*agy-dart-memory\s+rev:(\d+)\s+sha256:([0-9a-f]{12})\s+updated:([^\s>]+)(?:\s+workspace:([^\s>]+))?(?:\s+ws:([0-9a-f]{12}))?\s*-->\r?\n?`)
+	entryMetaRE      = lazyre.New(`(?m)^<!--\s*entry:([0-9a-f]{12})((?:\s+(?:slot:[a-z0-9][a-z0-9:._-]{0,63}|ws:[0-9a-f]{12}))*)\s*-->\s*$`)
+	relativeTimeRE   = lazyre.New(`(?i)\b(?:yesterday|today|tomorrow|last\s+(?:week|month|year)|this\s+(?:week|month|morning|afternoon)|ago)\b`)
 )
 
 type CASConflictError struct {

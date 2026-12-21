@@ -1,9 +1,9 @@
 package outline
 
 import (
+	"agy-dart/internal/lazyre"
 	"fmt"
 	"path"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -390,10 +390,10 @@ func collapseSpaces(s string) string {
 }
 
 var (
-	goFuncRE   = regexp.MustCompile(`^func\s+(?:\(([^)]+)\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*\(`)
-	goTypeRE   = regexp.MustCompile(`^type\s+([A-Za-z_]\w*)\s+(struct|interface)\b`)
-	goTypeAlRE = regexp.MustCompile(`^type\s+([A-Za-z_]\w*)\b`)
-	goIdentRE  = regexp.MustCompile(`^[A-Za-z_]\w*$`)
+	goFuncRE   = lazyre.New(`^func\s+(?:\(([^)]+)\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*\(`)
+	goTypeRE   = lazyre.New(`^type\s+([A-Za-z_]\w*)\s+(struct|interface)\b`)
+	goTypeAlRE = lazyre.New(`^type\s+([A-Za-z_]\w*)\b`)
+	goIdentRE  = lazyre.New(`^[A-Za-z_]\w*$`)
 )
 
 func extractGoReceiverType(recv string) string {
@@ -471,13 +471,13 @@ func extractGo(lines []string) []Symbol {
 }
 
 var (
-	jsClassRE  = regexp.MustCompile(`^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)`)
-	jsIfaceRE  = regexp.MustCompile(`^(?:export\s+)?(?:declare\s+)?interface\s+([A-Za-z_$][\w$]*)`)
-	jsTypeRE   = regexp.MustCompile(`^(?:export\s+)?(?:declare\s+)?type\s+([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*=`)
-	jsEnumRE   = regexp.MustCompile(`^(?:export\s+)?(?:declare\s+)?(?:const\s+)?enum\s+([A-Za-z_$][\w$]*)`)
-	jsFuncRE   = regexp.MustCompile(`^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?function\*?\s+([A-Za-z_$][\w$]*)`)
-	jsVarFnRE  = regexp.MustCompile(`^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|[A-Za-z_$][\w$]*\s*=>)`)
-	jsMethodRE = regexp.MustCompile(`^[ \t]{1,4}(?:(?:public|private|protected|static|readonly|override|abstract|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(`)
+	jsClassRE  = lazyre.New(`^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)`)
+	jsIfaceRE  = lazyre.New(`^(?:export\s+)?(?:declare\s+)?interface\s+([A-Za-z_$][\w$]*)`)
+	jsTypeRE   = lazyre.New(`^(?:export\s+)?(?:declare\s+)?type\s+([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*=`)
+	jsEnumRE   = lazyre.New(`^(?:export\s+)?(?:declare\s+)?(?:const\s+)?enum\s+([A-Za-z_$][\w$]*)`)
+	jsFuncRE   = lazyre.New(`^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?function\*?\s+([A-Za-z_$][\w$]*)`)
+	jsVarFnRE  = lazyre.New(`^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|[A-Za-z_$][\w$]*\s*=>)`)
+	jsMethodRE = lazyre.New(`^[ \t]{1,4}(?:(?:public|private|protected|static|readonly|override|abstract|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(`)
 )
 
 var jsControlKW = map[string]bool{
@@ -562,8 +562,8 @@ func extractJS(lines []string) []Symbol {
 }
 
 var (
-	pyClassRE = regexp.MustCompile(`^([ \t]*)class\s+([A-Za-z_]\w*)`)
-	pyDefRE   = regexp.MustCompile(`^([ \t]*)(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(`)
+	pyClassRE = lazyre.New(`^([ \t]*)class\s+([A-Za-z_]\w*)`)
+	pyDefRE   = lazyre.New(`^([ \t]*)(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(`)
 )
 
 func indentWidth(ws string) int {
@@ -769,12 +769,12 @@ func extractPython(lines []string) []Symbol {
 }
 
 var (
-	rsStructRE    = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z_]\w*)`)
-	rsEnumRE      = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?enum\s+([A-Za-z_]\w*)`)
-	rsTraitRE     = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+([A-Za-z_]\w*)`)
-	rsImplStartRE = regexp.MustCompile(`^(?:unsafe\s+)?impl(?:\s|<|$)`)
-	rsFnRE        = regexp.MustCompile(`^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?(?:extern(?:\s+"[^"]*")?\s+)?fn\s+([A-Za-z_]\w*)\s*(?:<|\()`)
-	rsModRE       = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*\{`)
+	rsStructRE    = lazyre.New(`^(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z_]\w*)`)
+	rsEnumRE      = lazyre.New(`^(?:pub(?:\([^)]*\))?\s+)?enum\s+([A-Za-z_]\w*)`)
+	rsTraitRE     = lazyre.New(`^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+([A-Za-z_]\w*)`)
+	rsImplStartRE = lazyre.New(`^(?:unsafe\s+)?impl(?:\s|<|$)`)
+	rsFnRE        = lazyre.New(`^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?(?:extern(?:\s+"[^"]*")?\s+)?fn\s+([A-Za-z_]\w*)\s*(?:<|\()`)
+	rsModRE       = lazyre.New(`^(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*\{`)
 )
 
 func rustHasBodyBrace(lines []string, startIdx int) (bool, int) {
@@ -936,7 +936,7 @@ func extractRust(lines []string) []Symbol {
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
 		for _, spec := range []struct {
-			re   *regexp.Regexp
+			re   *lazyre.Regexp
 			kind string
 		}{
 			{rsStructRE, "struct"},
@@ -992,8 +992,8 @@ func extractRust(lines []string) []Symbol {
 }
 
 var (
-	jkTypeRE = regexp.MustCompile(`^(?:(?:public|private|protected|internal|open|abstract|final|sealed|data|static)\s+)*(class|interface|enum|object|record)\s+([A-Za-z_]\w*)`)
-	jkFunRE  = regexp.MustCompile(`^[ \t]*(?:(?:public|private|protected|internal|open|override|suspend|static|final|synchronized)\s+)*(?:fun\s+([A-Za-z_]\w*)|(?:[A-Za-z_][\w<>\[\], ?]*\s+)([A-Za-z_]\w*))\s*\(`)
+	jkTypeRE = lazyre.New(`^(?:(?:public|private|protected|internal|open|abstract|final|sealed|data|static)\s+)*(class|interface|enum|object|record)\s+([A-Za-z_]\w*)`)
+	jkFunRE  = lazyre.New(`^[ \t]*(?:(?:public|private|protected|internal|open|override|suspend|static|final|synchronized)\s+)*(?:fun\s+([A-Za-z_]\w*)|(?:[A-Za-z_][\w<>\[\], ?]*\s+)([A-Za-z_]\w*))\s*\(`)
 )
 
 func extractJavaKotlin(lines []string) []Symbol {
@@ -1042,8 +1042,8 @@ func extractJavaKotlin(lines []string) []Symbol {
 }
 
 var (
-	cTypeRE = regexp.MustCompile(`^(?:(?:public|private|protected|internal|abstract|sealed|static|partial)\s+)*(class|struct|interface|enum|namespace)\s+([A-Za-z_]\w*)`)
-	cFuncRE = regexp.MustCompile(`^(?:[A-Za-z_][\w:*&<>, \t]*?\s+)?([A-Za-z_]\w*(?:::[A-Za-z_]\w*)?)\s*\([^;]*\)\s*(?:const\s*)?(?:\{|$)`)
+	cTypeRE = lazyre.New(`^(?:(?:public|private|protected|internal|abstract|sealed|static|partial)\s+)*(class|struct|interface|enum|namespace)\s+([A-Za-z_]\w*)`)
+	cFuncRE = lazyre.New(`^(?:[A-Za-z_][\w:*&<>, \t]*?\s+)?([A-Za-z_]\w*(?:::[A-Za-z_]\w*)?)\s*\([^;]*\)\s*(?:const\s*)?(?:\{|$)`)
 )
 
 func extractCLike(lines []string) []Symbol {
@@ -1075,8 +1075,8 @@ func extractCLike(lines []string) []Symbol {
 }
 
 var (
-	dartTypeRE = regexp.MustCompile(`^(?:abstract\s+|base\s+|sealed\s+|final\s+|interface\s+)*(class|mixin|enum|extension)\s+([A-Za-z_]\w*)`)
-	dartFuncRE = regexp.MustCompile(`^[ \t]*(?:static\s+|Future<[^>]+>\s+|Stream<[^>]+>\s+|void\s+|bool\s+|int\s+|double\s+|String\s+|[A-Za-z_]\w*(?:<[^>]+>)?\??\s+)?([A-Za-z_]\w*)\s*\([^;]*\)\s*(?:async\s*)?(?:\{|=>)`)
+	dartTypeRE = lazyre.New(`^(?:abstract\s+|base\s+|sealed\s+|final\s+|interface\s+)*(class|mixin|enum|extension)\s+([A-Za-z_]\w*)`)
+	dartFuncRE = lazyre.New(`^[ \t]*(?:static\s+|Future<[^>]+>\s+|Stream<[^>]+>\s+|void\s+|bool\s+|int\s+|double\s+|String\s+|[A-Za-z_]\w*(?:<[^>]+>)?\??\s+)?([A-Za-z_]\w*)\s*\([^;]*\)\s*(?:async\s*)?(?:\{|=>)`)
 )
 
 func extractDart(lines []string) []Symbol {
@@ -1117,7 +1117,7 @@ func extractDart(lines []string) []Symbol {
 	return syms
 }
 
-var mdHeadingRE = regexp.MustCompile(`^(#{1,6})\s+(.+?)\s*#*$`)
+var mdHeadingRE = lazyre.New(`^(#{1,6})\s+(.+?)\s*#*$`)
 
 func extractMarkdown(lines []string) []Symbol {
 	type node struct {
@@ -1175,7 +1175,7 @@ func extractMarkdown(lines []string) []Symbol {
 	return roots
 }
 
-var jsonKeyRE = regexp.MustCompile(`^([ \t]*)"([^"\\]*(?:\\.[^"\\]*)*)"\s*:`)
+var jsonKeyRE = lazyre.New(`^([ \t]*)"([^"\\]*(?:\\.[^"\\]*)*)"\s*:`)
 
 func extractJSON(lines []string) []Symbol {
 	var syms []Symbol
@@ -1222,7 +1222,7 @@ func extractJSON(lines []string) []Symbol {
 	return syms
 }
 
-var yamlKeyRE = regexp.MustCompile(`^([ ]*)([A-Za-z0-9_.-]+)\s*:`)
+var yamlKeyRE = lazyre.New(`^([ ]*)([A-Za-z0-9_.-]+)\s*:`)
 
 func extractYAML(lines []string) []Symbol {
 	var syms []Symbol
@@ -1258,9 +1258,9 @@ func extractYAML(lines []string) []Symbol {
 }
 
 var (
-	diffGitRE  = regexp.MustCompile(`^diff --git a/(.+?) b/(.+)$`)
-	diffPlusRE = regexp.MustCompile(`^\+\+\+ (?:b/)?(.+)$`)
-	diffHunkRE = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$`)
+	diffGitRE  = lazyre.New(`^diff --git a/(.+?) b/(.+)$`)
+	diffPlusRE = lazyre.New(`^\+\+\+ (?:b/)?(.+)$`)
+	diffHunkRE = lazyre.New(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$`)
 )
 
 func extractDiff(lines []string) []Symbol {

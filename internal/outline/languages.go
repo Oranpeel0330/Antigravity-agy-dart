@@ -1,8 +1,8 @@
 package outline
 
 import (
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/utf8cap"
-	"regexp"
 	"strings"
 )
 
@@ -356,11 +356,11 @@ func parsePythonDecorators(rawBlock string) []pyDecorator {
 }
 
 var (
-	pyDottedIdentRE = regexp.MustCompile(`^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$`)
-	pyPathKwRE      = regexp.MustCompile(`^(?:path|rule)\s*=\s*([\s\S]+)$`)
-	pyMethodsKwRE   = regexp.MustCompile(`^methods\s*=\s*([\[\(\{][\s\S]*[\]\)\}])$`)
-	pyKwArgPrefixRE = regexp.MustCompile(`^[A-Za-z_]\w*\s*=`)
-	pyAlphaRE       = regexp.MustCompile(`^[A-Za-z]+$`)
+	pyDottedIdentRE = lazyre.New(`^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$`)
+	pyPathKwRE      = lazyre.New(`^(?:path|rule)\s*=\s*([\s\S]+)$`)
+	pyMethodsKwRE   = lazyre.New(`^methods\s*=\s*([\[\(\{][\s\S]*[\]\)\}])$`)
+	pyKwArgPrefixRE = lazyre.New(`^[A-Za-z_]\w*\s*=`)
+	pyAlphaRE       = lazyre.New(`^[A-Za-z]+$`)
 )
 
 func extractPythonDecoratorDetail(lines []string, fromIdx, toIdx int) string {
@@ -620,19 +620,19 @@ func extractSQLQualifiedName(rest string) string {
 }
 
 var (
-	sqlCreateRE       = regexp.MustCompile(`(?i)^CREATE\s+(?:(?:OR\s+REPLACE|GLOBAL|LOCAL|TEMP(?:ORARY)?|UNLOGGED|EXTERNAL|VIRTUAL|MATERIALIZED|UNIQUE|FULLTEXT|SPATIAL|CLUSTERED|NONCLUSTERED|TRANSIENT|SECURE)\s+)*(TABLE|VIEW|INDEX|FUNCTION|PROCEDURE|TRIGGER|TYPE|SCHEMA|SEQUENCE)\b\s*(.*)$`)
-	sqlAlterRE        = regexp.MustCompile(`(?i)^ALTER\s+(?:FOREIGN\s+)?TABLE\b\s*(.*)$`)
-	sqlConcRE         = regexp.MustCompile(`(?i)^CONCURRENTLY\b\s*`)
-	sqlIfNotExistsRE  = regexp.MustCompile(`(?i)^IF\s+NOT\s+EXISTS\b\s*`)
-	sqlIfExistsRE     = regexp.MustCompile(`(?i)^IF\s+EXISTS\b\s*`)
-	sqlOnlyRE         = regexp.MustCompile(`(?i)^ONLY\b\s*`)
-	sqlAuthRE         = regexp.MustCompile(`(?i)^AUTHORIZATION\b\s*`)
-	sqlOnPrefixRE     = regexp.MustCompile(`(?i)^ON\b\s+`)
-	sqlDollarTagRE    = regexp.MustCompile(`^\$(?:[A-Za-z_]\w*)?\$`)
-	sqlAfterGoRE      = regexp.MustCompile(`^\s*(?:--.*)?$`)
-	sqlBeginTxTailRE  = regexp.MustCompile(`(?i)^\s*(?:TRANSACTION\b|WORK\b)?\s*;`)
-	sqlEndCaseTailRE  = regexp.MustCompile(`(?i)^\s+CASE\b`)
-	sqlEndBlockTailRE = regexp.MustCompile(`(?i)^\s+(?:IF|LOOP|WHILE|REPEAT)\b`)
+	sqlCreateRE       = lazyre.New(`(?i)^CREATE\s+(?:(?:OR\s+REPLACE|GLOBAL|LOCAL|TEMP(?:ORARY)?|UNLOGGED|EXTERNAL|VIRTUAL|MATERIALIZED|UNIQUE|FULLTEXT|SPATIAL|CLUSTERED|NONCLUSTERED|TRANSIENT|SECURE)\s+)*(TABLE|VIEW|INDEX|FUNCTION|PROCEDURE|TRIGGER|TYPE|SCHEMA|SEQUENCE)\b\s*(.*)$`)
+	sqlAlterRE        = lazyre.New(`(?i)^ALTER\s+(?:FOREIGN\s+)?TABLE\b\s*(.*)$`)
+	sqlConcRE         = lazyre.New(`(?i)^CONCURRENTLY\b\s*`)
+	sqlIfNotExistsRE  = lazyre.New(`(?i)^IF\s+NOT\s+EXISTS\b\s*`)
+	sqlIfExistsRE     = lazyre.New(`(?i)^IF\s+EXISTS\b\s*`)
+	sqlOnlyRE         = lazyre.New(`(?i)^ONLY\b\s*`)
+	sqlAuthRE         = lazyre.New(`(?i)^AUTHORIZATION\b\s*`)
+	sqlOnPrefixRE     = lazyre.New(`(?i)^ON\b\s+`)
+	sqlDollarTagRE    = lazyre.New(`^\$(?:[A-Za-z_]\w*)?\$`)
+	sqlAfterGoRE      = lazyre.New(`^\s*(?:--.*)?$`)
+	sqlBeginTxTailRE  = lazyre.New(`(?i)^\s*(?:TRANSACTION\b|WORK\b)?\s*;`)
+	sqlEndCaseTailRE  = lazyre.New(`(?i)^\s+CASE\b`)
+	sqlEndBlockTailRE = lazyre.New(`(?i)^\s+(?:IF|LOOP|WHILE|REPEAT)\b`)
 )
 
 func parseSQLDDLHeader(raw string) (kind, name string, ok bool) {
@@ -946,11 +946,11 @@ func extractSQL(lines []string) []Symbol {
 }
 
 var (
-	protoPkgRE   = regexp.MustCompile(`^\s*package\s+([A-Za-z_][\w.]*)\s*;`)
-	protoBlockRE = regexp.MustCompile(`^\s*(message|service|enum|oneof|extend)\s+(\.?[A-Za-z_][\w.]*)(.*)$`)
-	protoRPCRE   = regexp.MustCompile(`^\s*rpc\s+([A-Za-z_]\w*)\s*\(`)
-	protoCmtRE   = regexp.MustCompile(`/\*[\s\S]*?\*/`)
-	protoLineRE  = regexp.MustCompile(`//.*$`)
+	protoPkgRE   = lazyre.New(`^\s*package\s+([A-Za-z_][\w.]*)\s*;`)
+	protoBlockRE = lazyre.New(`^\s*(message|service|enum|oneof|extend)\s+(\.?[A-Za-z_][\w.]*)(.*)$`)
+	protoRPCRE   = lazyre.New(`^\s*rpc\s+([A-Za-z_]\w*)\s*\(`)
+	protoCmtRE   = lazyre.New(`/\*[\s\S]*?\*/`)
+	protoLineRE  = lazyre.New(`//.*$`)
 )
 
 func hasProtoOpenBraceSoon(lines []string, lineIdx int, rest string) bool {
@@ -1088,12 +1088,12 @@ func scanCBraces(line string, inBlockComment *bool) (openB, closeB int) {
 }
 
 var (
-	gqlNamedTypeRE = regexp.MustCompile(`^(?:extend\s+)?(type|input|interface|enum|union|scalar)\s+([A-Za-z_]\w*)\b`)
-	gqlDirectiveRE = regexp.MustCompile(`^directive\s+(@[A-Za-z_]\w*)\b`)
-	gqlSchemaRE    = regexp.MustCompile(`^(?:extend\s+)?schema\b(?:\s*@|\s*\{|\s*$)`)
-	gqlFragmentRE  = regexp.MustCompile(`^fragment\s+([A-Za-z_]\w*)\s+on\s+[A-Za-z_]\w*`)
-	gqlOpRE        = regexp.MustCompile(`^(query|mutation|subscription)\b(?:\s+([A-Za-z_]\w*))?\s*(?:[\({@]|$)`)
-	gqlTopDefRE    = regexp.MustCompile(`^(?:extend\s+)?(?:type|input|interface|enum|union|scalar|directive|schema|fragment|query|mutation|subscription)\b`)
+	gqlNamedTypeRE = lazyre.New(`^(?:extend\s+)?(type|input|interface|enum|union|scalar)\s+([A-Za-z_]\w*)\b`)
+	gqlDirectiveRE = lazyre.New(`^directive\s+(@[A-Za-z_]\w*)\b`)
+	gqlSchemaRE    = lazyre.New(`^(?:extend\s+)?schema\b(?:\s*@|\s*\{|\s*$)`)
+	gqlFragmentRE  = lazyre.New(`^fragment\s+([A-Za-z_]\w*)\s+on\s+[A-Za-z_]\w*`)
+	gqlOpRE        = lazyre.New(`^(query|mutation|subscription)\b(?:\s+([A-Za-z_]\w*))?\s*(?:[\({@]|$)`)
+	gqlTopDefRE    = lazyre.New(`^(?:extend\s+)?(?:type|input|interface|enum|union|scalar|directive|schema|fragment|query|mutation|subscription)\b`)
 )
 
 func scanGraphQLLine(line string, inBlockStr *bool) (code string, openB, closeB, openP, closeP int, lastTok byte) {
@@ -1261,11 +1261,11 @@ type hclState struct {
 }
 
 var (
-	hclHeredocRE  = regexp.MustCompile(`^<<(-?)([A-Za-z0-9_][A-Za-z0-9_-]*)(?:\s*(?:#|//|$))`)
-	hclTwoLabelRE = regexp.MustCompile(`^(resource|data)\s+(?:"([^"]+)"|([A-Za-z_][\w-]*))\s+(?:"([^"]+)"|([A-Za-z_][\w-]*))\s*\{`)
-	hclOneLabelRE = regexp.MustCompile(`^(variable|output|module|provider|check)\s+(?:"([^"]+)"|([A-Za-z_][\w-]*))\s*\{`)
-	hclZeroLblRE  = regexp.MustCompile(`^(locals|terraform|moved|import)\s*\{`)
-	hclAssignRE   = regexp.MustCompile(`^([A-Za-z_][\w-]*)\s*=`)
+	hclHeredocRE  = lazyre.New(`^<<(-?)([A-Za-z0-9_][A-Za-z0-9_-]*)(?:\s*(?:#|//|$))`)
+	hclTwoLabelRE = lazyre.New(`^(resource|data)\s+(?:"([^"]+)"|([A-Za-z_][\w-]*))\s+(?:"([^"]+)"|([A-Za-z_][\w-]*))\s*\{`)
+	hclOneLabelRE = lazyre.New(`^(variable|output|module|provider|check)\s+(?:"([^"]+)"|([A-Za-z_][\w-]*))\s*\{`)
+	hclZeroLblRE  = lazyre.New(`^(locals|terraform|moved|import)\s*\{`)
+	hclAssignRE   = lazyre.New(`^([A-Za-z_][\w-]*)\s*=`)
 )
 
 func scanHCLLine(line string, st *hclState) (code string, oB, cB, oBr, cBr, oP, cP int, lastCh byte) {
@@ -1492,11 +1492,11 @@ func extractTerraform(lines []string) []Symbol {
 }
 
 var (
-	dfEscapeRE  = regexp.MustCompile(`(?i)^#\s*escape\s*=\s*([\\` + "`" + `])\s*$`)
-	dfHeredocRE = regexp.MustCompile(`^(-?)[ \t]*(?:'([A-Za-z0-9_][A-Za-z0-9_-]*)'|"([A-Za-z0-9_][A-Za-z0-9_-]*)"|([A-Za-z0-9_][A-Za-z0-9_-]*))(?:\s|$|;|&|\||>|<|\))`)
-	dfInstrRE   = regexp.MustCompile(`^([A-Za-z]+)\s+(.*)$`)
-	dfFromRE    = regexp.MustCompile(`(?i)^(\S+)(?:\s+AS\s+([A-Za-z0-9_.-]+))?`)
-	dfArgIdent  = regexp.MustCompile(`^[A-Za-z_]\w*$`)
+	dfEscapeRE  = lazyre.New(`(?i)^#\s*escape\s*=\s*([\\` + "`" + `])\s*$`)
+	dfHeredocRE = lazyre.New(`^(-?)[ \t]*(?:'([A-Za-z0-9_][A-Za-z0-9_-]*)'|"([A-Za-z0-9_][A-Za-z0-9_-]*)"|([A-Za-z0-9_][A-Za-z0-9_-]*))(?:\s|$|;|&|\||>|<|\))`)
+	dfInstrRE   = lazyre.New(`^([A-Za-z]+)\s+(.*)$`)
+	dfFromRE    = lazyre.New(`(?i)^(\S+)(?:\s+AS\s+([A-Za-z0-9_.-]+))?`)
+	dfArgIdent  = lazyre.New(`^[A-Za-z_]\w*$`)
 )
 
 func findDockerfileHeredocDelims(instr string) []struct {

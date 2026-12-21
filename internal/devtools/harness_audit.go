@@ -2,6 +2,7 @@ package devtools
 
 import (
 	"agy-dart/internal/config"
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/security"
 	"agy-dart/internal/utf8cap"
 	"bytes"
@@ -10,7 +11,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -32,66 +32,66 @@ const GoldilocksCaveat = "Model-tier Goldilocks note: stripping process scaffold
 	"whereas mid/budget models still gain accuracy from structured guardrails. Never remove security, schema, or machine-verified completion checks without evals."
 
 var (
-	harnessHardContractLineRE = regexp.MustCompile(`(?i)(?:secret|(?:api|auth|access|refresh|session|bearer|oauth|github|pat|secret)[_-]?token|\bjwt\b|\bbearer\b|password|credential|api[_-]?key|private[_-]?key|ssrf|xss|csrf|redos|injection|symlink|sandbox|read[- ]?only|destructive|rm\s+-rf|--force|--no-verify|schema|ndjson|utf-?8|maxbytes|prefix:budget|quota|4x|4×|paid|free\s*tier|license|font-family|source han sans|redact|privacy|pii|whitelist|allowlist|permissions\.deny|密钥|密码|凭据|敏感|脱敏|隐私|安全|越权|沙盒|只读|破坏性|强推|强制推送|删库|格式|字体|配额|付费|免费|截断|防回归|断言|契约|合同|红线|禁区)`)
+	harnessHardContractLineRE = lazyre.New(`(?i)(?:secret|(?:api|auth|access|refresh|session|bearer|oauth|github|pat|secret)[_-]?token|\bjwt\b|\bbearer\b|password|credential|api[_-]?key|private[_-]?key|ssrf|xss|csrf|redos|injection|symlink|sandbox|read[- ]?only|destructive|rm\s+-rf|--force|--no-verify|schema|ndjson|utf-?8|maxbytes|prefix:budget|quota|4x|4×|paid|free\s*tier|license|font-family|source han sans|redact|privacy|pii|whitelist|allowlist|permissions\.deny|密钥|密码|凭据|敏感|脱敏|隐私|安全|越权|沙盒|只读|破坏性|强推|强制推送|删库|格式|字体|配额|付费|免费|截断|防回归|断言|契约|合同|红线|禁区)`)
 
-	harnessENBoosterCapsRE   = regexp.MustCompile(`\b(?:IMPORTANT|CRITICAL|MUST|NEVER|ALWAYS|MANDATORY|STRICTLY)\b`)
-	harnessENBoosterPhraseRE = regexp.MustCompile(`(?i)\b(?:be extra careful|extremely careful|under no circumstances|at all costs|you must always|pay very close attention)\b`)
-	harnessZHBoosterRE       = regexp.MustCompile(`(?:格外小心|千万不要|务必注意|极其重要|最高优先级|绝对禁止|一律禁止|严禁|绝不|必须严格|务必严格)`)
+	harnessENBoosterCapsRE   = lazyre.New(`\b(?:IMPORTANT|CRITICAL|MUST|NEVER|ALWAYS|MANDATORY|STRICTLY)\b`)
+	harnessENBoosterPhraseRE = lazyre.New(`(?i)\b(?:be extra careful|extremely careful|under no circumstances|at all costs|you must always|pay very close attention)\b`)
+	harnessZHBoosterRE       = lazyre.New(`(?:格外小心|千万不要|务必注意|极其重要|最高优先级|绝对禁止|一律禁止|严禁|绝不|必须严格|务必严格)`)
 
-	harnessRitualCheckRE          = regexp.MustCompile(`(?i)(?:\b(?:double[- ]check|re-?check|verify your work|review your work|check (?:it |everything )?again|verify everything|sanity[- ]check|self[- ]review)\b|再检查一遍|重新检查一遍|仔细核对一遍|做完(?:再|后)?(?:检查|核对|自查)|完成后(?:再|请)?(?:检查|核对)一遍|反复确认|最后再检查)`)
-	harnessRitualNegationPrefixRE = regexp.MustCompile(`(?i)(?:\b(?:do\s+not|don't|never|no\s+need\s+to|skip|avoid|without|stop)\s+|(?:不要|不用|无需|不必|勿|别|免|避免|跳过)\s*)$`)
-	harnessGroundedVerifierRE     = regexp.MustCompile("(?i)(?:`[^`]{2,80}`|\\b(?:npm\\s+(?:test|run)|pytest|cargo\\s+test|go\\s+test|vitest|jest|mocha|tsc|eslint|ruff|mypy|flake8|node\\s+--test|git\\s+(?:diff|status)|run_checks|apply_edits|--verify|--check|exit\\s*code|0\\s+console\\s+errors?|unit\\s+tests?|benchmark)\\b|单测|测试命令|验证命令|门禁|实跑)")
+	harnessRitualCheckRE          = lazyre.New(`(?i)(?:\b(?:double[- ]check|re-?check|verify your work|review your work|check (?:it |everything )?again|verify everything|sanity[- ]check|self[- ]review)\b|再检查一遍|重新检查一遍|仔细核对一遍|做完(?:再|后)?(?:检查|核对|自查)|完成后(?:再|请)?(?:检查|核对)一遍|反复确认|最后再检查)`)
+	harnessRitualNegationPrefixRE = lazyre.New(`(?i)(?:\b(?:do\s+not|don't|never|no\s+need\s+to|skip|avoid|without|stop)\s+|(?:不要|不用|无需|不必|勿|别|免|避免|跳过)\s*)$`)
+	harnessGroundedVerifierRE     = lazyre.New("(?i)(?:`[^`]{2,80}`|\\b(?:npm\\s+(?:test|run)|pytest|cargo\\s+test|go\\s+test|vitest|jest|mocha|tsc|eslint|ruff|mypy|flake8|node\\s+--test|git\\s+(?:diff|status)|run_checks|apply_edits|--verify|--check|exit\\s*code|0\\s+console\\s+errors?|unit\\s+tests?|benchmark)\\b|单测|测试命令|验证命令|门禁|实跑)")
 
-	harnessPerStepReviewerRE      = regexp.MustCompile(`(?i)(?:\b(?:review|audit|verify|check|approve)\s+every\s+(?:tool\s*call|step|action|edit|command)\b|每(?:次|个)(?:工具调用|步骤|操作|改动)[^\n]{0,12}(?:审查|评审|复核|专员|校验))`)
-	harnessForcedDelegationRE     = regexp.MustCompile(`(?i)(?:\b(?:always|must|mandatory)\s+(?:delegate|hand\s*off|dispatch|route|spawn)\b[^\n]{0,40}\b(?:sub-?agent|specialist|reviewer|researcher|agent)\b|(?:每次|必须|强制|一律)(?:派发|委派|交给|调用)[^\n]{0,16}(?:子代理|子智能体|专员|审查员|subagent))`)
-	harnessThresholdOrOptOutRE    = regexp.MustCompile(`(?i)(?:\b(?:optional|when\s+stuck|if\s+stuck|only\s+when|only\s+if|threshold|opt-?in|on\s+demand|repeated\s+fail|escalat|fallback)\b|仅当|仅在|可选|按需|卡壳|连败|震荡|阈值|门限|非强制|默认关闭)`)
-	harnessAntiRecheckGuardRE     = regexp.MustCompile(`(?i)(?:\b(?:do\s+not\s+re-?(?:read|check|verify)|avoid\s+duplicate|skip\s+duplicate|trust\s+verified)\b|不再重复|不重复(?:查|读|复查)|勿复查|免重查)`)
-	harnessHookImperativeSubRE    = regexp.MustCompile(`(?i)(?:\bcall\s+invoke_subagent\b|\bspawn\s+(?:a\s+)?(?:specialist|reviewer|sub-?agent)\b|\bmust\s+delegate\s+to\b)`)
-	harnessHookRegexDeclSkipRE    = regexp.MustCompile(`^(?:export\s+)?(?:const|let|var)\s+[A-Z0-9_]+_RE\s*=`)
-	harnessHookScriptExtractRE    = regexp.MustCompile(`(?i)(?:"[^"]+\.(?:mjs|js|cjs)"|'[^']+\.(?:mjs|js|cjs)'|[^\s"']+\.(?:mjs|js|cjs))`)
-	harnessPluginRootPlaceholderR = regexp.MustCompile(`\$\{CLAUDE_PLUGIN_ROOT\}|\$CLAUDE_PLUGIN_ROOT|\$\{AGY_PLUGIN_ROOT\}`)
+	harnessPerStepReviewerRE      = lazyre.New(`(?i)(?:\b(?:review|audit|verify|check|approve)\s+every\s+(?:tool\s*call|step|action|edit|command)\b|每(?:次|个)(?:工具调用|步骤|操作|改动)[^\n]{0,12}(?:审查|评审|复核|专员|校验))`)
+	harnessForcedDelegationRE     = lazyre.New(`(?i)(?:\b(?:always|must|mandatory)\s+(?:delegate|hand\s*off|dispatch|route|spawn)\b[^\n]{0,40}\b(?:sub-?agent|specialist|reviewer|researcher|agent)\b|(?:每次|必须|强制|一律)(?:派发|委派|交给|调用)[^\n]{0,16}(?:子代理|子智能体|专员|审查员|subagent))`)
+	harnessThresholdOrOptOutRE    = lazyre.New(`(?i)(?:\b(?:optional|when\s+stuck|if\s+stuck|only\s+when|only\s+if|threshold|opt-?in|on\s+demand|repeated\s+fail|escalat|fallback)\b|仅当|仅在|可选|按需|卡壳|连败|震荡|阈值|门限|非强制|默认关闭)`)
+	harnessAntiRecheckGuardRE     = lazyre.New(`(?i)(?:\b(?:do\s+not\s+re-?(?:read|check|verify)|avoid\s+duplicate|skip\s+duplicate|trust\s+verified)\b|不再重复|不重复(?:查|读|复查)|勿复查|免重查)`)
+	harnessHookImperativeSubRE    = lazyre.New(`(?i)(?:\bcall\s+invoke_subagent\b|\bspawn\s+(?:a\s+)?(?:specialist|reviewer|sub-?agent)\b|\bmust\s+delegate\s+to\b)`)
+	harnessHookRegexDeclSkipRE    = lazyre.New(`^(?:export\s+)?(?:const|let|var)\s+[A-Z0-9_]+_RE\s*=`)
+	harnessHookScriptExtractRE    = lazyre.New(`(?i)(?:"[^"]+\.(?:mjs|js|cjs)"|'[^']+\.(?:mjs|js|cjs)'|[^\s"']+\.(?:mjs|js|cjs))`)
+	harnessPluginRootPlaceholderR = lazyre.New(`\$\{CLAUDE_PLUGIN_ROOT\}|\$CLAUDE_PLUGIN_ROOT|\$\{AGY_PLUGIN_ROOT\}`)
 
-	harnessNumberedStepRE       = regexp.MustCompile(`(?i)^\s*(?:(?:\d{1,2})[.)]\s+|(?:step\s+\d{1,2})\b|第[一二三四五六七八九十\d]{1,2}步)`)
-	harnessExplicitStepRE       = regexp.MustCompile(`(?i)^\s*(?:(?:step\s+\d{1,2})\b|第[一二三四五六七八九十\d]{1,2}步)`)
-	harnessNonProceduralHeadRE  = regexp.MustCompile(`(?i)(?:\b(?:invariants?|constraints?|red\s*lines?|boundaries|checklist|guardrails?|non-?goals?)\b|不变量|硬约束|红线|禁区|清单|边界|护栏|非目标)`)
-	harnessBulletItemRE         = regexp.MustCompile(`^\s*[-*•]\s+`)
-	harnessArrowChainSplitRE    = regexp.MustCompile(`\s*(?:→|->)\s*`)
-	harnessClauseSplitRE        = regexp.MustCompile(`[;；。!?]`)
-	harnessHeadingRE            = regexp.MustCompile(`^#{1,6}\s+`)
-	harnessFenceOpenRE          = regexp.MustCompile("^\\s*(`{3,}|~{3,})(.*)$")
-	harnessFenceCloseRE         = regexp.MustCompile("^\\s*(`{3,}|~{3,})\\s*$")
-	harnessFrontmatterCloseRE   = regexp.MustCompile(`^---\s*$`)
-	harnessConditionalSplitRE   = regexp.MustCompile(`(?i)(?:\b(?:when|unless|except|if|only\s+when|otherwise|whereas|for\s+small|for\s+large)\b|仅当|仅在|否则|才|除非|小改|多文件|复杂)`)
-	harnessCollapseWhitespaceRE = regexp.MustCompile(`\s+`)
-	harnessMarkdownFileExtRE    = regexp.MustCompile(`(?i)\.md$`)
-	harnessHookScriptExtRE      = regexp.MustCompile(`(?i)\.(?:mjs|js|cjs)$`)
+	harnessNumberedStepRE       = lazyre.New(`(?i)^\s*(?:(?:\d{1,2})[.)]\s+|(?:step\s+\d{1,2})\b|第[一二三四五六七八九十\d]{1,2}步)`)
+	harnessExplicitStepRE       = lazyre.New(`(?i)^\s*(?:(?:step\s+\d{1,2})\b|第[一二三四五六七八九十\d]{1,2}步)`)
+	harnessNonProceduralHeadRE  = lazyre.New(`(?i)(?:\b(?:invariants?|constraints?|red\s*lines?|boundaries|checklist|guardrails?|non-?goals?)\b|不变量|硬约束|红线|禁区|清单|边界|护栏|非目标)`)
+	harnessBulletItemRE         = lazyre.New(`^\s*[-*•]\s+`)
+	harnessArrowChainSplitRE    = lazyre.New(`\s*(?:→|->)\s*`)
+	harnessClauseSplitRE        = lazyre.New(`[;；。!?]`)
+	harnessHeadingRE            = lazyre.New(`^#{1,6}\s+`)
+	harnessFenceOpenRE          = lazyre.New("^\\s*(`{3,}|~{3,})(.*)$")
+	harnessFenceCloseRE         = lazyre.New("^\\s*(`{3,}|~{3,})\\s*$")
+	harnessFrontmatterCloseRE   = lazyre.New(`^---\s*$`)
+	harnessConditionalSplitRE   = lazyre.New(`(?i)(?:\b(?:when|unless|except|if|only\s+when|otherwise|whereas|for\s+small|for\s+large)\b|仅当|仅在|否则|才|除非|小改|多文件|复杂)`)
+	harnessCollapseWhitespaceRE = lazyre.New(`\s+`)
+	harnessMarkdownFileExtRE    = lazyre.New(`(?i)\.md$`)
+	harnessHookScriptExtRE      = lazyre.New(`(?i)\.(?:mjs|js|cjs)$`)
 )
 
 type harnessConflictPair struct {
 	id    string
 	label string
-	poleA *regexp.Regexp
-	poleB *regexp.Regexp
+	poleA *lazyre.Regexp
+	poleB *lazyre.Regexp
 }
 
 var harnessConflictPairs = []harnessConflictPair{
 	{
 		id:    "comments_policy",
 		label: "code comments policy",
-		poleA: regexp.MustCompile(`(?i)(?:\b(?:never|do\s+not|don't|avoid)\s+(?:add|write|leave)\s+(?:code\s+)?comments?\b|(?:不要|禁止|严禁|默认不)(?:写|添加)注释)`),
-		poleB: regexp.MustCompile(`(?i)(?:\b(?:always\s+(?:add|write)|comment\s+every|detailed\s+comments?|thorough\s+docstrings?)\b|(?:详细注释|务必(?:写|添加)详细注释|每个函数都要(?:写|加)注释))`),
+		poleA: lazyre.New(`(?i)(?:\b(?:never|do\s+not|don't|avoid)\s+(?:add|write|leave)\s+(?:code\s+)?comments?\b|(?:不要|禁止|严禁|默认不)(?:写|添加)注释)`),
+		poleB: lazyre.New(`(?i)(?:\b(?:always\s+(?:add|write)|comment\s+every|detailed\s+comments?|thorough\s+docstrings?)\b|(?:详细注释|务必(?:写|添加)详细注释|每个函数都要(?:写|加)注释))`),
 	},
 	{
 		id:    "verbosity_policy",
 		label: "response verbosity policy",
-		poleA: regexp.MustCompile(`(?i)(?:\b(?:ultra[- ]?concise|1[-–~]3\s+sentences?\s+only|one[- ]?line\s+only|keep\s+every\s+reply\s+under)\b|(?:一律极简|严格控制在\s*1[～~-]3\s*句|每轮只(?:写|答)一句))`),
-		poleB: regexp.MustCompile(`(?i)(?:\b(?:explain\s+everything\s+in\s+(?:full\s+)?detail|exhaustive\s+explanation|as\s+detailed\s+as\s+possible)\b|(?:越详细越好|全部详尽展开|事无巨细))`),
+		poleA: lazyre.New(`(?i)(?:\b(?:ultra[- ]?concise|1[-–~]3\s+sentences?\s+only|one[- ]?line\s+only|keep\s+every\s+reply\s+under)\b|(?:一律极简|严格控制在\s*1[～~-]3\s*句|每轮只(?:写|答)一句))`),
+		poleB: lazyre.New(`(?i)(?:\b(?:explain\s+everything\s+in\s+(?:full\s+)?detail|exhaustive\s+explanation|as\s+detailed\s+as\s+possible)\b|(?:越详细越好|全部详尽展开|事无巨细))`),
 	},
 	{
 		id:    "autonomy_policy",
 		label: "confirmation autonomy policy",
-		poleA: regexp.MustCompile(`(?i)(?:\b(?:ask\s+(?:for\s+)?(?:confirmation|permission)\s+before\s+every\s+(?:action|edit|step)|always\s+confirm\s+before\s+any\s+change)\b|(?:每(?:一步|次修改)都(?:必须|要)先询问|任何改动前都先确认))`),
-		poleB: regexp.MustCompile(`(?i)(?:\b(?:never\s+ask\s+(?:for\s+)?confirmation|proceed\s+autonomously\s+without\s+asking|do\s+not\s+ask\s+the\s+user)\b|(?:不要询问直接执行|全程无需确认直接改|禁问用户直接做))`),
+		poleA: lazyre.New(`(?i)(?:\b(?:ask\s+(?:for\s+)?(?:confirmation|permission)\s+before\s+every\s+(?:action|edit|step)|always\s+confirm\s+before\s+any\s+change)\b|(?:每(?:一步|次修改)都(?:必须|要)先询问|任何改动前都先确认))`),
+		poleB: lazyre.New(`(?i)(?:\b(?:never\s+ask\s+(?:for\s+)?confirmation|proceed\s+autonomously\s+without\s+asking|do\s+not\s+ask\s+the\s+user)\b|(?:不要询问直接执行|全程无需确认直接改|禁问用户直接做))`),
 	},
 }
 

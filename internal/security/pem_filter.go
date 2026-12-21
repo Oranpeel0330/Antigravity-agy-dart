@@ -1,8 +1,8 @@
 package security
 
 import (
+	"agy-dart/internal/lazyre"
 	"bytes"
-	"regexp"
 )
 
 const (
@@ -11,7 +11,7 @@ const (
 	pemRedactedLabel = "[REDACTED:PRIVATE_KEY]"
 )
 
-var pemOpeningRE = regexp.MustCompile(`-----BEGIN ((?:[A-Z0-9 -]{1,40} )?PRIVATE KEY(?: BLOCK)?)-----`)
+var pemOpeningRE = lazyre.New(`-----BEGIN ((?:[A-Z0-9 -]{1,40} )?PRIVATE KEY(?: BLOCK)?)-----`)
 
 type PEMStreamFilter struct {
 	closing    string

@@ -3,6 +3,7 @@ package devtools
 import (
 	"agy-dart/internal/config"
 	"agy-dart/internal/identity"
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/memorybank"
 	"agy-dart/internal/security"
 	"agy-dart/internal/transcript"
@@ -15,7 +16,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -48,45 +48,45 @@ var (
 		{"transcript_full.jsonl"},
 	}
 
-	retroSubagentMsgWrapperRE = regexp.MustCompile(`(?i)\[Message\]\s+timestamp=\S+\s+sender=[0-9a-f-]{8,}|<original_task>|<subagent_reminder>|\brunning as a subagent,\s*invoked by a caller agent\b`)
-	retroHeadlessWorkerRE     = regexp.MustCompile(`(?i)\bWhen you are done,\s*call the finish tool with your result\.`)
-	retroControlCommandRE     = regexp.MustCompile(`(?i)^/(?:compact|clear|reset|help|status|model|exit|quit|new|undo|redo|branch|effort|resume|stop|cancel|continue|keepalive|grill-me|plan|goal|boost|run-workflow|swarm|browser|generative_ui)(?:\s|$)`)
-	retroBareSlashCmdRE       = regexp.MustCompile(`(?i)^/[a-z][a-z0-9_-]*$`)
+	retroSubagentMsgWrapperRE = lazyre.New(`(?i)\[Message\]\s+timestamp=\S+\s+sender=[0-9a-f-]{8,}|<original_task>|<subagent_reminder>|\brunning as a subagent,\s*invoked by a caller agent\b`)
+	retroHeadlessWorkerRE     = lazyre.New(`(?i)\bWhen you are done,\s*call the finish tool with your result\.`)
+	retroControlCommandRE     = lazyre.New(`(?i)^/(?:compact|clear|reset|help|status|model|exit|quit|new|undo|redo|branch|effort|resume|stop|cancel|continue|keepalive|grill-me|plan|goal|boost|run-workflow|swarm|browser|generative_ui)(?:\s|$)`)
+	retroBareSlashCmdRE       = lazyre.New(`(?i)^/[a-z][a-z0-9_-]*$`)
 
-	retroUserCorrectionRE = regexp.MustCompile(`(?i)(?:不对|错了|不要这样|别改|别动|重来|撤回|回滚|为什么又|不是让你|搞错了|停一下|换回)|\b(?:instead|don't|do\s+not|wrong|revert|rollback|undo|not\s+what\s+i|why\s+did\s+you)\b|(?:^|[.!?,;:\s])(?:please\s+)?stop(?:\s+(?:doing|editing|changing|modifying|running|that|this|now|and\b)|[!.,]|$)`)
+	retroUserCorrectionRE = lazyre.New(`(?i)(?:不对|错了|不要这样|别改|别动|重来|撤回|回滚|为什么又|不是让你|搞错了|停一下|换回)|\b(?:instead|don't|do\s+not|wrong|revert|rollback|undo|not\s+what\s+i|why\s+did\s+you)\b|(?:^|[.!?,;:\s])(?:please\s+)?stop(?:\s+(?:doing|editing|changing|modifying|running|that|this|now|and\b)|[!.,]|$)`)
 
-	retroReadOnlyToolOutputRE = regexp.MustCompile(`^(?:Showing lines \d+-\d+ of \d+|## Query \d+ \[|## Outline:)`)
-	retroPassingOrSourceRE    = regexp.MustCompile(`^\s*(?:\d+:\s|[✔✓]\s|ok\s+\d+\b|ℹ\s+(?:tests|suites|pass|fail\s+0|cancelled|skipped|todo|duration_ms)\b)`)
-	retroSpecificErrorLineRE  = regexp.MustCompile(`(?m)(?:Encountered error in (?:tool|step) execution|Atomic edit aborted|Partial edit applied|Tool error \(|Verify \[FAIL|## \[FAIL|## \[ERROR|not ok\s+\d+|^\s*(?:FAIL|FAILED)\s+\S|ℹ\s+fail\s+[1-9]\d*\b|AssertionError|TypeError|SyntaxError|ReferenceError|RangeError|ModuleNotFoundError|ImportError|FileNotFoundError|PermissionError|RuntimeError|ValidationError|ZodError|\b(?:ENOENT|EPERM|EBUSY|EACCES)\s*:|Compilation failed|Build failed|error(?:\[E\d{4}\]|\s+(?:TS|CS)\d{4})\s*:|tool call denied|\bError:\s+\S)`)
-	retroGenericExitFailRE    = regexp.MustCompile(`(?i)^Command exited with code [1-9]\d*\.?$`)
-	retroReadGuardDenialRE    = regexp.MustCompile(`(?i)\[agy-dart protection\]`)
-	retroPassResultRE         = regexp.MustCompile(`(?i)\b(?:PASS|passed|0 failed|exit(?:ed with)? code 0)\b`)
-	retroSubagentSenderRE     = regexp.MustCompile(`(?i)\[Message\][^\n]*\bsender=`)
+	retroReadOnlyToolOutputRE = lazyre.New(`^(?:Showing lines \d+-\d+ of \d+|## Query \d+ \[|## Outline:)`)
+	retroPassingOrSourceRE    = lazyre.New(`^\s*(?:\d+:\s|[✔✓]\s|ok\s+\d+\b|ℹ\s+(?:tests|suites|pass|fail\s+0|cancelled|skipped|todo|duration_ms)\b)`)
+	retroSpecificErrorLineRE  = lazyre.New(`(?m)(?:Encountered error in (?:tool|step) execution|Atomic edit aborted|Partial edit applied|Tool error \(|Verify \[FAIL|## \[FAIL|## \[ERROR|not ok\s+\d+|^\s*(?:FAIL|FAILED)\s+\S|ℹ\s+fail\s+[1-9]\d*\b|AssertionError|TypeError|SyntaxError|ReferenceError|RangeError|ModuleNotFoundError|ImportError|FileNotFoundError|PermissionError|RuntimeError|ValidationError|ZodError|\b(?:ENOENT|EPERM|EBUSY|EACCES)\s*:|Compilation failed|Build failed|error(?:\[E\d{4}\]|\s+(?:TS|CS)\d{4})\s*:|tool call denied|\bError:\s+\S)`)
+	retroGenericExitFailRE    = lazyre.New(`(?i)^Command exited with code [1-9]\d*\.?$`)
+	retroReadGuardDenialRE    = lazyre.New(`(?i)\[agy-dart protection\]`)
+	retroPassResultRE         = lazyre.New(`(?i)\b(?:PASS|passed|0 failed|exit(?:ed with)? code 0)\b`)
+	retroSubagentSenderRE     = lazyre.New(`(?i)\[Message\][^\n]*\bsender=`)
 
-	retroSystemPreambleRE   = regexp.MustCompile(`(?i)The following is a <SYSTEM_MESSAGE> not actually sent by the user\.[^\n]*`)
-	retroSystemBlockRE      = regexp.MustCompile(`(?is)<SYSTEM_MESSAGE>.*?</SYSTEM_MESSAGE>`)
-	retroUserReqBlockRE     = regexp.MustCompile(`(?is)<USER_REQUEST>(.*?)</USER_REQUEST>`)
-	retroANSIRE             = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
-	retroControlCharsRE     = regexp.MustCompile(`[\r\n\t\x00-\x1f\x7f]+`)
-	retroMultiSpaceRE       = regexp.MustCompile(`\s{2,}`)
-	retroUncPathRE          = regexp.MustCompile(`^[\\/]{2}`)
-	retroWinExtDriveRE      = regexp.MustCompile(`^\\\\\?\\([a-zA-Z]:\\.*)$`)
-	retroSnapWorkspaceRE    = regexp.MustCompile(`(?i)\[agy-dart startup snapshot\]\s*Workspace:\s*([^\r\n]+)`)
-	retroCmdCwdRE           = regexp.MustCompile(`(?i)Command Working Directory:\s*([^\r\n]+)`)
-	retroActiveWorkspacesRE = regexp.MustCompile(`(?i)Active Workspaces:\r?\n((?:\s*-\s+[^\r\n]+\r?\n?)+)`)
-	retroListBulletRE       = regexp.MustCompile(`^\s*-\s+(.+)$`)
-	retroToolPrefixRE       = regexp.MustCompile(`^(?:default_api:|mcp_[^_]+_|agy-dart_(?:fast|context)[.:/_-])`)
+	retroSystemPreambleRE   = lazyre.New(`(?i)The following is a <SYSTEM_MESSAGE> not actually sent by the user\.[^\n]*`)
+	retroSystemBlockRE      = lazyre.New(`(?is)<SYSTEM_MESSAGE>.*?</SYSTEM_MESSAGE>`)
+	retroUserReqBlockRE     = lazyre.New(`(?is)<USER_REQUEST>(.*?)</USER_REQUEST>`)
+	retroANSIRE             = lazyre.New(`\x1b\[[0-9;]*[A-Za-z]`)
+	retroControlCharsRE     = lazyre.New(`[\r\n\t\x00-\x1f\x7f]+`)
+	retroMultiSpaceRE       = lazyre.New(`\s{2,}`)
+	retroUncPathRE          = lazyre.New(`^[\\/]{2}`)
+	retroWinExtDriveRE      = lazyre.New(`^\\\\\?\\([a-zA-Z]:\\.*)$`)
+	retroSnapWorkspaceRE    = lazyre.New(`(?i)\[agy-dart startup snapshot\]\s*Workspace:\s*([^\r\n]+)`)
+	retroCmdCwdRE           = lazyre.New(`(?i)Command Working Directory:\s*([^\r\n]+)`)
+	retroActiveWorkspacesRE = lazyre.New(`(?i)Active Workspaces:\r?\n((?:\s*-\s+[^\r\n]+\r?\n?)+)`)
+	retroListBulletRE       = lazyre.New(`^\s*-\s+(.+)$`)
+	retroToolPrefixRE       = lazyre.New(`^(?:default_api:|mcp_[^_]+_|agy-dart_(?:fast|context)[.:/_-])`)
 
-	retroErrPrefixRE     = regexp.MustCompile(`(?i)^Encountered error in (?:tool|step) execution:\s*`)
-	retroErrWinPathRE    = regexp.MustCompile(`[A-Za-z]:\\[^\s:'"` + "`" + `<>|]+`)
-	retroErrPosixPathRE  = regexp.MustCompile(`(?:^|[\s(])/(?:Users|home|tmp|var|opt|etc|mnt|private)/[^\s:'"` + "`" + `<>|]+`)
-	retroErrFileURIRE    = regexp.MustCompile(`(?i)\bfile:///?[^\s)'"` + "`" + `]+`)
-	retroErrLineColRE    = regexp.MustCompile(`:\d+(?::\d+)?\b`)
-	retroErrParenLocRE   = regexp.MustCompile(`\(\d+,\s*\d+\)`)
-	retroErrTimestampRE  = regexp.MustCompile(`\b20\d{2}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\b`)
-	retroErrHexRE        = regexp.MustCompile(`(?i)\b[0-9a-f]{8,}\b`)
-	retroErrDurationRE   = regexp.MustCompile(`(?i)\b\d+(?:\.\d+)?\s*(?:ms|sec|s)\b`)
-	retroSensitiveHTMLRE = regexp.MustCompile(`(?i)(?:^|/)\.(?:aws|ssh|kube|gnupg)(?:/|$)`)
+	retroErrPrefixRE     = lazyre.New(`(?i)^Encountered error in (?:tool|step) execution:\s*`)
+	retroErrWinPathRE    = lazyre.New(`[A-Za-z]:\\[^\s:'"` + "`" + `<>|]+`)
+	retroErrPosixPathRE  = lazyre.New(`(?:^|[\s(])/(?:Users|home|tmp|var|opt|etc|mnt|private)/[^\s:'"` + "`" + `<>|]+`)
+	retroErrFileURIRE    = lazyre.New(`(?i)\bfile:///?[^\s)'"` + "`" + `]+`)
+	retroErrLineColRE    = lazyre.New(`:\d+(?::\d+)?\b`)
+	retroErrParenLocRE   = lazyre.New(`\(\d+,\s*\d+\)`)
+	retroErrTimestampRE  = lazyre.New(`\b20\d{2}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\b`)
+	retroErrHexRE        = lazyre.New(`(?i)\b[0-9a-f]{8,}\b`)
+	retroErrDurationRE   = lazyre.New(`(?i)\b\d+(?:\.\d+)?\s*(?:ms|sec|s)\b`)
+	retroSensitiveHTMLRE = lazyre.New(`(?i)(?:^|/)\.(?:aws|ssh|kube|gnupg)(?:/|$)`)
 )
 
 var retroEditToolNames = map[string]struct{}{

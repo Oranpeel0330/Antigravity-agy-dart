@@ -1,7 +1,7 @@
 package fasttools
 
 import (
-	"regexp"
+	"agy-dart/internal/lazyre"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -12,10 +12,10 @@ import (
 )
 
 var (
-	genericBoolFieldRE = regexp.MustCompile(`(?i)[:=]\s*(?:true|false)\b`)
-	genericDiagWarnRE  = regexp.MustCompile(`(?i)\bwarn(?:ing)?\b|\bdeprecated\b|警告|错误`)
-	summaryLineRE      = regexp.MustCompile(`(?i)\b(?:passed|tests?|specs?|suites?|ok|warnings?|errors?|built in|compiled|done in|finished)\b`)
-	decisionLineRE     = regexp.MustCompile(`(?i)(?:allowed|approved|authorized|permitted|denied|blocked|forbidden|rollout|release|deploy|publish|gate)["']?\s*[:=]\s*["']?(?:true|false|yes|no|0|1|allow(?:ed)?|deny|denied|blocked|approved|rejected)\b|(?:禁止|不得|不允许|不要|暂停|暂缓|允许|批准)(?:上线|发布|发版|部署)|\bdo not (?:deploy|release|publish|ship)\b`)
+	genericBoolFieldRE = lazyre.New(`(?i)[:=]\s*(?:true|false)\b`)
+	genericDiagWarnRE  = lazyre.New(`(?i)\bwarn(?:ing)?\b|\bdeprecated\b|警告|错误`)
+	summaryLineRE      = lazyre.New(`(?i)\b(?:passed|tests?|specs?|suites?|ok|warnings?|errors?|built in|compiled|done in|finished)\b`)
+	decisionLineRE     = lazyre.New(`(?i)(?:allowed|approved|authorized|permitted|denied|blocked|forbidden|rollout|release|deploy|publish|gate)["']?\s*[:=]\s*["']?(?:true|false|yes|no|0|1|allow(?:ed)?|deny|denied|blocked|approved|rejected)\b|(?:禁止|不得|不允许|不要|暂停|暂缓|允许|批准)(?:上线|发布|发版|部署)|\bdo not (?:deploy|release|publish|ship)\b`)
 )
 
 const (

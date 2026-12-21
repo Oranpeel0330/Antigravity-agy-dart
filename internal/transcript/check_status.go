@@ -1,10 +1,10 @@
 package transcript
 
 import (
+	"agy-dart/internal/lazyre"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,9 +59,9 @@ type CheckStatusOptions struct {
 }
 
 var (
-	txApplyEditsVerifyRE = regexp.MustCompile(`(?i)Verify\s+\[(PASS|FAIL|TIMEOUT)([^\]]*)\]\s*`)
-	txVerifyExitRE       = regexp.MustCompile(`(?i)\bexit\s+(\d+)\b`)
-	txRunChecksSummaryRE = regexp.MustCompile(`(?i)^Checks:\s*\d+/\d+\s+passed,\s*(\d+)\s+failed`)
+	txApplyEditsVerifyRE = lazyre.New(`(?i)Verify\s+\[(PASS|FAIL|TIMEOUT)([^\]]*)\]\s*`)
+	txVerifyExitRE       = lazyre.New(`(?i)\bexit\s+(\d+)\b`)
+	txRunChecksSummaryRE = lazyre.New(`(?i)^Checks:\s*\d+/\d+\s+passed,\s*(\d+)\s+failed`)
 )
 
 // AnalyzeCheckStatus reconstructs verification check outcomes from raw transcript steps.

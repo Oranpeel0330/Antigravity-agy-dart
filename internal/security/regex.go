@@ -1,7 +1,7 @@
 package security
 
 import (
-	"regexp"
+	"agy-dart/internal/lazyre"
 	"strconv"
 	"strings"
 	"unicode"
@@ -247,11 +247,11 @@ var (
 )
 
 var (
-	braceQuantRE   = regexp.MustCompile(`^\{(\d+)(?:,(\d*))?\}`)
-	uBraceRE       = regexp.MustCompile(`^\{([0-9a-fA-F]+)\}`)
-	uPropRE        = regexp.MustCompile(`^\{([A-Za-z0-9_=]+)\}`)
-	modGroupRE     = regexp.MustCompile(`^([ims]*)(?:-([ims]*))?:`)
-	modDirectiveRE = regexp.MustCompile(`^([ims]*)(?:-([ims]*))?\)`)
+	braceQuantRE   = lazyre.New(`^\{(\d+)(?:,(\d*))?\}`)
+	uBraceRE       = lazyre.New(`^\{([0-9a-fA-F]+)\}`)
+	uPropRE        = lazyre.New(`^\{([A-Za-z0-9_=]+)\}`)
+	modGroupRE     = lazyre.New(`^([ims]*)(?:-([ims]*))?:`)
+	modDirectiveRE = lazyre.New(`^([ims]*)(?:-([ims]*))?\)`)
 )
 
 func readQuantifier(src string, pos int) *regexQuantifier {

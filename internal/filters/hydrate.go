@@ -1,11 +1,11 @@
 package filters
 
 import (
+	"agy-dart/internal/lazyre"
 	"fmt"
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -23,14 +23,14 @@ const (
 var (
 	// Matches an existing rendered source code frame such as Rust/Vitest/Jest/ESLint output:
 	// "  12 |   let x = 1;" or "> 12 |   const x = 1;"
-	existingCodeFrameLineRE = regexp.MustCompile(`(?m)^[ \t]*(?:>[ \t]*)?\d+[ \t]*\|[ \t]`)
+	existingCodeFrameLineRE = lazyre.New(`(?m)^[ \t]*(?:>[ \t]*)?\d+[ \t]*\|[ \t]`)
 
 	// Python tracebacks: File "app/main.py", line 42
-	pyTracebackSiteRE = regexp.MustCompile(`File "([^"\r\n]+)", line (\d+)`)
+	pyTracebackSiteRE = lazyre.New(`File "([^"\r\n]+)", line (\d+)`)
 	// MSBuild / TypeScript paren style: src/foo.ts(12,5)
-	parenErrorSiteRE = regexp.MustCompile(`((?:[A-Za-z]:)?[^\s:()<>"'\[\]]+\.[A-Za-z0-9]{1,10})\((\d+),(\d+)\)`)
+	parenErrorSiteRE = lazyre.New(`((?:[A-Za-z]:)?[^\s:()<>"'\[\]]+\.[A-Za-z0-9]{1,10})\((\d+),(\d+)\)`)
 	// Compiler / test runner colon style: path/file.go:42:12 or file.rs:10
-	colonErrorSiteRE = regexp.MustCompile(`((?:[A-Za-z]:)?[^\s:()<>"'\[\]]+\.[A-Za-z0-9]{1,10}):(\d+)(?::(\d+))?`)
+	colonErrorSiteRE = lazyre.New(`((?:[A-Za-z]:)?[^\s:()<>"'\[\]]+\.[A-Za-z0-9]{1,10}):(\d+)(?::(\d+))?`)
 )
 
 type errorSite struct {

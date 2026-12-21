@@ -1,9 +1,9 @@
 package outline
 
 import (
+	"agy-dart/internal/lazyre"
 	"fmt"
 	"path"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -104,12 +104,12 @@ type skeletonBlock struct {
 }
 
 var (
-	skelTSImportRE    = regexp.MustCompile(`^import\b`)
-	skelTSRequireRE   = regexp.MustCompile(`^(?:const|let|var)\s+[^=]+=\s*require\s*\(`)
-	skelPyImportRE    = regexp.MustCompile(`^(?:import\s+\S|from\s+\S+\s+import\b)`)
-	skelGoImportRE    = regexp.MustCompile(`^import\s+(?:[A-Za-z_.]\w*\s+)?"`)
-	skelRustImportRE  = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?(?:use|extern\s+crate)\s+`)
-	skelCLikeImportRE = regexp.MustCompile(`^(?:import\s+|using\s+[^\s(]|#include\s+[<"])`)
+	skelTSImportRE    = lazyre.New(`^import\b`)
+	skelTSRequireRE   = lazyre.New(`^(?:const|let|var)\s+[^=]+=\s*require\s*\(`)
+	skelPyImportRE    = lazyre.New(`^(?:import\s+\S|from\s+\S+\s+import\b)`)
+	skelGoImportRE    = lazyre.New(`^import\s+(?:[A-Za-z_.]\w*\s+)?"`)
+	skelRustImportRE  = lazyre.New(`^(?:pub(?:\([^)]*\))?\s+)?(?:use|extern\s+crate)\s+`)
+	skelCLikeImportRE = lazyre.New(`^(?:import\s+|using\s+[^\s(]|#include\s+[<"])`)
 )
 
 func capSkelLine(line string, maxLen int) string {
@@ -396,8 +396,8 @@ func findFirstTopBraceOnLine(line string, inBlockCmt *bool) int {
 	return -1
 }
 
-var pyHeaderKeywordRE = regexp.MustCompile(`^[ \t]*(?:async\s+def|def|class)\b`)
-var pyDataclassFieldRE = regexp.MustCompile(`^[A-Za-z_]\w*\s*:`)
+var pyHeaderKeywordRE = lazyre.New(`^[ \t]*(?:async\s+def|def|class)\b`)
+var pyDataclassFieldRE = lazyre.New(`^[A-Za-z_]\w*\s*:`)
 
 type pyMemberChunk struct {
 	line int

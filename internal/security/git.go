@@ -1,8 +1,8 @@
 package security
 
 import (
+	"agy-dart/internal/lazyre"
 	"fmt"
-	"regexp"
 	"strings"
 )
 
@@ -77,11 +77,11 @@ var (
 	allowedTagValueFlags    = map[string]bool{"--sort": true, "--format": true}
 	allowedTagShortChars    = map[byte]bool{'l': true, 'i': true}
 
-	tagNFlagRE          = regexp.MustCompile(`^-n\d*$`)
-	remoteNameRE        = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-	grepStickyNumRE     = regexp.MustCompile(`^\d+[kKmMgG]?$`)
-	grepSeparateNumRE   = regexp.MustCompile(`^[+-]?\d+[kKmMgG]?$`)
-	revListNumRE        = regexp.MustCompile(`^\d+$`)
+	tagNFlagRE          = lazyre.New(`^-n\d*$`)
+	remoteNameRE        = lazyre.New(`^[A-Za-z0-9._-]+$`)
+	grepStickyNumRE     = lazyre.New(`^\d+[kKmMgG]?$`)
+	grepSeparateNumRE   = lazyre.New(`^[+-]?\d+[kKmMgG]?$`)
+	revListNumRE        = lazyre.New(`^\d+$`)
 	allowedGrepLongBool = map[string]bool{
 		"--cached": true, "--untracked": true, "--no-exclude-standard": true, "--exclude-standard": true,
 		"--text": true, "--no-textconv": true, "--ignore-case": true, "--word-regexp": true,

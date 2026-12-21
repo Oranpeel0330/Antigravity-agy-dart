@@ -1,12 +1,12 @@
 package memorybank
 
 import (
+	"agy-dart/internal/lazyre"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -27,30 +27,30 @@ const (
 )
 
 var (
-	validEntrySlotRE = regexp.MustCompile(`^[a-z0-9][a-z0-9:._-]{0,63}$`)
-	entrySlotAttrRE  = regexp.MustCompile(`\bslot:([a-z0-9][a-z0-9:._-]{0,63})\b`)
-	entryWsAttrRE    = regexp.MustCompile(`\bws:([0-9a-f]{12})\b`)
-	entryMetaLineRE  = regexp.MustCompile(`^\s*<!--\s*entry:[0-9a-f]{12}(?:\s+(?:slot:[a-z0-9][a-z0-9:._-]{0,63}|ws:[0-9a-f]{12}))*\s*-->\s*$`)
-	occurrencesRE    = regexp.MustCompile(`(?i)^-\s+\*\*Occurrences\*\*:\s*[×x](\d+)\s*\(first\s+(\d{4}-\d{2}-\d{2}|unknown),\s*last\s+(\d{4}-\d{2}-\d{2}|unknown)\)\s*$`)
-	isoDatePrefixRE  = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})\b`)
-	isoDateStripRE   = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}\s*[·\-—:|]\s*`)
-	isoDateExactRE   = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
-	fenceOpenRE      = regexp.MustCompile("^\\s{0,3}(`{3,}|~{3,})")
-	fenceCloseRE     = regexp.MustCompile("^\\s{0,3}(`{3,}|~{3,})\\s*$")
+	validEntrySlotRE = lazyre.New(`^[a-z0-9][a-z0-9:._-]{0,63}$`)
+	entrySlotAttrRE  = lazyre.New(`\bslot:([a-z0-9][a-z0-9:._-]{0,63})\b`)
+	entryWsAttrRE    = lazyre.New(`\bws:([0-9a-f]{12})\b`)
+	entryMetaLineRE  = lazyre.New(`^\s*<!--\s*entry:[0-9a-f]{12}(?:\s+(?:slot:[a-z0-9][a-z0-9:._-]{0,63}|ws:[0-9a-f]{12}))*\s*-->\s*$`)
+	occurrencesRE    = lazyre.New(`(?i)^-\s+\*\*Occurrences\*\*:\s*[×x](\d+)\s*\(first\s+(\d{4}-\d{2}-\d{2}|unknown),\s*last\s+(\d{4}-\d{2}-\d{2}|unknown)\)\s*$`)
+	isoDatePrefixRE  = lazyre.New(`^(\d{4}-\d{2}-\d{2})\b`)
+	isoDateStripRE   = lazyre.New(`^\d{4}-\d{2}-\d{2}\s*[·\-—:|]\s*`)
+	isoDateExactRE   = lazyre.New(`^\d{4}-\d{2}-\d{2}$`)
+	fenceOpenRE      = lazyre.New("^\\s{0,3}(`{3,}|~{3,})")
+	fenceCloseRE     = lazyre.New("^\\s{0,3}(`{3,}|~{3,})\\s*$")
 
-	anchorTSRE       = regexp.MustCompile(`(?i)\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b`)
-	anchorTimeRE     = regexp.MustCompile(`\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b`)
-	anchorUUIDRE     = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
-	anchorWinTmpRE   = regexp.MustCompile(`(?i)[A-Za-z]:[\\/](?:Users[\\/][^\\/\s]+[\\/]AppData[\\/]Local[\\/]Temp|Windows[\\/]Temp|tmp)[\\/][^\s:'")\]>` + "`" + `]+`)
-	anchorUnixTmpRE  = regexp.MustCompile(`(?i)/(?:private/tmp|tmp|var/folders/[^\s/]+/[^\s/]+/T)/[^\s:'")\]>` + "`" + `]+`)
-	anchorDurRE      = regexp.MustCompile(`(?i)\b\d+(?:\.\d+)?\s*(?:ms|µs|us|ns|secs?|seconds?)\b`)
-	anchorDurShortRE = regexp.MustCompile(`\b\d+(?:\.\d+)?s\b`)
-	anchorHashLineRE = regexp.MustCompile(`(?i)#L\d+(?:-L?\d+)?\b`)
-	anchorColLineRE  = regexp.MustCompile(`:\d+(?::\d+)+\b`)
-	anchorFileLineRE = regexp.MustCompile(`([A-Za-z0-9_.\-/\\]+):\d+\b`)
-	anchorWordLineRE = regexp.MustCompile(`(?i)\bline\s+\d+\b`)
-	anchorHexRE      = regexp.MustCompile(`(?i)\b0x[0-9a-f]{4,}\b`)
-	multiSpaceRE     = regexp.MustCompile(`\s+`)
+	anchorTSRE       = lazyre.New(`(?i)\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b`)
+	anchorTimeRE     = lazyre.New(`\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b`)
+	anchorUUIDRE     = lazyre.New(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+	anchorWinTmpRE   = lazyre.New(`(?i)[A-Za-z]:[\\/](?:Users[\\/][^\\/\s]+[\\/]AppData[\\/]Local[\\/]Temp|Windows[\\/]Temp|tmp)[\\/][^\s:'")\]>` + "`" + `]+`)
+	anchorUnixTmpRE  = lazyre.New(`(?i)/(?:private/tmp|tmp|var/folders/[^\s/]+/[^\s/]+/T)/[^\s:'")\]>` + "`" + `]+`)
+	anchorDurRE      = lazyre.New(`(?i)\b\d+(?:\.\d+)?\s*(?:ms|µs|us|ns|secs?|seconds?)\b`)
+	anchorDurShortRE = lazyre.New(`\b\d+(?:\.\d+)?s\b`)
+	anchorHashLineRE = lazyre.New(`(?i)#L\d+(?:-L?\d+)?\b`)
+	anchorColLineRE  = lazyre.New(`:\d+(?::\d+)+\b`)
+	anchorFileLineRE = lazyre.New(`([A-Za-z0-9_.\-/\\]+):\d+\b`)
+	anchorWordLineRE = lazyre.New(`(?i)\bline\s+\d+\b`)
+	anchorHexRE      = lazyre.New(`(?i)\b0x[0-9a-f]{4,}\b`)
+	multiSpaceRE     = lazyre.New(`\s+`)
 
 	reservedConvIDs = map[string]bool{
 		"":            true,

@@ -1,12 +1,12 @@
 package hostapi
 
 import (
+	"agy-dart/internal/lazyre"
 	"database/sql"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,9 +25,9 @@ const (
 )
 
 var (
-	rePbtxtArchived = regexp.MustCompile(`(?i)(?:^|[\s;,])archived\s*:\s*(true|false|1|0)(?:$|[\s;,])`)
-	rePbtxtSeconds  = regexp.MustCompile(`(?i)(?:^|[\s;,])seconds\s*:\s*(-?\d+)(?:$|[\s;,])`)
-	rePbtxtNanos    = regexp.MustCompile(`(?i)(?:^|[\s;,])nanos\s*:\s*(\d+)(?:$|[\s;,])`)
+	rePbtxtArchived = lazyre.New(`(?i)(?:^|[\s;,])archived\s*:\s*(true|false|1|0)(?:$|[\s;,])`)
+	rePbtxtSeconds  = lazyre.New(`(?i)(?:^|[\s;,])seconds\s*:\s*(-?\d+)(?:$|[\s;,])`)
+	rePbtxtNanos    = lazyre.New(`(?i)(?:^|[\s;,])nanos\s*:\s*(\d+)(?:$|[\s;,])`)
 )
 
 func (c *client) Summary(convID identity.ConvID) (Summary, bool) {

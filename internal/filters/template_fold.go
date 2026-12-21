@@ -1,20 +1,20 @@
 package filters
 
 import (
+	"agy-dart/internal/lazyre"
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 )
 
 var (
-	templateISOTSRE    = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b`)
-	templateClockTSRE  = regexp.MustCompile(`\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b`)
-	templateUUIDRE     = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
-	templateHexAddrRE  = regexp.MustCompile(`(?i)\b0x[0-9a-f]+\b`)
-	templateDurationRE = regexp.MustCompile(`(?i)\b\d+(?:\.\d+)?\s*(?:ms|µs|us|ns|s)\b`)
-	templateNumberRE   = regexp.MustCompile(`\b\d+(?:\.\d+)?\b`)
-	templateSpacesRE   = regexp.MustCompile(`\s+`)
+	templateISOTSRE    = lazyre.New(`\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b`)
+	templateClockTSRE  = lazyre.New(`\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b`)
+	templateUUIDRE     = lazyre.New(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+	templateHexAddrRE  = lazyre.New(`(?i)\b0x[0-9a-f]+\b`)
+	templateDurationRE = lazyre.New(`(?i)\b\d+(?:\.\d+)?\s*(?:ms|µs|us|ns|s)\b`)
+	templateNumberRE   = lazyre.New(`\b\d+(?:\.\d+)?\b`)
+	templateSpacesRE   = lazyre.New(`\s+`)
 )
 
 // TemplateFoldResult reports the outcome of CollapseRepetitiveLogTemplates.

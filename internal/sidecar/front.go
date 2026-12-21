@@ -1,6 +1,7 @@
 package sidecar
 
 import (
+	"agy-dart/internal/lazyre"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -13,7 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -24,9 +24,9 @@ import (
 const MaxRequestBodyBytes int64 = 64 * 1024
 
 var (
-	localHostRe   = regexp.MustCompile(`^(?i)(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$`)
-	localOriginRe = regexp.MustCompile(`^(?i)https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$`)
-	jsonCTRe      = regexp.MustCompile(`^(?i)application/json(?:\s*;|$)`)
+	localHostRe   = lazyre.New(`^(?i)(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$`)
+	localOriginRe = lazyre.New(`^(?i)https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$`)
+	jsonCTRe      = lazyre.New(`^(?i)application/json(?:\s*;|$)`)
 )
 
 type Mode uint8

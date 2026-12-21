@@ -2,6 +2,7 @@ package filters
 
 import (
 	"agy-dart/internal/config"
+	"agy-dart/internal/lazyre"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/security"
 	"agy-dart/internal/utf8cap"
@@ -25,7 +26,7 @@ const (
 	maxCustomCmdChars      = 2048
 )
 
-var customRuleIDRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$`)
+var customRuleIDRE = lazyre.New(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$`)
 
 type FilterOptions struct {
 	Command       string
@@ -215,7 +216,8 @@ func hasShortISFlag(cmd string) bool {
 }
 
 func Builtin() []Rule {
-	return append([]Rule(nil), builtinRules...)
+	builtin := getBuiltinRules()
+	return append([]Rule(nil), builtin...)
 }
 
 func Match(rules []Rule, cmd string, sh security.Shell) (Rule, bool) {
@@ -316,8 +318,9 @@ func resolveSearchDirs(cmd string, opts MatchOptions) []string {
 // (deduped when sharing a path with any project dir, and skipping global rules whose
 // RawID is shadowed by a valid loaded project rule).
 func ResolveRulesForCommand(cmd string, opts MatchOptions) []Rule {
-	out := make([]Rule, 0, len(builtinRules)+8)
-	out = append(out, builtinRules...)
+	builtin := getBuiltinRules()
+	out := make([]Rule, 0, len(builtin)+8)
+	out = append(out, builtin...)
 	if opts.BuiltinOnly {
 		return out
 	}
@@ -369,7 +372,7 @@ func MatchWithConfig(cmd string, opts MatchOptions) (Rule, bool) {
 	}
 	shortIS := hasShortISFlag(inner)
 
-	for _, r := range builtinRules {
+	for _, r := range getBuiltinRules() {
 		matched := false
 		skipTarget := inner
 		if r.matchFn != nil {
@@ -435,7 +438,7 @@ func ResolveRuleByID(ruleID, cmd string, opts MatchOptions) Rule {
 	if ruleID == "" {
 		return Rule{}
 	}
-	for _, r := range builtinRules {
+	for _, r := range getBuiltinRules() {
 		if r.ID == ruleID {
 			return r
 		}
@@ -1294,117 +1297,119 @@ func filterDeclarativeRule(r Rule, combined string, exitCode int) string {
 }
 
 var (
-	gitStatusRE   = regexp.MustCompile(`(?i)^git(?:\.exe)?\s+status(?:\s|$)`)
-	gitDiffRE     = regexp.MustCompile(`(?i)^git(?:\.exe)?\s+diff(?:\s|$)`)
-	gitLogRE      = regexp.MustCompile(`(?i)^git(?:\.exe)?\s+log(?:\s|$)`)
-	testRunnerRE  = regexp.MustCompile(`(?i)^(?:(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:run\s+)?test(?:\s|$)|node(?:\.exe)?\s+--test(?:\s|$)|(?:npx(?:\.cmd)?\s+)?(?:vitest|jest|mocha|ava)(?:\s|$)|pytest(?:\s|$)|python(?:3)?(?:\.exe)?\s+-m\s+(?:pytest|unittest)(?:\s|$)|go(?:\.exe)?\s+test(?:\s|$)|cargo(?:\.exe)?\s+test(?:\s|$)|dotnet(?:\.exe)?\s+test(?:\s|$))`)
-	buildLintRE   = regexp.MustCompile(`(?i)^(?:(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:run\s+)?(?:build|lint|typecheck|check)(?:\s|$)|(?:npx(?:\.cmd)?\s+)?(?:tsc|eslint|biome|vite\s+build|next\s+build|webpack)(?:\s|$)|ruff\s+check(?:\s|$)|mypy(?:\s|$)|flake8(?:\s|$)|cargo(?:\.exe)?\s+(?:build|check|clippy)(?:\s|$)|go(?:\.exe)?\s+(?:build|vet)(?:\s|$)|dotnet(?:\.exe)?\s+build(?:\s|$))`)
-	pkgInstallRE  = regexp.MustCompile(`(?i)^(?:(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:install|i|ci|add|update)(?:\s|$)|(?:pip|pip3|uv\s+pip)(?:\.exe)?\s+install(?:\s|$))`)
-	dockerBuildRE = regexp.MustCompile(`(?i)^docker(?:\.exe)?\s+(?:compose\s+)?build(?:\s|$)`)
-	ghCliRE       = regexp.MustCompile(`(?i)^gh(?:\.exe)?\s+(?:pr\s+(?:view|diff|checks)|run\s+view|issue\s+view)(?:\s|$)`)
-	kubectlRE     = regexp.MustCompile(`(?i)^kubectl(?:\.exe)?\s+(?:logs|describe|get)(?:\s|$)`)
-	terraformRE   = regexp.MustCompile(`(?i)^terraform(?:\.exe)?\s+(?:plan|apply|validate)(?:\s|$)`)
-	playwrightRE  = regexp.MustCompile(`(?i)^(?:(?:npx|pnpm|yarn|bunx)(?:\.cmd|\.exe)?\s+)?playwright(?:\.cmd|\.exe)?\s+test(?:\s|$)`)
+	gitStatusRE   = lazyre.New(`(?i)^git(?:\.exe)?\s+status(?:\s|$)`)
+	gitDiffRE     = lazyre.New(`(?i)^git(?:\.exe)?\s+diff(?:\s|$)`)
+	gitLogRE      = lazyre.New(`(?i)^git(?:\.exe)?\s+log(?:\s|$)`)
+	testRunnerRE  = lazyre.New(`(?i)^(?:(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:run\s+)?test(?:\s|$)|node(?:\.exe)?\s+--test(?:\s|$)|(?:npx(?:\.cmd)?\s+)?(?:vitest|jest|mocha|ava)(?:\s|$)|pytest(?:\s|$)|python(?:3)?(?:\.exe)?\s+-m\s+(?:pytest|unittest)(?:\s|$)|go(?:\.exe)?\s+test(?:\s|$)|cargo(?:\.exe)?\s+test(?:\s|$)|dotnet(?:\.exe)?\s+test(?:\s|$))`)
+	buildLintRE   = lazyre.New(`(?i)^(?:(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:run\s+)?(?:build|lint|typecheck|check)(?:\s|$)|(?:npx(?:\.cmd)?\s+)?(?:tsc|eslint|biome|vite\s+build|next\s+build|webpack)(?:\s|$)|ruff\s+check(?:\s|$)|mypy(?:\s|$)|flake8(?:\s|$)|cargo(?:\.exe)?\s+(?:build|check|clippy)(?:\s|$)|go(?:\.exe)?\s+(?:build|vet)(?:\s|$)|dotnet(?:\.exe)?\s+build(?:\s|$))`)
+	pkgInstallRE  = lazyre.New(`(?i)^(?:(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+(?:install|i|ci|add|update)(?:\s|$)|(?:pip|pip3|uv\s+pip)(?:\.exe)?\s+install(?:\s|$))`)
+	dockerBuildRE = lazyre.New(`(?i)^docker(?:\.exe)?\s+(?:compose\s+)?build(?:\s|$)`)
+	ghCliRE       = lazyre.New(`(?i)^gh(?:\.exe)?\s+(?:pr\s+(?:view|diff|checks)|run\s+view|issue\s+view)(?:\s|$)`)
+	kubectlRE     = lazyre.New(`(?i)^kubectl(?:\.exe)?\s+(?:logs|describe|get)(?:\s|$)`)
+	terraformRE   = lazyre.New(`(?i)^terraform(?:\.exe)?\s+(?:plan|apply|validate)(?:\s|$)`)
+	playwrightRE  = lazyre.New(`(?i)^(?:(?:npx|pnpm|yarn|bunx)(?:\.cmd|\.exe)?\s+)?playwright(?:\.cmd|\.exe)?\s+test(?:\s|$)`)
 
-	gitLogSkipRE    = regexp.MustCompile(`(?:^|\s)(?:-p|--patch|-u|--raw|--graph|--cc)(?:\s|$)`)
-	ghSkipRE        = regexp.MustCompile(`(?:^|\s)(?:--web|--jq(?:=|\s)\S+|--template(?:=|\s)\S+)(?:\s|$)`)
-	kubectlSkipRE   = regexp.MustCompile(`(?:^|\s)(?:-f|--follow)(?:\s|$)`)
-	terraformSkipRE = regexp.MustCompile(`(?:^|\s)-json(?:\s|$)`)
+	gitLogSkipRE    = lazyre.New(`(?:^|\s)(?:-p|--patch|-u|--raw|--graph|--cc)(?:\s|$)`)
+	ghSkipRE        = lazyre.New(`(?:^|\s)(?:--web|--jq(?:=|\s)\S+|--template(?:=|\s)\S+)(?:\s|$)`)
+	kubectlSkipRE   = lazyre.New(`(?:^|\s)(?:-f|--follow)(?:\s|$)`)
+	terraformSkipRE = lazyre.New(`(?:^|\s)-json(?:\s|$)`)
 )
 
-var builtinRules = []Rule{
-	{
-		ID:           "git-status",
-		MatchPattern: gitStatusRE,
-		filterFn:     filterGitStatus,
-	},
-	{
-		ID:           "git-diff",
-		MatchPattern: gitDiffRE,
-		matchFn: func(cmd string) (bool, string) {
-			if !gitDiffRE.MatchString(cmd) {
-				return false, ""
-			}
-			for _, tok := range strings.Fields(cmd) {
-				if tok == "--" {
-					break
-				}
-				if tok == "--color-words" || strings.HasPrefix(tok, "--color-words=") {
+var getBuiltinRules = sync.OnceValue(func() []Rule {
+	return []Rule{
+		{
+			ID:           "git-status",
+			MatchPattern: gitStatusRE.Get(),
+			filterFn:     filterGitStatus,
+		},
+		{
+			ID:           "git-diff",
+			MatchPattern: gitDiffRE.Get(),
+			matchFn: func(cmd string) (bool, string) {
+				if !gitDiffRE.MatchString(cmd) {
 					return false, ""
 				}
-			}
-			return true, cmd
+				for _, tok := range strings.Fields(cmd) {
+					if tok == "--" {
+						break
+					}
+					if tok == "--color-words" || strings.HasPrefix(tok, "--color-words=") {
+						return false, ""
+					}
+				}
+				return true, cmd
+			},
+			filterFn: func(combined string, exitCode int, opts *FilterOptions) string {
+				return FilterGitDiff(combined, exitCode, opts)
+			},
 		},
-		filterFn: func(combined string, exitCode int, opts *FilterOptions) string {
-			return FilterGitDiff(combined, exitCode, opts)
+		{
+			ID:           "git-log",
+			MatchPattern: gitLogRE.Get(),
+			skipFn:       func(s string) bool { return gitLogSkipRE.MatchString(s) },
+			filterFn:     filterGitLog,
 		},
-	},
-	{
-		ID:           "git-log",
-		MatchPattern: gitLogRE,
-		skipFn:       func(s string) bool { return gitLogSkipRE.MatchString(s) },
-		filterFn:     filterGitLog,
-	},
-	{
-		ID:                 "test-runner",
-		PreserveTailOnFail: true,
-		MatchPattern:       testRunnerRE,
-		filterFn:           filterTestRunner,
-	},
-	{
-		ID:                 "build-lint",
-		PreserveTailOnFail: true,
-		MatchPattern:       buildLintRE,
-		filterFn:           filterBuildLint,
-	},
-	{
-		ID:                 "pkg-install",
-		PreserveTailOnFail: true,
-		MatchPattern:       pkgInstallRE,
-		filterFn:           filterPkgInstall,
-	},
-	{
-		ID:                 "docker-build",
-		PreserveTailOnFail: true,
-		MatchPattern:       dockerBuildRE,
-		filterFn:           filterDockerBuild,
-	},
-	{
-		ID:                 "gh-cli",
-		PreserveTailOnFail: true,
-		MatchPattern:       ghCliRE,
-		skipFn:             func(s string) bool { return ghSkipRE.MatchString(s) },
-		filterFn:           filterGhCli,
-	},
-	{
-		ID:                 "kubectl",
-		PreserveTailOnFail: true,
-		MatchPattern:       kubectlRE,
-		skipFn:             func(s string) bool { return kubectlSkipRE.MatchString(s) },
-		filterFn:           filterKubectl,
-	},
-	{
-		ID:                 "terraform",
-		PreserveTailOnFail: true,
-		MatchPattern:       terraformRE,
-		skipFn:             func(s string) bool { return terraformSkipRE.MatchString(s) },
-		filterFn:           filterTerraform,
-	},
-	{
-		ID:                 "playwright",
-		PreserveTailOnFail: true,
-		MatchPattern:       playwrightRE,
-		filterFn:           filterPlaywright,
-	},
-	{
-		ID:                 "gradle",
-		PreserveTailOnFail: true,
-		AllowShortIS:       true,
-		MatchPattern:       gradleCmdRE,
-		skipFn:             hasGradleSkipToken,
-		filterFn:           filterGradle,
-	},
-}
+		{
+			ID:                 "test-runner",
+			PreserveTailOnFail: true,
+			MatchPattern:       testRunnerRE.Get(),
+			filterFn:           filterTestRunner,
+		},
+		{
+			ID:                 "build-lint",
+			PreserveTailOnFail: true,
+			MatchPattern:       buildLintRE.Get(),
+			filterFn:           filterBuildLint,
+		},
+		{
+			ID:                 "pkg-install",
+			PreserveTailOnFail: true,
+			MatchPattern:       pkgInstallRE.Get(),
+			filterFn:           filterPkgInstall,
+		},
+		{
+			ID:                 "docker-build",
+			PreserveTailOnFail: true,
+			MatchPattern:       dockerBuildRE.Get(),
+			filterFn:           filterDockerBuild,
+		},
+		{
+			ID:                 "gh-cli",
+			PreserveTailOnFail: true,
+			MatchPattern:       ghCliRE.Get(),
+			skipFn:             func(s string) bool { return ghSkipRE.MatchString(s) },
+			filterFn:           filterGhCli,
+		},
+		{
+			ID:                 "kubectl",
+			PreserveTailOnFail: true,
+			MatchPattern:       kubectlRE.Get(),
+			skipFn:             func(s string) bool { return kubectlSkipRE.MatchString(s) },
+			filterFn:           filterKubectl,
+		},
+		{
+			ID:                 "terraform",
+			PreserveTailOnFail: true,
+			MatchPattern:       terraformRE.Get(),
+			skipFn:             func(s string) bool { return terraformSkipRE.MatchString(s) },
+			filterFn:           filterTerraform,
+		},
+		{
+			ID:                 "playwright",
+			PreserveTailOnFail: true,
+			MatchPattern:       playwrightRE.Get(),
+			filterFn:           filterPlaywright,
+		},
+		{
+			ID:                 "gradle",
+			PreserveTailOnFail: true,
+			AllowShortIS:       true,
+			MatchPattern:       gradleCmdRE.Get(),
+			skipFn:             hasGradleSkipToken,
+			filterFn:           filterGradle,
+		},
+	}
+})
 
 func startsLikeJSON(s string) bool {
 	trimmed := strings.TrimSpace(s)

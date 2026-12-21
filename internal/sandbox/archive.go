@@ -1,12 +1,12 @@
 package sandbox
 
 import (
+	"agy-dart/internal/lazyre"
 	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -22,9 +22,9 @@ const (
 )
 
 var (
-	blankAssignmentLineRE = regexp.MustCompile(`^[\s"'=:]+$`)
-	secretPrefixLineRE    = regexp.MustCompile(`(?i)(?:authorization|bearer|(?:api|secret|access|auth|private|encryption|master)[_-]?key|(?:auth|access|refresh|session|bearer|api|secret)[_-]?token|(?:client|api|signing|jwt|webhook|session|cookie|app|token)[_-]?secret|(?:db|database|redis|mysql|postgres(?:ql)?|mongo(?:db)?|smtp|admin|root|auth|app|master)[_-]?pass(?:word|wd)?)[\s"'=:]*$`)
-	nonSpaceWordRE        = regexp.MustCompile(`\S+`)
+	blankAssignmentLineRE = lazyre.New(`^[\s"'=:]+$`)
+	secretPrefixLineRE    = lazyre.New(`(?i)(?:authorization|bearer|(?:api|secret|access|auth|private|encryption|master)[_-]?key|(?:auth|access|refresh|session|bearer|api|secret)[_-]?token|(?:client|api|signing|jwt|webhook|session|cookie|app|token)[_-]?secret|(?:db|database|redis|mysql|postgres(?:ql)?|mongo(?:db)?|smtp|admin|root|auth|app|master)[_-]?pass(?:word|wd)?)[\s"'=:]*$`)
+	nonSpaceWordRE        = lazyre.New(`\S+`)
 )
 
 func SafeLineBreak(text string) int {

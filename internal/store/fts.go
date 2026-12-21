@@ -1,6 +1,7 @@
 package store
 
 import (
+	"agy-dart/internal/lazyre"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -11,7 +12,6 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -26,12 +26,12 @@ import (
 var sourceCounter atomic.Int64
 
 var (
-	porterQueryTokRE  = regexp.MustCompile(`[a-zA-Z0-9_\x{0080}-\x{ffff}]+`)
-	triQueryTokRE     = regexp.MustCompile(`[a-zA-Z0-9_\x{0080}-\x{ffff}]{3,}`)
-	shortCJKExtractRE = regexp.MustCompile(`[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]+`)
-	shortCJKExactRE   = regexp.MustCompile(`^[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]{2}$`)
-	mdExtRE           = regexp.MustCompile(`(?i)\.(?:md|mdx|markdown|mdown|mkd)$`)
-	snippetTokenRE    = regexp.MustCompile(`[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]{2,}`)
+	porterQueryTokRE  = lazyre.New(`[a-zA-Z0-9_\x{0080}-\x{ffff}]+`)
+	triQueryTokRE     = lazyre.New(`[a-zA-Z0-9_\x{0080}-\x{ffff}]{3,}`)
+	shortCJKExtractRE = lazyre.New(`[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]+`)
+	shortCJKExactRE   = lazyre.New(`^[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]{2}$`)
+	mdExtRE           = lazyre.New(`(?i)\.(?:md|mdx|markdown|mdown|mkd)$`)
+	snippetTokenRE    = lazyre.New(`[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]{2,}`)
 )
 
 const chunkMetaInsertBatchSize = 32

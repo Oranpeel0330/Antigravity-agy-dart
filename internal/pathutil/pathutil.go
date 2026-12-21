@@ -1,12 +1,12 @@
 package pathutil
 
 import (
+	"agy-dart/internal/lazyre"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 )
@@ -25,7 +25,7 @@ type SafePath struct {
 	real Abs
 }
 
-var installedPluginPathRE = regexp.MustCompile(
+var installedPluginPathRE = lazyre.New(
 	`(?i)/(?:\.gemini/(?:config|antigravity)/plugins|\.agents/plugins|\.t3/userdata/providers/antigravity/[^/]+/(?:\.gemini/config/)?plugins)/agy-dart(?:/|$)`,
 )
 

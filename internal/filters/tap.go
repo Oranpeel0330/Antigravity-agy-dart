@@ -1,20 +1,20 @@
 package filters
 
 import (
-	"regexp"
+	"agy-dart/internal/lazyre"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
 
 var (
-	tapDirectiveTagRE       = regexp.MustCompile(`(?i)^#\s*(?:TODO|SKIP)\b`)
-	tapHasDirectiveRE       = regexp.MustCompile(`(?i)#\s*(?:TODO|SKIP)\b`)
-	tapStructuralBoundaryRE = regexp.MustCompile(`(?i)^(?:(?:not\s+)?ok(?:\s|#|$)|\d+\.\.\d+$|#\s*Subtest\s*:|TAP\s+version\s+\d+$|Bail\s+out!)`)
-	tapSubtestHeaderRE      = regexp.MustCompile(`(?i)^#\s*Subtest\s*:`)
-	tapResultLineRE         = regexp.MustCompile(`(?i)^(?:not\s+)?ok(?:\s|#|$)`)
-	tapNotOKPrefixRE        = regexp.MustCompile(`(?i)^\s*not\s+ok`)
-	tapOKPrefixRE           = regexp.MustCompile(`(?i)^\s*ok`)
+	tapDirectiveTagRE       = lazyre.New(`(?i)^#\s*(?:TODO|SKIP)\b`)
+	tapHasDirectiveRE       = lazyre.New(`(?i)#\s*(?:TODO|SKIP)\b`)
+	tapStructuralBoundaryRE = lazyre.New(`(?i)^(?:(?:not\s+)?ok(?:\s|#|$)|\d+\.\.\d+$|#\s*Subtest\s*:|TAP\s+version\s+\d+$|Bail\s+out!)`)
+	tapSubtestHeaderRE      = lazyre.New(`(?i)^#\s*Subtest\s*:`)
+	tapResultLineRE         = lazyre.New(`(?i)^(?:not\s+)?ok(?:\s|#|$)`)
+	tapNotOKPrefixRE        = lazyre.New(`(?i)^\s*not\s+ok`)
+	tapOKPrefixRE           = lazyre.New(`(?i)^\s*ok`)
 )
 
 // HasTapDirective reports whether text contains a TAP `# SKIP` or `# TODO` marker.

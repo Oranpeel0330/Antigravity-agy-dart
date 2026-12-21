@@ -1,6 +1,7 @@
 package fasttools
 
 import (
+	"agy-dart/internal/lazyre"
 	"context"
 	"fmt"
 	"os"
@@ -58,8 +59,8 @@ func bucketRank(b symbolBucket) int {
 }
 
 var (
-	testPathRE   = regexp.MustCompile(`(?i)(?:^|/)(?:test|tests|__tests__|spec|specs)/|\.(?:test|spec)\.[^.]+$|(?:^|/)test_[^/]+\.py$|_test\.go$`)
-	stmtKWRE     = regexp.MustCompile(`^(?:return|throw|await|yield|new|delete|typeof|case|else|raise|assert|del|go|defer|package|import|from|export|if|for|while|switch|catch|with)\b`)
+	testPathRE   = lazyre.New(`(?i)(?:^|/)(?:test|tests|__tests__|spec|specs)/|\.(?:test|spec)\.[^.]+$|(?:^|/)test_[^/]+\.py$|_test\.go$`)
+	stmtKWRE     = lazyre.New(`^(?:return|throw|await|yield|new|delete|typeof|case|else|raise|assert|del|go|defer|package|import|from|export|if|for|while|switch|catch|with)\b`)
 	ctrlKeywords = map[string]bool{
 		"if": true, "for": true, "while": true, "switch": true, "catch": true, "with": true,
 	}
@@ -855,15 +856,15 @@ var (
 		".mjs": {".mts", ".ts"},
 		".cjs": {".cts", ".ts"},
 	}
-	relImportLineRE = regexp.MustCompile(`(?:^\s*(?:import|export|from|(?:pub(?:\([^)]*\))?\s+)?(?:use|mod)|#include)\b|\bfrom\s+['"]|\brequire\s*\(|\bimport\s*\()`)
-	relFromRE       = regexp.MustCompile(`\bfrom\s+['"](\.[^'"]+)['"]`)
-	relSideImportRE = regexp.MustCompile(`(?m)^[ \t]*import\s+['"](\.[^'"]+)['"]`)
-	relCallImportRE = regexp.MustCompile(`\b(?:import|require)\s*\(\s*['"](\.[^'"]+)['"]\s*\)`)
-	relAtImportRE   = regexp.MustCompile(`(?m)^[ \t]*@import\s+['"](\.[^'"]+)['"]`)
-	relIncludeRE    = regexp.MustCompile(`(?m)^[ \t]*#include\s+"([^"]+)"`)
-	relPyRelFromRE  = regexp.MustCompile(`(?m)^[ \t]*from\s+(\.+)([A-Za-z0-9_.]*)\s+import\s+([^\n#]+)`)
-	relGoImportRE   = regexp.MustCompile(`"([^"\s]+)"`)
-	relQuotedRE     = regexp.MustCompile(`['"]([^'"]+)['"]`)
+	relImportLineRE = lazyre.New(`(?:^\s*(?:import|export|from|(?:pub(?:\([^)]*\))?\s+)?(?:use|mod)|#include)\b|\bfrom\s+['"]|\brequire\s*\(|\bimport\s*\()`)
+	relFromRE       = lazyre.New(`\bfrom\s+['"](\.[^'"]+)['"]`)
+	relSideImportRE = lazyre.New(`(?m)^[ \t]*import\s+['"](\.[^'"]+)['"]`)
+	relCallImportRE = lazyre.New(`\b(?:import|require)\s*\(\s*['"](\.[^'"]+)['"]\s*\)`)
+	relAtImportRE   = lazyre.New(`(?m)^[ \t]*@import\s+['"](\.[^'"]+)['"]`)
+	relIncludeRE    = lazyre.New(`(?m)^[ \t]*#include\s+"([^"]+)"`)
+	relPyRelFromRE  = lazyre.New(`(?m)^[ \t]*from\s+(\.+)([A-Za-z0-9_.]*)\s+import\s+([^\n#]+)`)
+	relGoImportRE   = lazyre.New(`"([^"\s]+)"`)
+	relQuotedRE     = lazyre.New(`['"]([^'"]+)['"]`)
 	coChangeLock    = map[string]bool{
 		"package-lock.json": true, "pnpm-lock.yaml": true, "yarn.lock": true,
 		"bun.lock": true, "bun.lockb": true, "cargo.lock": true, "go.sum": true,
@@ -989,7 +990,7 @@ func extractRelativeSpecs(content, ext, goModName string) []string {
 		return out
 	}
 
-	for _, re := range []*regexp.Regexp{relFromRE, relSideImportRE, relCallImportRE, relAtImportRE} {
+	for _, re := range []*lazyre.Regexp{relFromRE, relSideImportRE, relCallImportRE, relAtImportRE} {
 		for _, m := range re.FindAllStringSubmatch(content, -1) {
 			add(m[1])
 		}

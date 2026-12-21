@@ -1,14 +1,14 @@
 package security
 
 import (
-	"regexp"
+	"agy-dart/internal/lazyre"
 	"strings"
 )
 
 type secretRule struct {
 	kind       string
 	mayMatch   func(string) bool
-	re         *regexp.Regexp
+	re         *lazyre.Regexp
 	matchGroup int
 	replace    func(match string, sub []string, fullText string, matchEnd int) string
 }
@@ -116,22 +116,22 @@ func hasEnvSecretHint(s string) bool {
 }
 
 var (
-	pemBeginRE           = regexp.MustCompile(`-----BEGIN ((?:[A-Z0-9 -]{1,40} )?PRIVATE KEY(?: BLOCK)?)-----`)
-	pemArmorHeaderRE     = regexp.MustCompile(`(?i)^[ \t]*(?:Proc-Type|DEK-Info|Version|Comment|MessageID|Hash|Charset):[ \t]*[^\r\n]*$`)
-	pemBase64LineRE      = regexp.MustCompile(`^[ \t]*[A-Za-z0-9+/=_-]+[ \t]*$`)
-	pemTruncatedBase64RE = regexp.MustCompile(`(?i)^([ \t]*[A-Za-z0-9+/=]{16,})(?:\.\.\.|…|[ \t]*\[trunc)`)
-	pemPartialEndRE      = regexp.MustCompile(`^[ \t]*-{1,5}END(?:[ A-Z0-9-]{0,64})?[ \t]*$`)
-	pemFullEndLineRE     = regexp.MustCompile(`^[ \t]*-----END (?:[A-Z0-9 -]{1,40} )?PRIVATE KEY(?: BLOCK)?-----[ \t]*$`)
-	placeholderValueRE   = regexp.MustCompile(`(?i)^(?:your[_-]|example|changeme|placeholder|dummy|fake[_-]|mock[_-]|sample[_-]|redacted|\[redacted|\$\{|\{\{|<[^>]+>|\*{4,}|x{6,}|0{8,}|123456)`)
-	codeExprValueRE      = regexp.MustCompile(`(?i)^(?:process\.env\.|os\.environ|env\.|config\.|opts\.|options\.|args\.|this\.)`)
-	codeCallValueRE      = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_.]*\((?:.*\))?$`)
-	diagUpperIdentRE     = regexp.MustCompile(`^[A-Z]+(?:_[A-Z]+)+$`)
-	diagSecretWordRE     = regexp.MustCompile(`(?:^|_)(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)`)
-	diagFailWordRE       = regexp.MustCompile(`(?:^|_)(?:FAIL|FAILED|FAILURE|ERROR|FATAL|EXCEPTION|PANIC)(?:_|$)`)
-	diagCheckWordRE      = regexp.MustCompile(`(?:^|_)(?:BUILD|VALIDATION|TEST|CHECK|ASSERT|COMPILE|LINT)(?:_|$)`)
-	diagLocationRE       = regexp.MustCompile(`^[ \t]+(?:in|at)[ \t]+\S{1,280}:\d+(?::\d+)?(?:\s|$)`)
-	diagEndMarkerRE      = regexp.MustCompile(`^\r?\nEND_(?:RESULT|LOG|REPORT)(?:\r?\n|$)`)
-	colonBlankLineRE     = regexp.MustCompile(`:[ \t]*\r?\n$`)
+	pemBeginRE           = lazyre.New(`-----BEGIN ((?:[A-Z0-9 -]{1,40} )?PRIVATE KEY(?: BLOCK)?)-----`)
+	pemArmorHeaderRE     = lazyre.New(`(?i)^[ \t]*(?:Proc-Type|DEK-Info|Version|Comment|MessageID|Hash|Charset):[ \t]*[^\r\n]*$`)
+	pemBase64LineRE      = lazyre.New(`^[ \t]*[A-Za-z0-9+/=_-]+[ \t]*$`)
+	pemTruncatedBase64RE = lazyre.New(`(?i)^([ \t]*[A-Za-z0-9+/=]{16,})(?:\.\.\.|…|[ \t]*\[trunc)`)
+	pemPartialEndRE      = lazyre.New(`^[ \t]*-{1,5}END(?:[ A-Z0-9-]{0,64})?[ \t]*$`)
+	pemFullEndLineRE     = lazyre.New(`^[ \t]*-----END (?:[A-Z0-9 -]{1,40} )?PRIVATE KEY(?: BLOCK)?-----[ \t]*$`)
+	placeholderValueRE   = lazyre.New(`(?i)^(?:your[_-]|example|changeme|placeholder|dummy|fake[_-]|mock[_-]|sample[_-]|redacted|\[redacted|\$\{|\{\{|<[^>]+>|\*{4,}|x{6,}|0{8,}|123456)`)
+	codeExprValueRE      = lazyre.New(`(?i)^(?:process\.env\.|os\.environ|env\.|config\.|opts\.|options\.|args\.|this\.)`)
+	codeCallValueRE      = lazyre.New(`^[A-Za-z_$][A-Za-z0-9_.]*\((?:.*\))?$`)
+	diagUpperIdentRE     = lazyre.New(`^[A-Z]+(?:_[A-Z]+)+$`)
+	diagSecretWordRE     = lazyre.New(`(?:^|_)(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)`)
+	diagFailWordRE       = lazyre.New(`(?:^|_)(?:FAIL|FAILED|FAILURE|ERROR|FATAL|EXCEPTION|PANIC)(?:_|$)`)
+	diagCheckWordRE      = lazyre.New(`(?:^|_)(?:BUILD|VALIDATION|TEST|CHECK|ASSERT|COMPILE|LINT)(?:_|$)`)
+	diagLocationRE       = lazyre.New(`^[ \t]+(?:in|at)[ \t]+\S{1,280}:\d+(?::\d+)?(?:\s|$)`)
+	diagEndMarkerRE      = lazyre.New(`^\r?\nEND_(?:RESULT|LOG|REPORT)(?:\r?\n|$)`)
+	colonBlankLineRE     = lazyre.New(`:[ \t]*\r?\n$`)
 )
 
 func isSeparateDiagnostic(prefix, value, suffix, text string, end int) bool {
@@ -348,21 +348,21 @@ var secretRules = []secretRule{
 	{
 		kind:       "ANTHROPIC_KEY",
 		mayMatch:   func(s string) bool { return strings.Contains(s, "sk-ant-") },
-		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])(sk-ant-[A-Za-z0-9_-]{20,})\b`),
+		re:         lazyre.New(`(?:^|[^A-Za-z0-9])(sk-ant-[A-Za-z0-9_-]{20,})\b`),
 		matchGroup: 1,
 		replace:    func(string, []string, string, int) string { return "[REDACTED:ANTHROPIC_KEY]" },
 	},
 	{
 		kind:       "OPENAI_KEY",
 		mayMatch:   func(s string) bool { return strings.Contains(s, "sk-") },
-		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])(sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,})\b`),
+		re:         lazyre.New(`(?:^|[^A-Za-z0-9])(sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,})\b`),
 		matchGroup: 1,
 		replace:    func(string, []string, string, int) string { return "[REDACTED:OPENAI_KEY]" },
 	},
 	{
 		kind:       "STRIPE_KEY",
 		mayMatch:   func(s string) bool { return strings.Contains(s, "_live_") },
-		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?:sk|rk)_live_[A-Za-z0-9]{16,})\b`),
+		re:         lazyre.New(`(?:^|[^A-Za-z0-9])((?:sk|rk)_live_[A-Za-z0-9]{16,})\b`),
 		matchGroup: 1,
 		replace:    func(string, []string, string, int) string { return "[REDACTED:STRIPE_KEY]" },
 	},
@@ -376,56 +376,56 @@ var secretRules = []secretRule{
 				strings.Contains(s, "ghr_") ||
 				strings.Contains(s, "github_pat_")
 		},
-		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}))\b`),
+		re:         lazyre.New(`(?:^|[^A-Za-z0-9])((?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}))\b`),
 		matchGroup: 1,
 		replace:    func(string, []string, string, int) string { return "[REDACTED:GITHUB_TOKEN]" },
 	},
 	{
 		kind:       "GOOGLE_API_KEY",
 		mayMatch:   func(s string) bool { return strings.Contains(s, "AIza") },
-		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])(AIza[0-9A-Za-z_-]{30,})\b`),
+		re:         lazyre.New(`(?:^|[^A-Za-z0-9])(AIza[0-9A-Za-z_-]{30,})\b`),
 		matchGroup: 1,
 		replace:    func(string, []string, string, int) string { return "[REDACTED:GOOGLE_API_KEY]" },
 	},
 	{
 		kind:       "AWS_ACCESS_KEY",
 		mayMatch:   func(s string) bool { return strings.Contains(s, "AKIA") || strings.Contains(s, "ASIA") },
-		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?:AKIA|ASIA)[0-9A-Z]{16})\b`),
+		re:         lazyre.New(`(?:^|[^A-Za-z0-9])((?:AKIA|ASIA)[0-9A-Z]{16})\b`),
 		matchGroup: 1,
 		replace:    func(string, []string, string, int) string { return "[REDACTED:AWS_ACCESS_KEY]" },
 	},
 	{
 		kind:       "SLACK_TOKEN",
 		mayMatch:   func(s string) bool { return strings.Contains(s, "xox") },
-		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])(xox[baprs]-[0-9A-Za-z-]{10,})\b`),
+		re:         lazyre.New(`(?:^|[^A-Za-z0-9])(xox[baprs]-[0-9A-Za-z-]{10,})\b`),
 		matchGroup: 1,
 		replace:    func(string, []string, string, int) string { return "[REDACTED:SLACK_TOKEN]" },
 	},
 	{
 		kind:       "HF_TOKEN",
 		mayMatch:   func(s string) bool { return strings.Contains(s, "hf_") },
-		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])(hf_[A-Za-z0-9]{25,})\b`),
+		re:         lazyre.New(`(?:^|[^A-Za-z0-9])(hf_[A-Za-z0-9]{25,})\b`),
 		matchGroup: 1,
 		replace:    func(string, []string, string, int) string { return "[REDACTED:HF_TOKEN]" },
 	},
 	{
 		kind:       "NPM_TOKEN",
 		mayMatch:   func(s string) bool { return strings.Contains(s, "npm_") },
-		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])(npm_[A-Za-z0-9]{30,})\b`),
+		re:         lazyre.New(`(?:^|[^A-Za-z0-9])(npm_[A-Za-z0-9]{30,})\b`),
 		matchGroup: 1,
 		replace:    func(string, []string, string, int) string { return "[REDACTED:NPM_TOKEN]" },
 	},
 	{
 		kind:       "PYPI_TOKEN",
 		mayMatch:   func(s string) bool { return strings.Contains(s, "pypi-") },
-		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])(pypi-[A-Za-z0-9_-]{30,})\b`),
+		re:         lazyre.New(`(?:^|[^A-Za-z0-9])(pypi-[A-Za-z0-9_-]{30,})\b`),
 		matchGroup: 1,
 		replace:    func(string, []string, string, int) string { return "[REDACTED:PYPI_TOKEN]" },
 	},
 	{
 		kind:     "BEARER_TOKEN",
 		mayMatch: func(s string) bool { return containsASCIIFold(s, "bearer") },
-		re:       regexp.MustCompile(`(?i)(\bAuthorization\s*:\s*Bearer\s+)([A-Za-z0-9._~+/-]{20,}=*)`),
+		re:       lazyre.New(`(?i)(\bAuthorization\s*:\s*Bearer\s+)([A-Za-z0-9._~+/-]{20,}=*)`),
 		replace: func(match string, sub []string, _ string, _ int) string {
 			if placeholderValueRE.MatchString(sub[2]) {
 				return match
@@ -436,13 +436,13 @@ var secretRules = []secretRule{
 	{
 		kind:     "JWT",
 		mayMatch: func(s string) bool { return strings.Contains(s, "eyJ") },
-		re:       regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{16,}\b`),
+		re:       lazyre.New(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{16,}\b`),
 		replace:  func(string, []string, string, int) string { return "[REDACTED:JWT]" },
 	},
 	{
 		kind:     "DB_URL_PASSWORD",
 		mayMatch: func(s string) bool { return strings.Contains(s, "://") && strings.Contains(s, "@") },
-		re:       regexp.MustCompile(`(?i)(\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?):\/\/[^:\s/@]{1,64}:)([^@\s/]{4,})(@)`),
+		re:       lazyre.New(`(?i)(\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?):\/\/[^:\s/@]{1,64}:)([^@\s/]{4,})(@)`),
 		replace: func(match string, sub []string, _ string, _ int) string {
 			if placeholderValueRE.MatchString(sub[2]) {
 				return match
@@ -453,7 +453,7 @@ var secretRules = []secretRule{
 	{
 		kind:     "URL_PASSWORD",
 		mayMatch: func(s string) bool { return strings.Contains(s, "://") && strings.Contains(s, "@") },
-		re:       regexp.MustCompile(`(?i)(\b(?:https?|socks(?:4a?|5h?)?):\/\/[^:\s/@"'\x60]{0,64}:)([^@\s/"'\x60]+)(@[^\s/"'\x60,;)\]])`),
+		re:       lazyre.New(`(?i)(\b(?:https?|socks(?:4a?|5h?)?):\/\/[^:\s/@"'\x60]{0,64}:)([^@\s/"'\x60]+)(@[^\s/"'\x60,;)\]])`),
 		replace: func(match string, sub []string, _ string, _ int) string {
 			if placeholderValueRE.MatchString(sub[2]) {
 				return match
@@ -464,7 +464,7 @@ var secretRules = []secretRule{
 	{
 		kind:     "ENV_SECRET",
 		mayMatch: hasEnvSecretHint,
-		re:       regexp.MustCompile(`(?im)((?:^|[\s,{(:])["']?(?:[A-Za-z][A-Za-z0-9_-]{0,40}[_-])?(?:api[_-]?key|secret[_-]?key|access[_-]?key|auth[_-]?key|auth[_-]?token|private[_-]?key|client[_-]?secret|api[_-]?secret|signing[_-]?secret|jwt[_-]?secret|webhook[_-]?secret|session[_-]?secret|cookie[_-]?secret|app[_-]?secret|token[_-]?secret|encryption[_-]?key|master[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|bearer[_-]?token|api[_-]?token|secret[_-]?token|(?:db|database|redis|mysql|postgres(?:ql)?|mongo(?:db)?|smtp|admin|root|auth|app|master)[_-]?pass(?:word|wd)?)["']?\s*[:=]\s*["']?)([^\s"'\x60,;}\r\n]{12,})(["']?)`),
+		re:       lazyre.New(`(?im)((?:^|[\s,{(:])["']?(?:[A-Za-z][A-Za-z0-9_-]{0,40}[_-])?(?:api[_-]?key|secret[_-]?key|access[_-]?key|auth[_-]?key|auth[_-]?token|private[_-]?key|client[_-]?secret|api[_-]?secret|signing[_-]?secret|jwt[_-]?secret|webhook[_-]?secret|session[_-]?secret|cookie[_-]?secret|app[_-]?secret|token[_-]?secret|encryption[_-]?key|master[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|bearer[_-]?token|api[_-]?token|secret[_-]?token|(?:db|database|redis|mysql|postgres(?:ql)?|mongo(?:db)?|smtp|admin|root|auth|app|master)[_-]?pass(?:word|wd)?)["']?\s*[:=]\s*["']?)([^\s"'\x60,;}\r\n]{12,})(["']?)`),
 		replace: func(match string, sub []string, fullText string, matchEnd int) string {
 			if isSeparateDiagnostic(sub[1], sub[2], sub[3], fullText, matchEnd) {
 				return match

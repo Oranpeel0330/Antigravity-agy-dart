@@ -1,8 +1,8 @@
 package filters
 
 import (
+	"agy-dart/internal/lazyre"
 	"fmt"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -11,20 +11,20 @@ import (
 )
 
 var (
-	gradleCmdRE                 = regexp.MustCompile(`(?i)^(?:\.[\\/])?(?:gradlew|gradle)(?:\.bat|\.cmd|\.exe)?(?:\s|$)`)
-	gradleLeadStripRE           = regexp.MustCompile(`(?i)^(?:\.[\\/])?(?:gradlew|gradle)(?:\.bat|\.cmd|\.exe)?(?:\s+|$)`)
-	gradleNoisyTaskRE           = regexp.MustCompile(`(?i)^\s*>\s*Task\s+\S+\s+(?:UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)\s*$`)
-	gradleBareTaskRE            = regexp.MustCompile(`^\s*>\s*Task\s+\S+\s*$`)
-	gradleFailedTaskRE          = regexp.MustCompile(`(?i)^\s*>\s*Task\s+\S+\s+FAILED\s*$`)
-	gradleDownloadOrTransformRE = regexp.MustCompile(`(?i)^\s*(?:Download(?:ing|ed)?\s+https?://|Progress\s*\(|>\s*Transform\s+)`)
-	gradleProgressBarRE         = regexp.MustCompile(`(?i)^\s*(?:<[=-]+>\s*\d+%\s+(?:INITIALIZING|CONFIGURING|EXECUTING|WAITING)\b|>\s*IDLE\s*$)`)
-	gradleBoilerplateRE         = regexp.MustCompile(`(?i)^\s*(?:>\s*Configure project\b|Starting a Gradle Daemon\b|Reusing configuration cache\.|Configuration cache entry (?:reused|stored)\.|Calculating task graph as no cached configuration is available\b)`)
-	gradleTryHeaderRE           = regexp.MustCompile(`^\s*\*\s*Try:\s*$`)
-	gradleTryAdviceRE           = regexp.MustCompile(`(?i)^\s*>\s*(?:Run with --(?:stacktrace|info|debug|scan)\b|Get more help at https?://help\.gradle\.org)`)
-	gradleMilestoneRE           = regexp.MustCompile(`(?i)^\s*(?:BUILD\s+(?:SUCCESSFUL|FAILED)\b|\d+\s+actionable\s+tasks?:|\d+\s+tests?\s+completed\b)`)
-	gradleFailureSectionRE      = regexp.MustCompile(`(?i)^\s*(?:FAILURE:\s+Build failed|\*\s*(?:What went wrong|Where|Exception is):)`)
-	gradleKotlinDiagRE          = regexp.MustCompile(`^\s*[ew]:\s+\S`)
-	gradleInternalStackFrameRE  = regexp.MustCompile(`^\s+at\s+(?:org\.gradle\.internal\.|org\.gradle\.execution\.|org\.gradle\.process\.|org\.gradle\.api\.internal\.|org\.codehaus\.groovy\.|groovy\.lang\.|java\.base/(?:jdk\.internal\.reflect\.|java\.lang\.reflect\.)|sun\.reflect\.)`)
+	gradleCmdRE                 = lazyre.New(`(?i)^(?:\.[\\/])?(?:gradlew|gradle)(?:\.bat|\.cmd|\.exe)?(?:\s|$)`)
+	gradleLeadStripRE           = lazyre.New(`(?i)^(?:\.[\\/])?(?:gradlew|gradle)(?:\.bat|\.cmd|\.exe)?(?:\s+|$)`)
+	gradleNoisyTaskRE           = lazyre.New(`(?i)^\s*>\s*Task\s+\S+\s+(?:UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)\s*$`)
+	gradleBareTaskRE            = lazyre.New(`^\s*>\s*Task\s+\S+\s*$`)
+	gradleFailedTaskRE          = lazyre.New(`(?i)^\s*>\s*Task\s+\S+\s+FAILED\s*$`)
+	gradleDownloadOrTransformRE = lazyre.New(`(?i)^\s*(?:Download(?:ing|ed)?\s+https?://|Progress\s*\(|>\s*Transform\s+)`)
+	gradleProgressBarRE         = lazyre.New(`(?i)^\s*(?:<[=-]+>\s*\d+%\s+(?:INITIALIZING|CONFIGURING|EXECUTING|WAITING)\b|>\s*IDLE\s*$)`)
+	gradleBoilerplateRE         = lazyre.New(`(?i)^\s*(?:>\s*Configure project\b|Starting a Gradle Daemon\b|Reusing configuration cache\.|Configuration cache entry (?:reused|stored)\.|Calculating task graph as no cached configuration is available\b)`)
+	gradleTryHeaderRE           = lazyre.New(`^\s*\*\s*Try:\s*$`)
+	gradleTryAdviceRE           = lazyre.New(`(?i)^\s*>\s*(?:Run with --(?:stacktrace|info|debug|scan)\b|Get more help at https?://help\.gradle\.org)`)
+	gradleMilestoneRE           = lazyre.New(`(?i)^\s*(?:BUILD\s+(?:SUCCESSFUL|FAILED)\b|\d+\s+actionable\s+tasks?:|\d+\s+tests?\s+completed\b)`)
+	gradleFailureSectionRE      = lazyre.New(`(?i)^\s*(?:FAILURE:\s+Build failed|\*\s*(?:What went wrong|Where|Exception is):)`)
+	gradleKotlinDiagRE          = lazyre.New(`^\s*[ew]:\s+\S`)
+	gradleInternalStackFrameRE  = lazyre.New(`^\s+at\s+(?:org\.gradle\.internal\.|org\.gradle\.execution\.|org\.gradle\.process\.|org\.gradle\.api\.internal\.|org\.codehaus\.groovy\.|groovy\.lang\.|java\.base/(?:jdk\.internal\.reflect\.|java\.lang\.reflect\.)|sun\.reflect\.)`)
 )
 
 var gradleReportTasks = map[string]bool{

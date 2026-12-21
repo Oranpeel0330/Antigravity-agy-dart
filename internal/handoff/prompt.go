@@ -1,9 +1,9 @@
 package handoff
 
 import (
+	"agy-dart/internal/lazyre"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,28 +26,28 @@ var handoffGreetingPresets = map[string]greetingPreset{
 }
 
 var (
-	reEdgePunct = regexp.MustCompile(`^[\s,，、:：!！?？。.\-—~～]+|[\s,，、:：!！?？。.\-—~～]+$`)
-	reMultiWS   = regexp.MustCompile(`\s+`)
-	reRedacted  = regexp.MustCompile(`\[REDACTED:[A-Z0-9_]+\]`)
+	reEdgePunct = lazyre.New(`^[\s,，、:：!！?？。.\-—~～]+|[\s,，、:：!！?？。.\-—~～]+$`)
+	reMultiWS   = lazyre.New(`\s+`)
+	reRedacted  = lazyre.New(`\[REDACTED:[A-Z0-9_]+\]`)
 )
 
 type convIDSecretRule struct {
-	re          *regexp.Regexp
+	re          *lazyre.Regexp
 	replacement string
 }
 
 var clientConvIDSecretRules = []convIDSecretRule{
-	{re: regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}\b`), replacement: "[REDACTED:ANTHROPIC_KEY]"},
-	{re: regexp.MustCompile(`\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b`), replacement: "[REDACTED:OPENAI_KEY]"},
-	{re: regexp.MustCompile(`\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b`), replacement: "[REDACTED:STRIPE_KEY]"},
-	{re: regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b`), replacement: "[REDACTED:GITHUB_TOKEN]"},
-	{re: regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{30,}\b`), replacement: "[REDACTED:GOOGLE_API_KEY]"},
-	{re: regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), replacement: "[REDACTED:AWS_ACCESS_KEY]"},
-	{re: regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z-]{10,}\b`), replacement: "[REDACTED:SLACK_TOKEN]"},
-	{re: regexp.MustCompile(`\bhf_[A-Za-z0-9]{25,}\b`), replacement: "[REDACTED:HF_TOKEN]"},
-	{re: regexp.MustCompile(`\bnpm_[A-Za-z0-9]{30,}\b`), replacement: "[REDACTED:NPM_TOKEN]"},
-	{re: regexp.MustCompile(`\bpypi-[A-Za-z0-9_-]{30,}\b`), replacement: "[REDACTED:PYPI_TOKEN]"},
-	{re: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`), replacement: "[REDACTED:JWT]"},
+	{re: lazyre.New(`\bsk-ant-[A-Za-z0-9_-]{20,}\b`), replacement: "[REDACTED:ANTHROPIC_KEY]"},
+	{re: lazyre.New(`\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b`), replacement: "[REDACTED:OPENAI_KEY]"},
+	{re: lazyre.New(`\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b`), replacement: "[REDACTED:STRIPE_KEY]"},
+	{re: lazyre.New(`\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b`), replacement: "[REDACTED:GITHUB_TOKEN]"},
+	{re: lazyre.New(`\bAIza[0-9A-Za-z_-]{30,}\b`), replacement: "[REDACTED:GOOGLE_API_KEY]"},
+	{re: lazyre.New(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), replacement: "[REDACTED:AWS_ACCESS_KEY]"},
+	{re: lazyre.New(`\bxox[baprs]-[0-9A-Za-z-]{10,}\b`), replacement: "[REDACTED:SLACK_TOKEN]"},
+	{re: lazyre.New(`\bhf_[A-Za-z0-9]{25,}\b`), replacement: "[REDACTED:HF_TOKEN]"},
+	{re: lazyre.New(`\bnpm_[A-Za-z0-9]{30,}\b`), replacement: "[REDACTED:NPM_TOKEN]"},
+	{re: lazyre.New(`\bpypi-[A-Za-z0-9_-]{30,}\b`), replacement: "[REDACTED:PYPI_TOKEN]"},
+	{re: lazyre.New(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`), replacement: "[REDACTED:JWT]"},
 }
 
 type GreetingPref struct {

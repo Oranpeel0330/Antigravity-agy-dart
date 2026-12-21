@@ -1,6 +1,7 @@
 package sidecar
 
 import (
+	"agy-dart/internal/lazyre"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -31,8 +31,8 @@ const (
 )
 
 var (
-	reLiveMarkerFile = regexp.MustCompile(`^([1-9]\d{0,9})-([1-9]\d{0,4})-([a-f0-9]{32})\.live$`)
-	reInstanceHeader = regexp.MustCompile(`^(standalone|hosted)/([a-f0-9]{32})$`)
+	reLiveMarkerFile = lazyre.New(`^([1-9]\d{0,9})-([1-9]\d{0,4})-([a-f0-9]{32})\.live$`)
+	reInstanceHeader = lazyre.New(`^(standalone|hosted)/([a-f0-9]{32})$`)
 )
 
 // DashboardInstance represents a running standalone or hosted sidecar dashboard instance.

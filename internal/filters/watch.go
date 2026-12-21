@@ -1,14 +1,14 @@
 package filters
 
 import (
-	"regexp"
+	"agy-dart/internal/lazyre"
 	"strings"
 )
 
 var (
-	watchToolRE = regexp.MustCompile(`(?i)(?:^|[\s;|&])(?:nodemon|ts-node-dev|webpack-dev-server|webpack\s+serve|tsx\s+watch|cargo\s+watch|tsc\s+(?:--watch|-w)(?:\s|$)|jest\s+.*--watch(?:All)?(?:\s|$)|vitest(?:\s+watch)?(?:\s|$)|vite(?:\s+dev)?(?:\s|$)|next\s+dev(?:\s|$)|nuxt\s+dev(?:\s|$)|astro\s+dev(?:\s|$)|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|watch)(?:\s|$)|bun\s+--watch(?:\s|$))`)
-	watchOptRE  = regexp.MustCompile(`(?i)(?:^|\s)--watch(?:=true)?(?:\s|$)`)
-	oneShotRE   = regexp.MustCompile(`(?i)(?:^|\s)(?:--watch=false|--watchAll=false|--run|vitest\s+run|tsc\s+.*--noEmit\s*$)(?:\s|$)`)
+	watchToolRE = lazyre.New(`(?i)(?:^|[\s;|&])(?:nodemon|ts-node-dev|webpack-dev-server|webpack\s+serve|tsx\s+watch|cargo\s+watch|tsc\s+(?:--watch|-w)(?:\s|$)|jest\s+.*--watch(?:All)?(?:\s|$)|vitest(?:\s+watch)?(?:\s|$)|vite(?:\s+dev)?(?:\s|$)|next\s+dev(?:\s|$)|nuxt\s+dev(?:\s|$)|astro\s+dev(?:\s|$)|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|watch)(?:\s|$)|bun\s+--watch(?:\s|$))`)
+	watchOptRE  = lazyre.New(`(?i)(?:^|\s)--watch(?:=true)?(?:\s|$)`)
+	oneShotRE   = lazyre.New(`(?i)(?:^|\s)(?:--watch=false|--watchAll=false|--run|vitest\s+run|tsc\s+.*--noEmit\s*$)(?:\s|$)`)
 )
 
 const watchModeHintText = "Hint: Command matches a watch/dev-server pattern and timed out. Prefer a single-run flag (e.g. '--run', '--watch=false') or increase timeoutSec."

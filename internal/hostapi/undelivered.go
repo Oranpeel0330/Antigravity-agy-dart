@@ -1,10 +1,10 @@
 package hostapi
 
 import (
+	"agy-dart/internal/lazyre"
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -13,8 +13,8 @@ import (
 )
 
 var (
-	reMessageUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
-	reIdleNotice  = regexp.MustCompile(`^\[Notice\]\s+The conversation has been idle for \d+m with background tasks or subagents still running\.(?: You can check their status or stop anything that is stuck or no longer needed\.)?$`)
+	reMessageUUID = lazyre.New(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+	reIdleNotice  = lazyre.New(`^\[Notice\]\s+The conversation has been idle for \d+m with background tasks or subagents still running\.(?: You can check their status or stop anything that is stuck or no longer needed\.)?$`)
 )
 
 // UndeliveredNotice inspects <brainDir>/<convID>/.system_generated/messages/undelivered/

@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"agy-dart/internal/lazyre"
 	"bufio"
 	"context"
 	"crypto/sha256"
@@ -10,7 +11,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -28,8 +28,8 @@ import (
 )
 
 var (
-	terminalCustomHookRE = regexp.MustCompile(`(?i)^(?:EXECUTOR_TERMINATION_REASON_)?TERMINAL_CUSTOM_HOOK$`)
-	headlessPromptRE     = regexp.MustCompile(`(?i)\b(?:invoke_subagent|send_message|subagent\b|headless\s+worker|you\s+are\s+a\s+(?:subagent|worker))\b`)
+	terminalCustomHookRE = lazyre.New(`(?i)^(?:EXECUTOR_TERMINATION_REASON_)?TERMINAL_CUSTOM_HOOK$`)
+	headlessPromptRE     = lazyre.New(`(?i)\b(?:invoke_subagent|send_message|subagent\b|headless\s+worker|you\s+are\s+a\s+(?:subagent|worker))\b`)
 )
 
 type stopHandler struct {

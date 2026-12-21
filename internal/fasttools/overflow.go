@@ -1,9 +1,9 @@
 package fasttools
 
 import (
+	"agy-dart/internal/lazyre"
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"agy-dart/internal/filters"
@@ -18,8 +18,8 @@ import (
 const maxPEMSeamWindowBytes = 16512
 
 var (
-	pemBeginPrivateKeyRE = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----`)
-	pemEndPrivateKeyRE   = regexp.MustCompile(`-----END (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----`)
+	pemBeginPrivateKeyRE = lazyre.New(`-----BEGIN (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----`)
+	pemEndPrivateKeyRE   = lazyre.New(`-----END (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----`)
 )
 
 func scrubHeadSeam(raw string) string {

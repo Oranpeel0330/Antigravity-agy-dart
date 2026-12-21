@@ -1,19 +1,19 @@
 package store
 
 import (
+	"agy-dart/internal/lazyre"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"math"
-	"regexp"
 	"strings"
 
 	"agy-dart/internal/utf8cap"
 )
 
 var (
-	seamShortCJKRE   = regexp.MustCompile(`^[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]{2,4}$`)
-	seamSingleWordRE = regexp.MustCompile(`^[\p{L}\p{N}_-]{5,128}$`)
+	seamShortCJKRE   = lazyre.New(`^[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]{2,4}$`)
+	seamSingleWordRE = lazyre.New(`^[\p{L}\p{N}_-]{5,128}$`)
 )
 
 func isWordSafeSep(b byte) bool {

@@ -1,13 +1,13 @@
 package installer
 
 import (
+	"agy-dart/internal/lazyre"
 	"errors"
 	"fmt"
 	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,16 +17,16 @@ import (
 )
 
 var (
-	dshProfileNameRE  = regexp.MustCompile(`^[A-Za-z0-9_-](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?$`)
-	dshUnmanagedIDRE  = regexp.MustCompile(`(?m)^\s*-\s*id:\s*['"]?(?:mcp-agy-dart-(?:fast|context)|agy-dart-native)['"]?\s*$`)
-	dshUnmanagedSrvRE = regexp.MustCompile(`(?m)^\s*serverName:\s*['"]?agy_dart_(?:fast|context)['"]?\s*$`)
-	yamlIntDecRE      = regexp.MustCompile(`^[-+]?[0-9]+$`)
-	yamlIntOctRE      = regexp.MustCompile(`^0o[0-7]+$`)
-	yamlIntHexRE      = regexp.MustCompile(`^0x[0-9a-fA-F]+$`)
-	yamlFloatRE       = regexp.MustCompile(`^[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?$`)
-	yamlPosInfRE      = regexp.MustCompile(`^\+?\.(?:inf|Inf|INF)$`)
-	yamlNegInfRE      = regexp.MustCompile(`^-\.(?:inf|Inf|INF)$`)
-	yamlNaNRE         = regexp.MustCompile(`^\.(?:nan|NaN|NAN)$`)
+	dshProfileNameRE  = lazyre.New(`^[A-Za-z0-9_-](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?$`)
+	dshUnmanagedIDRE  = lazyre.New(`(?m)^\s*-\s*id:\s*['"]?(?:mcp-agy-dart-(?:fast|context)|agy-dart-native)['"]?\s*$`)
+	dshUnmanagedSrvRE = lazyre.New(`(?m)^\s*serverName:\s*['"]?agy_dart_(?:fast|context)['"]?\s*$`)
+	yamlIntDecRE      = lazyre.New(`^[-+]?[0-9]+$`)
+	yamlIntOctRE      = lazyre.New(`^0o[0-7]+$`)
+	yamlIntHexRE      = lazyre.New(`^0x[0-9a-fA-F]+$`)
+	yamlFloatRE       = lazyre.New(`^[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?$`)
+	yamlPosInfRE      = lazyre.New(`^\+?\.(?:inf|Inf|INF)$`)
+	yamlNegInfRE      = lazyre.New(`^-\.(?:inf|Inf|INF)$`)
+	yamlNaNRE         = lazyre.New(`^\.(?:nan|NaN|NAN)$`)
 )
 
 type dshTarget struct{}
