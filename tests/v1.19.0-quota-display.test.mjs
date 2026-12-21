@@ -664,7 +664,7 @@ test("6. Dashboard HTML/CSS/i18n/app.js renders topbar Gemini quota card, popout
   };
 
   for (const id of [
-    "quota-header-card", "quota-row-5h", "quota-label-5h", "quota-bar-5h", "quota-pct-5h", "quota-reset-5h",
+    "quota-manual-refresh", "quota-header-card", "quota-row-5h", "quota-label-5h", "quota-bar-5h", "quota-pct-5h", "quota-reset-5h",
     "quota-row-wk", "quota-label-wk", "quota-bar-wk", "quota-pct-wk", "quota-reset-wk",
     "popout-quota-strip", "popout-quota-col-5h", "popout-quota-label-5h", "popout-quota-bar-5h", "popout-quota-val-5h",
     "popout-quota-col-wk", "popout-quota-label-wk", "popout-quota-bar-wk", "popout-quota-val-wk"
@@ -749,6 +749,13 @@ test("6. Dashboard HTML/CSS/i18n/app.js renders topbar Gemini quota card, popout
   assert.deepEqual(zhKeys, enKeys, "I18N en and zh dictionaries must keep strict key parity");
 
   // Hidden when unavailable
+  const manual = elements.get("quota-manual-refresh");
+  sandbox.renderQuotaUi({ available: false, manualOnly: true });
+  assert.equal(manual.classList.contains("hidden"), false);
+  sandbox.renderQuotaUi({ available: false });
+  assert.equal(manual.classList.contains("hidden"), true);
+  assert.match(html, /id="quota-manual-refresh"[^>]*onclick="refreshQuotaData\(true\)"/);
+
   sandbox.renderQuotaUi({ available: false, status: "not_installed", gemini: null });
   assert.equal(elements.get("quota-header-card").classList.contains("hidden"), true);
   assert.equal(elements.get("popout-quota-strip").classList.contains("hidden"), true);

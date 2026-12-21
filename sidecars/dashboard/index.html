@@ -108,6 +108,7 @@
 
         <div class="topbar-controls-stack">
           <div class="topbar-pills">
+            <button id="quota-manual-refresh" type="button" class="toggle-chip hidden" data-i18n="quotaClickRefreshTip" onclick="refreshQuotaData(true)">Gemini quota — click to refresh</button>
             <button id="auto-follow-chip" type="button" onclick="toggleStandaloneAutoFollow()" class="toggle-chip is-on auto-follow-chip hidden" data-mode="auto" data-i18n="autoFollowOnLabel" data-i18n-title="autoFollowOnTip" title="Auto-following latest active window — click to lock onto current conversation" aria-pressed="false">Auto-Follow: ON</button>
             <div id="kv-keepalive-group" class="keepalive-group">
               <button id="kv-keepalive-btn" onclick="toggleTtlKeepalive()" class="toggle-chip" data-enabled="0" data-used="0" data-max="1" data-interval="0" data-custom="0" data-cold="0" data-i18n-title="kvKeepaliveTip" title="Off by default. When enabled, sends a message requesting an OK reply about 60s before cache expiry. Each reply uses model input.">Auto-Keepalive: OFF</button>

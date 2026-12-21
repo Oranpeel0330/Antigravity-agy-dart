@@ -1,11 +1,9 @@
 /**
  * Official read-only Antigravity CLI quota fetcher & single-flight coordinator.
  *
- * Uses `agy -p "/usage" --output-format json` (zero token/quota cost, creates no conversation)
- * via direct `spawn` (never shell, `stdio: ["ignore", "pipe", "pipe"]`, `windowsHide: true`,
- * `CI=true`, bounded timeout & stdout buffer), gated by cached `agy --version` + read-only
- * `agy login --status` on CLI `>= 1.5.28` so unauthenticated sessions never launch browser OAuth.
- * Strictly zero external dependencies and fail-open.
+ * Background refresh requires a successful login status check. Older CLIs
+ * refresh on explicit request only. Never retry through print mode, which
+ * may initiate interactive sign-in even with CI set.
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -25,7 +23,7 @@ export const DEFAULT_QUOTA_PREFLIGHT_TIMEOUT_MS = 5 * 1000;
 export const DEFAULT_QUOTA_MAX_BUFFER_BYTES = 64 * 1024;
 export const DEFAULT_QUOTA_PERSISTED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
-const MIN_LOGIN_STATUS_VERSION = [1, 5, 28];
+const USAGE_ARGS = ["usage", "--json"];
 const QUOTA_REQUEST_ALLOWED_KEYS = new Set(["refresh", "reason"]);
 const QUOTA_REQUEST_ALLOWED_REASONS = new Set(["manual", "reset_crossed"]);
 const EPOCH_RESET_FLOOR_MS = 86_400_000; // Treat 1970-01-01 sentinel as unused / no active countdown
@@ -50,11 +48,11 @@ export function parseAgyVersion(rawText) {
   return [Number(match[1]), Number(match[2]), Number(match[3])];
 }
 
-export function supportsAgyLoginStatus(versionTuple) {
+function versionAtLeast(versionTuple, minimum) {
   if (!Array.isArray(versionTuple) || versionTuple.length < 3) return false;
   for (let i = 0; i < 3; i += 1) {
     const cur = Number(versionTuple[i]);
-    const min = MIN_LOGIN_STATUS_VERSION[i];
+    const min = minimum[i];
     if (!Number.isFinite(cur)) return false;
     if (cur > min) return true;
     if (cur < min) return false;
@@ -62,12 +60,11 @@ export function supportsAgyLoginStatus(versionTuple) {
   return true;
 }
 
-/**
- * Build child env for background `agy` probes:
- * - `AGY_CLI_DISABLE_AUTO_UPDATE=true`: skips `--bg-updater` -> `--version` (Issue #17 console flashes).
- * - `CI=true`: forces Antigravity CLI headless mode to fail fast with `authentication required`
- *   instead of launching a browser Google OAuth flow and blocking for an authorization code (Issue #43).
- */
+export function supportsAgyLoginStatus(versionTuple) {
+  return versionAtLeast(versionTuple, [1, 5, 28]);
+}
+
+// Suppress the updater and request noninteractive execution. CI alone cannot prevent OAuth.
 export function buildQuotaExecEnv(baseEnv = process.env) {
   const out = {};
   if (baseEnv && typeof baseEnv === "object") {
@@ -299,7 +296,7 @@ function hasActivePoolBucket(pool) {
 }
 
 /**
- * Parse stdout from `agy -p "/usage" --output-format json`.
+ * Both quota command variants return the same structured output.
  */
 export function parseAgyUsageOutput(rawStdout, { nowMs = Date.now() } = {}) {
   const text = typeof rawStdout === "string" ? rawStdout.trim() : "";
@@ -539,18 +536,14 @@ export function runQuotaSubprocess(binPath, args, opts = {}) {
   });
 }
 
-/**
- * Create a cached read-only preflight check for `agy` CLI authentication status.
- * Checks `agy --version` once per binary path; on CLI `>= 1.5.28`, runs `agy login --status`
- * (exits 0 when signed in, 1 otherwise without launching a browser) before allowing `/usage`.
- */
+// Cache only successful version probes. Login state may change between calls.
 export function createDefaultAuthPreflight({
   execFileFn = null,
   preflightTimeoutMs = DEFAULT_QUOTA_PREFLIGHT_TIMEOUT_MS
 } = {}) {
   const runner = execFileFn || runQuotaSubprocess;
   let cachedBinPath = "";
-  let cachedVersion = undefined; // undefined = unprobed, null = unknown/unparseable, [maj, min, pat] = parsed
+  let cachedVersion;
 
   async function probeVersion(binPath, childEnv, timeoutMs) {
     if (cachedBinPath === binPath && cachedVersion !== undefined) {
@@ -567,22 +560,22 @@ export function createDefaultAuthPreflight({
     if (err && err.code === "ENOENT") {
       return { notInstalled: true, version: null };
     }
-    const parsedVer = parseAgyVersion(`${stdout || ""}\n${stderr || ""}`);
-    const isTimeout = Boolean(err?.killed || err?.code === "ETIMEDOUT");
-    if (parsedVer || (!err && !isTimeout)) {
+    const version = err ? null : parseAgyVersion(`${stdout || ""}\n${stderr || ""}`);
+    if (version) {
       cachedBinPath = binPath;
-      cachedVersion = parsedVer;
+      cachedVersion = version;
     }
-    return { notInstalled: false, version: parsedVer };
+    return { version };
   }
 
   async function check({ binPath, env: childEnv, timeoutMs = preflightTimeoutMs } = {}) {
-    const verRes = await probeVersion(binPath, childEnv, timeoutMs);
-    if (verRes.notInstalled) {
-      return { ok: false, status: "not_installed", supportsLoginStatus: false };
-    }
-    if (!supportsAgyLoginStatus(verRes.version)) {
-      return { ok: true, checked: false, supportsLoginStatus: false };
+    const { version, notInstalled } = await probeVersion(binPath, childEnv, timeoutMs);
+    if (notInstalled) return { ok: false, status: "not_installed", supportsLoginStatus: false };
+    if (!version) return { ok: false, status: "error", reason: "version_unavailable" };
+    // Print-mode quota was not a read-only command before CLI 1.1.11.
+    if (!versionAtLeast(version, [1, 1, 11])) return { ok: false, status: "unavailable" };
+    if (!supportsAgyLoginStatus(version)) {
+      return { ok: true, checked: false, supportsLoginStatus: false, legacyPrint: !versionAtLeast(version, [1, 5, 22]) };
     }
 
     const statusTimeout = Math.min(Math.max(1000, timeoutMs || preflightTimeoutMs), preflightTimeoutMs);
@@ -681,8 +674,7 @@ export function createQuotaCoordinator({
     lastManualAttemptAt: 0,
     lastError: "",
     stale: false,
-    authBlocked: false,
-    authCanRecheckSafely: false,
+    manualOnly: false,
     consecutiveErrors: 0,
     consecutiveTimeouts: 0,
     gemini: null,
@@ -701,10 +693,6 @@ export function createQuotaCoordinator({
       return Math.min(cap, Math.max(expGap, timeoutFloor));
     }
     return autoCooldownMs;
-  }
-
-  function isAutoProbeLatched() {
-    return state.authBlocked && !state.authCanRecheckSafely;
   }
 
   function safeEnabled() {
@@ -798,6 +786,7 @@ export function createQuotaCoordinator({
     return {
       available,
       status: available ? (state.stale ? "stale" : "ok") : state.status,
+      manualOnly: state.manualOnly,
       refreshing: Boolean(inFlight),
       fetchedAt: state.fetchedAt,
       stale: available && state.stale,
@@ -830,17 +819,16 @@ export function createQuotaCoordinator({
     };
   }
 
-  async function executeFetchOnce() {
+  async function executeFetchOnce(isManual) {
     const nowMs = nowFn();
     state.lastAttemptAt = nowMs;
+    state.manualOnly = false;
 
     const resolver = resolveBinaryFn || (() => resolveAgyBinary({ env, platform }));
     const binPath = resolver();
     if (!binPath) {
       state.status = "not_installed";
       state.lastError = "";
-      state.authBlocked = false;
-      state.authCanRecheckSafely = false;
       state.consecutiveErrors = 0;
       state.consecutiveTimeouts = 0;
       state.stale = hasActivePoolBucket(state.gemini);
@@ -848,6 +836,7 @@ export function createQuotaCoordinator({
     }
 
     const childEnv = buildQuotaExecEnv(env);
+    let usageArgs = USAGE_ARGS;
     if (typeof activeAuthCheck === "function") {
       let preflight = null;
       try {
@@ -855,22 +844,25 @@ export function createQuotaCoordinator({
       } catch {
         preflight = { ok: false, status: "error", reason: "auth_preflight_failed" };
       }
-      if (preflight && preflight.ok === false) {
-        if (preflight.status === "not_installed") {
+      state.manualOnly = preflight?.checked === false;
+      if (state.manualOnly && !isManual) {
+        state.status = "unavailable";
+        state.stale = hasActivePoolBucket(state.gemini);
+        return buildSnapshot();
+      }
+      if (isManual && preflight?.legacyPrint) usageArgs = ["-p", "/usage", "--output-format", "json"];
+      if (!preflight?.ok) {
+        if (preflight?.status === "not_installed") {
           state.status = "not_installed";
           state.lastError = "";
-          state.authBlocked = false;
-          state.authCanRecheckSafely = false;
           state.consecutiveErrors = 0;
           state.consecutiveTimeouts = 0;
           state.stale = hasActivePoolBucket(state.gemini);
           return buildSnapshot();
         }
-        if (preflight.status === "auth_required" || preflight.status === "unavailable") {
+        if (preflight?.status === "auth_required" || preflight?.status === "unavailable") {
           state.status = "unavailable";
           state.lastError = "";
-          state.authBlocked = true;
-          state.authCanRecheckSafely = Boolean(preflight.supportsLoginStatus);
           state.consecutiveErrors = 0;
           state.consecutiveTimeouts = 0;
           state.gemini = null;
@@ -882,15 +874,15 @@ export function createQuotaCoordinator({
         }
         state.status = "error";
         state.consecutiveErrors += 1;
-        if (preflight.isTimeout) state.consecutiveTimeouts += 1;
-        state.lastError = preflight.isTimeout ? "timeout" : String(preflight.reason || "auth_preflight_failed").slice(0, 100);
+        if (preflight?.isTimeout) state.consecutiveTimeouts += 1;
+        state.lastError = preflight?.isTimeout ? "timeout" : String(preflight?.reason || "auth_preflight_failed").slice(0, 100);
         state.stale = hasActivePoolBucket(state.gemini);
         return buildSnapshot();
       }
     }
 
     const runner = execFileFn || runQuotaSubprocess;
-    const { err, stdout, stderr } = await runner(binPath, ["-p", "/usage", "--output-format", "json"], {
+    const { err, stdout, stderr } = await runner(binPath, usageArgs, {
       timeout: timeoutMs,
       maxBuffer: DEFAULT_QUOTA_MAX_BUFFER_BYTES,
       windowsHide: true,
@@ -906,8 +898,6 @@ export function createQuotaCoordinator({
       state.thirdParty = parsed.thirdParty;
       state.stale = false;
       state.lastError = "";
-      state.authBlocked = false;
-      state.authCanRecheckSafely = false;
       state.consecutiveErrors = 0;
       state.consecutiveTimeouts = 0;
       persistToStore();
@@ -936,18 +926,14 @@ export function createQuotaCoordinator({
     if (isNotFound) {
       state.status = "not_installed";
       state.lastError = "";
-      state.authBlocked = false;
-      state.authCanRecheckSafely = false;
       state.consecutiveErrors = 0;
       state.consecutiveTimeouts = 0;
       state.stale = hasActivePoolBucket(state.gemini);
     } else if (isUnavailable) {
       state.status = "unavailable";
       state.lastError = "";
-      state.authBlocked = isAuthFailure;
-      // Auth failure surfaced directly from `/usage` (CLI <1.5.28 or revoked token that slipped past
-      // `login --status`): latch auto-retries off so background polling never triggers OAuth loops.
-      state.authCanRecheckSafely = false;
+      // A failed sign-in during usage requires an explicit retry, even on modern CLIs.
+      if (isAuthFailure) state.manualOnly = true;
       state.consecutiveErrors = 0;
       state.consecutiveTimeouts = 0;
       state.gemini = null;
@@ -990,7 +976,7 @@ export function createQuotaCoordinator({
       }
       state.lastManualAttemptAt = nowMs;
     } else {
-      if (!force && isAutoProbeLatched()) {
+      if (state.manualOnly) {
         return Promise.resolve(buildSnapshot());
       }
       if (reason === "reset_crossed" && !force && !hasResetBoundaryCrossed(state.gemini, state.fetchedAt, nowMs)) {
@@ -1006,7 +992,7 @@ export function createQuotaCoordinator({
     let task = null;
     const run = async () => {
       try {
-        await executeFetchOnce();
+        await executeFetchOnce(isManual);
       } catch {
         state.status = "error";
         state.consecutiveErrors += 1;
@@ -1055,7 +1041,7 @@ export function createQuotaCoordinator({
       }
     }
 
-    if (isAutoProbeLatched()) {
+    if (state.manualOnly) {
       return false;
     }
 
@@ -1084,13 +1070,12 @@ export function createQuotaCoordinator({
       } catch {}
     }
     state.status = "idle";
+    state.manualOnly = false;
     state.fetchedAt = 0;
     state.lastAttemptAt = 0;
     state.lastManualAttemptAt = 0;
     state.lastError = "";
     state.stale = false;
-    state.authBlocked = false;
-    state.authCanRecheckSafely = false;
     state.consecutiveErrors = 0;
     state.consecutiveTimeouts = 0;
     state.gemini = null;

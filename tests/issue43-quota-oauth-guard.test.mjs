@@ -74,8 +74,8 @@ test("2. Issue #43: version parsing & createDefaultAuthPreflight gate login --st
   });
   const oldRes1 = await oldPreflight({ binPath: "/bin/agy", env: { CI: "true" } });
   const oldRes2 = await oldPreflight({ binPath: "/bin/agy", env: { CI: "true" } });
-  assert.deepEqual(oldRes1, { ok: true, checked: false, supportsLoginStatus: false });
-  assert.deepEqual(oldRes2, { ok: true, checked: false, supportsLoginStatus: false });
+  assert.deepEqual(oldRes1, { ok: true, checked: false, supportsLoginStatus: false, legacyPrint: false });
+  assert.deepEqual(oldRes2, oldRes1);
   assert.equal(oldCalls.length, 1, "--version must be cached per binPath");
   assert.deepEqual(oldCalls[0], ["--version"]);
 
@@ -142,6 +142,106 @@ test("2. Issue #43: version parsing & createDefaultAuthPreflight gate login --st
   assert.equal(missingRes.status, "not_installed");
 });
 
+function probeCoordinator(run) {
+  return createQuotaCoordinator({
+    resolveBinaryFn: () => "/bin/agy",
+    authCheckFn: createDefaultAuthPreflight({ execFileFn: run }),
+    execFileFn: run,
+    allowInTest: true
+  });
+}
+
+test("Issue #43: an unknown or failed version probe never starts a prompt, and can recover", async () => {
+  for (const failure of [
+    { stdout: "unknown" },
+    { err: { code: "ETIMEDOUT", killed: true }, stdout: "1.6.1" },
+    { err: { code: 1 }, stderr: "failed to detect 1.5.21" }
+  ]) {
+    const calls = [];
+    let version = failure;
+    const quota = probeCoordinator(async (_, args) => {
+      calls.push(args.join(" "));
+      if (args[0] === "--version") return version;
+      if (args[0] === "login") return { stdout: "Signed in" };
+      return { stdout: SAMPLE_USAGE_JSON };
+    });
+    await quota.triggerStartup();
+    await quota.refresh({ reason: "manual" });
+    assert.deepEqual(calls, ["--version", "--version"]);
+    version = { stdout: "1.6.1" };
+    assert.equal((await quota.refresh({ reason: "manual", force: true })).available, true);
+    assert.deepEqual(calls.slice(2), ["--version", "login --status", "usage --json"]);
+  }
+});
+
+test("Issue #43: legacy quota works by explicit click only, even across restarts and reset boundaries", async () => {
+  for (const [v, expected] of [
+    ["1.1.10", null], ["1.1.11", "-p /usage --output-format json"], ["1.5.21", "-p /usage --output-format json"],
+    ["1.5.22", "usage --json"], ["1.5.27", "usage --json"]
+  ]) {
+    const calls = [];
+    const run = async (_, args) => {
+      if (args[0] === "--version") return { stdout: v };
+      calls.push(args.join(" "));
+      return { stdout: SAMPLE_USAGE_JSON };
+    };
+    for (let i = 0; i < 2; i++) await probeCoordinator(run).triggerStartup();
+    const q = probeCoordinator(run);
+    const start = await q.triggerStartup();
+    await q.refresh({ reason: "activity", force: true });
+    assert.deepEqual(calls, [], v);
+    assert.equal(Boolean(start.manualOnly), Boolean(expected), v);
+    const manual = await q.refresh({ reason: "manual" });
+    if (expected) {
+      assert.equal(manual.gemini.fiveHour.remainingPct, 88);
+      assert.equal(manual.gemini.weekly.remainingPct, 64);
+      assert.equal(manual.manualOnly, true);
+      assert.equal(q.getIslandQuotaSnapshot().gemini.weekly.remainingPct, 64);
+    }
+    await q.refresh({ reason: "reset_crossed", force: true });
+    assert.deepEqual(calls, expected ? [expected] : [], v);
+  }
+});
+
+test("Issue #43: expired login or failed usage never falls back to print mode", async () => {
+  for (const result of [
+    { err: { code: 1 }, stderr: "authentication required" },
+    { err: { code: "ETIMEDOUT" } },
+    { stdout: "invalid response" }
+  ]) {
+    const calls = [];
+    const q = probeCoordinator(async (_, args) => {
+      calls.push(args.join(" "));
+      if (args[0] === "--version") return { stdout: "1.5.28" };
+      if (args[0] === "login") return { stdout: "Signed in" };
+      return result;
+    });
+    assert.equal((await q.triggerStartup()).available, false);
+    assert.deepEqual(calls, ["--version", "login --status", "usage --json"]);
+  }
+});
+
+test("Issue #43: expired login leaves a manual retry until quota recovers", async () => {
+  let signedIn = false;
+  const calls = [];
+  const q = probeCoordinator(async (_, args) => {
+    calls.push(args.join(" "));
+    if (args[0] === "--version") return { stdout: "1.6.1" };
+    if (args[0] === "login") return { stdout: "Signed in" };
+    return signedIn ? { stdout: SAMPLE_USAGE_JSON } : { err: { code: 1 }, stderr: "authentication required" };
+  });
+  const expired = await q.triggerStartup();
+  assert.equal(expired.available, false);
+  assert.equal(expired.manualOnly, true);
+  signedIn = true;
+  await q.refresh({ reason: "activity", force: true });
+  assert.deepEqual(calls, ["--version", "login --status", "usage --json"]);
+  const recovered = await q.refresh({ reason: "manual" });
+  assert.equal(recovered.available, true);
+  assert.equal(recovered.manualOnly, false);
+  assert.deepEqual(calls.slice(3), ["login --status", "usage --json"]);
+});
+
 test("3. Issue #43: logged-out CLI >= 1.5.28 never executes `/usage`, rechecks safely via `login --status`, and auto-recovers after `agy login`", async () => {
   let clockMs = Date.parse("2026-12-15T16:00:00Z");
   let isSignedIn = false;
@@ -160,7 +260,7 @@ test("3. Issue #43: logged-out CLI >= 1.5.28 never executes `/usage`, rechecks s
         ? { err: null, stdout: "Signed in as newaccount@gmail.com (Google OAuth).\n", stderr: "" }
         : { err: Object.assign(new Error("exit 1"), { code: 1 }), stdout: "Not signed in.\n", stderr: "" };
     }
-    if (args[0] === "-p" && args[1] === "/usage") {
+    if (args.join(" ") === "usage --json") {
       return { err: null, stdout: SAMPLE_USAGE_JSON, stderr: "" };
     }
     throw new Error(`Unexpected command: ${JSON.stringify(args)}`);
@@ -184,7 +284,7 @@ test("3. Issue #43: logged-out CLI >= 1.5.28 never executes `/usage`, rechecks s
   assert.equal(startupSnap.available, false);
   assert.equal(startupSnap.status, "unavailable");
   assert.equal(metaMap.get(QUOTA_META_KEY), "", "auth_required must clear stale persisted quota cache");
-  assert.equal(calls.filter((c) => c.args[0] === "-p").length, 0, "must NEVER run `-p /usage` when login --status fails");
+  assert.equal(calls.filter((c) => ["-p", "usage"].includes(c.args[0])).length, 0, "must NEVER run `-p /usage` when login --status fails");
   assert.equal(calls[0].env.CI, "true");
   assert.equal(calls[0].env.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
 
@@ -198,7 +298,7 @@ test("3. Issue #43: logged-out CLI >= 1.5.28 never executes `/usage`, rechecks s
   clockMs += 250_000;
   assert.equal(coord.maybeTriggerOnActivity("conv-1:3:3000:3", "stats"), true);
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(calls.filter((c) => c.args[0] === "-p").length, 0);
+  assert.equal(calls.filter((c) => ["-p", "usage"].includes(c.args[0])).length, 0);
   assert.equal(calls.filter((c) => c.args[0] === "login").length, 2);
 
   // User signs in via `agy login` -> next activity check after backoff auto-recovers quota
@@ -210,7 +310,7 @@ test("3. Issue #43: logged-out CLI >= 1.5.28 never executes `/usage`, rechecks s
   assert.equal(recovered.available, true);
   assert.equal(recovered.status, "ok");
   assert.equal(recovered.gemini.fiveHour.remainingPct, 88);
-  assert.equal(calls.filter((c) => c.args[0] === "-p").length, 1);
+  assert.deepEqual(calls.slice(-2).map(c => c.args), [["login", "--status"], ["usage", "--json"]]);
 });
 
 test("4. Issue #43: OAuth / auth errors from `/usage` (plain-text stdout, JSON error, stderr, or partial timeout) latch auto-retries OFF", async () => {
@@ -442,6 +542,9 @@ test("7. Issue #43: dashboard refreshData(true) does not auto-retry /api/quota o
     vm.runInContext(`cachedQuotaState = { available: false, status: ${JSON.stringify(status)} }; refreshData(true);`, sandbox);
   }
   assert.equal(quotaPosts.length, 0, "unrelated refreshData(true) must not poke /api/quota while quota is unavailable/errored");
+
+  vm.runInContext("cachedQuotaState = { available: true, manualOnly: true }; refreshData(true);", sandbox);
+  assert.equal(quotaPosts.length, 0, "unrelated panel actions must not launch the legacy command");
 
   // When quota IS available, manual refreshData(true) still refreshes it
   vm.runInContext("cachedQuotaState = { available: true, status: 'ok' }; refreshData(true);", sandbox);

@@ -3744,7 +3744,7 @@
         manual &&
         !fromStartup &&
         cachedQuotaState &&
-        cachedQuotaState.available
+        cachedQuotaState.available && !cachedQuotaState.manualOnly
       ) {
         void refreshQuotaData(true);
       }
@@ -11823,6 +11823,11 @@
     function renderQuotaUi(quota = cachedQuotaState, { nowMs = Date.now() } = {}) {
       const cardEl = document.getElementById('quota-header-card');
       const popEl = document.getElementById('popout-quota-strip');
+      const manual = document.getElementById('quota-manual-refresh');
+      if (manual) {
+        if (quota?.manualOnly && !quota.available) manual.classList.remove('hidden');
+        else manual.classList.add('hidden');
+      }
       if (!cardEl && !popEl) return;
 
       const gem = quota && quota.available && quota.gemini ? quota.gemini : null;
@@ -11921,7 +11926,7 @@
       const crossed =
         (b5h && b5h.resetAtMs > 0 && nowMs >= b5h.resetAtMs && quota.fetchedAt > 0 && quota.fetchedAt < b5h.resetAtMs) ||
         (bWk && bWk.resetAtMs > 0 && nowMs >= bWk.resetAtMs && quota.fetchedAt > 0 && quota.fetchedAt < bWk.resetAtMs);
-      if (crossed && !isRefreshing && nowMs - lastQuotaResetAutoTriggerMs >= 180000) {
+      if (crossed && !quota.manualOnly && !isRefreshing && nowMs - lastQuotaResetAutoTriggerMs >= 180000) {
         lastQuotaResetAutoTriggerMs = nowMs;
         void refreshQuotaData(false);
       }
