@@ -1827,3 +1827,63 @@ func (p *Pool) GetOrBuild(root pathutil.Abs) (*Workspace, error) {
 	<-fl.done
 	return fl.ws, fl.err
 }
+
+// WaitBrief returns the loaded workspace immediately if warm. Otherwise it only waits up to
+// maxWait when a persisted snapshot file exists on disk so cold builds never block callers.
+func (p *Pool) WaitBrief(root pathutil.ConfirmedRoot, maxWait time.Duration) *Workspace {
+	if p == nil {
+		return nil
+	}
+	realRoot := root.Real()
+	if realRoot == "" {
+		return nil
+	}
+	key := NormalizeRoot(realRoot)
+	p.mu.Lock()
+	if ws := p.entries[key]; ws != nil {
+		p.seq++
+		ws.lastSeq = p.seq
+		p.mu.Unlock()
+		return ws
+	}
+	snapDir := p.snapshotDir
+	p.mu.Unlock()
+
+	if snapDir == "" || maxWait <= 0 {
+		return nil
+	}
+	snapPath := snapshotPathForKey(snapDir, key)
+	if st, err := os.Stat(snapPath); err != nil || st.IsDir() {
+		return nil
+	}
+
+	p.mu.Lock()
+	if ws := p.entries[key]; ws != nil {
+		p.seq++
+		ws.lastSeq = p.seq
+		p.mu.Unlock()
+		return ws
+	}
+	fl, _ := p.startFlightLocked(key, realRoot)
+	p.mu.Unlock()
+
+	timer := time.NewTimer(maxWait)
+	defer timer.Stop()
+	select {
+	case <-fl.done:
+		if fl.err != nil {
+			return nil
+		}
+		p.mu.Lock()
+		if ws := p.entries[key]; ws != nil {
+			p.seq++
+			ws.lastSeq = p.seq
+			p.mu.Unlock()
+			return ws
+		}
+		p.mu.Unlock()
+		return fl.ws
+	case <-timer.C:
+		return nil
+	}
+}

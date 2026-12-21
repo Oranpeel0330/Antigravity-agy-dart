@@ -13,6 +13,7 @@ import (
 
 type queryExecer interface {
 	Exec(query string, args ...any) (sql.Result, error)
+	Prepare(query string) (*sql.Stmt, error)
 	Query(query string, args ...any) (*sql.Rows, error)
 	QueryRow(query string, args ...any) *sql.Row
 }
@@ -24,6 +25,10 @@ type connQE struct {
 
 func (c connQE) Exec(query string, args ...any) (sql.Result, error) {
 	return c.conn.ExecContext(c.ctx, query, args...)
+}
+
+func (c connQE) Prepare(query string) (*sql.Stmt, error) {
+	return c.conn.PrepareContext(c.ctx, query)
 }
 
 func (c connQE) Query(query string, args ...any) (*sql.Rows, error) {

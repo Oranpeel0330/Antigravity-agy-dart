@@ -696,3 +696,86 @@ func TestIntersectSortedGallopingAndFastTrigrams(t *testing.T) {
 		}
 	}
 }
+
+func TestPoolWaitBriefSnapshotGated(t *testing.T) {
+	t.Run("no_snapshot_returns_immediately_even_during_slow_build", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\nfunc ColdToken() {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		confirmed, err := pathutil.ConfirmRoot(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapDir := t.TempDir()
+		pool := NewPool(2, DefaultFullBudgetBytes)
+		pool.SetSnapshotDir(snapDir)
+
+		key := NormalizeRoot(confirmed.Real())
+		slowFlight := &buildFlight{done: make(chan struct{})}
+		pool.mu.Lock()
+		pool.inflight[key] = slowFlight
+		pool.mu.Unlock()
+		defer close(slowFlight.done)
+
+		start := time.Now()
+		got := pool.WaitBrief(confirmed, 150*time.Millisecond)
+		elapsed := time.Since(start)
+		if got != nil {
+			t.Fatalf("expected nil when no snapshot exists on disk, got %v", got)
+		}
+		if elapsed >= 5*time.Millisecond {
+			t.Fatalf("WaitBrief blocked on cold build with no snapshot: elapsed=%v (>= 5ms)", elapsed)
+		}
+	})
+
+	t.Run("valid_snapshot_waits_and_returns_workspace", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "warm.go"), []byte("package warm\nconst WarmSnapshotSentinel = 42\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		confirmed, err := pathutil.ConfirmRoot(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws, err := BuildWorkspace(confirmed.Real(), DefaultFullBudgetBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapDir := t.TempDir()
+		snapPath := snapshotPathForKey(snapDir, NormalizeRoot(confirmed.Real()))
+		if err := ws.SaveSnapshot(snapPath); err != nil {
+			t.Fatal(err)
+		}
+
+		pool := NewPool(2, DefaultFullBudgetBytes)
+		pool.SetSnapshotDir(snapDir)
+
+		got := pool.WaitBrief(confirmed, 500*time.Millisecond)
+		if got == nil {
+			t.Fatal("expected WaitBrief to wait for snapshot reload and return ready workspace")
+		}
+		cands, ok := got.LookupCandidates("WarmSnapshotSentinel", true)
+		if !ok || len(cands) != 1 {
+			t.Fatalf("reloaded workspace missing WarmSnapshotSentinel: ok=%v cands=%v", ok, cands)
+		}
+
+		start := time.Now()
+		gotWarm := pool.WaitBrief(confirmed, 150*time.Millisecond)
+		if gotWarm != got || time.Since(start) >= 5*time.Millisecond {
+			t.Fatalf("expected immediate warm hit from WaitBrief: same=%v elapsed=%v", gotWarm == got, time.Since(start))
+		}
+	})
+
+	t.Run("empty_snapshot_dir_returns_nil_without_blocking", func(t *testing.T) {
+		dir := t.TempDir()
+		confirmed, err := pathutil.ConfirmRoot(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool := NewPool(2, DefaultFullBudgetBytes)
+		if got := pool.WaitBrief(confirmed, 150*time.Millisecond); got != nil {
+			t.Fatalf("expected nil with no snapshotDir configured, got %v", got)
+		}
+	})
+}

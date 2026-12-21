@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"agy-dart/internal/ignore"
 	"agy-dart/internal/index"
@@ -151,7 +152,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	var ws *index.Workspace
 	var poolRev uint64
 	if d.Pool != nil {
-		ws = d.Pool.Get(root.Real())
+		ws = d.Pool.WaitBrief(root, 150*time.Millisecond)
 		if ws == nil {
 			poolRev = d.Pool.Revision(root.Real())
 			d.Pool.EnsureAsync(root.Real())

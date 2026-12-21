@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -436,5 +439,137 @@ func TestUpdateOnceFailsFastWhenLocked(t *testing.T) {
 	})
 	if err == nil || !isBusyError(err) {
 		t.Fatalf("expected SQLITE_BUSY error from UpdateOnce, got %v", err)
+	}
+}
+
+func TestIndexContentMultiChunkParity(t *testing.T) {
+	db := openTestDB(t)
+	var userVer int
+	if err := db.raw.QueryRow("PRAGMA user_version").Scan(&userVer); err != nil || userVer != CurrentSchemaUserVersion {
+		t.Fatalf("user_version=%d err=%v, want %d", userVer, err, CurrentSchemaUserVersion)
+	}
+
+	const numChunks = 72
+	isMD := true
+	var b strings.Builder
+	filler := strings.Repeat("filler payload line for chunk boundary splitting.\n", 20)
+	for i := 0; i < numChunks; i++ {
+		fmt.Fprintf(&b, "## Section %02d\n\nuniqtkn_%02d sub_tri_token_%02d\n\n%s\n", i, i, i, filler)
+	}
+	content := b.String()
+	wantSum := sha256.Sum256([]byte(content))
+	wantHash := hex.EncodeToString(wantSum[:])
+
+	ref, err := db.IndexContent(IndexInput{
+		SessionID:  "sess-multi",
+		Worktree:   "/repo",
+		Kind:       "doc",
+		Label:      "large.md",
+		Content:    content,
+		IsMarkdown: &isMD,
+		Dedup:      true,
+	})
+	if err != nil {
+		t.Fatalf("IndexContent: %v", err)
+	}
+	if ref.ChunkCount <= 64 {
+		t.Fatalf("expected >64 chunks, got %d", ref.ChunkCount)
+	}
+	if ref.BytesTotal != len(content) {
+		t.Fatalf("BytesTotal=%d, want %d", ref.BytesTotal, len(content))
+	}
+	if ref.ContentHash != wantHash {
+		t.Fatalf("ContentHash=%q, want %q", ref.ContentHash, wantHash)
+	}
+	if ref.Deduplicated {
+		t.Fatal("expected initial index not deduplicated")
+	}
+
+	var porterRows, triRows int
+	if err := db.raw.QueryRow("SELECT COUNT(*) FROM chunks WHERE source_id = ?", ref.SourceID).Scan(&porterRows); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.raw.QueryRow("SELECT COUNT(*) FROM chunks_tri WHERE source_id = ?", ref.SourceID).Scan(&triRows); err != nil {
+		t.Fatal(err)
+	}
+	if porterRows != ref.ChunkCount || triRows != ref.ChunkCount {
+		t.Fatalf("row count mismatch: porter=%d tri=%d want=%d", porterRows, triRows, ref.ChunkCount)
+	}
+
+	dedupRef, err := db.IndexContent(IndexInput{
+		SessionID:  "sess-multi",
+		Worktree:   "/repo",
+		Kind:       "doc",
+		Label:      "large.md",
+		Content:    content,
+		IsMarkdown: &isMD,
+		Dedup:      true,
+	})
+	if err != nil || !dedupRef.Deduplicated || dedupRef.SourceID != ref.SourceID {
+		t.Fatalf("expected dedup hit for %s, got %+v err=%v", ref.SourceID, dedupRef, err)
+	}
+
+	for _, idx := range []int{0, 36, numChunks - 1} {
+		qPorter := fmt.Sprintf("uniqtkn_%02d", idx)
+		res, err := db.Search(SearchQuery{
+			Queries:   []string{qPorter},
+			SessionID: "sess-multi",
+			Scope:     "session",
+			Limit:     5,
+		})
+		if err != nil || len(res.Hits) == 0 {
+			t.Fatalf("porter search %q failed: hits=%d err=%v", qPorter, len(res.Hits), err)
+		}
+		if !strings.Contains(res.Hits[0].Title, fmt.Sprintf("Section %02d", idx)) {
+			t.Fatalf("porter hit title=%q missing Section %02d", res.Hits[0].Title, idx)
+		}
+
+		qTri := fmt.Sprintf("tri_token_%02d", idx)
+		triRes, err := db.Search(SearchQuery{
+			Queries:   []string{qTri},
+			SessionID: "sess-multi",
+			Scope:     "session",
+			Limit:     5,
+		})
+		if err != nil || len(triRes.Hits) == 0 {
+			t.Fatalf("trigram search %q failed: hits=%d err=%v", qTri, len(triRes.Hits), err)
+		}
+		if !strings.Contains(triRes.Hits[0].Snippet, qTri) {
+			t.Fatalf("trigram hit snippet=%q missing %q", triRes.Hits[0].Snippet, qTri)
+		}
+
+		if idx == 36 {
+			win, err := db.ChunkWindow(ChunkWindowQuery{
+				SourceID:  ref.SourceID,
+				Ord:       res.Hits[0].Ord,
+				Around:    1,
+				SessionID: "sess-multi",
+				Scope:     "session",
+			})
+			if err != nil || win == nil || len(win.Chunks) != 3 {
+				t.Fatalf("ChunkWindow around middle chunk: win=%+v err=%v", win, err)
+			}
+		}
+	}
+
+	replacedRef, err := db.IndexContent(IndexInput{
+		SessionID:  "sess-multi",
+		Worktree:   "/repo",
+		Kind:       "doc",
+		Label:      "large.md",
+		Content:    "# Replaced\n\nreplacement_sentinel_999\n",
+		SourceID:   ref.SourceID,
+		IsMarkdown: &isMD,
+	})
+	if err != nil || replacedRef.ChunkCount != 1 {
+		t.Fatalf("replace IndexContent=%+v err=%v", replacedRef, err)
+	}
+	oldRes, err := db.Search(SearchQuery{Queries: []string{"uniqtkn_36"}, SessionID: "sess-multi", Scope: "session"})
+	if err != nil || len(oldRes.Hits) != 0 {
+		t.Fatalf("expected old chunk removed after replace, got hits=%d err=%v", len(oldRes.Hits), err)
+	}
+	newRes, err := db.Search(SearchQuery{Queries: []string{"replacement_sentinel_999"}, SessionID: "sess-multi", Scope: "session"})
+	if err != nil || len(newRes.Hits) != 1 {
+		t.Fatalf("expected new chunk found after replace, got hits=%d err=%v", len(newRes.Hits), err)
 	}
 }

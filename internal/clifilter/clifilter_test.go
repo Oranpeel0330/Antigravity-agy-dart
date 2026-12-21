@@ -137,6 +137,13 @@ func TestMainPreservesExitCodeIndexesFTSAndCheckpoints(t *testing.T) {
 	if err != nil || len(sources) == 0 {
 		t.Fatalf("expected FTS5 source indexed, got len=%d err=%v", len(sources), err)
 	}
+	events, err := db.RecentEvents(inv.Session, 5)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("expected 1 cli_filter event recorded, got len=%d err=%v", len(events), err)
+	}
+	if events[0].Kind != "cli_filter" || events[0].ExitCode == nil || *events[0].ExitCode != 7 || events[0].SourceID != sources[0].ID {
+		t.Fatalf("unexpected cli_filter event: %+v (want exit=7 sourceID=%s)", events[0], sources[0].ID)
+	}
 }
 
 func TestCompactVerdictBackwardScan(t *testing.T) {
