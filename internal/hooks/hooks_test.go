@@ -2895,3 +2895,331 @@ func TestPreToolUseInspectionCapFailClosed(t *testing.T) {
 		}
 	}
 }
+
+func TestPreToolUseStandaloneAmpersandAndANSIC(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".env"), []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	quotePOSIX := func(s string) string {
+		return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	}
+	wrapSh := func(inner string, levels int) string {
+		cmd := inner
+		for range levels {
+			cmd = "sh -c " + quotePOSIX(cmd)
+		}
+		return cmd
+	}
+	makeEnv := func(mode, dbPath string) config.MapEnv {
+		return config.MapEnv{
+			Vars: map[string]string{
+				"AGY_DART_DB_PATH":                dbPath,
+				"AGY_DART_SENSITIVE_FILE_GUARD":   mode,
+				"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+			},
+			HomeDir: ws,
+			CwdDir:  ws,
+		}
+	}
+	const wantCapDeny = "[agy-dart sensitive-file] Command exceeds wrapper/shell inspection depth limit and cannot be verified, blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny."
+
+	sh6 := wrapSh("echo ok", 6)
+	denyCases := []struct {
+		name      string
+		cmd       string
+		wantExact string
+		checkWarn bool
+	}{
+		{"bg_cat_env", "echo ok & cat .env", "", true},
+		{"bg_sh_cat_env", "echo ok & sh -c 'cat .env'", "", false},
+		{"bg_sh_6x_cap", "echo ok & " + sh6, wantCapDeny, false},
+		{"escaped_pipe_bg_cat_env", `echo ok \|& cat .env`, "", false},
+		{"escaped_gt_bg_cat_env", `echo ok \>& cat .env`, "", false},
+		{"escaped_lt_bg_cat_env", `echo ok \<& cat .env`, "", false},
+		{"escaped_pipe_bg_sh_cat_env", `echo ok \|& sh -c 'cat .env'`, "", false},
+		{"escaped_pipe_bg_sh_6x_cap", `echo ok \|& ` + sh6, wantCapDeny, false},
+		{"double_bs_pipe_amp_sh_cat_env", `echo ok \\|& sh -c 'cat .env'`, "", false},
+		{"ansic_escaped_quote_bg_cat_env", `echo $'a\'&b' & cat .env`, "", false},
+		{"ansic_escaped_bs_pipe_cat_env", `echo $'a\\'|cat .env`, "", false},
+	}
+	for _, tc := range denyCases {
+		t.Run("deny_"+tc.name, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "deny.db")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            ws,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+			}, makeEnv("deny", dbPath))
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			reason, _ := m["reason"].(string)
+			if tc.wantExact != "" {
+				if m["decision"] != "deny" || reason != tc.wantExact {
+					t.Fatalf("%s: got %v, want deny %q", tc.name, m, tc.wantExact)
+				}
+			} else if m["decision"] != "deny" || !strings.Contains(reason, "[agy-dart sensitive-file]") {
+				t.Fatalf("%s: got %v, want sensitive-file deny", tc.name, m)
+			}
+			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+				t.Fatalf("%s deny created SQLite DB at %s", tc.name, dbPath)
+			}
+		})
+		if tc.checkWarn {
+			t.Run("warn_"+tc.name, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "warn.db")
+				code1, out1, err1 := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            ws,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+				}, makeEnv("warn", dbPath))
+				m1 := assertSingleJSONLineZeroStderr(t, code1, out1, err1)
+				r1, _ := m1["reason"].(string)
+				if m1["decision"] != "deny" || !strings.Contains(r1, "[agy-dart sensitive-file]") || !strings.Contains(r1, "Re-run") {
+					t.Fatalf("%s warn strike 1: got %v", tc.name, m1)
+				}
+				if _, err := os.Stat(dbPath); err != nil {
+					t.Fatalf("%s warn strike 1 expected SQLite DB at %s: %v", tc.name, dbPath, err)
+				}
+				code2, out2, err2 := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            ws,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+				}, makeEnv("warn", dbPath))
+				m2 := assertSingleJSONLineZeroStderr(t, code2, out2, err2)
+				if m2["decision"] != "allow" {
+					t.Fatalf("%s warn strike 2: got %v", tc.name, m2)
+				}
+			})
+		}
+	}
+
+	if got := splitTopLevelCommandSegments(`echo $'a&b'`); len(got) != 1 || got[0] != `echo $'a&b'` {
+		t.Fatalf("splitTopLevelCommandSegments ANSI-C &: got %q", got)
+	}
+	if got := splitTopLevelPipelineStages(`echo $'a|b'`); len(got) != 1 || got[0] != `echo $'a|b'` {
+		t.Fatalf("splitTopLevelPipelineStages ANSI-C |: got %q", got)
+	}
+	if got := splitTopLevelPipelineStages(`echo ok |& echo hi`); len(got) != 2 || got[0] != "echo ok" || got[1] != "echo hi" {
+		t.Fatalf("splitTopLevelPipelineStages |&: got %q", got)
+	}
+
+	allowCases := []struct {
+		name string
+		cmd  string
+	}{
+		{"redir_2gt_amp_1", "echo ok 2>&1"},
+		{"redir_amp_gt_devnull", "echo ok &> /dev/null"},
+		{"pipe_amp_echo", "echo ok |& echo hi"},
+		{"escaped_pipe_amp_echo", `echo ok \|& echo hi`},
+		{"ansic_amp", `echo $'a&b'`},
+		{"ansic_pipe", `echo $'a|b'`},
+	}
+	for _, tc := range allowCases {
+		for _, mode := range []string{"deny", "warn", "off"} {
+			t.Run("allow_"+mode+"_"+tc.name, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "allow.db")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            ws,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+				}, makeEnv(mode, dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if m["decision"] != "allow" {
+					t.Fatalf("%s (%s): got %v, want allow", tc.name, mode, m)
+				}
+				if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+					t.Fatalf("%s (%s) created SQLite DB at %s", tc.name, mode, dbPath)
+				}
+			})
+		}
+	}
+}
+
+func TestPreToolUseCombinedEnvAndShellDepthBudget(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".env"), []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	quotePOSIX := func(s string) string {
+		return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	}
+	wrapAlt := func(inner string, layers int, startEnv bool) string {
+		cmd := inner
+		for i := layers - 1; i >= 0; i-- {
+			useEnv := (i%2 == 0) == startEnv
+			if useEnv {
+				cmd = "env -S " + quotePOSIX(cmd)
+			} else {
+				cmd = "sh -c " + quotePOSIX(cmd)
+			}
+		}
+		return cmd
+	}
+	wrapSh := func(inner string, layers int) string {
+		cmd := inner
+		for range layers {
+			cmd = "sh -c " + quotePOSIX(cmd)
+		}
+		return cmd
+	}
+	wrapEnvS := func(inner string, layers int) string {
+		cmd := inner
+		for range layers {
+			cmd = "env -S " + quotePOSIX(cmd)
+		}
+		return cmd
+	}
+	makeEnv := func(mode, dbPath string) config.MapEnv {
+		return config.MapEnv{
+			Vars: map[string]string{
+				"AGY_DART_DB_PATH":                dbPath,
+				"AGY_DART_SENSITIVE_FILE_GUARD":   mode,
+				"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+			},
+			HomeDir: ws,
+			CwdDir:  ws,
+		}
+	}
+	const (
+		wantCapDeny = "[agy-dart sensitive-file] Command exceeds wrapper/shell inspection depth limit and cannot be verified, blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny."
+		wantCapWarn = "Command exceeds wrapper/shell inspection depth limit and cannot be verified"
+	)
+
+	allowCases := []struct {
+		name string
+		cmd  string
+	}{
+		{"alt5_env_start_echo", wrapAlt("echo ok", 5, true)},
+		{"alt5_sh_start_echo", wrapAlt("echo ok", 5, false)},
+		{"pure_sh5_echo", wrapSh("echo ok", 5)},
+		{"pure_envS5_echo", wrapEnvS("echo ok", 5)},
+		{"sh5_flat_pipe_head", wrapSh("echo ok | head -n 5", 5)},
+		{"linear_511_i_echo", "env " + strings.Repeat("-i ", 511) + "echo ok"},
+		{"assign_8_echo", "A=1 B=2 C=3 D=4 E=5 F=6 G=7 H=8 echo ok"},
+		{"env_cmd_4x_echo", "env command env command env command env command echo ok"},
+	}
+	for _, tc := range allowCases {
+		for _, mode := range []string{"deny", "warn", "off"} {
+			t.Run("allow_"+mode+"_"+tc.name, func(t *testing.T) {
+				dbPath := filepath.Join(t.TempDir(), "allow.db")
+				code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+					"conversationId": "c1",
+					"cwd":            ws,
+					"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+				}, makeEnv(mode, dbPath))
+				m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+				if m["decision"] != "allow" {
+					t.Fatalf("%s (%s): got %v, want allow", tc.name, mode, m)
+				}
+				if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+					t.Fatalf("%s (%s) created SQLite DB at %s", tc.name, mode, dbPath)
+				}
+			})
+		}
+	}
+
+	directSensCases := []struct {
+		name string
+		cmd  string
+	}{
+		{"alt5_env_start_cat_env", wrapAlt("cat .env", 5, true)},
+		{"alt5_sh_start_cat_env", wrapAlt("cat .env", 5, false)},
+		{"sh5_flat_pipe_cat_env", wrapSh("echo ok | cat .env", 5)},
+	}
+	for _, tc := range directSensCases {
+		t.Run("sens_deny_"+tc.name, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "sens.db")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            ws,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+			}, makeEnv("deny", dbPath))
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			reason, _ := m["reason"].(string)
+			if m["decision"] != "deny" || !strings.Contains(reason, "[agy-dart sensitive-file]") || strings.Contains(reason, "depth limit") {
+				t.Fatalf("%s: got %v, want direct sensitive-file deny", tc.name, m)
+			}
+			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+				t.Fatalf("%s created SQLite DB at %s", tc.name, dbPath)
+			}
+		})
+	}
+
+	capCases := []struct {
+		name      string
+		cmd       string
+		wantExact string
+		wantSub   string
+	}{
+		{"alt6_env_start_echo", wrapAlt("echo ok", 6, true), wantCapDeny, wantCapWarn},
+		{"alt6_sh_start_echo", wrapAlt("echo ok", 6, false), wantCapDeny, wantCapWarn},
+		{"alt6_env_start_cat_env", wrapAlt("cat .env", 6, true), "", "uses env split-string and references sensitive file '.env'"},
+		{"alt6_sh_start_cat_env", wrapAlt("cat .env", 6, false), "", "uses env split-string and references sensitive file '.env'"},
+		{"pure_sh6_echo", wrapSh("echo ok", 6), wantCapDeny, wantCapWarn},
+		{"pure_envS6_echo", wrapEnvS("echo ok", 6), wantCapDeny, wantCapWarn},
+		{"sh5_flat_pipe_envS_echo", wrapSh("echo ok | env -S 'echo ok'", 5), wantCapDeny, wantCapWarn},
+		{"linear_512_i_echo", "env " + strings.Repeat("-i ", 512) + "echo ok", wantCapDeny, wantCapWarn},
+	}
+	for _, tc := range capCases {
+		t.Run("cap_deny_"+tc.name, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "deny.db")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            ws,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+			}, makeEnv("deny", dbPath))
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			reason, _ := m["reason"].(string)
+			if tc.wantExact != "" {
+				if m["decision"] != "deny" || reason != tc.wantExact {
+					t.Fatalf("%s deny: got %v, want %q", tc.name, m, tc.wantExact)
+				}
+			} else if m["decision"] != "deny" || !strings.Contains(reason, "[agy-dart sensitive-file]") || !strings.Contains(reason, tc.wantSub) {
+				t.Fatalf("%s deny: got %v, want sensitive-file deny containing %q", tc.name, m, tc.wantSub)
+			}
+			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+				t.Fatalf("%s deny created SQLite DB at %s", tc.name, dbPath)
+			}
+		})
+		t.Run("cap_warn_"+tc.name, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "warn.db")
+			code1, out1, err1 := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            ws,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+			}, makeEnv("warn", dbPath))
+			m1 := assertSingleJSONLineZeroStderr(t, code1, out1, err1)
+			r1, _ := m1["reason"].(string)
+			if m1["decision"] != "deny" || !strings.Contains(r1, tc.wantSub) || !strings.Contains(r1, "Re-run") {
+				t.Fatalf("%s warn strike 1: got %v", tc.name, m1)
+			}
+			if _, err := os.Stat(dbPath); err != nil {
+				t.Fatalf("%s warn strike 1 expected SQLite DB at %s: %v", tc.name, dbPath, err)
+			}
+			code2, out2, err2 := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            ws,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+			}, makeEnv("warn", dbPath))
+			m2 := assertSingleJSONLineZeroStderr(t, code2, out2, err2)
+			if m2["decision"] != "allow" {
+				t.Fatalf("%s warn strike 2: got %v", tc.name, m2)
+			}
+		})
+		t.Run("cap_off_"+tc.name, func(t *testing.T) {
+			dbPath := filepath.Join(t.TempDir(), "off.db")
+			code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+				"conversationId": "c1",
+				"cwd":            ws,
+				"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": tc.cmd}},
+			}, makeEnv("off", dbPath))
+			m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+			if m["decision"] != "allow" {
+				t.Fatalf("%s off: got %v, want allow", tc.name, m)
+			}
+			if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+				t.Fatalf("%s off created SQLite DB at %s", tc.name, dbPath)
+			}
+		})
+	}
+}
