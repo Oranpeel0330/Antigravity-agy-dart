@@ -16,6 +16,22 @@ function analyze(...rows) {
   })), { nowMs });
 }
 
+test("Helium uses the Gemini window without borrowing a Swarm worker's budget (#49, #46)", () => {
+  for (const effort of ["medium", "high", "xhigh"]) {
+    const root = main(255488, { model: "gemini-helium-" + effort });
+    for (const result of [analyze(root), analyze(root, worker(375069, { model: "gemini-neon-high", maxTokenLimit: 1000000 }))]) {
+      assert.equal(result.modelProfile.windowTokens, 512000);
+      assert.equal(result.currentContextTokens, 255488);
+      assert.equal(result.watermark, "ok");
+      assert.equal(result.compactionCount, 0);
+    }
+  }
+  const helium = main(10000, { model: "gemini-helium-high" });
+  assert.equal(analyze({ ...helium, maxTokenLimit: 320000 }).modelProfile.windowTokens, 320000);
+  assert.equal(analyze(main(10000, { model: "gemini-helium-1m" })).modelProfile.windowTokens, 1000000);
+  assert.equal(analyze(main(10000, { model: "gemini-heliumx" })).modelProfile.windowTokens, 200000);
+});
+
 test("Orchestrator: worker usage counts towards totals but never replaces the active context", () => {
   const root = main(138000);
   const child = worker(8400);

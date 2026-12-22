@@ -64,14 +64,14 @@ export const MODEL_CACHE_PROFILES = Object.freeze([
     cacheWriteMultiplier: 1.0,
     cacheWrite1hMultiplier: 1.0
   },
-  // Gemini 4 & Antigravity next-gen codenames (Neon / Carbon / Argon / Hydrogen / Helix / Orchestrator / Flash Worker)
+  // Gemini 4 & Antigravity next-gen codenames (Neon / Carbon / Argon / Hydrogen / Helium / Helix / Orchestrator / Flash Worker)
   // Antigravity host enforces auto-compaction at 512k by default; honor explicit 1m/1000k tags first.
   // Gemini 4 uses implicit caching only: 95% cache read discount, 4,096-token minimum, and 2,050-token
   // multi-turn delta threshold (smaller additions re-process the trailing 2,050 tokens at standard rate).
   {
     id: "gemini-4-1m",
     pattern:
-      /(?:gemini[-_/\s]?4(?:\.\d+)?\b|(?:^|[-_/\s.])(?:neon|carbon|argon|hydrogen|helix|gemini[-_/\s]?pro[-_/\s]?orchestrator|gemini[-_/\s]?flash[-_/\s]?worker[-_/\s]?agy)(?=$|[-_/\s.\d])).*(?:[-_/\s[(])(?:1m|1000k)\b/i,
+      /(?:gemini[-_/\s]?4(?:\.\d+)?\b|(?:^|[-_/\s.])(?:neon|carbon|argon|hydrogen|helium|helix|gemini[-_/\s]?pro[-_/\s]?orchestrator|gemini[-_/\s]?flash[-_/\s]?worker[-_/\s]?agy)(?=$|[-_/\s.\d])).*(?:[-_/\s[(])(?:1m|1000k)\b/i,
     windowTokens: 1000000,
     ttlSec: 300,
     cacheDiscountRate: 0.95,
@@ -84,7 +84,7 @@ export const MODEL_CACHE_PROFILES = Object.freeze([
   {
     id: "gemini-4-512k",
     pattern:
-      /(?:gemini[-_/\s]?4(?:\.\d+)?\b|(?:^|[-_/\s.])(?:neon|carbon|argon|hydrogen|helix|gemini[-_/\s]?pro[-_/\s]?orchestrator|gemini[-_/\s]?flash[-_/\s]?worker[-_/\s]?agy)(?:$|[-_/\s.\d]))/i,
+      /(?:gemini[-_/\s]?4(?:\.\d+)?\b|(?:^|[-_/\s.])(?:neon|carbon|argon|hydrogen|helium|helix|gemini[-_/\s]?pro[-_/\s]?orchestrator|gemini[-_/\s]?flash[-_/\s]?worker[-_/\s]?agy)(?:$|[-_/\s.\d]))/i,
     windowTokens: 512000,
     ttlSec: 300,
     cacheDiscountRate: 0.95,

@@ -92,13 +92,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.12/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.13/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.12/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.13/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -106,13 +106,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.22.12 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.22.13 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.22.12 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.22.13 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -234,6 +234,28 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.22.13
+
+#### 本次更新了什么
+
+- 修复 Gemini Helium 上下文提前爆红的问题。宿主未提供窗口大小时，Helium 默认按 512K 计算，明确标注 1M 的模型按 1M 计算。宿主提供的上限仍优先。[#49](https://github.com/zou172866/Antigravity-agy-dart/issues/49)
+- 使用 Neon + Helium 的用户可更新后复测 [#46](https://github.com/zou172866/Antigravity-agy-dart/issues/46)。本次仅修正模型窗口，Swarm 主会话和子任务的判断规则保持不变。
+
+#### 怎么更新
+
+在 agy-dart Context 面板点击「检查更新」，再点「立即更新」，完成后重启 Antigravity。更新保留现有设置和历史记录。
+
+#### English Summary
+
+- Gemini Helium now defaults to a 512K context window, avoiding premature warnings caused by the 200K fallback.
+- Explicit 1M model labels are recognized. Host-provided limits still take priority.
+
+<details>
+<summary>技术细节与验证 / Technical Details & Verification</summary>
+
+回归测试覆盖 Helium Medium、High、XHigh、明确的窗口上限和带有子任务标记的混合会话。真实 Swarm 场景仍待用户复测。
+</details>
 
 ### v1.22.12
 
