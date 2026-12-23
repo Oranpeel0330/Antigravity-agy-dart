@@ -2,6 +2,28 @@
 
 All notable changes to **agy-dart** are documented here. Signed release archives and SHA-256 checksums are published on [GitHub Releases](https://github.com/zou172866/Antigravity-agy-dart/releases).
 
+### v1.22.14
+
+#### 本次更新了什么
+
+- 收紧 PowerShell 复合命令和循环代码块的输出限流判定：现在只把同一条语句下游管道的限流算作有效保护，避免无关语句或块内前序命令的丢弃输出把未分页读取误放行，同时锁定 `APPDATA` 环境变量缺失时的保守拦截。[#47](https://github.com/zou172866/Antigravity-agy-dart/issues/47)
+- 精简中英文首页文档并将完整历史更新日志拆分为独立 `CHANGELOG.md`，同时补充 Codex 独立原生插件 `GTP-dart` 的安装与说明。
+
+#### 怎么更新
+
+在 agy-dart Context 面板点击「检查更新」，再点「立即更新」，完成后重启 Antigravity。更新保留现有设置和历史记录。
+
+#### English Summary
+
+- Scoped outer PowerShell summary-limiter detection strictly to downstream pipeline stages of the same statement and locked fail-closed regression coverage when `APPDATA` is unset.
+- Streamlined English and Chinese READMEs, split full release history into `CHANGELOG.md`, and expanded Codex `GTP-dart` documentation.
+
+<details>
+<summary>技术细节与验证 / Technical Details & Verification</summary>
+
+将 `hooks/pre-tool-use.mjs` 中的 `hasOuterSummaryLimiter` 移入单语句循环并仅检查顶层下游阶段 `stagesToInspect.slice(1)`；在 `tests/savings-accounting.test.mjs` 补齐 `APPDATA` 缺失冲突、跨语句/块内限流隔离及测试夹具环境变量隔离，全量 155 个测试套件与 5 项必检项通过。
+</details>
+
 ### v1.22.13
 
 #### 本次更新了什么

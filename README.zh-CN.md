@@ -14,7 +14,7 @@
 
 [![GitHub Stars](https://img.shields.io/github/stars/zou172866/Antigravity-agy-dart?style=flat&color=f59e0b)](https://github.com/zou172866/Antigravity-agy-dart/stargazers)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
-[![Tests: 1,232 passing](https://img.shields.io/badge/Tests-1%2C232_passing-10b981.svg)](AI_REVIEW_BRIEF.md)
+[![Tests: 1,234 passing](https://img.shields.io/badge/Tests-1%2C234_passing-10b981.svg)](AI_REVIEW_BRIEF.md)
 [![Node.js 22.16+ (22.x) 或 24+](https://img.shields.io/badge/Node.js-22.16%2B_(22.x)_or_24%2B-38bdf8.svg)](package.json)
 [![Security Policy](https://img.shields.io/badge/Security-Policy-818cf8.svg)](SECURITY.md)
 [![Glama MCP](https://glama.ai/mcp/servers/zou172866/Antigravity-agy-dart/badges/score.svg)](https://glama.ai/mcp/servers/zou172866/Antigravity-agy-dart)
@@ -107,13 +107,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.13/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.14/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.13/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.14/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -121,13 +121,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.22.13 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.22.14 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.22.13 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.22.14 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -250,6 +250,28 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 
 ## 更新日志
 
+### v1.22.14
+
+#### 本次更新了什么
+
+- 收紧 PowerShell 复合命令和循环代码块的输出限流判定：现在只把同一条语句下游管道的限流算作有效保护，避免无关语句或块内前序命令的丢弃输出把未分页读取误放行，同时锁定 `APPDATA` 环境变量缺失时的保守拦截。[#47](https://github.com/zou172866/Antigravity-agy-dart/issues/47)
+- 精简中英文首页文档并将完整历史更新日志拆分为独立 `CHANGELOG.md`，同时补充 Codex 独立原生插件 `GTP-dart` 的安装与说明。
+
+#### 怎么更新
+
+在 agy-dart Context 面板点击「检查更新」，再点「立即更新」，完成后重启 Antigravity。更新保留现有设置和历史记录。
+
+#### English Summary
+
+- Scoped outer PowerShell summary-limiter detection strictly to downstream pipeline stages of the same statement and locked fail-closed regression coverage when `APPDATA` is unset.
+- Streamlined English and Chinese READMEs, split full release history into `CHANGELOG.md`, and expanded Codex `GTP-dart` documentation.
+
+<details>
+<summary>技术细节与验证 / Technical Details & Verification</summary>
+
+将 `hooks/pre-tool-use.mjs` 中的 `hasOuterSummaryLimiter` 移入单语句循环并仅检查顶层下游阶段 `stagesToInspect.slice(1)`；在 `tests/savings-accounting.test.mjs` 补齐 `APPDATA` 缺失冲突、跨语句/块内限流隔离及测试夹具环境变量隔离，全量 155 个测试套件与 5 项必检项通过。
+</details>
+
 ### v1.22.13
 
 #### 本次更新了什么
@@ -298,7 +320,7 @@ Regression tests cover overlapping cache warnings, exhausted keepalives, remote 
 
 </details>
 
-> 完整历史更新日志（`v1.1.0` – `v1.22.13`）已独立归档至 [**`CHANGELOG.md`**](CHANGELOG.md)，历史签名安装包见 [**GitHub Releases**](https://github.com/zou172866/Antigravity-agy-dart/releases)。
+> 完整历史更新日志（`v1.1.0` – `v1.22.14`）已独立归档至 [**`CHANGELOG.md`**](CHANGELOG.md)，历史签名安装包见 [**GitHub Releases**](https://github.com/zou172866/Antigravity-agy-dart/releases)。
 
 ---
 
