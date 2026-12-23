@@ -2619,11 +2619,6 @@ function inspectCommandRecursive({
     return { shouldDeny: false };
   }
   const cleanCmd = cleanStringArg(commandLine);
-  const unquotedFull = stripQuotedCommandLiterals(cleanCmd);
-  const hasOuterSummaryLimiter =
-    /\|\s*(?:Measure-Object|measure|Group-Object|group|Select-Object\s+[^|;\r\n]*-(?:First|Last|Index)|select\s+[^|;\r\n]*-(?:First|Last|Index)|Out-Null|Set-Content|Out-File)\b/i.test(
-      unquotedFull
-    );
   const segments = splitTopLevelCommandSegments(cleanCmd);
   if (segments.length === 0) return { shouldDeny: false };
 
@@ -2640,11 +2635,16 @@ function inspectCommandRecursive({
       }
       continue;
     }
+    const pipeStages = splitTopLevelPipelineStages(seg);
+    const stagesToInspect = pipeStages.length > 0 ? pipeStages : [{ start: 0, text: seg }];
+    const hasOuterSummaryLimiter = stagesToInspect.slice(1).some((st) =>
+      /^(?:Measure-Object|measure|Group-Object|group|Select-Object\s+[^|;\r\n]*-(?:First|Last|Index)|select\s+[^|;\r\n]*-(?:First|Last|Index)|Out-Null|Set-Content|Out-File)\b/i.test(
+        stripQuotedCommandLiterals(st.text)
+      )
+    );
     const segContext = parentContext
       ? { ...parentContext, hasOuterSummaryLimiter: Boolean(parentContext.hasOuterSummaryLimiter || hasOuterSummaryLimiter) }
       : { hasOuterSummaryLimiter };
-    const pipeStages = splitTopLevelPipelineStages(seg);
-    const stagesToInspect = pipeStages.length > 0 ? pipeStages : [{ start: 0, text: seg }];
     for (const stage of stagesToInspect) {
       const stageWithDownstream = stage.start === 0 ? seg : seg.slice(stage.start);
       const res = inspectSingleCommandSegment({

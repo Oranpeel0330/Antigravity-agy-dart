@@ -17,8 +17,12 @@ function fixture(t) {
     ...process.env, HOME: cwd, USERPROFILE: cwd, APPDATA: cwd, LOCALAPPDATA: cwd,
     GEMINI_HOME: path.join(cwd, ".gemini"), AGY_DART_HOME: cwd, AGY_DART_DB_PATH: db,
     AGY_DART_CONFIG_PATH: path.join(cwd, "config.json"), ANTIGRAVITY_CONVERSATION_ID: sid,
-    ANTIGRAVITY_WORKSPACE_ROOT: cwd, AGY_DART_WATCHDOG_ENABLED: "0", AGY_DART_QUOTA_WATCH: "0"
+    ANTIGRAVITY_WORKSPACE_ROOT: cwd, AGY_DART_STALL_WATCHDOG: "0", AGY_DART_QUOTA_WATCH: "0"
   };
+  for (const leaked of [
+    "ANTIGRAVITY_ROOT_CONVERSATION_ID", "ANTIGRAVITY_PARENT_CONVERSATION_ID", "CONVERSATION_ID",
+    "ANTIGRAVITY_SUBAGENT", "ANTIGRAVITY_SWARM_WORKER", "ANTIGRAVITY_SOURCE_METADATA", "ANTIGRAVITY_TRAJECTORY_ID"
+  ]) delete env[leaked];
   const file = (name, text) => {
     const p = path.join(cwd, name);
     fs.writeFileSync(p, text);
@@ -257,4 +261,39 @@ test("#47: a different shell temp directory cannot prove a file is missing", t =
   fs.mkdirSync(env.TEMP);
   file("big.log", "x".repeat(70000));
   assert.equal(hook("run_command", { CommandLine: 'Get-Content "$env:TMP\\big.log"' }).decision, "deny");
+});
+
+test("#47: unset APPDATA stays fail-closed even when AppData\\Roaming has a matching small file", t => {
+  const { cwd, env, hook, stats } = fixture(t);
+  delete env.APPDATA;
+  const roamingDir = path.join(cwd, "AppData", "Roaming");
+  fs.mkdirSync(roamingDir, { recursive: true });
+  fs.writeFileSync(path.join(roamingDir, "tiny.json"), '{"ok":true}');
+  for (const CommandLine of [
+    'Get-Content "$env:APPDATA\\tiny.json"',
+    'Get-Content "${env:APPDATA}\\tiny.json"',
+    "Get-Content '$env:APPDATA\\tiny.json'",
+    'Get-Content "%APPDATA%\\tiny.json"'
+  ]) {
+    assert.equal(hook("run_command", { CommandLine }).decision, "deny", CommandLine);
+  }
+  const s = stats();
+  assert.equal(s.keptOutBytes, 0);
+  assert.equal(s.breakdown.unknownRequests, 4);
+});
+
+test("#47: outer summary limiters stay scoped to downstream stages of the same statement", t => {
+  const { hook } = fixture(t);
+  for (const CommandLine of [
+    "Get-Content $cfg; echo ok | Out-Null",
+    'Get-ChildItem "." | ForEach-Object { echo hi | Out-Null; Get-Content $_.FullName -Raw }'
+  ]) {
+    assert.equal(hook("run_command", { CommandLine }).decision, "deny", CommandLine);
+  }
+  for (const CommandLine of [
+    'Get-ChildItem "." | ForEach-Object { Get-Content $_.FullName -Raw } | Out-Null',
+    'Get-ChildItem "." | ForEach-Object { Get-Content $_.FullName -Raw } | Select-Object -First 20'
+  ]) {
+    assert.equal(hook("run_command", { CommandLine }).decision, "allow", CommandLine);
+  }
 });
