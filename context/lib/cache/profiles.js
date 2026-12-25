@@ -16,7 +16,7 @@ const GEMINI4_CARBON_PHASE2_MS = Date.parse("2026-12-01T00:00:00Z");
 const LOW_TIER_WORD_RE = /(?:^|[-_/\s(])low(?:$|[-_/\s)])/i;
 const LOW_OR_MEDIUM_EFFORT_RE = /(?:^|[-_/\s(])(?:low|medium|med|minimal)(?:$|[-_/\s)])/i;
 const HIGH_REASONING_MODEL_RE =
-  /(?:^|[-_/\s(])(?:high|xhigh)(?:$|[-_/\s)])|thinking|(?:^|[-_/\s(])o[134](?:$|[-_/\s.)])|deepseek[-_/\s]?r1|(?:^|[-_/\s(])(?:opus|fable)(?:$|[-_/\s).\d])|gemini[-_/\s]?4(?:[-_/\s.])?(?:carbon|argon|neon)(?:$|[-_/\s.\d])|orchestrator[-_/\s._]*neon/i;
+  /(?:^|[-_/\s(])(?:high|xhigh)(?:$|[-_/\s)])|thinking|(?:^|[-_/\s(])o[134](?:$|[-_/\s.)])|deepseek[-_/\s]?r1|(?:^|[-_/\s(])(?:opus|fable)(?:$|[-_/\s).\d])|gemini[-_/\s]?4(?:[-_/\s.])?(?:carbon|argon|neon)(?:$|[-_/\s.\d[(])|orchestrator[-_/\s._]*neon/i;
 
 const WARN_WINDOW_RATIO = 0.65;
 const CRITICAL_WINDOW_RATIO = 0.80;
@@ -71,7 +71,7 @@ export const MODEL_CACHE_PROFILES = Object.freeze([
   {
     id: "gemini-4-1m",
     pattern:
-      /(?:gemini[-_/\s]?4(?:\.\d+)?\b|(?:^|[-_/\s.])(?:neon|carbon|argon|hydrogen|helium|helix|gemini[-_/\s]?pro[-_/\s]?orchestrator|gemini[-_/\s]?flash[-_/\s]?worker[-_/\s]?agy)(?=$|[-_/\s.\d])).*(?:[-_/\s[(])(?:1m|1000k)\b/i,
+      /(?:gemini[-_/\s]?4(?:\.\d+)?\b|(?:^|[-_/\s.])(?:neon|carbon|argon|hydrogen|helium|helix|gemini[-_/\s]?pro[-_/\s]?orchestrator|gemini[-_/\s]?flash[-_/\s]?worker[-_/\s]?agy)(?=$|[-_/\s.\d[(])).*(?:[-_/\s[(])(?:1m|1000k)\b/i,
     windowTokens: 1000000,
     ttlSec: 300,
     cacheDiscountRate: 0.95,
@@ -84,7 +84,7 @@ export const MODEL_CACHE_PROFILES = Object.freeze([
   {
     id: "gemini-4-512k",
     pattern:
-      /(?:gemini[-_/\s]?4(?:\.\d+)?\b|(?:^|[-_/\s.])(?:neon|carbon|argon|hydrogen|helium|helix|gemini[-_/\s]?pro[-_/\s]?orchestrator|gemini[-_/\s]?flash[-_/\s]?worker[-_/\s]?agy)(?:$|[-_/\s.\d]))/i,
+      /(?:gemini[-_/\s]?4(?:\.\d+)?\b|(?:^|[-_/\s.])(?:neon|carbon|argon|hydrogen|helium|helix|gemini[-_/\s]?pro[-_/\s]?orchestrator|gemini[-_/\s]?flash[-_/\s]?worker[-_/\s]?agy)(?:$|[-_/\s.\d[(]))/i,
     windowTokens: 512000,
     ttlSec: 300,
     cacheDiscountRate: 0.95,
@@ -260,7 +260,7 @@ function resolveCanonicalModelRates(rawModelName, matchedProfile, atMs = null) {
   let cacheWrite1hMultiplier = matched.cacheWrite1hMultiplier ?? cacheWriteMultiplier;
 
   if (lower) {
-    if (/(?:^|[-_/\s.])neon(?:$|[-_/\s.\d])/.test(lower)) {
+    if (/(?:^|[-_/\s.])neon(?:$|[-_/\s.\d[(])/.test(lower)) {
       inputPer1M = 3.0;
       cacheDiscountRate = 0.95;
       cacheReadPer1M = 0.15;
@@ -268,8 +268,8 @@ function resolveCanonicalModelRates(rawModelName, matchedProfile, atMs = null) {
       cacheWriteMultiplier = 1.0;
       cacheWrite1hMultiplier = 1.0;
     } else if (
-      /(?:^|[-_/\s.])(?:carbon|argon)(?:$|[-_/\s.\d])/.test(lower) ||
-      /(?:^|[-_/\s.])gemini[-_/\s]?pro[-_/\s]?orchestrator(?:$|[-_/\s.\d])/.test(lower)
+      /(?:^|[-_/\s.])(?:carbon|argon)(?:$|[-_/\s.\d[(])/.test(lower) ||
+      /(?:^|[-_/\s.])gemini[-_/\s]?pro[-_/\s]?orchestrator(?:$|[-_/\s.\d[(])/.test(lower)
     ) {
       inputPer1M = phase2 ? 4.0 : 2.0;
       cacheDiscountRate = 0.95;
@@ -278,8 +278,8 @@ function resolveCanonicalModelRates(rawModelName, matchedProfile, atMs = null) {
       cacheWriteMultiplier = 1.0;
       cacheWrite1hMultiplier = 1.0;
     } else if (
-      /(?:^|[-_/\s.])hydrogen(?:$|[-_/\s.\d])/.test(lower) ||
-      /(?:^|[-_/\s.])gemini[-_/\s]?flash[-_/\s]?worker[-_/\s]?agy(?:$|[-_/\s.\d])/.test(lower)
+      /(?:^|[-_/\s.])hydrogen(?:$|[-_/\s.\d[(])/.test(lower) ||
+      /(?:^|[-_/\s.])gemini[-_/\s]?flash[-_/\s]?worker[-_/\s]?agy(?:$|[-_/\s.\d[(])/.test(lower)
     ) {
       inputPer1M = 1.5;
       cacheDiscountRate = 0.95;
@@ -287,7 +287,7 @@ function resolveCanonicalModelRates(rawModelName, matchedProfile, atMs = null) {
       outputPer1M = 7.5;
       cacheWriteMultiplier = 1.0;
       cacheWrite1hMultiplier = 1.0;
-    } else if (/(?:^|[-_/\s.])helix(?:$|[-_/\s.\d])/.test(lower)) {
+    } else if (/(?:^|[-_/\s.])helix(?:$|[-_/\s.\d[(])/.test(lower)) {
       inputPer1M = 0.3;
       cacheDiscountRate = 0.95;
       cacheReadPer1M = 0.015;

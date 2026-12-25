@@ -30,6 +30,17 @@ test("Helium uses the Gemini window without borrowing a Swarm worker's budget (#
   assert.equal(analyze({ ...helium, maxTokenLimit: 320000 }).modelProfile.windowTokens, 320000);
   assert.equal(analyze(main(10000, { model: "gemini-helium-1m" })).modelProfile.windowTokens, 1000000);
   assert.equal(analyze(main(10000, { model: "gemini-heliumx" })).modelProfile.windowTokens, 200000);
+
+  // B6: bracket/paren suffixes on Gemini 4 codenames must match gemini-4-1m / gemini-4-512k
+  const carbon1m = analyze(main(10000, { model: "google/carbon[1m]" }));
+  assert.equal(carbon1m.modelProfile.id, "gemini-4-1m");
+  assert.equal(carbon1m.modelProfile.windowTokens, 1000000);
+  const helium1mBracket = analyze(main(10000, { model: "gemini-helium[1m]" }));
+  assert.equal(helium1mBracket.modelProfile.id, "gemini-4-1m");
+  assert.equal(helium1mBracket.modelProfile.windowTokens, 1000000);
+  const heliumParen = analyze(main(10000, { model: "gemini-helium(high)" }));
+  assert.equal(heliumParen.modelProfile.id, "gemini-4-512k");
+  assert.equal(heliumParen.modelProfile.windowTokens, 512000);
 });
 
 test("Orchestrator: worker usage counts towards totals but never replaces the active context", () => {

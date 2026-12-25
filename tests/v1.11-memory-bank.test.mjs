@@ -805,3 +805,132 @@ test("Stage1-6: Subagent isolation, archive retry after lock timeout, and GET /a
     rmSafe(tmp);
   }
 });
+
+test("B1: ensureSafeChildInRoot survives lock-file TOCTOU via canonical ancestor alias while rejecting real symlink escapes", async () => {
+  const tmp = makeTmpDir("agy-b1-lock-toctou-");
+  const realParent = path.join(tmp, "real-parent");
+  const realMem = path.join(realParent, "mem");
+  const realTopics = path.join(realMem, "topics");
+  const aliasParent = path.join(tmp, "alias-parent");
+  fs.mkdirSync(realTopics, { recursive: true });
+  fs.symlinkSync(realParent, aliasParent, process.platform === "win32" ? "junction" : "dir");
+
+  const aliasMem = path.join(aliasParent, "mem");
+  const aliasLock = path.join(aliasMem, MEMORY_LOCK_FILENAME);
+  const aliasTopicFile = path.join(aliasMem, "topics", "decisions.md");
+
+  try {
+    // 1. Deterministic TOCTOU: .memory.lock exists during existsSync/lstatSync then disappears right at realpathSync
+    const origNative = fs.realpathSync.native;
+    const origRealpath = fs.realpathSync;
+    const lockNorm = process.platform === "win32" ? path.resolve(aliasLock).toLowerCase() : path.resolve(aliasLock);
+    for (const errCode of process.platform === "win32" ? ["ENOENT", "EPERM"] : ["ENOENT"]) {
+      fs.writeFileSync(
+        aliasLock,
+        JSON.stringify({ pid: 99999999, token: "vanishing-owner", acquiredAt: Date.now() - 10_000 }),
+        "utf8"
+      );
+      let injected = false;
+      const intercept = (origFn) =>
+        function (p, ...rest) {
+          const norm = process.platform === "win32" ? path.resolve(String(p)).toLowerCase() : path.resolve(String(p));
+          if (!injected && norm === lockNorm) {
+            injected = true;
+            try {
+              fs.unlinkSync(aliasLock);
+            } catch {}
+            const e = new Error(`Simulated ${errCode} race on lock file`);
+            e.code = errCode;
+            throw e;
+          }
+          return origFn.call(this, p, ...rest);
+        };
+      fs.realpathSync = intercept(origRealpath);
+      if (typeof origNative === "function") {
+        fs.realpathSync.native = intercept(origNative);
+      }
+      try {
+        const lock = acquireMemoryLock(aliasMem, {
+          timeoutMs: 1000,
+          staleLockMs: 60_000,
+          stalePidGraceMs: 1000,
+          isPidAliveFn: () => false
+        });
+        assert.equal(injected, true, `TOCTOU fault (${errCode}) must have fired`);
+        assert.ok(lock, `acquireMemoryLock must not fail with false unsafe_path on ${errCode} TOCTOU via alias ancestor`);
+        lock.release();
+      } finally {
+        fs.realpathSync = origRealpath;
+        if (typeof origNative === "function") {
+          fs.realpathSync.native = origNative;
+        }
+        try {
+          fs.unlinkSync(aliasLock);
+        } catch {}
+      }
+    }
+
+    // 2. Real 4-process concurrent writes through the alias ancestor path
+    const seed = updateMemoryFileWithCas(
+      aliasTopicFile,
+      () => ({ changed: true, body: "# Decisions\n\n- base\n" }),
+      { memoryRoot: aliasMem, workspaceSlug: "alias-repo" }
+    );
+    assert.equal(seed.ok, true);
+    const memBankUrl = pathToFileURL(path.join(ROOT, "context", "lib", "memory-bank.js")).href;
+    const workerCode = `
+      const { updateMemoryFileWithCas } = await import(${JSON.stringify(memBankUrl)});
+      const workerId = process.argv[1];
+      const target = process.argv[2];
+      const root = process.argv[3];
+      for (let i = 0; i < 3; i++) {
+        const res = updateMemoryFileWithCas(
+          target,
+          (body) => ({ changed: true, body: body.trimEnd() + "\\n- alias-" + workerId + "-" + i + "\\n" }),
+          { memoryRoot: root, workspaceSlug: "alias-repo", maxRetries: 10, lockTimeoutMs: 5000 }
+        );
+        if (!res.ok) {
+          console.error(JSON.stringify(res));
+          process.exit(1);
+        }
+      }
+    `;
+    const runWorker = (id) =>
+      new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, ["--input-type=module", "-e", workerCode, id, aliasTopicFile, aliasMem], {
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true
+        });
+        let stderr = "";
+        child.stderr.on("data", (d) => (stderr += d.toString("utf8")));
+        child.on("error", reject);
+        child.on("close", (code) => {
+          if (code === 0) resolve();
+          else reject(new Error(`Alias worker ${id} exited ${code}: ${stderr}`));
+        });
+      });
+    await Promise.all([runWorker("A"), runWorker("B"), runWorker("C"), runWorker("D")]);
+    const finalRaw = fs.readFileSync(aliasTopicFile, "utf8");
+    assert.equal(parseMemoryFileHeader(finalRaw).rev, 1 + 12);
+
+    // 3. Real symlink/junction escape inside memoryRoot MUST still be rejected
+    const outsideDir = path.join(tmp, "outside");
+    fs.mkdirSync(outsideDir, { recursive: true });
+    const escapedTopicsSub = path.join(realTopics, "escaped");
+    fs.symlinkSync(outsideDir, escapedTopicsSub, process.platform === "win32" ? "junction" : "dir");
+    const escapedRes = updateMemoryFileWithCas(
+      path.join(aliasMem, "topics", "escaped", "pwn.md"),
+      () => ({ changed: true, body: "# pwn\n" }),
+      { memoryRoot: aliasMem }
+    );
+    assert.equal(escapedRes.ok, false);
+    assert.equal(escapedRes.reason, "unsafe_path");
+
+    // 4. Direct symlink/junction at memoryRoot itself MUST still be rejected
+    const directRootLink = path.join(tmp, "direct-mem-link");
+    fs.symlinkSync(realMem, directRootLink, process.platform === "win32" ? "junction" : "dir");
+    assert.equal(acquireMemoryLock(directRootLink, { timeoutMs: 200 }), null);
+  } finally {
+    rmSafe(tmp);
+  }
+});

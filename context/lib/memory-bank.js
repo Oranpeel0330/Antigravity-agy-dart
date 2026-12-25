@@ -289,15 +289,30 @@ function resolveDeepestExistingCanonical(targetPath) {
   const tail = [];
   while (true) {
     try {
-      fs.lstatSync(cursor);
-      const realBase = resolveCanonicalIfExists(cursor);
+      const real =
+        typeof fs.realpathSync.native === "function"
+          ? fs.realpathSync.native(cursor)
+          : fs.realpathSync(cursor);
+      let realBase = real;
+      if (process.platform === "win32") {
+        const m = real.match(/^\\\\\?\\([a-zA-Z]:\\.*)$/);
+        if (m) realBase = m[1];
+      }
       return tail.length > 0 ? path.join(realBase, ...tail.reverse()) : realBase;
     } catch (err) {
-      if (err?.code !== "ENOENT") return path.resolve(targetPath);
-      const parent = path.dirname(cursor);
-      if (parent === cursor) return path.resolve(targetPath);
-      tail.push(path.basename(cursor));
-      cursor = parent;
+      if (err?.code === "ENOENT" || isWinTransientLockError(err)) {
+        try {
+          if (fs.lstatSync(cursor).isSymbolicLink()) {
+            return path.resolve(targetPath);
+          }
+        } catch {}
+        const parent = path.dirname(cursor);
+        if (parent === cursor) return path.resolve(targetPath);
+        tail.push(path.basename(cursor));
+        cursor = parent;
+        continue;
+      }
+      return path.resolve(targetPath);
     }
   }
 }
@@ -318,11 +333,9 @@ function ensureSafeChildInRoot(memoryRoot, targetPath) {
   }
 
   try {
-    if (fs.existsSync(resolvedRoot) && fs.existsSync(resolvedTarget)) {
-      const realRoot = resolveCanonicalIfExists(resolvedRoot);
-      const realTarget = resolveCanonicalIfExists(resolvedTarget);
-      if (!isPathInsideOrEqual(realTarget, realRoot)) return false;
-    }
+    const realRoot = resolveDeepestExistingCanonical(resolvedRoot);
+    const realTarget = resolveDeepestExistingCanonical(resolvedTarget);
+    if (!isPathInsideOrEqual(realTarget, realRoot)) return false;
   } catch {
     return false;
   }

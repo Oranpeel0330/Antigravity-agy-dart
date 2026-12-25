@@ -693,3 +693,16 @@ test("quota-audit: thinking-token cost attribution, modelBreakdown (mid-session 
     fs.rmSync(baseDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test("B6: resolveQuotaPool classifies Helium and bracket/paren Gemini 4 codenames into gemini pool", () => {
+  for (const model of [
+    "helium-high",
+    "helium(high)",
+    "google/helium[1m]",
+    "google/carbon[1m]",
+    "neon(xhigh)"
+  ]) {
+    assert.equal(resolveQuotaPool(model), "gemini", model);
+  }
+  assert.equal(resolveQuotaPool("heliumx"), "other");
+});

@@ -242,6 +242,84 @@ test("Issue #43: expired login leaves a manual retry until quota recovers", asyn
   assert.deepEqual(calls.slice(3), ["login --status", "usage --json"]);
 });
 
+test("B4: transient manual refresh errors (ETIMEDOUT / preflight timeout) preserve manualOnly latch until recovery", async () => {
+  let clockMs = Date.parse("2026-12-25T10:00:00Z");
+  let mode = "auth_fail";
+  const calls = [];
+  const runner = async (_bin, args) => {
+    calls.push(args.join(" "));
+    if (args[0] === "--version") return { err: null, stdout: "1.6.1\n", stderr: "" };
+    if (args[0] === "login" && args[1] === "--status") {
+      if (mode === "preflight_timeout") {
+        return {
+          err: Object.assign(new Error("timed out"), { code: "ETIMEDOUT", killed: true }),
+          stdout: "",
+          stderr: ""
+        };
+      }
+      return { err: null, stdout: "Signed in as user@gmail.com (Google OAuth).\n", stderr: "" };
+    }
+    if (mode === "auth_fail") {
+      return { err: { code: 1 }, stdout: "", stderr: "authentication required" };
+    }
+    if (mode === "usage_timeout") {
+      return {
+        err: Object.assign(new Error("timed out"), { code: "ETIMEDOUT", killed: true }),
+        stdout: "",
+        stderr: ""
+      };
+    }
+    return { err: null, stdout: SAMPLE_USAGE_JSON, stderr: "" };
+  };
+
+  const q = createQuotaCoordinator({
+    resolveBinaryFn: () => "/bin/agy",
+    authCheckFn: createDefaultAuthPreflight({ execFileFn: runner }),
+    execFileFn: runner,
+    nowFn: () => clockMs,
+    errorBackoffMs: 60_000,
+    manualCooldownMs: 8_000,
+    allowInTest: true
+  });
+
+  // 1. Auth failure during usage latches manualOnly: true
+  const s1 = await q.triggerStartup();
+  assert.equal(s1.available, false);
+  assert.equal(s1.manualOnly, true);
+
+  // 2. Manual refresh hits usage ETIMEDOUT -> manualOnly MUST remain true
+  mode = "usage_timeout";
+  const s2 = await q.refresh({ reason: "manual", force: true });
+  assert.equal(s2.status, "error");
+  assert.equal(s2.error, "timeout");
+  assert.equal(s2.manualOnly, true, "usage ETIMEDOUT must not clear manualOnly latch");
+
+  const callsAfterUsageTimeout = calls.length;
+  await q.refresh({ reason: "activity", force: true });
+  assert.equal(q.maybeTriggerOnActivity("conv-b4:1:100:1", "stats"), false);
+  clockMs += 120_000;
+  assert.equal(q.maybeTriggerOnActivity("conv-b4:2:200:2", "stats"), false);
+  assert.equal(calls.length, callsAfterUsageTimeout, "background activity must stay suppressed while manualOnly is latched");
+
+  // 3. Manual refresh hits preflight login --status timeout -> manualOnly MUST still remain true
+  mode = "preflight_timeout";
+  const s3 = await q.refresh({ reason: "manual", force: true });
+  assert.equal(s3.status, "error");
+  assert.equal(s3.error, "timeout");
+  assert.equal(s3.manualOnly, true, "preflight timeout must not clear manualOnly latch");
+
+  const callsAfterPreflightTimeout = calls.length;
+  await q.refresh({ reason: "activity", force: true });
+  assert.equal(calls.length, callsAfterPreflightTimeout);
+
+  // 4. Subsequent manual refresh succeeds -> restores manualOnly: false
+  mode = "ok";
+  const s4 = await q.refresh({ reason: "manual", force: true });
+  assert.equal(s4.available, true);
+  assert.equal(s4.status, "ok");
+  assert.equal(s4.manualOnly, false);
+});
+
 test("3. Issue #43: logged-out CLI >= 1.5.28 never executes `/usage`, rechecks safely via `login --status`, and auto-recovers after `agy login`", async () => {
   let clockMs = Date.parse("2026-12-15T16:00:00Z");
   let isSignedIn = false;

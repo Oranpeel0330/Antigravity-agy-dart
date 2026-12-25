@@ -2740,16 +2740,34 @@ export class WatchdogMonitor {
       }
       const cacheKey = `${convId}:${idleAnchorTs || 0}`;
       const cached = this._shortCliffCache.get(cacheKey);
-      // /compact does not advance the idle anchor. Share a negative alert check only
-      // within this tick, and never let it replace the full pre-dispatch analysis.
-      if (cached && (cached.postCompact || (alertOnly ? cached.checkedAt === nowWallMs : !cached.alertOnly))) {
-        return cached;
+      // /compact does not advance the idle anchor. Persist postCompact and full blocked:true
+      // verdicts across ticks; negative results stay scoped to the current tick only, and an
+      // alertOnly probe never overwrites a cached full analysis.
+      if (
+        cached &&
+        (cached.postCompact ||
+          (alertOnly
+            ? cached.alertCheckedAt === nowWallMs || cached.checkedAt === nowWallMs
+            : !cached.alertOnly && (cached.blocked || cached.checkedAt === nowWallMs)))
+      ) {
+        return alertOnly && !cached.postCompact
+          ? { blocked: false, postCompact: false, summary: null, need: 2 }
+          : cached;
       }
       const remember = (result) => {
+        if (alertOnly && !result.postCompact && cached && !cached.alertOnly) {
+          cached.alertCheckedAt = nowWallMs;
+          return result;
+        }
         if (!cached && this._shortCliffCache.size >= 256) {
           this._shortCliffCache.delete(this._shortCliffCache.keys().next().value);
         }
-        this._shortCliffCache.set(cacheKey, { ...result, checkedAt: nowWallMs, alertOnly });
+        this._shortCliffCache.set(cacheKey, {
+          ...result,
+          checkedAt: nowWallMs,
+          alertCheckedAt: nowWallMs,
+          alertOnly
+        });
         return result;
       };
       this.tailReadCount += 1;
@@ -2803,7 +2821,7 @@ export class WatchdogMonitor {
           Number(s.recentQualifyingCount || 0) >= need &&
           Number(s.hotReleaseStreak || 0) < 2
       );
-      return remember({ blocked, summary: s, need });
+      return remember({ blocked, postCompact: false, summary: s, need });
     } catch {
       return { blocked: false };
     }

@@ -373,3 +373,189 @@ test("a retry must see compaction during the failed keepalive cooldown", async (
   assert.equal(readWatchdogLease(store, conversationId).contextTokens, 0);
   assert.equal(store.getTtlKeepaliveState(conversationId).usedCount, 0);
 });
+
+test("B3: manual keepalive rollback followed by compaction never leaves stale _shortCliffCache for auto-keepalive", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-b3-manual-rollback-"));
+  const store = new ContextModeStore({ dbPath: path.join(dir, "context.db") });
+  t.after(() => {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const conversationId = "b3-manual-rollback-compact";
+  const transcriptPath = path.join(dir, "transcript.jsonl");
+  const steps = [
+    { type: "USER_INPUT", content: "hello" },
+    { type: "PLANNER_RESPONSE", input_tokens: 150000, output_tokens: 100 }
+  ];
+  writeJsonl(transcriptPath, steps);
+  const idleAnchorTs = 1_797_779_000_000;
+  writeWatchdogLease(store, {
+    conversationId, transcriptPath, phase: "IDLE", subphase: "stopped",
+    contextTokens: 150000, windowTokens: 200000, cacheTtlSec: 300,
+    idleAnchorTs, cacheOriginTs: idleAnchorTs, phaseChangedTs: idleAnchorTs, updatedTs: idleAnchorTs
+  });
+
+  let now = idleAnchorTs + 120_000;
+  let attempts = 0;
+  const monitor = new WatchdogMonitor({
+    getStore: () => store,
+    getConfig: () => ({ watchdogEnabled: false, ttlKeepalive: true, ttlKeepaliveIntervalSec: 240 }),
+    nowFn: () => now,
+    monoNsFn: () => BigInt(now) * 1000000n,
+    keepaliveSendFn: async () => {
+      attempts += 1;
+      return { ok: false, error: "offline" };
+    }
+  });
+
+  const manualRes = monitor.triggerManualKeepalive(conversationId);
+  assert.equal(manualRes.dispatched, true);
+  await flushMicrotasks();
+  assert.equal(attempts, 1);
+
+  // User runs /compact on the same idleAnchorTs after manual keepalive rolled back
+  writeJsonl(transcriptPath, [...steps, { type: "CHECKPOINT" }]);
+  now = idleAnchorTs + 240_000;
+  monitor.tick();
+  await flushMicrotasks();
+  assert.equal(attempts, 1, "auto-keepalive must skip compacted session after manual rollback");
+  assert.equal(readWatchdogLease(store, conversationId).contextTokens, 0);
+  assert.equal(store.getTtlKeepaliveState(conversationId).usedCount, 0);
+});
+
+test("B3: auto-keepalive non-claim early return followed by compaction re-checks transcript on next tick", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-b3-unclaimed-"));
+  const store = new ContextModeStore({ dbPath: path.join(dir, "context.db") });
+  t.after(() => {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const conversationId = "b3-unclaimed-compact";
+  const transcriptPath = path.join(dir, "transcript.jsonl");
+  const steps = [
+    { type: "USER_INPUT", content: "hello" },
+    { type: "PLANNER_RESPONSE", input_tokens: 150000, output_tokens: 100 }
+  ];
+  writeJsonl(transcriptPath, steps);
+  const idleAnchorTs = 1_797_779_000_000;
+  writeWatchdogLease(store, {
+    conversationId, transcriptPath, phase: "IDLE", subphase: "stopped",
+    contextTokens: 150000, windowTokens: 200000, cacheTtlSec: 300,
+    idleAnchorTs, cacheOriginTs: idleAnchorTs, phaseChangedTs: idleAnchorTs, updatedTs: idleAnchorTs
+  });
+
+  // First tick runs _evaluateShortCliffGuard then returns { claimed: false, narrowSkipInfo }
+  let cfg = {
+    watchdogEnabled: false,
+    ttlKeepalive: true,
+    ttlKeepaliveIntervalSec: 0,
+    ttlKeepaliveLeadSec: 90,
+    ttlKeepaliveMinRemainSec: 60
+  };
+  let now = idleAnchorTs + 255_000; // remSec = 45 <= minRemainSec 60 -> narrowSkip
+  let attempts = 0;
+  const monitor = new WatchdogMonitor({
+    getStore: () => store,
+    getConfig: () => cfg,
+    nowFn: () => now,
+    monoNsFn: () => BigInt(now) * 1000000n,
+    keepaliveSendFn: async () => {
+      attempts += 1;
+      return { ok: true };
+    }
+  });
+
+  monitor.tick();
+  await flushMicrotasks();
+  assert.equal(attempts, 0);
+
+  // User runs /compact, then minRemainSec is lowered so claim would otherwise succeed
+  writeJsonl(transcriptPath, [...steps, { type: "CHECKPOINT" }]);
+  cfg = { ...cfg, ttlKeepaliveMinRemainSec: 0 };
+  now += 5000;
+  monitor.tick();
+  await flushMicrotasks();
+  assert.equal(attempts, 0, "auto-keepalive must see compaction after prior unclaimed tick");
+  assert.equal(readWatchdogLease(store, conversationId).contextTokens, 0);
+});
+
+test("B3: alertOnly checks never clobber cached blocked:true short-cliff analysis and still upgrade on compaction", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-b3-alert-overwrite-"));
+  const store = new ContextModeStore({ dbPath: path.join(dir, "context.db") });
+  t.after(() => {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const conversationId = "b3-blocked-vs-alertonly";
+  const transcriptPath = path.join(dir, "transcript.jsonl");
+  const idleAnchorTs = 1_797_779_000_000;
+  const lease = {
+    conversationId,
+    transcriptPath,
+    phase: "IDLE",
+    subphase: "stopped",
+    contextTokens: 150000,
+    windowTokens: 200000,
+    cacheTtlSec: 300,
+    idleAnchorTs
+  };
+
+  const steps = [
+    { type: "USER_INPUT", content: "hi" },
+    { type: "PLANNER_RESPONSE", input_tokens: 150000, output_tokens: 50 }
+  ];
+  let reads = 0;
+  const t0 = idleAnchorTs + 240_000;
+  const monitor = new WatchdogMonitor({
+    getStore: () => store,
+    getConfig: () => ({ watchdogEnabled: false }),
+    nowFn: () => t0,
+    readTailFn: () => {
+      reads += 1;
+      return steps;
+    },
+    analyzeTranscriptCacheFn: () => ({
+      modelProfile: { id: "default-200k" },
+      shortGapColdSummary: {
+        count: 2,
+        recentQualifyingCount: 2,
+        under60sCount: 2,
+        minGapSec: 25,
+        hotReleaseStreak: 0,
+        lastQualifyingAtMs: t0 - 10_000,
+        attribution: "provider"
+      }
+    })
+  });
+
+  // 1. Full check caches blocked: true
+  const g1 = monitor._evaluateShortCliffGuard(store, lease, lease, idleAnchorTs, t0);
+  assert.equal(g1.blocked, true);
+  assert.equal(reads, 1);
+
+  // 2. Subsequent alertOnly tick checks for compaction without overwriting blocked: true
+  const t1 = t0 + 5000;
+  const a1 = monitor._evaluateShortCliffGuard(store, lease, lease, idleAnchorTs, t1, { alertOnly: true });
+  assert.equal(a1.postCompact, false);
+  assert.equal(reads, 2);
+
+  // Same-tick alertOnly reuses the tick check (0 extra reads)
+  const a2 = monitor._evaluateShortCliffGuard(store, lease, lease, idleAnchorTs, t1, { alertOnly: true });
+  assert.equal(a2.postCompact, false);
+  assert.equal(reads, 2);
+
+  // 3. Full check on later tick MUST still hit cached blocked: true (0 extra reads)
+  const g2 = monitor._evaluateShortCliffGuard(store, lease, lease, idleAnchorTs, t0 + 10_000);
+  assert.equal(g2.blocked, true);
+  assert.equal(g2.summary?.attribution, "provider");
+  assert.equal(reads, 2, "alertOnly tick must not have clobbered cached blocked:true analysis");
+
+  // 4. Compaction arriving on a later alertOnly tick upgrades cache to postCompact: true
+  steps.push({ type: "CHECKPOINT" });
+  const a3 = monitor._evaluateShortCliffGuard(store, lease, lease, idleAnchorTs, t0 + 15_000, { alertOnly: true });
+  assert.equal(a3.postCompact, true);
+  assert.equal(reads, 3);
+  const g3 = monitor._evaluateShortCliffGuard(store, lease, lease, idleAnchorTs, t0 + 20_000);
+  assert.equal(g3.postCompact, true);
+  assert.equal(reads, 3);
+});

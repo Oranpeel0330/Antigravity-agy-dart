@@ -141,7 +141,7 @@ export function resolveQuotaPool(modelName) {
   const lower = raw.toLowerCase();
   if (lower === "unknown") return "other";
   if (
-    /\bgemini\b|gemini[-_/\s.]|(?:^|[-_/\s.])(?:neon|carbon|argon|hydrogen|helix)(?:$|[-_/\s.\d])/.test(lower)
+    /\bgemini\b|gemini[-_/\s.]|(?:^|[-_/\s.])(?:neon|carbon|argon|hydrogen|helium|helix)(?:$|[-_/\s.\d[(])/.test(lower)
   ) {
     return "gemini";
   }

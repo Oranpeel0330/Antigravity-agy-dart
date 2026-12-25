@@ -209,6 +209,20 @@ test("F-25: OpenAI inclusive reasoning_tokens subtracted without double-counting
   assert.equal(claudeNotSubtracted.outputTokens, 2300);
   assert.equal(claudeNotSubtracted.thinkingTokens, 1800);
 
+  // B6: Helium codenames (standalone / underscore / bracket / paren) are explicit non-OpenAI models
+  for (const model of ["helium-high", "helium_high", "helium[1m]", "helium(high)"]) {
+    const heliumNotSubtracted = extractStepTokenUsage({
+      model,
+      usage: {
+        prompt_tokens: 10_000,
+        completion_tokens: 2300,
+        completion_tokens_details: { reasoning_tokens: 1800 }
+      }
+    });
+    assert.equal(heliumNotSubtracted.outputTokens, 2300, model);
+    assert.equal(heliumNotSubtracted.thinkingTokens, 1800, model);
+  }
+
   // 5. Direct computeStepCostUsd with outputIncludesThinking flag avoids double counting
   const directInc = computeStepCostUsd(
     { inputTokens: 0, cacheReadTokens: 0, outputTokens: 2300, thinkingTokens: 1800, outputIncludesThinking: true },

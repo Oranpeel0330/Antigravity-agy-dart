@@ -233,7 +233,7 @@ export function extractStepTokenUsage(step, options = {}) {
     "";
   const isExplicitNonOpenAiModel = Boolean(
     rawStepModel &&
-      /\b(?:claude|anthropic|sonnet|opus|haiku|fable|gemini|neon|carbon|argon|hydrogen|helix)\b|claude[-_/\s]|gemini[-_/\s]/i.test(
+      /(?:^|[-_/\s.(])(?:claude|anthropic|sonnet|opus|haiku|fable|gemini|neon|carbon|argon|hydrogen|helium|helix)(?:$|[-_/\s.\d[()])|claude[-_/\s]|gemini[-_/\s]/i.test(
         rawStepModel
       )
   );

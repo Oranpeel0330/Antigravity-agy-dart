@@ -349,6 +349,8 @@ export function cleanFilePath(val) {
   }
   p = p.trim();
   if (!p) return "";
+  const lookupEnvVar = (varName, caseInsensitive = process.platform === "win32") =>
+    process.env[varName] || (caseInsensitive ? process.env[varName.toUpperCase()] : "") || "";
   const joinExpandedTail = (base, rawTail) => {
     const segs = String(rawTail || "").split(/[\\/]+/).filter(Boolean);
     return segs.length > 0 ? path.join(base, ...segs) : path.normalize(base);
@@ -357,27 +359,20 @@ export function cleanFilePath(val) {
   if (p.startsWith("~/") || p.startsWith("~\\")) {
     return joinExpandedTail(os.homedir(), p.slice(2));
   }
-  const tmpMatch = p.match(
-    /^(?:\$\{(?:env:)?(?:TMPDIR|TEMP|TMP)\}|\$(?:env:)?(?:TMPDIR|TEMP|TMP)|%(?:TEMP|TMP)%)(?=$|[\\/])(.*)$/i
-  );
-  if (tmpMatch) {
-    return joinExpandedTail(os.tmpdir(), tmpMatch[1]);
+  const autoHomeMatch = p.match(/^(?:\$\{HOME\}|\$HOME)(?=$|[\\/])(.*)$/i);
+  if (autoHomeMatch) {
+    return joinExpandedTail(os.homedir(), autoHomeMatch[1]);
   }
-  const homeMatch = p.match(
-    /^(?:\$\{(?:env:)?(?:HOME|USERPROFILE)\}|\$(?:env:)?(?:HOME|USERPROFILE)|%(?:HOME|USERPROFILE)%)(?=$|[\\/])(.*)$/i
+  const envMatch = p.match(
+    /^(?:\$\{(env:)?(TMPDIR|TEMP|TMP|HOME|USERPROFILE|LOCALAPPDATA|APPDATA)\}|\$(env:)?(TMPDIR|TEMP|TMP|HOME|USERPROFILE|LOCALAPPDATA|APPDATA)|%(TMPDIR|TEMP|TMP|HOME|USERPROFILE|LOCALAPPDATA|APPDATA)%)(?=$|[\\/])(.*)$/i
   );
-  if (homeMatch) {
-    return joinExpandedTail(os.homedir(), homeMatch[1]);
+  if (envMatch) {
+    const isCaseInsensitiveSyntax = Boolean(envMatch[1] || envMatch[3] || envMatch[5]);
+    const varName = envMatch[2] || envMatch[4] || envMatch[5] || "";
+    const tail = envMatch[6] || "";
+    const base = lookupEnvVar(varName, process.platform === "win32" || isCaseInsensitiveSyntax);
+    if (base) return joinExpandedTail(base, tail);
   }
-  const localAppMatch = p.match(
-    /^(?:\$\{(?:env:)?LOCALAPPDATA\}|\$(?:env:)?LOCALAPPDATA|%LOCALAPPDATA%)(?=$|[\\/])(.*)$/i
-  );
-  if (localAppMatch) {
-    const base = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-    return joinExpandedTail(base, localAppMatch[1]);
-  }
-  const roaming = p.match(/^(?:\$\{env:APPDATA\}|\$env:APPDATA|%APPDATA%)(?=$|[\\/])(.*)$/i);
-  if (roaming && process.env.APPDATA) return joinExpandedTail(process.env.APPDATA, roaming[1]);
   return path.normalize(p);
 }
 
@@ -1961,7 +1956,7 @@ function splitTopLevelPipelineStages(seg) {
     while (s < endPos && /\s/.test(seg[s])) s += 1;
     const text = seg.slice(s, endPos).trim();
     if (text) {
-      stages.push({ start: s, text });
+      stages.push({ start: s, end: endPos, text });
     }
   };
 
@@ -2401,7 +2396,7 @@ function extractBalancedParens(str, openParenIdx) {
   return { inner: str.slice(openParenIdx + 1, endIdx - 1).trim(), endIdx };
 }
 
-function extractNestedShellCommands(seg) {
+function extractNestedShellCommands(seg, downstreamTail = "") {
   const nested = [];
   if (!seg || typeof seg !== "string") return nested;
   const pushNested = (inner, ctx = null) => {
@@ -2545,7 +2540,7 @@ function extractNestedShellCommands(seg) {
           const inner = seg.slice(i + 1, closeEnd - 1).trim();
           if (inner) {
             const beforeBrace = seg.slice(0, braceKind === "hashtable" ? i - 1 : i);
-            const afterBrace = seg.slice(closeEnd);
+            const afterBrace = seg.slice(closeEnd) + downstreamTail;
             const isScalarOutput = /^\s*\.(?:Count|Length|Lines|LongLength)\b/i.test(afterBrace);
             const isOuterLimitedPipe =
               /^\s*\|\s*(?:head|tail|Select-Object|select\b[^|;\r\n]*-(?:First|Last|Index)|Measure-Object|measure|Group-Object|group|more|Out-Null|Set-Content|Add-Content|Out-File)\b/i.test(
@@ -2579,7 +2574,7 @@ function extractNestedShellCommands(seg) {
       if (sub) {
         if (sub.inner) {
           const beforeParen = seg.slice(0, i);
-          const afterParen = seg.slice(sub.endIdx);
+          const afterParen = seg.slice(sub.endIdx) + downstreamTail;
           const isScalarOutput = /^\s*\.(?:Count|Length|Lines|LongLength)\b/i.test(afterParen);
           const isOuterLimitedPipe =
             /^\s*\|\s*(?:head|tail|Select-Object|select\b[^|;\r\n]*-(?:First|Last|Index)|Measure-Object|measure|Group-Object|group|more|Out-Null|Set-Content|Add-Content|Out-File)\b/i.test(
@@ -2636,16 +2631,20 @@ function inspectCommandRecursive({
       continue;
     }
     const pipeStages = splitTopLevelPipelineStages(seg);
-    const stagesToInspect = pipeStages.length > 0 ? pipeStages : [{ start: 0, text: seg }];
-    const hasOuterSummaryLimiter = stagesToInspect.slice(1).some((st) =>
+    const stagesToInspect = pipeStages.length > 0 ? pipeStages : [{ start: 0, end: seg.length, text: seg }];
+    const isSummaryLimiterStage = (st) =>
       /^(?:Measure-Object|measure|Group-Object|group|Select-Object\s+[^|;\r\n]*-(?:First|Last|Index)|select\s+[^|;\r\n]*-(?:First|Last|Index)|Out-Null|Set-Content|Out-File)\b/i.test(
         stripQuotedCommandLiterals(st.text)
-      )
-    );
-    const segContext = parentContext
-      ? { ...parentContext, hasOuterSummaryLimiter: Boolean(parentContext.hasOuterSummaryLimiter || hasOuterSummaryLimiter) }
-      : { hasOuterSummaryLimiter };
-    for (const stage of stagesToInspect) {
+      );
+    for (let idx = 0; idx < stagesToInspect.length; idx += 1) {
+      const stage = stagesToInspect[idx];
+      const hasDownstreamSummaryLimiter = stagesToInspect.slice(idx + 1).some(isSummaryLimiterStage);
+      const stageContext = parentContext
+        ? {
+            ...parentContext,
+            hasOuterSummaryLimiter: Boolean(parentContext.hasOuterSummaryLimiter || hasDownstreamSummaryLimiter)
+          }
+        : { hasOuterSummaryLimiter: hasDownstreamSummaryLimiter };
       const stageWithDownstream = stage.start === 0 ? seg : seg.slice(stage.start);
       const res = inspectSingleCommandSegment({
         commandLine: stageWithDownstream,
@@ -2655,31 +2654,32 @@ function inspectCommandRecursive({
         sensitiveGuardMode: effSensMode,
         secMod,
         standalone: depth === 0 && segments.length === 1 && stagesToInspect.length === 1,
-        parentContext: segContext
+        parentContext: stageContext
       });
       if (res.shouldDeny) return res;
-    }
 
-    if (depth < 5) {
-      const nestedCmds = extractNestedShellCommands(seg);
-      for (const nestedItem of nestedCmds) {
-        const mergedCtx = {
-          ...(nestedItem.ctx || {}),
-          isOuterLimitedPipe: Boolean(nestedItem.ctx?.isOuterLimitedPipe || segContext.isOuterLimitedPipe),
-          isCapturedExpr: Boolean(nestedItem.ctx?.isCapturedExpr || segContext.isCapturedExpr),
-          hasOuterSummaryLimiter: Boolean(segContext.hasOuterSummaryLimiter || nestedItem.ctx?.isOuterLimitedPipe)
-        };
-        const nestedRes = inspectCommandRecursive({
-          commandLine: nestedItem.command,
-          cwd: activeCwd,
-          sessionId,
-          shellDumpMaxBytes,
-          effSensMode,
-          secMod,
-          depth: depth + 1,
-          parentContext: mergedCtx
-        });
-        if (nestedRes.shouldDeny) return nestedRes;
+      if (depth < 5) {
+        const downstreamTail = stage.end < seg.length ? seg.slice(stage.end) : "";
+        const nestedCmds = extractNestedShellCommands(stage.text, downstreamTail);
+        for (const nestedItem of nestedCmds) {
+          const mergedCtx = {
+            ...(nestedItem.ctx || {}),
+            isOuterLimitedPipe: Boolean(nestedItem.ctx?.isOuterLimitedPipe || stageContext.isOuterLimitedPipe),
+            isCapturedExpr: Boolean(nestedItem.ctx?.isCapturedExpr || stageContext.isCapturedExpr),
+            hasOuterSummaryLimiter: Boolean(stageContext.hasOuterSummaryLimiter || nestedItem.ctx?.isOuterLimitedPipe)
+          };
+          const nestedRes = inspectCommandRecursive({
+            commandLine: nestedItem.command,
+            cwd: activeCwd,
+            sessionId,
+            shellDumpMaxBytes,
+            effSensMode,
+            secMod,
+            depth: depth + 1,
+            parentContext: mergedCtx
+          });
+          if (nestedRes.shouldDeny) return nestedRes;
+        }
       }
     }
   }

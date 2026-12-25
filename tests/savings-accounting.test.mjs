@@ -297,3 +297,86 @@ test("#47: outer summary limiters stay scoped to downstream stages of the same s
     assert.equal(hook("run_command", { CommandLine }).decision, "allow", CommandLine);
   }
 });
+
+test("B2: upstream summary limiters never exempt downstream un-paged reads or scriptblocks", t => {
+  const { file, hook } = fixture(t);
+  const bigFile = file("big-b2.log", "x".repeat(70000));
+  for (const CommandLine of [
+    "Get-ChildItem ./hooks | Select-Object -First 5 | ForEach-Object { Get-Content $_.FullName -Raw }",
+    "echo ok | Out-Null | Get-Content $cfg",
+    'Get-ChildItem "." | Measure-Object | ForEach-Object { Get-Content $_.FullName }',
+    `echo ok | Select-Object -First 5 | (Get-Content "${bigFile}")`
+  ]) {
+    assert.equal(hook("run_command", { CommandLine }).decision, "deny", CommandLine);
+  }
+  for (const CommandLine of [
+    `Get-Content "${bigFile}" | Select-Object -First 20`,
+    `(Get-Content "${bigFile}") | Select-Object -First 20`,
+    'Get-ChildItem "." | ForEach-Object { Get-Content $_.FullName -Raw } | Select-Object -First 20',
+    'Get-ChildItem "." | ForEach-Object { Get-Content $_.FullName -Raw } | Out-Null'
+  ]) {
+    assert.equal(hook("run_command", { CommandLine }).decision, "allow", CommandLine);
+  }
+});
+
+test("B5: cleanFilePath resolves exact env var names fail-closed while keeping automatic $HOME", async t => {
+  const { cwd, env, hook } = fixture(t);
+
+  // 1. TEMP !== TMP: small file in TEMP cannot allow large file in TMP; unset TMP stays fail-closed
+  const tmpDir = path.join(cwd, "dir-tmp");
+  const tempDir = path.join(cwd, "dir-temp");
+  fs.mkdirSync(tmpDir, { recursive: true });
+  fs.mkdirSync(tempDir, { recursive: true });
+  fs.writeFileSync(path.join(tmpDir, "same.log"), "x".repeat(70000));
+  fs.writeFileSync(path.join(tempDir, "same.log"), "ok\n");
+  env.TMP = tmpDir;
+  env.TEMP = tempDir;
+  env.TMPDIR = tempDir;
+  assert.equal(hook("run_command", { CommandLine: 'Get-Content "$env:TMP\\same.log"' }).decision, "deny");
+  assert.equal(hook("run_command", { CommandLine: 'Get-Content "%TMP%\\same.log"' }).decision, "deny");
+  assert.equal(hook("run_command", { CommandLine: 'Get-Content "$env:TEMP\\same.log"' }).decision, "allow");
+  delete env.TMP;
+  assert.equal(hook("run_command", { CommandLine: 'Get-Content "$env:TMP\\same.log"' }).decision, "deny");
+
+  // 2. Unset LOCALAPPDATA stays fail-closed even when AppData\Local has a matching small file
+  delete env.LOCALAPPDATA;
+  const localAppDir = path.join(cwd, "AppData", "Local");
+  fs.mkdirSync(localAppDir, { recursive: true });
+  fs.writeFileSync(path.join(localAppDir, "tiny.json"), '{"ok":true}');
+  for (const CommandLine of [
+    'Get-Content "$env:LOCALAPPDATA\\tiny.json"',
+    'Get-Content "${env:LOCALAPPDATA}\\tiny.json"',
+    'Get-Content "%LOCALAPPDATA%\\tiny.json"'
+  ]) {
+    assert.equal(hook("run_command", { CommandLine }).decision, "deny", CommandLine);
+  }
+
+  // 3. Unset $env:HOME stays fail-closed while PowerShell automatic $HOME resolves os.homedir()
+  fs.writeFileSync(path.join(cwd, "home-small.txt"), "tiny\n");
+  fs.writeFileSync(path.join(cwd, "home-big.txt"), "x".repeat(70000));
+  delete env.HOME;
+  env.USERPROFILE = cwd;
+  for (const CommandLine of [
+    'Get-Content "$env:HOME\\home-small.txt"',
+    'Get-Content "${env:HOME}\\home-small.txt"',
+    'Get-Content "%HOME%\\home-small.txt"'
+  ]) {
+    assert.equal(hook("run_command", { CommandLine }).decision, "deny", CommandLine);
+  }
+  if (process.platform === "win32") {
+    assert.equal(hook("run_command", { CommandLine: 'Get-Content "$HOME\\home-small.txt"' }).decision, "allow");
+    assert.equal(hook("run_command", { CommandLine: 'Get-Content "$HOME\\home-big.txt"' }).decision, "deny");
+  }
+  const { cleanFilePath } = await import("../hooks/pre-tool-use.mjs");
+  const prevHome = process.env.HOME;
+  try {
+    delete process.env.HOME;
+    assert.equal(cleanFilePath("$env:HOME/home-small.txt"), path.normalize("$env:HOME/home-small.txt"));
+    assert.equal(cleanFilePath("${env:HOME}/home-small.txt"), path.normalize("${env:HOME}/home-small.txt"));
+    assert.equal(cleanFilePath("$HOME/home-small.txt"), path.join(os.homedir(), "home-small.txt"));
+    assert.equal(cleanFilePath("${HOME}/home-small.txt"), path.join(os.homedir(), "home-small.txt"));
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+  }
+});

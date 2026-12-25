@@ -822,11 +822,11 @@ export function createQuotaCoordinator({
   async function executeFetchOnce(isManual) {
     const nowMs = nowFn();
     state.lastAttemptAt = nowMs;
-    state.manualOnly = false;
 
     const resolver = resolveBinaryFn || (() => resolveAgyBinary({ env, platform }));
     const binPath = resolver();
     if (!binPath) {
+      state.manualOnly = false;
       state.status = "not_installed";
       state.lastError = "";
       state.consecutiveErrors = 0;
@@ -837,6 +837,7 @@ export function createQuotaCoordinator({
 
     const childEnv = buildQuotaExecEnv(env);
     let usageArgs = USAGE_ARGS;
+    let preflightCheckedFalse = false;
     if (typeof activeAuthCheck === "function") {
       let preflight = null;
       try {
@@ -844,8 +845,11 @@ export function createQuotaCoordinator({
       } catch {
         preflight = { ok: false, status: "error", reason: "auth_preflight_failed" };
       }
-      state.manualOnly = preflight?.checked === false;
-      if (state.manualOnly && !isManual) {
+      preflightCheckedFalse = preflight?.checked === false;
+      if (preflightCheckedFalse) {
+        state.manualOnly = true;
+      }
+      if (preflightCheckedFalse && !isManual) {
         state.status = "unavailable";
         state.stale = hasActivePoolBucket(state.gemini);
         return buildSnapshot();
@@ -853,6 +857,7 @@ export function createQuotaCoordinator({
       if (isManual && preflight?.legacyPrint) usageArgs = ["-p", "/usage", "--output-format", "json"];
       if (!preflight?.ok) {
         if (preflight?.status === "not_installed") {
+          state.manualOnly = false;
           state.status = "not_installed";
           state.lastError = "";
           state.consecutiveErrors = 0;
@@ -861,6 +866,7 @@ export function createQuotaCoordinator({
           return buildSnapshot();
         }
         if (preflight?.status === "auth_required" || preflight?.status === "unavailable") {
+          state.manualOnly = false;
           state.status = "unavailable";
           state.lastError = "";
           state.consecutiveErrors = 0;
@@ -892,6 +898,7 @@ export function createQuotaCoordinator({
 
     const parsed = parseAgyUsageOutput(stdout, { nowMs: nowFn() });
     if (parsed.ok) {
+      state.manualOnly = preflightCheckedFalse;
       state.status = "ok";
       state.fetchedAt = parsed.fetchedAt;
       state.gemini = parsed.gemini;
@@ -924,6 +931,7 @@ export function createQuotaCoordinator({
     );
 
     if (isNotFound) {
+      state.manualOnly = false;
       state.status = "not_installed";
       state.lastError = "";
       state.consecutiveErrors = 0;
