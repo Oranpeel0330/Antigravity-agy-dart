@@ -14,7 +14,7 @@
 
 [![GitHub Stars](https://img.shields.io/github/stars/zou172866/Antigravity-agy-dart?style=flat&color=f59e0b)](https://github.com/zou172866/Antigravity-agy-dart/stargazers)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
-[![Tests: 1,234 passing](https://img.shields.io/badge/Tests-1%2C234_passing-10b981.svg)](AI_REVIEW_BRIEF.md)
+[![Tests: 1,242 passing](https://img.shields.io/badge/Tests-1%2C242_passing-10b981.svg)](AI_REVIEW_BRIEF.md)
 [![Node.js 22.16+ (22.x) 或 24+](https://img.shields.io/badge/Node.js-22.16%2B_(22.x)_or_24%2B-38bdf8.svg)](package.json)
 [![Security Policy](https://img.shields.io/badge/Security-Policy-818cf8.svg)](SECURITY.md)
 [![Glama MCP](https://glama.ai/mcp/servers/zou172866/Antigravity-agy-dart/badges/score.svg)](https://glama.ai/mcp/servers/zou172866/Antigravity-agy-dart)
@@ -107,13 +107,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.14/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.15/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.14/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.15/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -121,13 +121,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.22.14 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.22.15 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.22.14 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.22.15 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -250,6 +250,32 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 
 ## 更新日志
 
+### v1.22.15
+
+#### 本次更新了什么
+
+- 修复多窗口并行读写跨会话记忆时的文件锁路径竞态，消除 Windows 短路径和符号链接路径下偶发的假锁超时。
+- 收紧 PowerShell 管道保护与环境变量路径解析：上游限流不再误放行下游未分页读文件，未配置的临时目录或应用目录环境变量保持保守拦截。[#47](https://github.com/zou172866/Antigravity-agy-dart/issues/47)
+- 补齐压缩后自动续温守卫的缓存失效漏洞：手动续温失败回滚或未触发派发后再压缩对话，不会继续基于旧上下文发起自动续温；临期提醒检查也不再冲掉已有短崖熔断状态。[#48](https://github.com/zou172866/Antigravity-agy-dart/pull/48)
+- 修复额度认证失效后手动刷新遇到超时会重新复活后台轮询的问题，现在在恢复登录成功前保持仅手动刷新。[#43](https://github.com/zou172866/Antigravity-agy-dart/issues/43)
+- 补齐 Gemini 4 / Helium 及其带括号、方括号后缀模型名在上下文窗口、额度池统计与思考用量归一中的识别。[#49](https://github.com/zou172866/Antigravity-agy-dart/issues/49)
+
+#### 怎么更新
+
+在 agy-dart Context 面板点击「检查更新」，再点「立即更新」，完成后重启 Antigravity；也可以重新运行安装命令升级。更新保留现有设置和历史记录。
+
+#### English Summary
+
+- Fixed a concurrent lock-file path normalization race in cross-window memory updates that caused spurious lock timeouts on Windows short paths and symlinked directories.
+- Scoped PowerShell pipeline limiters strictly to downstream stages and tightened explicit environment-variable path expansion to stay fail-closed when unset ([#47](https://github.com/zou172866/Antigravity-agy-dart/issues/47)).
+- Closed remaining post-compaction keepalive cache staleness and alert-overwrite gaps ([#48](https://github.com/zou172866/Antigravity-agy-dart/pull/48)), preserved the manual-only quota latch across transient refresh timeouts ([#43](https://github.com/zou172866/Antigravity-agy-dart/issues/43)), and aligned Gemini 4 / Helium bracketed model recognition ([#49](https://github.com/zou172866/Antigravity-agy-dart/issues/49)).
+
+<details>
+<summary>技术细节与验证 / Technical Details & Verification</summary>
+
+在 `context/lib/memory-bank.js`、`hooks/pre-tool-use.mjs`、`context/lib/watchdog.js`、`sidecars/dashboard/quota-fetcher.mjs`、`context/lib/cache/{profiles,usage-normalizer}.js`、`scripts/quota-audit.mjs` 与 `.github/workflows/ci.yml` 落地 B1–B7 修复及 Node 24 原生 Actions `@v7` 升级，补齐回归测试后全量 155 个测试套件（1,242 个静态统计用例）与 5 项必检项通过。
+</details>
+
 ### v1.22.14
 
 #### 本次更新了什么
@@ -320,7 +346,7 @@ Regression tests cover overlapping cache warnings, exhausted keepalives, remote 
 
 </details>
 
-> 完整历史更新日志（`v1.1.0` – `v1.22.14`）已独立归档至 [**`CHANGELOG.md`**](CHANGELOG.md)，历史签名安装包见 [**GitHub Releases**](https://github.com/zou172866/Antigravity-agy-dart/releases)。
+> 完整历史更新日志（`v1.1.0` – `v1.22.15`）已独立归档至 [**`CHANGELOG.md`**](CHANGELOG.md)，历史签名安装包见 [**GitHub Releases**](https://github.com/zou172866/Antigravity-agy-dart/releases)。
 
 ---
 

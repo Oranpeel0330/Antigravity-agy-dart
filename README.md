@@ -13,7 +13,7 @@ Built for **Google Antigravity**, **OpenAI Codex** (`GTP-dart`), **Claude Code**
 [![GitHub Stars](https://img.shields.io/github/stars/zou172866/Antigravity-agy-dart?style=flat&color=f59e0b)](https://github.com/zou172866/Antigravity-agy-dart/stargazers)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
 [![Node.js 22.16+ (22.x) or 24+](https://img.shields.io/badge/Node.js-22.16%2B_(22.x)_or_24%2B-38bdf8.svg)](package.json)
-[![Tests: 1,234 passing](https://img.shields.io/badge/Tests-1%2C234_passing-10b981.svg)](AI_REVIEW_BRIEF.md)
+[![Tests: 1,242 passing](https://img.shields.io/badge/Tests-1%2C242_passing-10b981.svg)](AI_REVIEW_BRIEF.md)
 [![Glama MCP](https://glama.ai/mcp/servers/zou172866/Antigravity-agy-dart/badges/score.svg)](https://glama.ai/mcp/servers/zou172866/Antigravity-agy-dart)
 [![Clones](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zou172866/repo-traffic-archive/main/badges/Antigravity-agy-dart.json)](https://github.com/zou172866/repo-traffic-archive)
 [![Security Policy](https://img.shields.io/badge/Security-Policy-818cf8.svg)](SECURITY.md)
@@ -44,13 +44,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+** (uses Node's built-in SQLite F
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.14/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.15/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.14/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.15/install.sh | sh
 ```
 
 ### OpenAI Codex (`GTP-dart` standalone plugin)
@@ -66,7 +66,7 @@ See [**`gtp-dart/README.md`**](gtp-dart/README.md) for Codex `/hooks` setup, MCP
 ### Claude Code / DeepSeek Harness / Codex via Unified CLI
 
 ```bash
-git clone --branch v1.22.14 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.22.15 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 node bin/agy-dart.mjs install --target codex     # OpenAI Codex
@@ -80,7 +80,7 @@ node bin/agy-dart.mjs install --target dsh       # DeepSeek Harness (--profile <
 **Let Antigravity install it:**
 
 ```text
-Clone tag v1.22.14 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.22.15 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 **Clone & install with custom flags:**
@@ -112,7 +112,7 @@ All constraints below are enforced continuously by the repository test suite and
 | **Turn-0 prefix stability** | `<= 4,000` tokens budget, canonical sorted `tools/list` SHA-256, zero mid-turn hook prefix pollution | `npm run prefix:budget` · `scripts/cache-audit.mjs` |
 | **JSON-RPC stdio hygiene** | Exact `0` bytes on `stderr` across both MCP servers and all 5 lifecycle hooks | `tests/v1.2-hardening.test.mjs` |
 | **Native Windows Dynamic Island** | `~29 ms` cold start, `~5 MB` RAM (zero-dep C++20 `WinExe`, SHA-256 + Ed25519 verified) | `native/island-win/` · auto-updates atomically |
-| **Automated regression coverage** | `1,234` test cases across `155` suites (`v1.22.14`) | `npm test` · `npm run brief:check` |
+| **Automated regression coverage** | `1,242` test cases across `155` suites (`v1.22.15`) | `npm test` · `npm run brief:check` |
 | **Security boundaries** | SSRF hop-by-hop DNS pinning, static ReDoS filter rejection, shell metacharacter guard, Sidecar CSRF/origin checks, secret redaction | [`SECURITY.md`](SECURITY.md) |
 
 <p align="center">
@@ -224,7 +224,7 @@ node bin/agy-dart.mjs compare <before> <after>      # Compare token usage across
 <summary><strong>Developer local checks (for contributors)</strong></summary>
 
 ```bash
-npm test                                           # Run full 1,234-test suite
+npm test                                           # Run full 1,242-test suite
 npm run verify:pkg                                 # Verify installer import graph & file list
 npm run prefix:budget                              # Verify Turn-0 startup token budget
 npm run brief:check                                # Verify AI_REVIEW_BRIEF.md metrics match source
@@ -238,12 +238,12 @@ After adding or editing tracked modules or tests, keep `scripts/install.mjs` (`R
 
 ---
 
-## Latest Release (`v1.22.14`)
+## Latest Release (`v1.22.15`)
 
-- **Tighter PowerShell guard scoping & docs cleanup**: Keeps outer summary-limiter detection scoped strictly to downstream stages of the same statement (preventing cross-statement or inner-block leakage), locks fail-closed behavior when `APPDATA` is unset ([#47](https://github.com/zou172866/Antigravity-agy-dart/issues/47)), streamlines multi-host READMEs with a standalone `CHANGELOG.md`, and elevates Codex `GTP-dart` docs.
-- **Gemini Helium context windows** (`v1.22.13`): Defaults to 512K (preventing premature red warnings from the 200K fallback) and recognizes explicit 1M labels, while host-provided limits continue to take priority ([#49](https://github.com/zou172866/Antigravity-agy-dart/issues/49)).
+- **Concurrency, guard, keepalive & quota hardening**: Eliminates cross-window memory lock TOCTOU races on Windows short paths and symlinks, scopes PowerShell pipeline limiters per stage with fail-closed env-var expansion ([#47](https://github.com/zou172866/Antigravity-agy-dart/issues/47)), closes remaining post-compaction keepalive cache staleness and alert-overwrite gaps ([#48](https://github.com/zou172866/Antigravity-agy-dart/pull/48)), preserves the manual-only quota latch across transient refresh timeouts ([#43](https://github.com/zou172866/Antigravity-agy-dart/issues/43)), and aligns Gemini 4 / Helium bracketed model recognition across profiles, quota audit, and usage normalization ([#49](https://github.com/zou172866/Antigravity-agy-dart/issues/49)).
+- **CI modernization**: Upgrades GitHub Actions workflows to Node 24 native `@v7` and removes wall-clock / random-port test flakiness.
 
-Full release history (`v1.1.0` – `v1.22.14`): [**`CHANGELOG.md`**](CHANGELOG.md) · [**GitHub Releases**](https://github.com/zou172866/Antigravity-agy-dart/releases)
+Full release history (`v1.1.0` – `v1.22.15`): [**`CHANGELOG.md`**](CHANGELOG.md) · [**GitHub Releases**](https://github.com/zou172866/Antigravity-agy-dart/releases)
 
 ---
 

@@ -2,6 +2,32 @@
 
 All notable changes to **agy-dart** are documented here. Signed release archives and SHA-256 checksums are published on [GitHub Releases](https://github.com/zou172866/Antigravity-agy-dart/releases).
 
+### v1.22.15
+
+#### 本次更新了什么
+
+- 修复多窗口并行读写跨会话记忆时的文件锁路径竞态，消除 Windows 短路径和符号链接路径下偶发的假锁超时。
+- 收紧 PowerShell 管道保护与环境变量路径解析：上游限流不再误放行下游未分页读文件，未配置的临时目录或应用目录环境变量保持保守拦截。[#47](https://github.com/zou172866/Antigravity-agy-dart/issues/47)
+- 补齐压缩后自动续温守卫的缓存失效漏洞：手动续温失败回滚或未触发派发后再压缩对话，不会继续基于旧上下文发起自动续温；临期提醒检查也不再冲掉已有短崖熔断状态。[#48](https://github.com/zou172866/Antigravity-agy-dart/pull/48)
+- 修复额度认证失效后手动刷新遇到超时会重新复活后台轮询的问题，现在在恢复登录成功前保持仅手动刷新。[#43](https://github.com/zou172866/Antigravity-agy-dart/issues/43)
+- 补齐 Gemini 4 / Helium 及其带括号、方括号后缀模型名在上下文窗口、额度池统计与思考用量归一中的识别。[#49](https://github.com/zou172866/Antigravity-agy-dart/issues/49)
+
+#### 怎么更新
+
+在 agy-dart Context 面板点击「检查更新」，再点「立即更新」，完成后重启 Antigravity；也可以重新运行安装命令升级。更新保留现有设置和历史记录。
+
+#### English Summary
+
+- Fixed a concurrent lock-file path normalization race in cross-window memory updates that caused spurious lock timeouts on Windows short paths and symlinked directories.
+- Scoped PowerShell pipeline limiters strictly to downstream stages and tightened explicit environment-variable path expansion to stay fail-closed when unset ([#47](https://github.com/zou172866/Antigravity-agy-dart/issues/47)).
+- Closed remaining post-compaction keepalive cache staleness and alert-overwrite gaps ([#48](https://github.com/zou172866/Antigravity-agy-dart/pull/48)), preserved the manual-only quota latch across transient refresh timeouts ([#43](https://github.com/zou172866/Antigravity-agy-dart/issues/43)), and aligned Gemini 4 / Helium bracketed model recognition ([#49](https://github.com/zou172866/Antigravity-agy-dart/issues/49)).
+
+<details>
+<summary>技术细节与验证 / Technical Details & Verification</summary>
+
+在 `context/lib/memory-bank.js`、`hooks/pre-tool-use.mjs`、`context/lib/watchdog.js`、`sidecars/dashboard/quota-fetcher.mjs`、`context/lib/cache/{profiles,usage-normalizer}.js`、`scripts/quota-audit.mjs` 与 `.github/workflows/ci.yml` 落地 B1–B7 修复及 Node 24 原生 Actions `@v7` 升级，补齐回归测试后全量 155 个测试套件（1,242 个静态统计用例）与 5 项必检项通过。
+</details>
+
 ### v1.22.14
 
 #### 本次更新了什么
