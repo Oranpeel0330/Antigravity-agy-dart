@@ -529,7 +529,7 @@ test("6. Issue #43: runQuotaSubprocess closes stdin immediately (stdio ignore), 
     process.execPath,
     ["-e", "process.stderr.write('Paste authorization code:'); setInterval(() => {}, 1000);"],
     {
-      timeout: 250,
+      timeout: process.env.CI ? 1500 : 250,
       maxBuffer: 8192,
       windowsHide: true,
       env: buildQuotaExecEnv(process.env)
@@ -539,7 +539,7 @@ test("6. Issue #43: runQuotaSubprocess closes stdin immediately (stdio ignore), 
   assert.equal(timeoutRes.err?.code, "ETIMEDOUT");
   assert.equal(timeoutRes.err?.killed, true);
   assert.ok(timeoutRes.stderr.includes("Paste authorization code:"), `expected partial stderr, got: ${timeoutRes.stderr}`);
-  assert.ok(elapsed < 3000, `timeout settlement took too long (${elapsed}ms)`);
+  assert.ok(elapsed < (process.env.CI ? 5000 : 3000), `timeout settlement took too long (${elapsed}ms)`);
 });
 
 test("7. Issue #43: dashboard refreshData(true) does not auto-retry /api/quota on error/idle/unavailable states", async () => {

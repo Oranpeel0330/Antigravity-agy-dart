@@ -1089,7 +1089,7 @@ test("Opt 6: read_slices({ slices }) bounded 4MB/256KB cache + apply_edits inval
     fs.mkdirSync(logDir, { recursive: true });
     fs.writeFileSync(path.join(logDir, "transcript.jsonl"), steps20.map((s) => JSON.stringify(s)).join("\n") + "\n", "utf8");
 
-    const port = 38400 + Math.floor(Math.random() * 400);
+    let port = 0;
     const serverProc = spawn(process.execPath, [path.join(ROOT, "sidecars", "dashboard", "server.mjs")], {
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
@@ -1100,14 +1100,18 @@ test("Opt 6: read_slices({ slices }) bounded 4MB/256KB cache + apply_edits inval
         AGY_DART_DB_PATH: tmpDb,
         AGY_DART_DISABLE_COMPILE_CACHE: "1",
         SIDECAR_FORCE_HTTP: "1",
-        PORT: String(port)
+        PORT: "0"
       }
     });
     try {
       await new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error("Sidecar startup timed out")), 5000);
+        let outBuf = "";
         serverProc.stdout.on("data", (d) => {
-          if (d.toString("utf8").includes("listening")) {
+          outBuf += d.toString("utf8");
+          const m = outBuf.match(/listening at http:\/\/127\.0\.0\.1:(\d+)/i);
+          if (m) {
+            port = Number(m[1]);
             clearTimeout(timer);
             resolve();
           }
