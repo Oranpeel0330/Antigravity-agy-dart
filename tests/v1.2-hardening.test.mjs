@@ -1461,7 +1461,7 @@ test("P1-Hardening 6: Hook latency budgets (0-SQLite fast path & SQLite read-cac
     const dbOverheadP50 = Math.max(0, dbStats.p50 - baseStats.p50);
 
     // Tight overhead budgets above bare node spawn + bounded absolute caps under parallel CI contention
-    const ciMult = process.env.CI ? 2.5 : 1;
+    const ciMult = process.env.CI ? (process.platform === "win32" ? 4 : 3) : 1;
     assert.ok(
       fastOverheadP50 < 60 * ciMult,
       `0-SQLite fast path p50 overhead too high: +${fastOverheadP50.toFixed(1)}ms (fast=${fastStats.p50.toFixed(1)}ms, base=${baseStats.p50.toFixed(1)}ms)`

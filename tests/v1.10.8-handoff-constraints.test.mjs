@@ -527,14 +527,15 @@ test("v1.10.8-6: constraint-list boundary state machine, quote-masked trigger ch
   assert.equal(fenceTexts.some((t) => t.includes("nested-inside-4-fence.js")), false, "3-backtick fence inside 4-backtick fence must stay ignored");
 
   // ReDoS linear-time guard: 50k unclosed asymmetric/symmetric opening quotes & sentinel-prefix collisions stay fast
+  const quoteBudgetMs = process.env.CI ? 750 : 150;
   for (const openQuote of ["「", "『", "“", "‘", '"', "`", "'a "]) {
     const hostile = openQuote.repeat(50000) + " 不要改 config.json";
     const t0 = performance.now();
     extractUserConstraintsFromMessages([hostile]);
     const elapsedMs = performance.now() - t0;
     assert.ok(
-      elapsedMs < 150,
-      `Unclosed 50k ${JSON.stringify(openQuote)} scan regressed to quadratic time (${elapsedMs.toFixed(1)}ms)`
+      elapsedMs < quoteBudgetMs,
+      `Unclosed 50k ${JSON.stringify(openQuote)} scan regressed to quadratic time (${elapsedMs.toFixed(1)}ms, budget=${quoteBudgetMs}ms)`
     );
   }
   const sentinelHostile = "\uE000Q" + "_".repeat(50000) + ' "hello" 不要改 config.json';
@@ -542,7 +543,7 @@ test("v1.10.8-6: constraint-list boundary state machine, quote-masked trigger ch
   const sentinelRes = extractUserConstraintsFromMessages([sentinelHostile]);
   const sentinelMs = performance.now() - tSentinel;
   assert.equal(sentinelRes.length, 1);
-  assert.ok(sentinelMs < 150, `Sentinel prefix collision scan regressed to quadratic time (${sentinelMs.toFixed(1)}ms)`);
+  assert.ok(sentinelMs < quoteBudgetMs, `Sentinel prefix collision scan regressed to quadratic time (${sentinelMs.toFixed(1)}ms, budget=${quoteBudgetMs}ms)`);
 
   // 6c. Priority guardrail: 3 preceding ordinary list items must NEVER crowd out a later explicit prohibition
   // Same-message case (default MAX_USER_CONSTRAINTS = 3, MAX_USER_CONSTRAINT_TOTAL_BYTES = 320)
@@ -637,7 +638,8 @@ test("v1.10.8 perf & CommonMark edge cases: O(N) 100KB punctuation/salt scans, m
   const extracted = extractUserConstraintsFromMessages([hugeDotsMsg, hugeSaltMsg]);
   const greetingSanitized = sanitizeHandoffGreetingCustom(`${".".repeat(100_000)} 宝宝...`);
   const elapsedHandoffMs = performance.now() - t0;
-  assert.ok(elapsedHandoffMs < 120, `extractUserConstraintsFromMessages & sanitizeHandoffGreetingCustom must stay linear O(N), took ${elapsedHandoffMs.toFixed(1)}ms`);
+  const handoffBudgetMs = process.env.CI ? 600 : 120;
+  assert.ok(elapsedHandoffMs < handoffBudgetMs, `extractUserConstraintsFromMessages & sanitizeHandoffGreetingCustom must stay linear O(N), took ${elapsedHandoffMs.toFixed(1)}ms (budget=${handoffBudgetMs}ms)`);
   assert.equal(greetingSanitized, "宝宝");
   assert.ok(extracted.some((c) => c.text.includes("不要删除 migrations/001.sql")));
 

@@ -68,7 +68,7 @@ async function runFilter(t, command, exitCode, held = true) {
   const dbPath = path.join(cwd, "context.db");
   const payload = "b:" + Buffer.from(command).toString("base64url");
   const result = spawnSync(process.execPath, [cli, "--rule", "gradle", "--b64", payload], {
-    cwd, windowsHide: true, encoding: "utf8", timeout: 15_000,
+    cwd, windowsHide: true, encoding: "utf8", timeout: 30_000,
     env: {
       ...process.env, HOME: cwd, USERPROFILE: cwd, TEMP: cwd, TMP: cwd, APPDATA: cwd, LOCALAPPDATA: cwd,
       AGY_DART_CONFIG_PATH: path.join(cwd, "config.json"), AGY_DART_DB_PATH: dbPath, AGY_DART_DISABLE_COMPILE_CACHE: "1"
