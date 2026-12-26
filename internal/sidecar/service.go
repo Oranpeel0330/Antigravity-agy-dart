@@ -529,6 +529,11 @@ func (s *Service) handleCacheDiag(_ context.Context, _ *http.Request, data map[s
 }
 
 func buildHandoffPromptAnchors(b handoff.Brief, convID string, confirmed bool) *handoff.PromptAnchors {
+	if !confirmed {
+		return &handoff.PromptAnchors{
+			Confirmed: false,
+		}
+	}
 	cp := b.Checkpoint
 	var failing, passing []handoff.PromptCheck
 	appendSlot := func(kind string, slot *store.VerificationSlot) {
@@ -656,16 +661,24 @@ func (s *Service) handleHandoff(ctx context.Context, r *http.Request, data map[s
 	}
 
 	var q store.Q
-	if s.deps.DB != nil {
+	if confirmedConv && s.deps.DB != nil {
 		q = s.deps.DB.Q
 	}
+	briefSess := sess
+	if !confirmedConv {
+		briefSess = ""
+	}
 	brief := handoff.BuildBrief(ctx, q, handoff.BriefOptions{
-		SessionID:             sess,
+		SessionID:             briefSess,
 		Workspace:             strField(data, "cwd"),
 		ConversationConfirmed: &confirmedConv,
 	})
 	anchors := buildHandoffPromptAnchors(brief, convID, confirmedConv)
-	compactCmd := buildHandoffCompactCommand(brief)
+	var compactCmd *HandoffLocalizedTextDTO
+	if confirmedConv {
+		cmd := buildHandoffCompactCommand(brief)
+		compactCmd = &cmd
+	}
 
 	var promptDTO *HandoffLocalizedTextDTO
 	if confirmedConv && (!hasIncludePrompt || includePrompt) {
@@ -692,17 +705,21 @@ func (s *Service) handleHandoff(ctx context.Context, r *http.Request, data map[s
 	if respScope == "conversation" {
 		respConvID = convID
 	}
+	markdown := ""
+	if confirmedConv {
+		markdown = brief.Markdown
+	}
 	return HandoffResponse{
 		OK:                    true,
 		Scope:                 respScope,
 		ConversationID:        respConvID,
-		SessionID:             string(sess),
+		SessionID:             string(briefSess),
 		Mode:                  mode,
 		ConfirmedConversation: confirmedConv,
-		Markdown:              brief.Markdown,
+		Markdown:              markdown,
 		Anchors:               anchors,
 		HandoffPrompt:         promptDTO,
-		CompactCommand:        &compactCmd,
+		CompactCommand:        compactCmd,
 		Brief:                 handoffBriefFromDomain(brief),
 	}, nil
 }

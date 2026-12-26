@@ -530,6 +530,16 @@ func TestCopyControllerAndTooltips(t *testing.T) {
 	if done := ctrl.OnHTTPResponse(eUnconf.Request.OpSeq, unconf, st, writeClip); done.FlashText != zh("copyFail") || clipBuf != "KEEP_EMPTY_PROMPT" {
 		t.Errorf("unconfirmed prompt: flash=%q clip=%q", done.FlashText, clipBuf)
 	}
+	eUnconfBrief := ctrl.Trigger(FlashButtonCopyBrief, st, true, writeClip)
+	unconfBrief := mustJSONObject(t, `{"ok":true,"scope":"conversation","confirmedConversation":false,"conversationId":"conv-A","markdown":"# Secret Brief"}`)
+	if done := ctrl.OnHTTPResponse(eUnconfBrief.Request.OpSeq, unconfBrief, st, writeClip); done.FlashText != zh("copyFail") || clipBuf != "KEEP_EMPTY_PROMPT" {
+		t.Errorf("unconfirmed brief: flash=%q clip=%q", done.FlashText, clipBuf)
+	}
+	eUnconfCompact := ctrl.Trigger(FlashButtonCopyCompact, st, true, writeClip)
+	unconfCompact := mustJSONObject(t, `{"ok":true,"scope":"conversation","confirmedConversation":false,"conversationId":"conv-A","compactCommand":{"zh":"/compact secret","en":"/compact secret"}}`)
+	if done := ctrl.OnHTTPResponse(eUnconfCompact.Request.OpSeq, unconfCompact, st, writeClip); done.FlashText != zh("copyFail") || clipBuf != "KEEP_EMPTY_PROMPT" {
+		t.Errorf("unconfirmed compact: flash=%q clip=%q", done.FlashText, clipBuf)
+	}
 	eNil := ctrl.Trigger(FlashButtonCopyPrompt, st, true, writeClip)
 	if done := ctrl.OnHTTPResponse(eNil.Request.OpSeq, nil, st, writeClip); done.FlashText != zh("copyErr") || clipBuf != "KEEP_EMPTY_PROMPT" {
 		t.Errorf("failed prompt request: flash=%q clip=%q", done.FlashText, clipBuf)

@@ -334,6 +334,10 @@ func (c *CopyActionController) OnHTTPResponse(opSeq int, snap map[string]any, st
 			finishError("copyErr")
 			return eff
 		}
+		if confirmedVal, present := snap["confirmedConversation"]; present && !jAsBool(confirmedVal, false) {
+			finishError("copyFail")
+			return eff
+		}
 		md, ok := jsonString(snap["markdown"])
 		if !ok || trimASCII(md) == "" {
 			if briefObj, briefOK := jsonObject(snap["brief"]); briefOK {
@@ -353,6 +357,10 @@ func (c *CopyActionController) OnHTTPResponse(opSeq int, snap map[string]any, st
 		}
 		if !scopeMatches() {
 			finishError("copyErr")
+			return eff
+		}
+		if confirmedVal, present := snap["confirmedConversation"]; present && !jAsBool(confirmedVal, false) {
+			finishError("copyFail")
 			return eff
 		}
 		cmd := ""

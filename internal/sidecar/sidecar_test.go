@@ -1275,3 +1275,43 @@ func assertKeysPresentAndNoPascal(t *testing.T, obj map[string]any, required []s
 		}
 	}
 }
+
+func TestHandoffUnconfirmedConversationZeroLeak(t *testing.T) {
+	const tok = "handoff-unconfirmed-token-123"
+	h, _, _, db := newTestSetup(t, ModeStandalone, tok)
+	sess := identity.SessionID("conv-secret-1")
+	if _, err := db.IndexContent(store.IndexInput{
+		SessionID: sess,
+		Kind:      "file",
+		Label:     "SECRET_MARKER_XYZ",
+		Content:   "secret conversation content SECRET_MARKER_XYZ",
+	}); err != nil {
+		t.Fatalf("IndexContent: %v", err)
+	}
+
+	postHandoff := func(payload string) string {
+		req := httptest.NewRequest(http.MethodPost, "/api/handoff", strings.NewReader(payload))
+		req.Host = "127.0.0.1:8765"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Agy-Dart-Token", tok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/handoff status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		return rec.Body.String()
+	}
+
+	confirmedBody := postHandoff(`{"scope":"conversation","conversationId":"conv-secret-1","mode":"agent","conversationConfirmed":true,"includeHandoffPrompt":true}`)
+	if !strings.Contains(confirmedBody, "SECRET_MARKER_XYZ") || !strings.Contains(confirmedBody, `"confirmedConversation":true`) {
+		t.Fatalf("confirmed handoff should include marker and confirmedConversation=true, got: %s", confirmedBody)
+	}
+
+	unconfirmedBody := postHandoff(`{"scope":"conversation","conversationId":"conv-secret-1","mode":"agent","conversationConfirmed":false,"includeHandoffPrompt":true}`)
+	if strings.Contains(unconfirmedBody, "SECRET_MARKER_XYZ") {
+		t.Fatalf("unconfirmed handoff leaked conversation marker: %s", unconfirmedBody)
+	}
+	if !strings.Contains(unconfirmedBody, `"confirmedConversation":false`) {
+		t.Fatalf("unconfirmed handoff missing confirmedConversation=false: %s", unconfirmedBody)
+	}
+}
