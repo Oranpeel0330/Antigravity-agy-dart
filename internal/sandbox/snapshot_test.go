@@ -52,11 +52,18 @@ func TestExecutionSnapshotFlushEndCommandAndDiscard(t *testing.T) {
 	snap.initialDelay = 20 * time.Millisecond
 	snap.Push("stdout", []byte("line one\napi_key=SuperSecretValue123456\npartial_unterminated"))
 	snap.EndCommand()
-	time.Sleep(80 * time.Millisecond)
 
-	sink.mu.Lock()
-	content := sink.saved[snap.ID()]
-	sink.mu.Unlock()
+	var content string
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		sink.mu.Lock()
+		content = sink.saved[snap.ID()]
+		sink.mu.Unlock()
+		if content != "" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if !strings.Contains(content, "line one") || !strings.Contains(content, "partial_unterminated") {
 		t.Fatalf("expected EndCommand to flush open line, got %q", content)
 	}

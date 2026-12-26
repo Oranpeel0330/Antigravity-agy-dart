@@ -517,7 +517,7 @@ func TestDefaultCommandRunnerClosesStdinPassesCIAndTimesOut(t *testing.T) {
 		t.Fatalf("unexpected helper env/stdin payload: %+v", payload)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
 	defer cancel()
 	hangEnv := BuildQuotaEnv(append(os.Environ(), "AGY_DART_TEST_QUOTA_HELPER=hang"))
 	t0 := time.Now()

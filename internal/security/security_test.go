@@ -758,7 +758,7 @@ func TestRedactRedteamBypassesAndLinearTime(t *testing.T) {
 	largeAdv := buildAdvInput(1000)
 	_, _ = Redact(buildAdvInput(50))
 	var minSmall, minLarge time.Duration
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 5; i++ {
 		t0 := time.Now()
 		_, _ = Redact(smallAdv)
 		ds := time.Since(t0)

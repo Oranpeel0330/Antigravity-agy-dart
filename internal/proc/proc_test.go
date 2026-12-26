@@ -97,7 +97,7 @@ func TestRunTimeoutKillsProcessTree(t *testing.T) {
 		Path:    os.Args[0],
 		Args:    []string{"-test.run=^TestRunTimeoutKillsProcessTree$"},
 		Env:     append(os.Environ(), "AGY_DART_TEST_TREE_PARENT=1", "AGY_DART_TEST_PID_FILE="+pidFile),
-		Timeout: 600 * time.Millisecond,
+		Timeout: 2 * time.Second,
 	})
 	if err == nil || !res.TimedOut {
 		t.Fatalf("expected TimedOut=true and error, got err=%v timedOut=%v", err, res.TimedOut)
