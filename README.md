@@ -201,7 +201,7 @@ agy-dart install --target dsh           # Install for DeepSeek Harness (optional
 agy-dart install --target claude        # Install for Claude Code
 agy-dart install --target codex         # Install for Codex
 agy-dart install --bin-shim             # Opt-in PATH shim in ~/.local/bin (override with --bin-shim-dir <dir>)
-agy-dart uninstall --bin-shim           # Remove agy-dart-managed PATH shims only
+agy-dart uninstall --bin-shim           # Uninstall the plugin and also remove agy-dart-managed PATH shims
 ```
 
 Portable MCP server & config options:

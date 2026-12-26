@@ -201,7 +201,7 @@ agy-dart install --target dsh           # 装到 DeepSeek Harness（可选 --pro
 agy-dart install --target claude        # 装到 Claude Code
 agy-dart install --target codex         # 装到 Codex
 agy-dart install --bin-shim             # 可选在 ~/.local/bin 创建 PATH 快捷入口（可用 --bin-shim-dir <目录> 覆盖）
-agy-dart uninstall --bin-shim           # 仅移除带 agy-dart 标记的 PATH 快捷入口
+agy-dart uninstall --bin-shim           # 卸载插件并一并移除带 agy-dart 标记的 PATH 快捷入口
 ```
 
 便携式 MCP 工具过滤、Schema 兼容与配置导出：
