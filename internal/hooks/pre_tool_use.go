@@ -162,7 +162,7 @@ func handleCommandSlow(rt *Runtime, c Call, db *store.DB) PreToolVerdict {
 		return Allow()
 	}
 	if res := inspectShellDump(rt, c, cmd, db); res.blocked {
-		recordHookEvent(db, c, "interception", "run_command", "shell_dump_guard", "", false, int64(rt.Config.ShellDumpMaxBytes), int64(len(res.verdict.reason)))
+		recordHookEvent(db, c, "interception", "run_command", "command_guard", "", false, 0, int64(len(res.verdict.reason)))
 		return res.verdict
 	}
 	if v, ok := maybeRunCommandAsyncRewrite(rt, c, cmd); ok {

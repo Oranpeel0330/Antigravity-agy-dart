@@ -68,8 +68,8 @@ func TestIssue41CtxStatsAllAndLifetimeAggregate(t *testing.T) {
 		if gotCalls := int64(statsMap["calls"].(float64)); gotCalls != 2 {
 			t.Fatalf("ctx_stats(%q) calls=%d, want 2 (raw=%v)", tc.arg, gotCalls, rawRes)
 		}
-		if gotKept := int64(statsMap["keptOutBytes"].(float64)); gotKept != 28500 {
-			t.Fatalf("ctx_stats(%q) keptOutBytes=%d, want 28500", tc.arg, gotKept)
+		if gotKept := int64(statsMap["keptOutBytes"].(float64)); gotKept != 8500 {
+			t.Fatalf("ctx_stats(%q) keptOutBytes=%d, want 8500", tc.arg, gotKept)
 		}
 	}
 }

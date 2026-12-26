@@ -357,6 +357,8 @@ func (d Deps) callStats(ctx context.Context, c mcp.Call) mcp.Reply {
 			{Key: "keptOutBytes", Value: s.KeptOutBytes},
 			{Key: "tokensKeptOut", Value: s.TokensKeptOut},
 			{Key: "savingsPercent", Value: s.SavingsPercent},
+			{Key: "netBytes", Value: s.NetBytes},
+			{Key: "tokenEstimate", Value: s.TokenEstimate},
 			{Key: "uiRendered", Value: true},
 		}
 		if ghost.TotalBlocked > 0 {
@@ -411,10 +413,11 @@ func buildStatsReport(sessionID identity.SessionID, s store.DBStats, ghost store
 		strings.Repeat("─", 80),
 		fmt.Sprintf("  Total Operations:      %d (exec:%d, idx:%d, fast:%d, cli-filter:%d, dedup:%d, blocked:%d)",
 			s.Calls, bd.Executions, bd.Indexes, bd.FastTools, bd.CLIFilters, bd.Dedups, bd.Interceptions),
-		fmt.Sprintf("  Raw Data Handled:      %s", formatBytes(s.TotalRawBytes)),
-		fmt.Sprintf("  Data Fed into LLM:     %s", formatBytes(s.TotalReturnedBytes)),
-		fmt.Sprintf("  Tokens Kept Out:       ~%d tokens (%s)", s.TokensKeptOut, formatBytes(s.KeptOutBytes)),
-		fmt.Sprintf("  Reduction Rate:        %g%% saved", s.SavingsPercent),
+		fmt.Sprintf("  Comparable output:     %s", formatBytes(s.TotalRawBytes)),
+		fmt.Sprintf("  Tool replies:          %s (retrieved %s)", formatBytes(s.TotalReturnedBytes), formatBytes(bd.RetrievedBytes)),
+		fmt.Sprintf("  Output balance:        %d B (%g%% reduction)", s.NetBytes, s.SavingsPercent),
+		fmt.Sprintf("  Rough equivalent:      ~%d tokens (%s)", s.TokensKeptOut, s.TokenEstimate),
+		fmt.Sprintf("  Excluded:              %d legacy calls, %s of guard hints", bd.LegacyCalls, formatBytes(bd.HintBytes)),
 	}
 	if ghost.TotalBlocked > 0 {
 		lines = append(lines, fmt.Sprintf("  Ghost Efficiency:      %d%% (ghost recalls: %d/%d)",

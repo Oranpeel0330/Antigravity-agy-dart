@@ -228,14 +228,13 @@ func TestRunChecksRedactsSecretInEventPath(t *testing.T) {
 	})
 	_ = tl.Call(context.Background(), mcp.Call{Args: raw, Meta: mcp.Meta{ConversationID: "conv-redact-name"}}).Fit(defaultInlineCap)
 
-	events, err := db.RecentEvents("conv-redact-name", 5)
-	if err != nil {
-		t.Fatalf("RecentEvents: %v", err)
+	// Query event directly because delivery-only fast_check rows (bytes <= returned_bytes)
+	// are excluded from RecentEvents' resume window.
+	ev, err := db.Q.GetEventBySeq(1, "conv-redact-name")
+	if err != nil || ev == nil {
+		t.Fatalf("GetEventBySeq(1): ev=%+v err=%v", ev, err)
 	}
-	if len(events) != 1 {
-		t.Fatalf("expected 1 event, got %d (%+v)", len(events), events)
-	}
-	gotPath := events[0].Path
+	gotPath := ev.Path
 	if strings.Contains(gotPath, secretA) || strings.Contains(gotPath, "sk-ant-") {
 		t.Fatalf("events.path leaked Anthropic secret: %q", gotPath)
 	}

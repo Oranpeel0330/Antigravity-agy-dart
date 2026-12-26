@@ -254,30 +254,6 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 
 	returnedBytes := len(returnedText)
 
-	if dbErr == nil && db != nil {
-		exitCode := out.ExitCode
-		_ = db.Update(ctx, func(tx *store.Tx) error {
-			_, rErr := tx.RecordEvent(store.Event{
-				SessionID:        sessionID,
-				Worktree:         string(cr.Logical()),
-				Agent:            "antigravity",
-				Kind:             "execution",
-				Tool:             "ctx_execute",
-				ExecutionReceipt: executionReceipt,
-				SourceID:         sourceID,
-				Key:              lang.String(),
-				Path:             expandedFile,
-				OK:               out.OK,
-				ExitCode:         &exitCode,
-				Bytes:            emittedRawBytes,
-				Body:             returnedText,
-				SandboxBytes:     emittedRawBytes,
-				ReturnedBytes:    returnedBytes,
-			})
-			return rErr
-		})
-	}
-
 	var fields stablejson.Ordered
 	if executionReceipt != "" {
 		fields = append(fields, stablejson.Field{Key: "executionReceipt", Value: executionReceipt})
@@ -309,6 +285,37 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 		fields = append(fields, stablejson.Field{Key: "redactedSecrets", Value: redactedCount})
 	}
 	fields = append(fields, stablejson.Field{Key: "output", Value: returnedText})
+
+	if dbErr == nil && db != nil {
+		exitCode := out.ExitCode
+		sandboxBytes := emittedRawBytes
+		if out.Truncated {
+			sandboxBytes = 0
+		}
+		replyJSON, _ := fields.MarshalJSON()
+		outBytes := len(replyJSON)
+		_ = db.Update(ctx, func(tx *store.Tx) error {
+			_, rErr := tx.RecordEvent(store.Event{
+				SessionID:        sessionID,
+				Worktree:         string(cr.Logical()),
+				Agent:            "antigravity",
+				Kind:             "execution",
+				Tool:             "ctx_execute",
+				ExecutionReceipt: executionReceipt,
+				SourceID:         sourceID,
+				Key:              lang.String(),
+				Path:             expandedFile,
+				OK:               out.OK,
+				ExitCode:         &exitCode,
+				Bytes:            emittedRawBytes,
+				Body:             returnedText,
+				SandboxBytes:     sandboxBytes,
+				ReturnedBytes:    returnedBytes,
+				OutputBytes:      &outBytes,
+			})
+			return rErr
+		})
+	}
 
 	sr := newShedReply(fields)
 	sr.previewFn = executionPreview
@@ -359,6 +366,7 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 
 	var sections []string
 	var captureDelta int64
+	anyTruncated := false
 	pemRedactions := 0
 	failures := 0
 	firstFailure := ""
@@ -404,6 +412,7 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 			pemRedactions += hits
 		}
 		if res.Truncated {
+			anyTruncated = true
 			delta := (res.StdoutBytes + res.StderrBytes) - int64(len(res.Stdout)+len(res.Stderr))
 			if delta > 0 {
 				captureDelta += delta
@@ -523,26 +532,6 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 
 	returnedBytes := len(returnedContent)
-	if dbErr == nil && db != nil {
-		_ = db.Update(ctx, func(tx *store.Tx) error {
-			_, rErr := tx.RecordEvent(store.Event{
-				SessionID:        sessionID,
-				Worktree:         string(cr.Logical()),
-				Agent:            "antigravity",
-				Kind:             "batch",
-				Tool:             "ctx_batch",
-				ExecutionReceipt: executionReceipt,
-				SourceID:         sourceID,
-				OK:               failures == 0,
-				Bytes:            int(totalRawBytes),
-				Body:             returnedContent,
-				SandboxBytes:     int(totalRawBytes),
-				ReturnedBytes:    returnedBytes,
-			})
-			return rErr
-		})
-	}
-
 	var fields stablejson.Ordered
 	if executionReceipt != "" {
 		fields = append(fields, stablejson.Field{Key: "executionReceipt", Value: executionReceipt})
@@ -558,6 +547,33 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 		fields = append(fields, stablejson.Field{Key: "redactedSecrets", Value: pemRedactions})
 	}
 	fields = append(fields, stablejson.Field{Key: "content", Value: returnedContent})
+
+	if dbErr == nil && db != nil {
+		sandboxBytes := int(totalRawBytes)
+		if anyTruncated {
+			sandboxBytes = 0
+		}
+		replyJSON, _ := fields.MarshalJSON()
+		outBytes := len(replyJSON)
+		_ = db.Update(ctx, func(tx *store.Tx) error {
+			_, rErr := tx.RecordEvent(store.Event{
+				SessionID:        sessionID,
+				Worktree:         string(cr.Logical()),
+				Agent:            "antigravity",
+				Kind:             "batch",
+				Tool:             "ctx_batch",
+				ExecutionReceipt: executionReceipt,
+				SourceID:         sourceID,
+				OK:               failures == 0,
+				Bytes:            int(totalRawBytes),
+				Body:             returnedContent,
+				SandboxBytes:     sandboxBytes,
+				ReturnedBytes:    returnedBytes,
+				OutputBytes:      &outBytes,
+			})
+			return rErr
+		})
+	}
 
 	sr := newShedReply(fields)
 	sr.previewFn = executionPreview

@@ -998,7 +998,20 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 	if res.HasTruncatedSnippet {
 		fields = append(fields, stablejson.Field{Key: "expandHint", Value: "Use ctx_search(sourceId, ord, contextChunks) to expand truncated snippets."})
 	}
-	return newShedReply(fields)
+	sr := newShedReply(fields)
+	// Charge the caller session only a byte count for delivered search replies.
+	if replyJSON, mErr := fields.MarshalJSON(); mErr == nil && sessionID != "" && db != nil {
+		_, _ = db.RecordEvent(store.Event{
+			SessionID:     sessionID,
+			Worktree:      string(cr.Logical()),
+			Agent:         "antigravity",
+			Kind:          "retrieval",
+			Tool:          "ctx_search",
+			OK:            true,
+			ReturnedBytes: len(replyJSON),
+		})
+	}
+	return sr
 }
 
 func (d Deps) jitIndexTargets(

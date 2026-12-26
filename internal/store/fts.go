@@ -173,6 +173,7 @@ type Event struct {
 	Turn             int
 	SandboxBytes     int
 	ReturnedBytes    int
+	OutputBytes      *int
 	ExecutionReceipt string
 	SourceID         string
 	ClaimFingerprint string
@@ -1541,17 +1542,22 @@ func (q Q) RecordEvent(e Event) (int64, error) {
 		return sql.NullString{String: s, Valid: true}
 	}
 
+	outBytes := e.ReturnedBytes
+	if e.OutputBytes != nil {
+		outBytes = *e.OutputBytes
+	}
+
 	res, err := q.qe.Exec(`
 		INSERT INTO events (
 			session_id, worktree, agent, kind, tool, key, path, ok, exit_code, bytes, body, turn,
-			sandbox_bytes, returned_bytes, execution_receipt, source_id, claim_fingerprint, claimed_conv,
+			sandbox_bytes, returned_bytes, output_bytes, execution_receipt, source_id, claim_fingerprint, claimed_conv,
 			created_at, accessed_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		sid, wt, ag, kind,
 		nullStr(e.Tool), nullStr(e.Key), nullStr(e.Path),
 		okInt, exitCode, e.Bytes, nullStr(e.Body), e.Turn,
-		e.SandboxBytes, e.ReturnedBytes,
+		e.SandboxBytes, e.ReturnedBytes, outBytes,
 		nullStr(e.ExecutionReceipt), nullStr(e.SourceID), nullStr(e.ClaimFingerprint), nullStr(e.ClaimedConv),
 		now, now,
 	)
@@ -1604,10 +1610,12 @@ func (q Q) RecentEvents(sessionID identity.SessionID, limit int) ([]EventRow, er
 	var err error
 	const cols = `seq, session_id, worktree, agent, kind, tool, key, path, ok, exit_code,
 		bytes, body, turn, sandbox_bytes, returned_bytes, execution_receipt, source_id, created_at`
+	// Pure delivery counters must not evict failure evidence from the resume window.
+	const journalFilter = `kind NOT IN ('retrieval', 'fast_edit', 'guard_retry') AND NOT (kind IN ('fast_check', 'fast_search', 'fast_slice', 'fast_read') AND bytes <= returned_bytes)`
 	if sid == "all" || sid == "lifetime" {
-		rows, err = q.qe.Query("SELECT "+cols+" FROM events ORDER BY seq DESC LIMIT ?", limit)
+		rows, err = q.qe.Query("SELECT "+cols+" FROM events WHERE "+journalFilter+" ORDER BY seq DESC LIMIT ?", limit)
 	} else {
-		rows, err = q.qe.Query("SELECT "+cols+" FROM events WHERE session_id = ? ORDER BY seq DESC LIMIT ?", sid, limit)
+		rows, err = q.qe.Query("SELECT "+cols+" FROM events WHERE session_id = ? AND "+journalFilter+" ORDER BY seq DESC LIMIT ?", sid, limit)
 	}
 	if err != nil {
 		return nil, err

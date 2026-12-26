@@ -194,6 +194,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 				Path:          queryPathSummary,
 				OK:            true,
 				Bytes:         cachedRaw,
+				SandboxBytes:  cachedRaw,
 				ReturnedBytes: len(cachedText),
 			})
 			return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
@@ -363,6 +364,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			Path:          queryPathSummary,
 			OK:            errs == 0,
 			Bytes:         rawBytes,
+			SandboxBytes:  rawBytes,
 			ReturnedBytes: len(text),
 		})
 		return mcp.Payload{Text: text, IsError: allFailed}

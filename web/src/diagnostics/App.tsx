@@ -101,19 +101,19 @@ function StatsView({ data, canRefresh, isRefreshing, onRefresh }: StatsViewProps
 
   const kpis: Array<{ label: string; val: string; sub: string }> = [
     {
-      label: 'Tokens Kept Out',
+      label: 'Rough Equivalent',
       val: `~${fmtNum(s.tokensKeptOut)}`,
-      sub: `${fmtBytes(s.keptOutBytes)} saved`,
+      sub: `${fmtBytes(s.keptOutBytes)} net (${Number(s.netBytes || 0)} B)`,
     },
     {
       label: 'Operations',
       val: fmtNum(s.calls),
-      sub: `exec:${bd.executions || 0} idx:${bd.indexes || 0} fast:${bd.fastTools || 0} cli:${bd.cliFilters || 0} dedup:${bd.dedups || 0} guard:${bd.interceptions || 0}`,
+      sub: `exec:${bd.executions || 0} idx:${bd.indexes || 0} fast:${bd.fastTools || 0} cli:${bd.cliFilters || 0} dedup:${bd.dedups || 0} guard:${bd.interceptions || 0}${Number(bd.legacyCalls || 0) > 0 ? ` legacy:${bd.legacyCalls}` : ''}`,
     },
     {
-      label: 'Raw Handled',
+      label: 'Comparable Output',
       val: fmtBytes(totalRawBytes),
-      sub: `Fed to LLM: ${fmtBytes(totalReturnedBytes)}`,
+      sub: `Tool replies: ${fmtBytes(totalReturnedBytes)}`,
     },
   ];
 
@@ -129,13 +129,13 @@ function StatsView({ data, canRefresh, isRefreshing, onRefresh }: StatsViewProps
 
   const footprintRows = [
     {
-      label: 'Without agy-dart',
+      label: 'Baseline output',
       pct: totalRawBytes > 0 ? 100 : 0,
       cls: 'muted',
       val: fmtBytes(totalRawBytes),
     },
     {
-      label: 'With agy-dart',
+      label: 'Tool replies',
       pct: Math.round(ratio * 100),
       cls: 'ok',
       val: fmtBytes(totalReturnedBytes),

@@ -91,8 +91,10 @@ export interface DBStats {
   totalRawBytes: number;
   totalReturnedBytes: number;
   keptOutBytes: number;
+  netBytes: number;
   savingsPercent: number;
   tokensKeptOut: number;
+  tokenEstimate: string;
   sourcesCount: number;
   chunksCount: number;
   breakdown: StatsBreakdown;
@@ -152,6 +154,7 @@ export interface ExemptionsResponse {
 export interface FeatureROIMetric {
   calls: number;
   savedBytes: number;
+  netBytes: number;
   estTokensSaved: number;
   avgSavedBytesPerCall: number;
   reductionPct: number;
@@ -628,6 +631,16 @@ export interface StatsBreakdown {
   cliFilterSavedBytes: number;
   dedupSavedBytes: number;
   fastToolSavedBytes: number;
+  requestedBytes: number;
+  unknownRequests: number;
+  hintBytes: number;
+  indexedBytes: number;
+  retrievedBytes: number;
+  bypasses: number;
+  guardRetries: number;
+  legacyCalls: number;
+  incompleteCalls: number;
+  directNetBytes: number;
 }
 
 export interface StatsResponse {

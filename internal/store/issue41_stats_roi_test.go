@@ -26,11 +26,15 @@ func TestIssue41StatsAndROICapHistoricalReadEventsOnly(t *testing.T) {
 		}
 	}
 
+	// Upstream 0f41520: guard/dedup rows record requested volume + hint bytes separately;
+	// only comparable output streams (cli_filter) supply a baseline.
 	const (
 		wantCalls    = 5
-		wantRawBytes = 46080 + 46080 + 46080 + 10000 + 200000
-		wantRetBytes = 500 + 120 + 300 + 200 + 500
+		wantRawBytes = 200000
+		wantRetBytes = 500
 		wantKept     = wantRawBytes - wantRetBytes
+		wantReqBytes = 200000 + 120000 + 80000 + 10000
+		wantHint     = 500 + 120 + 300 + 200
 	)
 
 	for _, target := range []identity.SessionID{sess, "all", "lifetime"} {
@@ -43,8 +47,8 @@ func TestIssue41StatsAndROICapHistoricalReadEventsOnly(t *testing.T) {
 				target, st.Calls, st.TotalRawBytes, st.TotalReturnedBytes, st.KeptOutBytes,
 				wantCalls, wantRawBytes, wantRetBytes, wantKept)
 		}
-		if st.Breakdown.DedupSavedBytes != (46080-120)+(46080-300)+(10000-200) {
-			t.Fatalf("Stats(%q) DedupSavedBytes=%d, want %d", target, st.Breakdown.DedupSavedBytes, (46080-120)+(46080-300)+(10000-200))
+		if st.Breakdown.RequestedBytes != wantReqBytes || st.Breakdown.HintBytes != wantHint {
+			t.Fatalf("Stats(%q) requested=%d hint=%d, want %d %d", target, st.Breakdown.RequestedBytes, st.Breakdown.HintBytes, wantReqBytes, wantHint)
 		}
 		if st.Breakdown.CLIFilterSavedBytes != 200000-500 {
 			t.Fatalf("Stats(%q) CLIFilterSavedBytes=%d, want %d", target, st.Breakdown.CLIFilterSavedBytes, 200000-500)
@@ -54,13 +58,13 @@ func TestIssue41StatsAndROICapHistoricalReadEventsOnly(t *testing.T) {
 		if err != nil {
 			t.Fatalf("FeatureROI(%q): %v", target, err)
 		}
-		if got := roi.Features["large_file_guard"]; got.Calls != 1 || got.SavedBytes != 46080-500 {
+		if got := roi.Features["large_file_guard"]; got.Calls != 1 || got.SavedBytes != 0 {
 			t.Fatalf("ROI(%q) large_file_guard=%+v", target, got)
 		}
-		if got := roi.Features["read_dedup"]; got.Calls != 1 || got.SavedBytes != 46080-120 || got.Bypasses != 1 || got.BypassRate != 1.0 {
+		if got := roi.Features["read_dedup"]; got.Calls != 1 || got.SavedBytes != 0 || got.Bypasses != 1 || got.BypassRate != 1.0 {
 			t.Fatalf("ROI(%q) read_dedup=%+v", target, got)
 		}
-		if got := roi.Features["diff_read"]; got.Calls != 2 || got.SavedBytes != (46080-300)+(10000-200) {
+		if got := roi.Features["diff_read"]; got.Calls != 2 || got.SavedBytes != 0 {
 			t.Fatalf("ROI(%q) diff_read=%+v", target, got)
 		}
 		if got := roi.Features["cli_filter"]; got.Calls != 1 || got.SavedBytes != 200000-500 {
@@ -86,7 +90,8 @@ func TestIssue41FastReadAndFastEditCountedInFastTools(t *testing.T) {
 		}
 	}
 
-	const wantSaved = 9000 + 18000 + 14500 + 10800 + 7200
+	// Upstream 0f41520: fast_check/fast_search supply baseline (27000); all 5 delivered replies are deducted (5500).
+	const wantSaved = (15000 + 12000) - (1000 + 2000 + 500 + 1200 + 800)
 	st, err := db.Stats(sess, 0)
 	if err != nil {
 		t.Fatalf("Stats: %v", err)

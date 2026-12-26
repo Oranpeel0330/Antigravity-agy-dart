@@ -367,7 +367,7 @@ func TestCheckpointsOutlinesRepoCacheAndPurgePreservesUI(t *testing.T) {
 
 	if _, err := db.RecordEvent(Event{
 		SessionID: sess, Worktree: "/repo", Kind: "cli_filter", Tool: "run_command",
-		OK: true, Bytes: 10000, ReturnedBytes: 500,
+		OK: true, Bytes: 10000, SandboxBytes: 10000, ReturnedBytes: 500,
 	}); err != nil {
 		t.Fatalf("RecordEvent: %v", err)
 	}

@@ -330,11 +330,6 @@ func runApplyEdits(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		}
 	}
 
-	rawBytes := 0
-	for _, s := range sections {
-		rawBytes += len(s)
-	}
-
 	return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
 		text := fitApplyEditsResponse(ctx, d, root, sessID, receiptText, sections, verifyOut, diffBlocks, b, denySensitive)
 		d.recordEvent(store.Event{
@@ -344,7 +339,8 @@ func runApplyEdits(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			Tool:          "apply_edits",
 			Path:          utf8cap.Truncate(strings.Join(appliedPaths, ", "), 120),
 			OK:            !isErr,
-			Bytes:         rawBytes,
+			Bytes:         0,
+			SandboxBytes:  0,
 			ReturnedBytes: len(text),
 		})
 		return mcp.Payload{Text: text, IsError: isErr}

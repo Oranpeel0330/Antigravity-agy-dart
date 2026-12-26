@@ -623,6 +623,10 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 			text = utf8cap.TruncateEscaped(text, b)
 		}
 
+		sandboxBytes := int(totalRawBytes)
+		if anyOutputTruncated {
+			sandboxBytes = 0
+		}
 		ev := store.Event{
 			SessionID:     sessID,
 			Worktree:      string(root.Real()),
@@ -632,6 +636,7 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 			Path:          utf8cap.Truncate(strings.Join(summaryNames, ", "), 120),
 			OK:            allPassed,
 			Bytes:         int(totalRawBytes),
+			SandboxBytes:  sandboxBytes,
 			ReturnedBytes: len(text),
 		}
 		if d.RecordEventFn != nil {

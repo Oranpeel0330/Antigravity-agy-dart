@@ -199,6 +199,7 @@ func Main(args []string, ioStreams proc.Stdio, env config.Env) int {
 			info, statErr := os.Stat(expanded)
 			if statErr != nil {
 				msg := fmt.Sprintf("cd: no such file or directory: %s\n", cdDir)
+				recordStartupFailure(cfg, env, inv, execCwd, msg)
 				if mergeStderr {
 					_, _ = io.WriteString(ioStreams.Out, msg)
 				} else {
@@ -208,6 +209,7 @@ func Main(args []string, ioStreams proc.Stdio, env config.Env) int {
 			}
 			if !info.IsDir() {
 				msg := fmt.Sprintf("cd: not a directory: %s\n", cdDir)
+				recordStartupFailure(cfg, env, inv, execCwd, msg)
 				if mergeStderr {
 					_, _ = io.WriteString(ioStreams.Out, msg)
 				} else {
@@ -311,16 +313,22 @@ func Main(args []string, ioStreams proc.Stdio, env config.Env) int {
 		filtered = utf8cap.Truncate(filtered, int(budget))
 	}
 
-	recordTelemetry(db, cfg, env, inv, safeOrig, execCwd, rawCombined, rawBytes, filtered, safeOut, safeErr, streamsRedacted, res, sourceID, capturePrefix)
+	emittedBytes := res.Stdout.TotalBytes
+	if !mergeStderr {
+		emittedBytes += res.Stderr.TotalBytes
+	}
+	output := filtered
+	if output != "" && !strings.HasSuffix(output, "\n") {
+		output += "\n"
+	}
+	if len(output) > utf8cap.MaxWireBytes {
+		output = utf8cap.Truncate(output, utf8cap.MaxWireBytes-1) + "\n"
+	}
 
-	if filtered != "" {
-		if !strings.HasSuffix(filtered, "\n") {
-			filtered += "\n"
-		}
-		if len(filtered) > utf8cap.MaxWireBytes {
-			filtered = utf8cap.Truncate(filtered, utf8cap.MaxWireBytes-1) + "\n"
-		}
-		_, _ = io.WriteString(ioStreams.Out, filtered)
+	recordTelemetry(db, cfg, env, inv, safeOrig, execCwd, rawCombined, int(emittedBytes), output, safeOut, safeErr, streamsRedacted, res, sourceID, capturePrefix, truncatedCapture || drainTimedOut)
+
+	if output != "" {
+		_, _ = io.WriteString(ioStreams.Out, output)
 	}
 	return res.ExitCode
 }
@@ -615,6 +623,15 @@ func indexRawBeforeFilter(
 	return db, sourceID
 }
 
+func recordStartupFailure(cfg config.Snapshot, env config.Env, inv Invocation, cwd, msg string) {
+	safeOrig, _ := security.Redact(inv.Original)
+	res := proc.Result{
+		ExitCode: 1,
+		Stderr:   proc.Captured{Head: []byte(msg)},
+	}
+	recordTelemetry(nil, cfg, env, inv, safeOrig, cwd, msg, 0, msg, "", msg, true, res, "", "", true)
+}
+
 func recordTelemetry(
 	db *store.DB,
 	cfg config.Snapshot,
@@ -623,7 +640,7 @@ func recordTelemetry(
 	safeOrig string,
 	cwd string,
 	rawCombined string,
-	rawBytes int,
+	emittedBytes int,
 	filtered string,
 	safeOut string,
 	safeErr string,
@@ -631,8 +648,9 @@ func recordTelemetry(
 	res proc.Result,
 	sourceID string,
 	capturePrefix string,
+	incomplete bool,
 ) {
-	needEvent := rawBytes > 0 || filtered != rawCombined
+	needEvent := true
 	vKind, needVerify := isVerificationRule(inv.Rule, safeOrig)
 	if !needEvent && !needVerify {
 		return
@@ -657,6 +675,11 @@ func recordTelemetry(
 	var ev store.Event
 	if needEvent {
 		ec := res.ExitCode
+		sandboxBytes := emittedBytes
+		if incomplete {
+			// A missing middle, cut pipe, or startup error is not a recoverable reduction.
+			sandboxBytes = 0
+		}
 		ev = store.Event{
 			SessionID:     inv.Session,
 			Worktree:      cwd,
@@ -667,9 +690,9 @@ func recordTelemetry(
 			Path:          utf8cap.Truncate(safeOrig, 120),
 			OK:            res.ExitCode == 0,
 			ExitCode:      &ec,
-			Bytes:         rawBytes,
+			Bytes:         emittedBytes,
 			Body:          utf8cap.Truncate(filtered, 500),
-			SandboxBytes:  rawBytes,
+			SandboxBytes:  sandboxBytes,
 			ReturnedBytes: len(filtered),
 			SourceID:      sourceID,
 		}

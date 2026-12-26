@@ -352,27 +352,28 @@ func TestStatsSourceCollisionAndErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.Q.qe.Exec(
-		`INSERT INTO events(session_id, worktree, agent, kind, tool, source_id, bytes, sandbox_bytes, returned_bytes, created_at)
-		 VALUES ('conv-t067', '/repo', 'antigravity', 'index', 'ctx_index', 'src-other', 1000, 1000, 100, ?)`,
+		`INSERT INTO events(session_id, worktree, agent, kind, tool, source_id, bytes, sandbox_bytes, returned_bytes, output_bytes, created_at)
+		 VALUES ('conv-t067', '/repo', 'antigravity', 'index', 'ctx_index', 'src-other', 1000, 1000, 100, 100, ?)`,
 		nowIso,
 	); err != nil {
 		t.Fatal(err)
 	}
 
+	// Upstream 0f41520: indexing volume is reported in breakdown.IndexedBytes, never TotalRawBytes.
 	st, err := db.Stats("conv-t067", 0)
 	if err != nil {
 		t.Fatalf("Stats: %v", err)
 	}
-	if st.TotalRawBytes != 2000 {
-		t.Fatalf("Stats collided unrelated source_id via sandbox_bytes: totalRaw=%d want 2000", st.TotalRawBytes)
+	if st.TotalRawBytes != 0 || st.Breakdown.IndexedBytes != 1000 || st.SourcesCount != 1 {
+		t.Fatalf("Stats indexing volume mismatch: totalRaw=%d indexed=%d sources=%d", st.TotalRawBytes, st.Breakdown.IndexedBytes, st.SourcesCount)
 	}
 
 	stApp, err := db.Stats("app", nowMs-1000)
 	if err != nil {
 		t.Fatalf("Stats(app): %v", err)
 	}
-	if stApp.TotalRawBytes != 2000 {
-		t.Fatalf("Stats(app) collided unrelated source_id via sandbox_bytes: totalRaw=%d want 2000", stApp.TotalRawBytes)
+	if stApp.TotalRawBytes != 0 || stApp.Breakdown.IndexedBytes != 1000 || stApp.SourcesCount != 1 {
+		t.Fatalf("Stats(app) indexing volume mismatch: totalRaw=%d indexed=%d sources=%d", stApp.TotalRawBytes, stApp.Breakdown.IndexedBytes, stApp.SourcesCount)
 	}
 
 	// Verify Stats returns SQL error when sources table is dropped.

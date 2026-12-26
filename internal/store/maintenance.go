@@ -28,6 +28,16 @@ type StatsBreakdown struct {
 	CLIFilterSavedBytes int64 `json:"cliFilterSavedBytes"`
 	DedupSavedBytes     int64 `json:"dedupSavedBytes"`
 	FastToolSavedBytes  int64 `json:"fastToolSavedBytes"`
+	RequestedBytes      int64 `json:"requestedBytes"`
+	UnknownRequests     int64 `json:"unknownRequests"`
+	HintBytes           int64 `json:"hintBytes"`
+	IndexedBytes        int64 `json:"indexedBytes"`
+	RetrievedBytes      int64 `json:"retrievedBytes"`
+	Bypasses            int64 `json:"bypasses"`
+	GuardRetries        int64 `json:"guardRetries"`
+	LegacyCalls         int64 `json:"legacyCalls"`
+	IncompleteCalls     int64 `json:"incompleteCalls"`
+	DirectNetBytes      int64 `json:"directNetBytes"`
 }
 
 type DBStats struct {
@@ -36,8 +46,10 @@ type DBStats struct {
 	TotalRawBytes      int64          `json:"totalRawBytes"`
 	TotalReturnedBytes int64          `json:"totalReturnedBytes"`
 	KeptOutBytes       int64          `json:"keptOutBytes"`
+	NetBytes           int64          `json:"netBytes"`
 	SavingsPercent     float64        `json:"savingsPercent"`
 	TokensKeptOut      int64          `json:"tokensKeptOut"`
+	TokenEstimate      string         `json:"tokenEstimate"`
 	SourcesCount       int64          `json:"sourcesCount"`
 	ChunksCount        int64          `json:"chunksCount"`
 	Breakdown          StatsBreakdown `json:"breakdown"`
@@ -46,6 +58,7 @@ type DBStats struct {
 type FeatureROIMetric struct {
 	Calls                int64   `json:"calls"`
 	SavedBytes           int64   `json:"savedBytes"`
+	NetBytes             int64   `json:"netBytes"`
 	EstTokensSaved       int64   `json:"estTokensSaved"`
 	AvgSavedBytesPerCall int64   `json:"avgSavedBytesPerCall"`
 	ReductionPct         float64 `json:"reductionPct"`
@@ -130,80 +143,242 @@ var (
 	effectiveSavedBytesSQL = fmt.Sprintf("MAX(0, (%s) - returned_bytes)", effectiveRawBytesSQL)
 )
 
-func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
+// Only paired output streams and pre-budget search results supply a baseline.
+// Index sizes and denied requests are volume indicators, never avoided output.
+var outputFeatures = map[string]string{
+	"execution":   "sandbox_execute",
+	"batch":       "sandbox_execute",
+	"cli_filter":  "cli_filter",
+	"fast_search": "fast_tools",
+	"fast_check":  "fast_tools",
+}
+
+var otherFeatures = map[string]string{
+	"fast_slice":    "fast_tools",
+	"fast_read":     "fast_tools",
+	"fast_edit":     "fast_tools",
+	"index":         "fts_index",
+	"retrieval":     "retrieval",
+	"interception":  "large_file_guard",
+	"command_guard": "command_guard",
+	"dedup":         "read_dedup",
+	"modified_diff": "diff_read",
+	"diff_read":     "diff_read",
+}
+
+const tokenEstimateLabel = "4 B/token equivalent, not billed usage"
+
+type byteBalanceResult struct {
+	netBytes       int64
+	keptOutBytes   int64
+	savingsPercent float64
+	tokensKeptOut  int64
+}
+
+func computeByteBalance(raw, returned int64) byteBalanceResult {
+	netBytes := raw - returned
+	keptOut := max(int64(0), netBytes)
+	var pct float64
+	if raw > 0 {
+		pct = math.Round((1000.0*float64(keptOut))/float64(raw)) / 10.0
+	}
+	if returned > 0 && pct > 99.9 {
+		pct = 99.9
+	}
+	return byteBalanceResult{
+		netBytes:       netBytes,
+		keptOutBytes:   keptOut,
+		savingsPercent: pct,
+		tokensKeptOut:  int64(math.Round(float64(keptOut) / 4.0)),
+	}
+}
+
+type ledgerFeature struct {
+	calls, raw, returned int64
+}
+
+type ledgerResult struct {
+	calls              int64
+	totalRawBytes      int64
+	totalReturnedBytes int64
+	features           map[string]*ledgerFeature
+	breakdown          StatsBreakdown
+}
+
+func (q Q) outputLedger(sess identity.SessionID, sinceTs int64) (ledgerResult, error) {
 	sid := normSessionID(sess)
 	isAll := sid == "all" || sid == "lifetime"
 	isApp := sid == "app" && sinceTs > 0
-	var calls, rawBytes, retBytes, keptBytes int64
-	var sourcesCount, chunksCount, unrecordedBytes int64
-	var bd StatsBreakdown
-	var err error
-	addBreakdown := func(kind string, cnt, saved int64) {
-		switch kind {
-		case "interception":
-			bd.Interceptions += cnt
-		case "cli_filter":
-			bd.CLIFilters += cnt
-			bd.CLIFilterSavedBytes += saved
-		case "dedup":
-			bd.Dedups += cnt
-			bd.DedupSavedBytes += saved
-		case "execution", "batch":
-			bd.Executions += cnt
-		case "index":
-			bd.Indexes += cnt
-		case "fast_slice", "fast_read", "fast_check", "fast_search", "fast_edit":
-			bd.FastTools += cnt
-			bd.FastToolSavedBytes += saved
+
+	features := make(map[string]*ledgerFeature, len(outputFeatures)+len(otherFeatures))
+	for _, name := range outputFeatures {
+		if _, ok := features[name]; !ok {
+			features[name] = &ledgerFeature{}
+		}
+	}
+	for _, name := range otherFeatures {
+		if _, ok := features[name]; !ok {
+			features[name] = &ledgerFeature{}
 		}
 	}
 
-	if isApp {
-		sinceFloor := sinceFloorISO(sinceTs)
-		evRows, qErr := q.qe.Query(fmt.Sprintf(`
-			SELECT kind, %s, returned_bytes, %s, created_at
-			FROM events
-			WHERE created_at >= ? AND COALESCE(key, '') != 'dedup_bypass'
-		`, effectiveRawBytesSQL, effectiveSavedBytesSQL), sinceFloor)
-		if qErr != nil {
-			return DBStats{}, qErr
+	var res ledgerResult
+	res.features = features
+
+	applyRow := func(cat string, cnt, volume, delivered, unknown, incomplete int64) {
+		switch cat {
+		case "dedup_bypass":
+			res.breakdown.Bypasses += cnt
+			return
+		case "guard_retry":
+			res.breakdown.GuardRetries += cnt
+			return
 		}
-		for evRows.Next() {
-			var kind, createdAt string
-			var rowRaw, rowRet, rowSaved int64
-			if sErr := evRows.Scan(&kind, &rowRaw, &rowRet, &rowSaved, &createdAt); sErr != nil {
-				_ = evRows.Close()
-				return DBStats{}, sErr
+		res.calls += cnt
+		if cat == "legacy" {
+			res.breakdown.LegacyCalls += cnt
+			return
+		}
+		directName, isDirect := outputFeatures[cat]
+		featName := directName
+		if !isDirect {
+			featName = otherFeatures[cat]
+		}
+		feat := features[featName]
+		if feat == nil {
+			return
+		}
+		feat.calls += cnt
+		switch cat {
+		case "interception", "command_guard", "dedup", "modified_diff", "diff_read":
+			res.breakdown.RequestedBytes += volume
+			res.breakdown.UnknownRequests += unknown
+			res.breakdown.HintBytes += delivered
+			return
+		}
+		if isDirect {
+			feat.raw += volume
+			res.totalRawBytes += volume
+			res.breakdown.DirectNetBytes += volume - delivered
+			res.breakdown.IncompleteCalls += incomplete
+		}
+		if cat == "index" {
+			res.breakdown.IndexedBytes += volume
+		}
+		if cat == "retrieval" {
+			res.breakdown.RetrievedBytes += delivered
+		}
+		res.totalReturnedBytes += delivered
+		feat.returned += delivered
+	}
+
+	const catExpr = `CASE
+		WHEN output_bytes IS NULL THEN 'legacy'
+		WHEN kind = 'dedup' AND key IN ('dedup_bypass', 'modified_diff', 'diff_read') THEN key
+		WHEN kind = 'interception' AND key = 'command_guard' THEN key
+		ELSE kind END`
+
+	if isApp {
+		rows, err := q.qe.Query(fmt.Sprintf(`
+			SELECT %s, sandbox_bytes, COALESCE(output_bytes, 0),
+			       CASE WHEN sandbox_bytes = 0 THEN 1 ELSE 0 END,
+			       CASE WHEN bytes > 0 AND sandbox_bytes = 0 THEN 1 ELSE 0 END,
+			       created_at
+			FROM events
+			WHERE created_at >= ?
+		`, catExpr), sinceFloorISO(sinceTs))
+		if err != nil {
+			return ledgerResult{}, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var cat, createdAt string
+			var vol, del, unk, inc int64
+			if err := rows.Scan(&cat, &vol, &del, &unk, &inc, &createdAt); err != nil {
+				return ledgerResult{}, err
 			}
 			if !createdAtOnOrAfter(createdAt, sinceTs) {
 				continue
 			}
-			calls++
-			rawBytes += rowRaw
-			retBytes += rowRet
-			keptBytes += rowSaved
-			addBreakdown(kind, 1, rowSaved)
+			applyRow(cat, 1, vol, del, unk, inc)
 		}
-		if rErr := evRows.Err(); rErr != nil {
-			_ = evRows.Close()
-			return DBStats{}, rErr
+		if err := rows.Err(); err != nil {
+			return ledgerResult{}, err
 		}
-		_ = evRows.Close()
+	} else {
+		sqlText := fmt.Sprintf(`
+			SELECT %s AS category, COUNT(*),
+			       COALESCE(SUM(sandbox_bytes), 0),
+			       COALESCE(SUM(COALESCE(output_bytes, 0)), 0),
+			       COALESCE(SUM(CASE WHEN sandbox_bytes = 0 THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN bytes > 0 AND sandbox_bytes = 0 THEN 1 ELSE 0 END), 0)
+			FROM events`, catExpr)
+		var rows *sql.Rows
+		var err error
+		if isAll {
+			rows, err = q.qe.Query(sqlText + " GROUP BY category")
+		} else {
+			rows, err = q.qe.Query(sqlText+" WHERE session_id = ? GROUP BY category", sid)
+		}
+		if err != nil {
+			return ledgerResult{}, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var cat string
+			var cnt, vol, del, unk, inc int64
+			if err := rows.Scan(&cat, &cnt, &vol, &del, &unk, &inc); err != nil {
+				return ledgerResult{}, err
+			}
+			applyRow(cat, cnt, vol, del, unk, inc)
+		}
+		if err := rows.Err(); err != nil {
+			return ledgerResult{}, err
+		}
+	}
 
+	savedOf := func(f *ledgerFeature) int64 {
+		if f == nil || f.raw <= f.returned {
+			return 0
+		}
+		return f.raw - f.returned
+	}
+	res.breakdown.Interceptions = features["large_file_guard"].calls + features["command_guard"].calls
+	res.breakdown.CLIFilters = features["cli_filter"].calls
+	res.breakdown.CLIFilterSavedBytes = savedOf(features["cli_filter"])
+	res.breakdown.Dedups = features["read_dedup"].calls + features["diff_read"].calls
+	res.breakdown.Executions = features["sandbox_execute"].calls
+	res.breakdown.Indexes = features["fts_index"].calls
+	res.breakdown.FastTools = features["fast_tools"].calls
+	res.breakdown.FastToolSavedBytes = savedOf(features["fast_tools"])
+	return res, nil
+}
+
+func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
+	sid := normSessionID(sess)
+	isAll := sid == "all" || sid == "lifetime"
+	isApp := sid == "app" && sinceTs > 0
+
+	ledger, err := q.outputLedger(sess, sinceTs)
+	if err != nil {
+		return DBStats{}, err
+	}
+
+	var sourcesCount, chunksCount int64
+	switch {
+	case isApp:
 		sRows, sErr := q.qe.Query(`
-			SELECT s.chunk_count, s.bytes_total, s.kind, s.created_at, s.created_ts,
-			       EXISTS (SELECT 1 FROM events e WHERE e.tool = 'ctx_index' AND (e.source_id = s.id OR (COALESCE(e.source_id, '') = '' AND e.sandbox_bytes = s.bytes_total)))
-			FROM sources s
-			WHERE s.created_at >= ? OR s.created_ts >= ?
-		`, sinceFloor, sinceTs)
+			SELECT chunk_count, created_at, created_ts
+			FROM sources
+			WHERE created_at >= ? OR created_ts >= ?
+		`, sinceFloorISO(sinceTs), sinceTs)
 		if sErr != nil {
 			return DBStats{}, sErr
 		}
 		for sRows.Next() {
-			var chunkCnt, bytesTotal, createdTs int64
-			var kind, createdAt string
-			var hasEvent bool
-			if scanErr := sRows.Scan(&chunkCnt, &bytesTotal, &kind, &createdAt, &createdTs, &hasEvent); scanErr != nil {
+			var chunkCnt, createdTs int64
+			var createdAt string
+			if scanErr := sRows.Scan(&chunkCnt, &createdAt, &createdTs); scanErr != nil {
 				_ = sRows.Close()
 				return DBStats{}, scanErr
 			}
@@ -212,222 +387,44 @@ func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
 			}
 			sourcesCount++
 			chunksCount += chunkCnt
-			switch kind {
-			case "execution", "batch", "tool_output", "exec", "memory", "execution-snapshot":
-			default:
-				if !hasEvent {
-					unrecordedBytes += bytesTotal
-				}
-			}
 		}
 		if rErr := sRows.Err(); rErr != nil {
 			_ = sRows.Close()
 			return DBStats{}, rErr
 		}
 		_ = sRows.Close()
-
-		totalRaw := rawBytes + unrecordedBytes
-		kept := keptBytes + unrecordedBytes
-		var pct float64
-		if totalRaw > 0 {
-			pct = math.Round((float64(kept)/float64(totalRaw))*1000) / 10
-		}
-		return DBStats{
-			SessionID:          sid,
-			Calls:              calls,
-			TotalRawBytes:      totalRaw,
-			TotalReturnedBytes: retBytes,
-			KeptOutBytes:       kept,
-			SavingsPercent:     pct,
-			TokensKeptOut:      int64(math.Round(float64(kept) / 4.0)),
-			SourcesCount:       sourcesCount,
-			ChunksCount:        chunksCount,
-			Breakdown:          bd,
-		}, nil
-	}
-
-	statsSelect := fmt.Sprintf(`
-		SELECT COUNT(*),
-		       COALESCE(SUM(%s), 0),
-		       COALESCE(SUM(returned_bytes), 0),
-		       COALESCE(SUM(%s), 0)
-		FROM events`, effectiveRawBytesSQL, effectiveSavedBytesSQL)
-	if isAll {
-		err = q.qe.QueryRow(statsSelect+` WHERE COALESCE(key, '') != 'dedup_bypass'`).Scan(&calls, &rawBytes, &retBytes, &keptBytes)
-	} else {
-		err = q.qe.QueryRow(statsSelect+` WHERE session_id = ? AND COALESCE(key, '') != 'dedup_bypass'`, sid).Scan(&calls, &rawBytes, &retBytes, &keptBytes)
-	}
-	if err != nil {
-		return DBStats{}, err
-	}
-
-	switch {
 	case isAll:
 		if err = q.qe.QueryRow("SELECT COUNT(*), COALESCE(SUM(chunk_count), 0) FROM sources").Scan(&sourcesCount, &chunksCount); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return DBStats{}, err
-		}
-		if err = q.qe.QueryRow(`
-			SELECT COALESCE(SUM(bytes_total), 0) FROM sources s
-			WHERE s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec', 'memory', 'execution-snapshot')
-			  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.tool = 'ctx_index' AND (e.source_id = s.id OR (COALESCE(e.source_id, '') = '' AND e.sandbox_bytes = s.bytes_total)))
-		`).Scan(&unrecordedBytes); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return DBStats{}, err
 		}
 	default:
 		if err = q.qe.QueryRow("SELECT COUNT(*), COALESCE(SUM(chunk_count), 0) FROM sources WHERE session_id = ?", sid).Scan(&sourcesCount, &chunksCount); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return DBStats{}, err
 		}
-		if err = q.qe.QueryRow(`
-			SELECT COALESCE(SUM(bytes_total), 0) FROM sources s
-			WHERE s.session_id = ? AND s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec', 'execution-snapshot')
-			  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = ? AND e.tool = 'ctx_index' AND (e.source_id = s.id OR (COALESCE(e.source_id, '') = '' AND e.sandbox_bytes = s.bytes_total)))
-		`, sid, sid).Scan(&unrecordedBytes); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return DBStats{}, err
-		}
 	}
 
-	totalRaw := rawBytes + unrecordedBytes
-	kept := keptBytes + unrecordedBytes
-	var pct float64
-	if totalRaw > 0 {
-		pct = math.Round((float64(kept)/float64(totalRaw))*1000) / 10
-	}
-
-	var bRows *sql.Rows
-	breakdownSelect := fmt.Sprintf("SELECT kind, COUNT(*), COALESCE(SUM(%s), 0) FROM events", effectiveSavedBytesSQL)
-	if isAll {
-		bRows, err = q.qe.Query(breakdownSelect + " WHERE COALESCE(key, '') != 'dedup_bypass' GROUP BY kind")
-	} else {
-		bRows, err = q.qe.Query(breakdownSelect+" WHERE session_id = ? AND COALESCE(key, '') != 'dedup_bypass' GROUP BY kind", sid)
-	}
-	if err != nil {
-		return DBStats{}, err
-	}
-	defer bRows.Close()
-	for bRows.Next() {
-		var kind string
-		var cnt, saved int64
-		if scanErr := bRows.Scan(&kind, &cnt, &saved); scanErr != nil {
-			return DBStats{}, scanErr
-		}
-		addBreakdown(kind, cnt, saved)
-	}
-	if rErr := bRows.Err(); rErr != nil {
-		return DBStats{}, rErr
-	}
-
+	bal := computeByteBalance(ledger.totalRawBytes, ledger.totalReturnedBytes)
 	return DBStats{
 		SessionID:          sid,
-		Calls:              calls,
-		TotalRawBytes:      totalRaw,
-		TotalReturnedBytes: retBytes,
-		KeptOutBytes:       kept,
-		SavingsPercent:     pct,
-		TokensKeptOut:      int64(math.Round(float64(kept) / 4.0)),
+		Calls:              ledger.calls,
+		TotalRawBytes:      ledger.totalRawBytes,
+		TotalReturnedBytes: ledger.totalReturnedBytes,
+		KeptOutBytes:       bal.keptOutBytes,
+		NetBytes:           bal.netBytes,
+		SavingsPercent:     bal.savingsPercent,
+		TokensKeptOut:      bal.tokensKeptOut,
+		TokenEstimate:      tokenEstimateLabel,
 		SourcesCount:       sourcesCount,
 		ChunksCount:        chunksCount,
-		Breakdown:          bd,
+		Breakdown:          ledger.breakdown,
 	}, nil
 }
 
 func (q Q) FeatureROI(sess identity.SessionID, sinceTs int64) (ROIReport, error) {
 	sid := normSessionID(sess)
-	isApp := sid == "app" && sinceTs > 0
-	type bucket struct {
-		calls, raw, ret, saved int64
-	}
-	buckets := map[string]*bucket{
-		"cli_filter":       {},
-		"read_dedup":       {},
-		"diff_read":        {},
-		"large_file_guard": {},
-		"sandbox_execute":  {},
-		"fts_index":        {},
-		"fast_tools":       {},
-	}
-	var dedupBypasses int64
-	addMetric := func(kind, key string, cnt, raw, ret, saved int64) {
-		var target string
-		switch {
-		case kind == "cli_filter":
-			target = "cli_filter"
-		case kind == "dedup" && key == "dedup_bypass":
-			dedupBypasses += cnt
-		case kind == "dedup" && (key == "modified_diff" || key == "diff_read"):
-			target = "diff_read"
-		case kind == "dedup":
-			target = "read_dedup"
-		case kind == "interception":
-			target = "large_file_guard"
-		case kind == "execution" || kind == "batch":
-			target = "sandbox_execute"
-		case kind == "index":
-			target = "fts_index"
-		case kind == "fast_slice" || kind == "fast_read" || kind == "fast_check" || kind == "fast_search" || kind == "fast_edit":
-			target = "fast_tools"
-		}
-		if b, ok := buckets[target]; ok {
-			b.calls += cnt
-			b.raw += raw
-			b.ret += ret
-			b.saved += saved
-		}
-	}
-
-	if isApp {
-		rows, err := q.qe.Query(fmt.Sprintf(`
-			SELECT kind, COALESCE(key, ''), %s, returned_bytes, %s, created_at
-			FROM events
-			WHERE created_at >= ?
-		`, effectiveRawBytesSQL, effectiveSavedBytesSQL), sinceFloorISO(sinceTs))
-		if err != nil {
-			return ROIReport{}, err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var kind, key, createdAt string
-			var raw, ret, saved int64
-			if err := rows.Scan(&kind, &key, &raw, &ret, &saved, &createdAt); err != nil {
-				return ROIReport{}, err
-			}
-			if !createdAtOnOrAfter(createdAt, sinceTs) {
-				continue
-			}
-			addMetric(kind, key, 1, raw, ret, saved)
-		}
-		if err := rows.Err(); err != nil {
-			return ROIReport{}, err
-		}
-	} else {
-		baseSQL := fmt.Sprintf(`
-			SELECT kind, COALESCE(key, '') AS key, COUNT(*) AS cnt,
-			       COALESCE(SUM(%s), 0) AS raw_bytes,
-			       COALESCE(SUM(returned_bytes), 0) AS returned_bytes,
-			       COALESCE(SUM(%s), 0) AS saved_bytes
-			FROM events
-		`, effectiveRawBytesSQL, effectiveSavedBytesSQL)
-		var rows *sql.Rows
-		var err error
-		if sid == "all" || sid == "lifetime" {
-			rows, err = q.qe.Query(baseSQL + " GROUP BY kind, COALESCE(key, '')")
-		} else {
-			rows, err = q.qe.Query(baseSQL+" WHERE session_id = ? GROUP BY kind, COALESCE(key, '')", sid)
-		}
-		if err != nil {
-			return ROIReport{}, err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var kind, key string
-			var cnt, raw, ret, saved int64
-			if err := rows.Scan(&kind, &key, &cnt, &raw, &ret, &saved); err != nil {
-				return ROIReport{}, err
-			}
-			addMetric(kind, key, cnt, raw, ret, saved)
-		}
-		if err := rows.Err(); err != nil {
-			return ROIReport{}, err
-		}
+	ledger, err := q.outputLedger(sess, sinceTs)
+	if err != nil {
+		return ROIReport{}, err
 	}
 
 	ghost, err := q.GhostStats(sess, sinceTs)
@@ -435,20 +432,16 @@ func (q Q) FeatureROI(sess identity.SessionID, sinceTs int64) (ROIReport, error)
 		return ROIReport{}, err
 	}
 
-	features := make(map[string]FeatureROIMetric, len(buckets))
-	for name, b := range buckets {
-		estTok := int64(math.Round(float64(b.saved) / 4.0))
+	features := make(map[string]FeatureROIMetric, len(ledger.features))
+	for name, b := range ledger.features {
+		bal := computeByteBalance(b.raw, b.returned)
 		var avg int64
 		if b.calls > 0 {
-			avg = int64(math.Round(float64(b.saved) / float64(b.calls)))
-		}
-		var pct float64
-		if b.raw > 0 {
-			pct = math.Round((float64(b.saved)/float64(b.raw))*1000) / 10
+			avg = int64(math.Round(float64(bal.keptOutBytes) / float64(b.calls)))
 		}
 		status := "unused"
 		if b.calls > 0 {
-			if estTok >= 1000 || pct >= 50 {
+			if bal.tokensKeptOut >= 1000 || bal.savingsPercent >= 50 {
 				status = "high_roi"
 			} else {
 				status = "active"
@@ -456,16 +449,17 @@ func (q Q) FeatureROI(sess identity.SessionID, sinceTs int64) (ROIReport, error)
 		}
 		m := FeatureROIMetric{
 			Calls:                b.calls,
-			SavedBytes:           b.saved,
-			EstTokensSaved:       estTok,
+			SavedBytes:           bal.keptOutBytes,
+			NetBytes:             bal.netBytes,
+			EstTokensSaved:       bal.tokensKeptOut,
 			AvgSavedBytesPerCall: avg,
-			ReductionPct:         pct,
+			ReductionPct:         bal.savingsPercent,
 			Status:               status,
 		}
 		if name == "read_dedup" {
-			m.Bypasses = dedupBypasses
+			m.Bypasses = ledger.breakdown.Bypasses
 			if b.calls > 0 {
-				m.BypassRate = math.Round((float64(dedupBypasses)/float64(b.calls))*10000) / 10000
+				m.BypassRate = math.Round((float64(m.Bypasses)/float64(b.calls))*10000) / 10000
 			}
 		}
 		if name == "large_file_guard" {

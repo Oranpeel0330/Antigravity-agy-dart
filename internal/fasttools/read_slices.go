@@ -441,10 +441,6 @@ func runReadSlicesOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, b
 		}
 	}
 
-	var totalRawBytes int64
-	for _, sz := range measured {
-		totalRawBytes += sz
-	}
 	var modeParts []string
 	if len(args.Outlines) > 0 {
 		modeParts = append(modeParts, outlineMode)
@@ -479,7 +475,8 @@ func runReadSlicesOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, b
 			Key:           modeKey,
 			Path:          utf8cap.Truncate(strings.Join(measuredNames, ", "), 120),
 			OK:            true,
-			Bytes:         int(totalRawBytes),
+			Bytes:         0,
+			SandboxBytes:  0,
 			ReturnedBytes: len(text),
 		})
 		return mcp.Payload{Text: text}
