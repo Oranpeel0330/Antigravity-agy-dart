@@ -374,7 +374,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
 
     const curQuotaSnap =
       state.quota && 'quota' in state.quota ? state.quota.quota : state.island?.quota ?? null;
-    if (!manual || !curQuotaSnap || curQuotaSnap.available) {
+    if (!manual || !curQuotaSnap || (curQuotaSnap.available && !curQuotaSnap.manualOnly)) {
       void refreshQuotaInBackground();
     }
 

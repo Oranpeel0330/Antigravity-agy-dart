@@ -24,7 +24,8 @@ type StepUsage struct {
 }
 
 var (
-	reNonOpenAIModel = lazyre.New(`(?i)\b(?:claude|anthropic|sonnet|opus|haiku|fable|gemini|neon|carbon|argon|hydrogen|helix)\b|claude[-_/\s]|gemini[-_/\s]`)
+	reNonOpenAIModel = lazyre.New(`(?i)(?:^|[-_/\s.(])(?:claude|anthropic|sonnet|opus|haiku|fable|gemini|neon|carbon|argon|hydrogen|helium|helix)(?:$|[-_/\s.\d[()])|claude[-_/\s]|gemini[-_/\s]`)
+	reSwarmWorkerRole = lazyre.New(`(?i)^(?:swarm[-_ ]?)?worker$`)
 
 	reSystemMsgPreamble = lazyre.New(`(?i)The following is a <SYSTEM_MESSAGE> not actually sent by the user\.[^\n]*`)
 	reSystemMsgBlock    = lazyre.New(`(?is)<SYSTEM_MESSAGE>.*?</SYSTEM_MESSAGE>`)
@@ -696,7 +697,7 @@ func isCtxResumeSuccessStep(step map[string]any) bool {
 }
 
 func isPrimaryTurnStep(step map[string]any) bool {
-	if isSubagentStepMap(step) {
+	if IsContextWorker(step) {
 		return false
 	}
 	t := normalizeStepType(strField(step, "type"))
@@ -712,6 +713,48 @@ func isPrimaryTurnStep(step map[string]any) bool {
 // IsSubagentStepMap reports whether a parsed transcript step belongs to a subagent.
 func IsSubagentStepMap(step map[string]any) bool {
 	return isSubagentStepMap(step)
+}
+
+func hasSwarmWorkerMarker(bag map[string]any) bool {
+	if bag == nil {
+		return false
+	}
+	for _, k := range []string{"isSwarmWorker", "is_swarm_worker", "swarmWorker"} {
+		if b, _ := bag[k].(bool); b {
+			return true
+		}
+	}
+	swarm := mapField(bag, "swarm")
+	if swarm != nil {
+		for _, k := range []string{"isWorker", "is_worker"} {
+			if b, _ := swarm[k].(bool); b {
+				return true
+			}
+		}
+	}
+	for _, val := range []string{
+		strField(swarm, "role"),
+		strField(bag, "swarmRole"),
+		strField(bag, "swarm_role"),
+		strField(bag, "role"),
+		strField(bag, "agentName"),
+	} {
+		if val != "" && reSwarmWorkerRole.MatchString(val) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsContextWorker separates Swarm worker and subagent usage/step numbers from primary
+// context state without relying on process env, model names, or message content.
+func IsContextWorker(step map[string]any) bool {
+	if isSubagentStepMap(step) {
+		return true
+	}
+	return hasSwarmWorkerMarker(step) ||
+		hasSwarmWorkerMarker(mapField(step, "common")) ||
+		hasSwarmWorkerMarker(mapField(step, "metadata"))
 }
 
 func isSubagentStepMap(step map[string]any) bool {

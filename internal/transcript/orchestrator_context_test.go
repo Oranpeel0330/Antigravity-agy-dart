@@ -249,8 +249,12 @@ func TestOrchestratorWorkerCannotEndOrMaskPrimaryCompaction(t *testing.T) {
 func TestOrchestratorPrimaryUsageMatchesBetweenAnalyzeAndTail(t *testing.T) {
 	worker := orchWorker(50000)
 	cases := []struct {
-		name string
-		rows []map[string]any
+		name          string
+		rows          []map[string]any
+		wantDiagModel string
+		wantDiagCtx   int
+		wantTailModel string
+		wantTailCtx   int
 	}{
 		{
 			name: "zero_context_planner_output_only",
@@ -258,6 +262,11 @@ func TestOrchestratorPrimaryUsageMatchesBetweenAnalyzeAndTail(t *testing.T) {
 				orchMain(0, map[string]any{"output_tokens": 10}),
 				worker,
 			},
+			// Upstream 693cef1 selectContextOwner: a primary planner owns context even without usage.
+			wantDiagModel: "gemini-pro-orchestrator",
+			wantDiagCtx:   0,
+			wantTailModel: "claude-sonnet-4-5",
+			wantTailCtx:   50000,
 		},
 		{
 			name: "checkpoint_usage_excluded",
@@ -270,6 +279,10 @@ func TestOrchestratorPrimaryUsageMatchesBetweenAnalyzeAndTail(t *testing.T) {
 				},
 				worker,
 			},
+			wantDiagModel: "claude-sonnet-4-5",
+			wantDiagCtx:   50000,
+			wantTailModel: "claude-sonnet-4-5",
+			wantTailCtx:   50000,
 		},
 	}
 
@@ -277,9 +290,9 @@ func TestOrchestratorPrimaryUsageMatchesBetweenAnalyzeAndTail(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			diag := orchAnalyze(t, tc.rows...)
-			if diag.CurrentModel != "claude-sonnet-4-5" || diag.CurrentContextTokens != 50000 {
-				t.Fatalf("AnalyzeSteps got model=%q ctx=%d, want claude-sonnet-4-5 / 50000",
-					diag.CurrentModel, diag.CurrentContextTokens)
+			if diag.CurrentModel != tc.wantDiagModel || diag.CurrentContextTokens != tc.wantDiagCtx {
+				t.Fatalf("AnalyzeSteps got model=%q ctx=%d, want %s / %d",
+					diag.CurrentModel, diag.CurrentContextTokens, tc.wantDiagModel, tc.wantDiagCtx)
 			}
 
 			path := filepath.Join(dir, tc.name+".jsonl")
@@ -305,9 +318,9 @@ func TestOrchestratorPrimaryUsageMatchesBetweenAnalyzeAndTail(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tail.Model != "claude-sonnet-4-5" || tail.Usage.ContextTokens != 50000 {
-				t.Fatalf("ReadTail got model=%q ctx=%d out=%d, want claude-sonnet-4-5 / 50000",
-					tail.Model, tail.Usage.ContextTokens, tail.Usage.OutputTokens)
+			if tail.Model != tc.wantTailModel || tail.Usage.ContextTokens != tc.wantTailCtx {
+				t.Fatalf("ReadTail got model=%q ctx=%d out=%d, want %s / %d",
+					tail.Model, tail.Usage.ContextTokens, tail.Usage.OutputTokens, tc.wantTailModel, tc.wantTailCtx)
 			}
 		})
 	}
@@ -477,5 +490,115 @@ func TestOrchestratorAssistantRoleAndCortexPrefixIsolation(t *testing.T) {
 					tail.Model, tail.Usage.ContextTokens)
 			}
 		})
+	}
+}
+
+func TestHeliumWindowAndGemini4BracketBoundaries(t *testing.T) {
+	for _, effort := range []string{"medium", "high", "xhigh"} {
+		root := orchMain(255488, map[string]any{"model": "gemini-helium-" + effort})
+		worker := orchWorker(375069, map[string]any{"model": "gemini-neon-high", "maxTokenLimit": 1000000})
+		for _, diag := range []Diagnosis{orchAnalyze(t, root), orchAnalyze(t, root, worker)} {
+			if diag.ModelProfile.WindowTokens != 512000 || diag.CurrentContextTokens != 255488 || diag.Watermark != "ok" || diag.CompactionCount != 0 {
+				t.Fatalf("helium %s mismatch: %+v", effort, diag)
+			}
+		}
+	}
+	if got := orchAnalyze(t, orchMain(10000, map[string]any{"model": "gemini-helium-high", "maxTokenLimit": 320000})).ModelProfile.WindowTokens; got != 320000 {
+		t.Fatalf("expected explicit maxTokenLimit 320000, got %d", got)
+	}
+	if got := orchAnalyze(t, orchMain(10000, map[string]any{"model": "gemini-helium-1m"})).ModelProfile.WindowTokens; got != 1000000 {
+		t.Fatalf("expected gemini-helium-1m window 1000000, got %d", got)
+	}
+	if got := orchAnalyze(t, orchMain(10000, map[string]any{"model": "gemini-heliumx"})).ModelProfile.WindowTokens; got != 200000 {
+		t.Fatalf("expected gemini-heliumx default window 200000, got %d", got)
+	}
+	for _, tc := range []struct {
+		model  string
+		wantID string
+		wantW  int
+	}{
+		{"google/carbon[1m]", "gemini-4-1m", 1000000},
+		{"gemini-helium[1m]", "gemini-4-1m", 1000000},
+		{"gemini-helium(high)", "gemini-4-512k", 512000},
+	} {
+		prof := ResolveModelProfile(tc.model)
+		if prof.ID != tc.wantID || prof.WindowTokens != tc.wantW {
+			t.Fatalf("ResolveModelProfile(%q) = (%s, %d), want (%s, %d)", tc.model, prof.ID, prof.WindowTokens, tc.wantID, tc.wantW)
+		}
+	}
+}
+
+func TestSwarmWorkerIsolationAndCheckOwnership(t *testing.T) {
+	root := orchMain(260000, map[string]any{"agent": "orchestrator", "maxTokenLimit": 512000})
+	next := orchMain(262000)
+	markers := []map[string]any{
+		{"isSwarmWorker": true},
+		{"common": map[string]any{"swarmWorker": true}},
+		{"metadata": map[string]any{"is_swarm_worker": true}},
+		{"swarm": map[string]any{"isWorker": true}},
+		{"swarm": map[string]any{"role": "worker"}},
+		{"role": "swarm-worker"},
+		{"swarmRole": "worker"},
+		{"agentName": "worker"},
+	}
+	for _, marker := range markers {
+		for _, tok := range []int{8100, 470000} {
+			child := orchMain(tok, map[string]any{"model": "gemini-4-helium"}, marker)
+			during := orchAnalyze(t, root, child)
+			if during.CurrentContextTokens != 260000 || during.Watermark != "ok" || during.CurrentModel != "gemini-pro-orchestrator" || during.UncachedInputTokensTotal != 260000+tok {
+				t.Fatalf("swarm isolation failed for %v/%d: ctx=%d wm=%s model=%s uncached=%d", marker, tok, during.CurrentContextTokens, during.Watermark, during.CurrentModel, during.UncachedInputTokensTotal)
+			}
+			after := orchAnalyze(t, root, child, next)
+			if after.CompactionCount != 0 {
+				t.Fatalf("swarm worker invented compaction for %v/%d: count=%d", marker, tok, after.CompactionCount)
+			}
+		}
+	}
+
+	// Equal step numbers preserve both coordinator and worker; solo worker keeps own context.
+	parent := orchMain(260000, map[string]any{"step_index": 1, "swarm": map[string]any{"role": "coordinator"}})
+	child := orchMain(470000, map[string]any{"step_index": 1, "isSwarmWorker": true})
+	for _, rows := range [][]map[string]any{{parent, child}, {child, parent}} {
+		raws := make([]json.RawMessage, len(rows))
+		for i, r := range rows {
+			b, _ := json.Marshal(r)
+			raws[i] = b
+		}
+		diag := AnalyzeSteps(raws, AnalyzeOptions{Now: orchNow()})
+		if diag.CurrentContextTokens != 260000 || diag.UncachedInputTokensTotal != 730000 || diag.TurnsWithUsage != 2 {
+			t.Fatalf("equal step_index collision failed: ctx=%d uncached=%d turns=%d", diag.CurrentContextTokens, diag.UncachedInputTokensTotal, diag.TurnsWithUsage)
+		}
+	}
+	if solo := orchAnalyze(t, child); solo.CurrentContextTokens != 470000 {
+		t.Fatalf("solo swarm worker must keep its context, got %d", solo.CurrentContextTokens)
+	}
+	if IsContextWorker(orchMain(1, map[string]any{"model": "gemini-flash-worker-agy", "content": "isSwarmWorker"})) {
+		t.Fatalf("model name and message content must not trigger IsContextWorker")
+	}
+
+	// Sampled worker tail requires matching ConversationID for compaction/check ownership.
+	mkRaw := func(m map[string]any) json.RawMessage { b, _ := json.Marshal(m); return b }
+	workerMarker := map[string]any{"isSwarmWorker": true, "conversationId": "job-a"}
+	sampled := []json.RawMessage{
+		mkRaw(orchMain(30000, workerMarker)),
+		mkRaw(map[string]any{"type": "CHECKPOINT", "isSwarmWorker": true, "conversationId": "job-a"}),
+		mkRaw(orchMain(5000, workerMarker, map[string]any{"tool_calls": []any{map[string]any{"id": "a", "name": "run_command", "args": map[string]any{"CommandLine": "go test ./..."}}}})),
+		mkRaw(map[string]any{"type": "TOOL_RESULT", "tool_call_id": "a", "exit_code": 1, "content": "FAIL", "isSwarmWorker": true, "conversationId": "job-a"}),
+	}
+	selfDiag := AnalyzeSteps(sampled, AnalyzeOptions{Now: orchNow(), IsTailSlice: true, ConversationID: "job-a"})
+	if selfDiag.CurrentContextTokens != 5000 || selfDiag.CompactionCount != 1 {
+		t.Fatalf("matching sampled worker failed: ctx=%d comp=%d", selfDiag.CurrentContextTokens, selfDiag.CompactionCount)
+	}
+	otherDiag := AnalyzeSteps(sampled, AnalyzeOptions{Now: orchNow(), IsTailSlice: true, ConversationID: "job-b"})
+	if otherDiag.CompactionCount != 0 {
+		t.Fatalf("non-matching sampled worker must not record compaction, got %d", otherDiag.CompactionCount)
+	}
+	selfCheck := AnalyzeCheckStatusWithOptions(sampled, CheckStatusOptions{IsTailSlice: true, ConversationID: "job-a"})
+	if selfCheck.LatestCheck == nil || selfCheck.LatestCheck.Outcome != "fail" {
+		t.Fatalf("matching sampled worker check failed: %+v", selfCheck.LatestCheck)
+	}
+	otherCheck := AnalyzeCheckStatusWithOptions(sampled, CheckStatusOptions{IsTailSlice: true, ConversationID: "job-b"})
+	if otherCheck.LatestCheck != nil {
+		t.Fatalf("non-matching sampled worker must not leak check status, got %+v", otherCheck.LatestCheck)
 	}
 }

@@ -230,7 +230,7 @@ func populateTailSummary(t *Tail) {
 		if json.Unmarshal(raw, &m) != nil || m == nil {
 			continue
 		}
-		ownsContext := !isSubagentStepMap(m) || !hasPrimaryUsage
+		ownsContext := !IsContextWorker(m) || !hasPrimaryUsage
 		typeUpper := normalizeStepType(strField(m, "type"))
 		role := strings.ToLower(strField(m, "role"))
 		isPlanner := typeUpper == "PLANNER_RESPONSE" || role == "assistant" || typeUpper == "ASSISTANT"

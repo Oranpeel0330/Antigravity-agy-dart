@@ -952,7 +952,7 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
         ttlRemainingSec: 0,
         ttlMaxSec: 300,
         keepalive: { enabled: false, usedCount: 0, maxCount: 3 },
-        quota: { available: false, status: 'unavailable', refreshing: false, fetchedAt: 0, stale: false },
+        quota: { available: false, status: 'unavailable', manualOnly: false, refreshing: false, fetchedAt: 0, stale: false },
         sessions: [],
       };
       streamController?.enqueue(encoder.encode(`data: ${JSON.stringify(snap)}\n\n`));
@@ -1169,5 +1169,48 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
     );
     expect(prompt).not.toContain('agy-dart resume');
     expect(prompt).toContain('ctx_resume({"sessionId":"sess-123"})');
+  });
+
+  it('shows manual refresh button when quota is manualOnly and skips background refreshAll quota poke', async () => {
+    let quotaCalls = 0;
+    const baseFetch = createMockBackend([]);
+    const wrappedFetch: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const path = new URL(url, 'http://127.0.0.1').pathname;
+      if (path === '/api/quota') {
+        quotaCalls += 1;
+        return jsonResp({
+          ok: true,
+          enabled: true,
+          quota: {
+            available: false,
+            status: 'unavailable',
+            manualOnly: true,
+            refreshing: false,
+            fetchedAt: 0,
+            stale: false,
+          },
+        });
+      }
+      return baseFetch(input, init);
+    };
+
+    const api = new ApiClient({ locationSearch: '', doc: document, fetchImpl: wrappedFetch });
+    const store = createDashboardStore({ api, doc: document, storage: localStorage, pollIntervalMs: 60_000 });
+    const container = document.createElement('div');
+    container.id = 'app';
+    document.body.appendChild(container);
+    root = container;
+    activeStore = store;
+    render(<App store={store} />, container);
+    store.start();
+    await flushUi();
+
+    expect(document.getElementById('quota-manual-refresh')).not.toBeNull();
+    expect(document.getElementById('quota-header-card')).toBeNull();
+    const callsAfterStart = quotaCalls;
+    await store.refreshAll(true);
+    await flushUi();
+    expect(quotaCalls).toBe(callsAfterStart);
   });
 });

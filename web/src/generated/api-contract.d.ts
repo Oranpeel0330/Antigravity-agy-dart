@@ -473,6 +473,7 @@ export interface QuotaRequest {
 export interface QuotaSnapshot {
   available: boolean;
   status: string;
+  manualOnly: boolean;
   refreshing: boolean;
   fetchedAt: number;
   stale: boolean;

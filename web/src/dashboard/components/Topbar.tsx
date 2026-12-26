@@ -239,60 +239,72 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
         </div>
 
         <div class="topbar-right">
-          <button
-            id="quota-header-card"
-            type="button"
-            class="quota-header-card"
-            title={
-              state.quotaRefreshing
-                ? t(locale, 'quotaTipRefreshing')
-                : state.quotaStale
-                  ? t(locale, 'quotaTipStale')
-                  : t(locale, 'quotaTipSynced', {
-                      ago: formatQuotaAgo(state.quotaFetchedAtMs, locale),
-                    })
-            }
-            onClick={() => void store.refreshQuota()}
-          >
-            <span
-              class={`quota-dot ${
-                state.quotaRefreshing ? 'is-busy' : state.quotaStale ? 'is-stale' : ''
-              }`}
-              aria-hidden="true"
-            />
-            {hasQuota ? (
-              <>
-                <span class="quota-window-item tabular">
-                  <span>{t(locale, 'quota5hShort')}</span>
-                  <span class="quota-mini-bar">
-                    <span
-                      class={quotaFillClass(quota5hPct ?? 100)}
-                      style={{ width: `${Math.max(0, Math.min(100, quota5hPct ?? 100))}%` }}
-                    />
+          {quotaSnap?.manualOnly && !quotaSnap?.available ? (
+            <button
+              id="quota-manual-refresh"
+              type="button"
+              class="toggle-chip"
+              title={t(locale, 'quotaClickRefreshTip')}
+              onClick={() => void store.refreshQuota()}
+            >
+              {t(locale, 'quotaClickRefreshTip')}
+            </button>
+          ) : (
+            <button
+              id="quota-header-card"
+              type="button"
+              class="quota-header-card"
+              title={
+                state.quotaRefreshing
+                  ? t(locale, 'quotaTipRefreshing')
+                  : state.quotaStale
+                    ? t(locale, 'quotaTipStale')
+                    : t(locale, 'quotaTipSynced', {
+                        ago: formatQuotaAgo(state.quotaFetchedAtMs, locale),
+                      })
+              }
+              onClick={() => void store.refreshQuota()}
+            >
+              <span
+                class={`quota-dot ${
+                  state.quotaRefreshing ? 'is-busy' : state.quotaStale ? 'is-stale' : ''
+                }`}
+                aria-hidden="true"
+              />
+              {hasQuota ? (
+                <>
+                  <span class="quota-window-item tabular">
+                    <span>{t(locale, 'quota5hShort')}</span>
+                    <span class="quota-mini-bar">
+                      <span
+                        class={quotaFillClass(quota5hPct ?? 100)}
+                        style={{ width: `${Math.max(0, Math.min(100, quota5hPct ?? 100))}%` }}
+                      />
+                    </span>
+                    <span>{quota5hPct ?? '--'}%</span>
+                    <span>
+                      {formatQuotaCountdownShort(quota5hReset, quota5hPct ?? 100, locale)}
+                    </span>
                   </span>
-                  <span>{quota5hPct ?? '--'}%</span>
-                  <span>
-                    {formatQuotaCountdownShort(quota5hReset, quota5hPct ?? 100, locale)}
+                  <span class="quota-window-item tabular" data-popout-hide="true">
+                    <span>{t(locale, 'quotaWkShort')}</span>
+                    <span class="quota-mini-bar">
+                      <span
+                        class={quotaFillClass(quotaWkPct ?? 100)}
+                        style={{ width: `${Math.max(0, Math.min(100, quotaWkPct ?? 100))}%` }}
+                      />
+                    </span>
+                    <span>{quotaWkPct ?? '--'}%</span>
+                    <span>
+                      {formatQuotaCountdownShort(quotaWkReset, quotaWkPct ?? 100, locale)}
+                    </span>
                   </span>
-                </span>
-                <span class="quota-window-item tabular" data-popout-hide="true">
-                  <span>{t(locale, 'quotaWkShort')}</span>
-                  <span class="quota-mini-bar">
-                    <span
-                      class={quotaFillClass(quotaWkPct ?? 100)}
-                      style={{ width: `${Math.max(0, Math.min(100, quotaWkPct ?? 100))}%` }}
-                    />
-                  </span>
-                  <span>{quotaWkPct ?? '--'}%</span>
-                  <span>
-                    {formatQuotaCountdownShort(quotaWkReset, quotaWkPct ?? 100, locale)}
-                  </span>
-                </span>
-              </>
-            ) : (
-              <span>{t(locale, 'quotaClickRefreshTip')}</span>
-            )}
-          </button>
+                </>
+              ) : (
+                <span>{t(locale, 'quotaClickRefreshTip')}</span>
+              )}
+            </button>
+          )}
 
           <button
             id="auto-follow-chip"

@@ -35,10 +35,12 @@ type LoopWatch struct {
 }
 
 type AnalyzeOptions struct {
-	Model       string
-	MaxBytes    int64
-	IdleSeconds *float64
-	Now         time.Time
+	Model          string
+	MaxBytes       int64
+	IdleSeconds    *float64
+	Now            time.Time
+	ConversationID string
+	IsTailSlice    bool
 }
 
 type Diagnosis struct {
@@ -85,6 +87,7 @@ func Analyze(path pathutil.Abs, opts AnalyzeOptions) (Diagnosis, error) {
 	if err != nil {
 		return Diagnosis{}, err
 	}
+	opts.IsTailSlice = opts.IsTailSlice || tail.Truncated
 	return AnalyzeSteps(tail.Steps, opts), nil
 }
 
@@ -117,25 +120,14 @@ func AnalyzeSteps(steps []json.RawMessage, opts AnalyzeOptions) Diagnosis {
 	maxOutputOverrides := make(map[string]int)
 	activeConfigModel := diag.CurrentModel
 
-	hasPrimaryUsage := false
-	for _, raw := range deduped {
-		var m map[string]any
-		if json.Unmarshal(raw, &m) != nil || m == nil {
-			continue
-		}
-		if isPrimaryTurnStep(m) && extractStepUsageMap(m, "").ContextTokens > 0 {
-			hasPrimaryUsage = true
-			break
-		}
-	}
+	ownsStep := selectContextOwner(deduped, opts.IsTailSlice, strings.TrimSpace(opts.ConversationID))
 
 	for i, raw := range deduped {
 		var m map[string]any
 		if json.Unmarshal(raw, &m) != nil || m == nil {
 			continue
 		}
-		stepIsSubagent := isSubagentStepMap(m)
-		ownsContext := !stepIsSubagent || !hasPrimaryUsage
+		ownsContext := ownsStep(m, IsContextWorker(m))
 		typeUpper := normalizeStepType(strField(m, "type"))
 		role := strings.ToLower(strField(m, "role"))
 		isPlanner := typeUpper == "PLANNER_RESPONSE" || role == "assistant" || typeUpper == "ASSISTANT"
@@ -535,6 +527,57 @@ func isFailedStepMap(m map[string]any) bool {
 	return false
 }
 
+// Select once for the whole window. A primary planner owns its checks even without
+// usage; a truncated tail needs positive session-id evidence of worker ownership.
+func selectContextOwner(steps []json.RawMessage, truncated bool, conversationID string) func(map[string]any, bool) bool {
+	maps := make([]map[string]any, 0, len(steps))
+	for _, raw := range steps {
+		var step map[string]any
+		if json.Unmarshal(raw, &step) == nil && step != nil {
+			maps = append(maps, step)
+		}
+	}
+	return selectContextOwnerMaps(maps, truncated, conversationID)
+}
+
+func selectContextOwnerMaps(steps []map[string]any, truncated bool, conversationID string) func(map[string]any, bool) bool {
+	primaryOnly := func(_ map[string]any, worker bool) bool { return !worker }
+	rowID := func(step map[string]any) string {
+		return firstNonEmptyStr(strField(step, "conversationId"), strField(step, "conversation_id"))
+	}
+	owner := conversationID
+	for _, step := range steps {
+		if step == nil {
+			continue
+		}
+		tUpper := normalizeStepType(strField(step, "type"))
+		rLower := strings.ToLower(strField(step, "role"))
+		if tUpper != "PLANNER_RESPONSE" && rLower != "assistant" && tUpper != "ASSISTANT" {
+			continue
+		}
+		if !IsContextWorker(step) {
+			return primaryOnly
+		}
+		id := rowID(step)
+		if conversationID == "" && owner != "" && id != "" && id != owner {
+			return primaryOnly
+		}
+		if owner == "" {
+			owner = id
+		}
+	}
+	return func(step map[string]any, worker bool) bool {
+		if !worker {
+			return true
+		}
+		id := rowID(step)
+		if truncated {
+			return conversationID != "" && id == conversationID
+		}
+		return id == "" || id == owner
+	}
+}
+
 func deduplicateSteps(steps []json.RawMessage) []json.RawMessage {
 	if len(steps) == 0 {
 		return nil
@@ -548,7 +591,7 @@ func deduplicateSteps(steps []json.RawMessage) []json.RawMessage {
 		}
 		idx, ok := parseExplicitStepIndex(m)
 		t := strings.ToUpper(strField(m, "type"))
-		if !ok || t == "" || isSubagentStepMap(m) {
+		if !ok || t == "" || IsContextWorker(m) {
 			out = append(out, raw)
 			continue
 		}

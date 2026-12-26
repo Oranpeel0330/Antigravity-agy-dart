@@ -32,8 +32,12 @@ const (
 )
 
 var (
-	minLoginStatusVersion = [3]int{1, 5, 28}
-	agyVersionRE          = lazyre.New(`\bv?(\d{1,4})\.(\d{1,4})\.(\d{1,4})\b`)
+	minPrintQuotaVersion      = [3]int{1, 1, 11}
+	minStructuredUsageVersion = [3]int{1, 5, 22}
+	minLoginStatusVersion     = [3]int{1, 5, 28}
+	defaultUsageArgs          = []string{"usage", "--json"}
+	legacyPrintUsageArgs      = []string{"-p", "/usage", "--output-format", "json"}
+	agyVersionRE              = lazyre.New(`\bv?(\d{1,4})\.(\d{1,4})\.(\d{1,4})\b`)
 	authRequiredErrRE     = lazyre.New(`(?i)authentication required|not logged in|not signed in|unauthenticated|invalid_grant|\boauth[^\r\n]{0,40}(?:login|sign[- ]?in|flow|code|token|error|failed|required|expired|revoked|callback|url|prompt|browser)|authorization code|paste[^\r\n]{0,40}code|please (?:sign|log) in|run [\x60'"]?agy login[\x60'"]?|re-?authenticat|token[^\r\n]{0,40}(?:expired|revoked|invalid)|accounts\.google\.com`)
 	loginStatusUnauthRE   = lazyre.New(`(?i)\b(?:not logged in|not signed in|authentication required|unauthenticated)\b`)
 	unavailableErrRE      = lazyre.New(`(?i)api[_ -]?key|enterprise|no account quota|authentication required|not logged in|not signed in|unauthenticated|invalid_grant|\boauth[^\r\n]{0,40}(?:login|sign[- ]?in|flow|code|token|error|failed|required|expired|revoked|callback|url|prompt|browser)|authorization code|paste[^\r\n]{0,40}code|please (?:sign|log) in|run [\x60'"]?agy login[\x60'"]?|re-?authenticat|token[^\r\n]{0,40}(?:expired|revoked|invalid)|accounts\.google\.com|eligibility check failed|not eligible|account ineligible|not currently available in your location`)
@@ -63,19 +67,23 @@ func ParseAgyVersion(raw string) ([3]int, bool) {
 	return ver, true
 }
 
-func SupportsAgyLoginStatus(ver [3]int, ok bool) bool {
+func versionAtLeast(ver [3]int, ok bool, minimum [3]int) bool {
 	if !ok {
 		return false
 	}
 	for i := 0; i < 3; i++ {
-		if ver[i] > minLoginStatusVersion[i] {
+		if ver[i] > minimum[i] {
 			return true
 		}
-		if ver[i] < minLoginStatusVersion[i] {
+		if ver[i] < minimum[i] {
 			return false
 		}
 	}
 	return true
+}
+
+func SupportsAgyLoginStatus(ver [3]int, ok bool) bool {
+	return versionAtLeast(ver, ok, minLoginStatusVersion)
 }
 
 type AuthCheckResult struct {
@@ -84,6 +92,7 @@ type AuthCheckResult struct {
 	Reason              string
 	Checked             bool
 	SupportsLoginStatus bool
+	LegacyPrint         bool
 	IsTimeout           bool
 }
 
@@ -140,13 +149,16 @@ func (p *AuthPreflight) probeVersion(ctx context.Context, binPath string, env []
 	if errors.Is(runErr, os.ErrNotExist) {
 		return true, [3]int{}, false
 	}
+	// Cache only successful version probes; login state and transient errors may change.
+	if runErr != nil || exitCode != 0 {
+		return false, [3]int{}, false
+	}
 	parsedVer, parsedOK := ParseAgyVersion(stdout + "\n" + stderr)
-	isTimeout := isTimeoutErr(runErr)
-	if parsedOK || (runErr == nil && exitCode == 0 && !isTimeout) {
+	if parsedOK {
 		p.mu.Lock()
 		p.cachedBinPath = binPath
 		p.cachedVer = parsedVer
-		p.cachedVerOK = parsedOK
+		p.cachedVerOK = true
 		p.cachedProbed = true
 		p.mu.Unlock()
 	}
@@ -158,8 +170,20 @@ func (p *AuthPreflight) Check(ctx context.Context, binPath string, env []string)
 	if notInstalled {
 		return AuthCheckResult{OK: false, Status: "not_installed"}, nil
 	}
+	if !verOK {
+		return AuthCheckResult{OK: false, Status: "error", Reason: "version_unavailable"}, nil
+	}
+	// Print-mode quota was not a read-only command before CLI 1.1.11.
+	if !versionAtLeast(ver, verOK, minPrintQuotaVersion) {
+		return AuthCheckResult{OK: false, Status: "unavailable"}, nil
+	}
 	if !SupportsAgyLoginStatus(ver, verOK) {
-		return AuthCheckResult{OK: true, Checked: false, SupportsLoginStatus: false}, nil
+		return AuthCheckResult{
+			OK:                  true,
+			Checked:             false,
+			SupportsLoginStatus: false,
+			LegacyPrint:         !versionAtLeast(ver, verOK, minStructuredUsageVersion),
+		}, nil
 	}
 
 	subCtx, cancel := withBoundedTimeout(ctx, p.timeout)
@@ -210,6 +234,7 @@ type Pool struct {
 type Snapshot struct {
 	Available  bool   `json:"available"`
 	Status     string `json:"status"`
+	ManualOnly bool   `json:"manualOnly"`
 	Refreshing bool   `json:"refreshing"`
 	FetchedAt  int64  `json:"fetchedAt"`
 	Stale      bool   `json:"stale"`
@@ -283,11 +308,10 @@ type Fetcher struct {
 	lastAttemptAt        int64
 	lastManualAttemptAt  int64
 	lastError            string
-	stale                bool
-	authBlocked          bool
-	authCanRecheckSafely bool
-	consecutiveErrors    int
-	consecutiveTimeouts  int
+	stale               bool
+	manualOnly          bool
+	consecutiveErrors   int
+	consecutiveTimeouts int
 	gemini               *Pool
 	thirdParty           *Pool
 
@@ -361,8 +385,7 @@ func (f *Fetcher) Reset() {
 	f.lastManualAttemptAt = 0
 	f.lastError = ""
 	f.stale = false
-	f.authBlocked = false
-	f.authCanRecheckSafely = false
+	f.manualOnly = false
 	f.consecutiveErrors = 0
 	f.consecutiveTimeouts = 0
 	f.gemini = nil
@@ -429,7 +452,7 @@ func (f *Fetcher) Fetch(ctx context.Context, refresh bool) (Snapshot, error) {
 	f.inFlight = call
 	f.mu.Unlock()
 
-	snap, err := f.executeOnce(ctx)
+	snap, err := f.executeOnce(ctx, refresh)
 
 	f.mu.Lock()
 	call.snap = snap
@@ -442,7 +465,7 @@ func (f *Fetcher) Fetch(ctx context.Context, refresh bool) (Snapshot, error) {
 }
 
 func (f *Fetcher) isAutoProbeLatchedLocked() bool {
-	return f.authBlocked && !f.authCanRecheckSafely
+	return f.manualOnly
 }
 
 func (f *Fetcher) requiredGapLocked() int64 {
@@ -482,7 +505,7 @@ func (f *Fetcher) requiredGapLocked() int64 {
 	}
 }
 
-func (f *Fetcher) executeOnce(ctx context.Context) (Snapshot, error) {
+func (f *Fetcher) executeOnce(ctx context.Context, isManual bool) (Snapshot, error) {
 	f.mu.Lock()
 	f.lastAttemptAt = f.nowFn().UnixMilli()
 	binPath := f.binPath
@@ -495,10 +518,9 @@ func (f *Fetcher) executeOnce(ctx context.Context) (Snapshot, error) {
 
 	if binPath == "" {
 		f.mu.Lock()
+		f.manualOnly = false
 		f.status = "not_installed"
 		f.lastError = ""
-		f.authBlocked = false
-		f.authCanRecheckSafely = false
 		f.consecutiveErrors = 0
 		f.consecutiveTimeouts = 0
 		f.stale = hasActivePoolBucket(f.gemini)
@@ -507,19 +529,36 @@ func (f *Fetcher) executeOnce(ctx context.Context) (Snapshot, error) {
 		return snap, nil
 	}
 
+	usageArgs := defaultUsageArgs
+	preflightCheckedFalse := false
 	if authCheck != nil {
 		pre, preErr := authCheck(ctx, binPath, env)
 		if preErr != nil {
 			pre = AuthCheckResult{OK: false, Status: "error", Reason: "auth_preflight_failed"}
 		}
+		preflightCheckedFalse = pre.OK && !pre.Checked
+		if preflightCheckedFalse {
+			f.mu.Lock()
+			f.manualOnly = true
+			if !isManual {
+				f.status = "unavailable"
+				f.stale = hasActivePoolBucket(f.gemini)
+				snap := f.buildSnapshotLocked()
+				f.mu.Unlock()
+				return snap, nil
+			}
+			f.mu.Unlock()
+		}
+		if isManual && pre.LegacyPrint {
+			usageArgs = legacyPrintUsageArgs
+		}
 		if !pre.OK {
 			switch pre.Status {
 			case "not_installed":
 				f.mu.Lock()
+				f.manualOnly = false
 				f.status = "not_installed"
 				f.lastError = ""
-				f.authBlocked = false
-				f.authCanRecheckSafely = false
 				f.consecutiveErrors = 0
 				f.consecutiveTimeouts = 0
 				f.stale = hasActivePoolBucket(f.gemini)
@@ -528,10 +567,9 @@ func (f *Fetcher) executeOnce(ctx context.Context) (Snapshot, error) {
 				return snap, nil
 			case "auth_required", "unavailable":
 				f.mu.Lock()
+				f.manualOnly = false
 				f.status = "unavailable"
 				f.lastError = ""
-				f.authBlocked = true
-				f.authCanRecheckSafely = pre.SupportsLoginStatus
 				f.consecutiveErrors = 0
 				f.consecutiveTimeouts = 0
 				f.gemini = nil
@@ -570,20 +608,19 @@ func (f *Fetcher) executeOnce(ctx context.Context) (Snapshot, error) {
 		}
 	}
 
-	stdout, stderr, exitCode, runErr := f.runner(ctx, binPath, []string{"-p", "/usage", "--output-format", "json"}, env)
+	stdout, stderr, exitCode, runErr := f.runner(ctx, binPath, usageArgs, env)
 	now := f.nowFn()
 	parsed := ParseUsageOutput(stdout, now)
 
 	if parsed.OK {
 		f.mu.Lock()
+		f.manualOnly = preflightCheckedFalse
 		f.status = "ok"
 		f.fetchedAt = parsed.FetchedAt
 		f.gemini = parsed.Gemini
 		f.thirdParty = parsed.ThirdParty
 		f.stale = false
 		f.lastError = ""
-		f.authBlocked = false
-		f.authCanRecheckSafely = false
 		f.consecutiveErrors = 0
 		f.consecutiveTimeouts = 0
 		cache := PersistedCache{
@@ -608,20 +645,19 @@ func (f *Fetcher) executeOnce(ctx context.Context) (Snapshot, error) {
 	f.mu.Lock()
 	switch {
 	case isNotFound:
+		f.manualOnly = false
 		f.status = "not_installed"
 		f.lastError = ""
-		f.authBlocked = false
-		f.authCanRecheckSafely = false
 		f.consecutiveErrors = 0
 		f.consecutiveTimeouts = 0
 		f.stale = hasActivePoolBucket(f.gemini)
 	case isUnavailable:
 		f.status = "unavailable"
 		f.lastError = ""
-		f.authBlocked = isAuthFailure
-		// Direct `/usage` auth failures (CLI < 1.5.28 or revoked tokens) latch
-		// auto-retries off until an explicit manual refresh or Reset().
-		f.authCanRecheckSafely = false
+		// A failed sign-in during usage requires an explicit retry, even on modern CLIs.
+		if isAuthFailure {
+			f.manualOnly = true
+		}
 		f.consecutiveErrors = 0
 		f.consecutiveTimeouts = 0
 		f.gemini = nil
@@ -708,6 +744,7 @@ func (f *Fetcher) buildSnapshotLocked() Snapshot {
 	return Snapshot{
 		Available:  avail,
 		Status:     status,
+		ManualOnly: f.manualOnly,
 		Refreshing: f.inFlight != nil,
 		FetchedAt:  f.fetchedAt,
 		Stale:      avail && f.stale,

@@ -1604,7 +1604,7 @@ function i(t, n, e) {
   const r = (ct[t] ?? ct.en)[n] ?? ct.en[n] ?? n;
   return ca(r, e);
 }
-function j(t) {
+function Q(t) {
   const n = Number(t || 0);
   return !Number.isFinite(n) || n <= 0 ? "0 B" : n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
@@ -1768,7 +1768,7 @@ function fa({ state: t, store: n }) {
                       /* @__PURE__ */ a("option", { id: "cutoff-host-opt", value: "46080", children: i(e, "cutoffHostCap") }),
                       /* @__PURE__ */ a("option", { value: "65536", children: "64 KB" }),
                       /* @__PURE__ */ a("option", { id: "cutoff-none-opt", value: "0", children: i(e, "cutoffNone") }),
-                      y && /* @__PURE__ */ a("option", { "data-custom-cutoff": "1", value: String(t.cutoffBytes), children: i(e, "cutoffCustomFmt", { size: j(t.cutoffBytes) }) })
+                      y && /* @__PURE__ */ a("option", { "data-custom-cutoff": "1", value: String(t.cutoffBytes), children: i(e, "cutoffCustomFmt", { size: Q(t.cutoffBytes) }) })
                     ]
                   }
                 )
@@ -2062,11 +2062,11 @@ function va(t) {
 }
 function ya({ state: t, store: n }) {
   const { locale: e } = t, o = !!t.doctor?.ok && t.doctor?.doctor?.integrity === "ok", r = e === "zh" ? "：" : ": ", s = t.doctor?.doctor?.health, p = (s?.dbSizeBytes ?? 0) + (s?.walSizeBytes ?? 0), d = Number(s?.reclaimableBytes ?? 0), h = Number(s?.reclaimablePct ?? 0), l = d > 0 && (d >= 65536 || h >= 10), g = t.stats?.stats?.breakdown, y = g?.cliFilters ?? 0, c = g?.dedups ?? 0, m = t.cutoffBytes === 0 ? i(e, "gateReadDisabled") : i(e, "gateReadEnabled", {
-    size: j(t.cutoffBytes),
+    size: Q(t.cutoffBytes),
     lines: va(t.cutoffBytes),
     noise: "16 KB",
     review: "128 KB"
-  }), k = t.maintenanceStatus === "running" ? i(e, "vacuumingBtn") : t.maintenanceStatus === "deferred" ? i(e, "vacuumDeferredBtn") : t.maintenanceStatus === "ok" ? t.maintenanceReclaimedBytes > 0 ? i(e, "vacuumFreedBtn", { size: j(t.maintenanceReclaimedBytes) }) : i(e, "vacuumOkBtn") : i(e, "vacuumBtn");
+  }), k = t.maintenanceStatus === "running" ? i(e, "vacuumingBtn") : t.maintenanceStatus === "deferred" ? i(e, "vacuumDeferredBtn") : t.maintenanceStatus === "ok" ? t.maintenanceReclaimedBytes > 0 ? i(e, "vacuumFreedBtn", { size: Q(t.maintenanceReclaimedBytes) }) : i(e, "vacuumOkBtn") : i(e, "vacuumBtn");
   return /* @__PURE__ */ a(
     "details",
     {
@@ -2193,9 +2193,9 @@ function ya({ state: t, store: n }) {
             /* @__PURE__ */ a("div", { class: "metrics-grid", children: [
               /* @__PURE__ */ a("div", { class: "metric-tile", title: i(e, "healthStorageTip"), children: [
                 /* @__PURE__ */ a("span", { class: "metric-tile-title", children: i(e, "healthStorage") }),
-                /* @__PURE__ */ a("span", { id: "db-size-label", class: "metric-tile-val tabular", children: p > 0 ? j(p) : "SQLite (WAL)" }),
+                /* @__PURE__ */ a("span", { id: "db-size-label", class: "metric-tile-val tabular", children: p > 0 ? Q(p) : "SQLite (WAL)" }),
                 l && /* @__PURE__ */ a("span", { id: "db-reclaimable-sub", class: "metric-tile-desc tabular", children: i(e, "storageReclaimableFmt", {
-                  size: j(d),
+                  size: Q(d),
                   pct: Math.round(h)
                 }) })
               ] }),
@@ -3016,7 +3016,7 @@ function Ia({ state: t, store: n }) {
             /* @__PURE__ */ a("span", { class: "kv-kpi-sub tabular", children: [
               i(e, "guardSavedSub", { rate: `${H}%` }),
               " · ",
-              j(J)
+              Q(J)
             ] })
           ] }),
           /* @__PURE__ */ a("div", { class: "kv-kpi-cell", children: [
@@ -3062,11 +3062,11 @@ function Ia({ state: t, store: n }) {
           z.length > 0 && /* @__PURE__ */ a("div", { children: [
             /* @__PURE__ */ a("div", { class: "kv-ttl-head", children: /* @__PURE__ */ a("span", { children: i(e, t.palette === "sakura" ? "turnsLegendSakura" : "turnsLegend") }) }),
             /* @__PURE__ */ a("div", { class: "kv-turns-strip", children: z.slice(-24).map((v, T) => {
-              const P = Math.max(0, Math.min(100, Math.round(v.cacheHitPct ?? 0))), Q = v.busted ? "kv-turn-bar is-bust" : P >= 85 ? "kv-turn-bar" : "kv-turn-bar is-mid";
+              const P = Math.max(0, Math.min(100, Math.round(v.cacheHitPct ?? 0))), j = v.busted ? "kv-turn-bar is-bust" : P >= 85 ? "kv-turn-bar" : "kv-turn-bar is-mid";
               return /* @__PURE__ */ a(
                 "div",
                 {
-                  class: Q,
+                  class: j,
                   style: { height: `${Math.max(18, P)}%` },
                   title: `Turn ${T + 1}: ${P}%`
                 },
@@ -3083,7 +3083,7 @@ const ut = 4400;
 function Pa({ state: t, store: n }) {
   const { locale: e } = t, o = t.safety?.audit, r = o?.status ?? t.safety?.status ?? "not_detected", s = o?.precheckCalls ?? 0, p = o?.heavyCalls ?? 0, d = p > 0 ? Math.round((o?.heavyCharsTotal ?? 0) / p / 1e3) : 0, h = o?.rateLimit429Count ?? 0, l = o?.fallbackEscalationCount ?? 0, g = o?.stage1Total ?? 0, y = o?.recognizedLines ?? 0, c = o?.bytesScanned ?? 0, m = Math.min(100, Math.round(s / ut * 100));
   let k = "badge", C = i(e, "safetyBadgeNotDetected"), f = i(e, "safetyInlineNotDetected");
-  return r === "disabled" ? (C = i(e, "safetyBadgeDisabled"), f = i(e, "safetyInlineDisabled")) : r === "no_safety_events" || r === "no_events" ? (k = "badge is-ok", C = i(e, "safetyBadgeNoEvents"), f = i(e, "safetyInlineNoEvents", { bytes: j(c) })) : r === "ok" ? (k = "badge is-ok", C = i(e, "safetyBadgeOk"), f = i(e, "safetyInlineOk", {
+  return r === "disabled" ? (C = i(e, "safetyBadgeDisabled"), f = i(e, "safetyInlineDisabled")) : r === "no_safety_events" || r === "no_events" ? (k = "badge is-ok", C = i(e, "safetyBadgeNoEvents"), f = i(e, "safetyInlineNoEvents", { bytes: Q(c) })) : r === "ok" ? (k = "badge is-ok", C = i(e, "safetyBadgeOk"), f = i(e, "safetyInlineOk", {
     pre: s,
     lim: ut,
     heavy: p
@@ -3229,12 +3229,12 @@ function Aa({ state: t }) {
             /* @__PURE__ */ a("span", { children: [
               i(n, "contextSaved"),
               ": ",
-              /* @__PURE__ */ a("strong", { children: j(s) })
+              /* @__PURE__ */ a("strong", { children: Q(s) })
             ] }),
             /* @__PURE__ */ a("span", { children: [
               i(n, "returnedTip"),
               ": ",
-              /* @__PURE__ */ a("strong", { children: j(r) })
+              /* @__PURE__ */ a("strong", { children: Q(r) })
             ] })
           ] }),
           /* @__PURE__ */ a("div", { class: "savings-dual-track", children: [
@@ -3244,7 +3244,7 @@ function Aa({ state: t }) {
                 id: "savings-kept-bar",
                 class: "savings-saved-fill",
                 style: { width: `${p}%` },
-                title: `${i(n, "keptOutTip")}: ${j(s)}`
+                title: `${i(n, "keptOutTip")}: ${Q(s)}`
               }
             ),
             /* @__PURE__ */ a(
@@ -3253,7 +3253,7 @@ function Aa({ state: t }) {
                 id: "savings-used-bar",
                 class: "savings-used-fill",
                 style: { width: `${d}%` },
-                title: `${i(n, "returnedTip")}: ${j(r)}`
+                title: `${i(n, "returnedTip")}: ${Q(r)}`
               }
             )
           ] })
@@ -3276,15 +3276,15 @@ function Aa({ state: t }) {
             /* @__PURE__ */ a("span", { class: "metric-tile-desc", children: [
               i(n, "metricTokensDescPrefix"),
               " ",
-              j(s)
+              Q(s)
             ] })
           ] }),
           /* @__PURE__ */ a("div", { class: "metric-tile", title: i(n, "metricFilteredTip"), children: [
             /* @__PURE__ */ a("span", { class: "metric-tile-title", children: i(n, "metricFilteredTitle") }),
             /* @__PURE__ */ a("span", { id: "metric-data-filtered", class: "metric-tile-val tabular", children: [
-              j(o),
+              Q(o),
               " → ",
-              j(r)
+              Q(r)
             ] }),
             /* @__PURE__ */ a("span", { class: "metric-tile-desc", children: i(n, "metricFilteredDesc") })
           ] }),
@@ -3460,7 +3460,7 @@ function Ra({ state: t, store: n }) {
                   ] })
                 ] }),
                 /* @__PURE__ */ a("div", { class: "source-right tabular", children: [
-                  /* @__PURE__ */ a("span", { class: y, children: j(m) }),
+                  /* @__PURE__ */ a("span", { class: y, children: Q(m) }),
                   /* @__PURE__ */ a("span", { class: "muted-note", children: i(e, "savedWord") })
                 ] })
               ] }, `ev-${d.seq}`);
@@ -3482,7 +3482,7 @@ function Ra({ state: t, store: n }) {
                       /* @__PURE__ */ a("span", { class: "truncate", children: d.label })
                     ] }),
                     /* @__PURE__ */ a("span", { class: "source-right tabular", children: [
-                      /* @__PURE__ */ a("span", { children: j(d.bytesTotal) }),
+                      /* @__PURE__ */ a("span", { children: Q(d.bytesTotal) }),
                       /* @__PURE__ */ a("span", { class: "muted-note", children: [
                         "(",
                         d.chunkCount,
@@ -3789,7 +3789,17 @@ function Ua({ state: t, store: n }) {
         ] })
       ] }),
       /* @__PURE__ */ a("div", { class: "topbar-right", children: [
-        /* @__PURE__ */ a(
+        p?.manualOnly && !p?.available ? /* @__PURE__ */ a(
+          "button",
+          {
+            id: "quota-manual-refresh",
+            type: "button",
+            class: "toggle-chip",
+            title: i(e, "quotaClickRefreshTip"),
+            onClick: () => void n.refreshQuota(),
+            children: i(e, "quotaClickRefreshTip")
+          }
+        ) : /* @__PURE__ */ a(
           "button",
           {
             id: "quota-header-card",
@@ -5198,8 +5208,8 @@ function li(t = {}) {
   }
   async function z(u = !1) {
     u && w({ refreshing: !0 }), G.markPolled();
-    const v = B, T = R(), P = f.scope, Q = f.quota && "quota" in f.quota ? f.quota.quota : f.island?.quota ?? null;
-    (!u || !Q || Q.available) && Xe();
+    const v = B, T = R(), P = f.scope, j = f.quota && "quota" in f.quota ? f.quota.quota : f.island?.quota ?? null;
+    (!u || !j || j.available && !j.manualOnly) && Xe();
     const oe = n.request("/api/stats", {
       scope: P,
       ...T ? { sessionId: T } : {}
@@ -5251,8 +5261,8 @@ function li(t = {}) {
     (f.disconnected || $) && ($ = !1, H.length === 0 && (v.lastError = "")), typeof u.autoFollow == "boolean" && (v.autoFollow = u.autoFollow);
     const T = u.status;
     if (T) {
-      const P = Number.isFinite(T.prefsSeq) ? T.prefsSeq : -1, Q = S < 0;
-      (Q || P !== S) && (S = P, typeof T.alwaysOnTop == "boolean" && (v.popoutPinned = T.alwaysOnTop, f.isFramelessIsland && (Q || T.alwaysOnTop !== f.popoutPinned) && Y({ type: "setPin", enabled: T.alwaysOnTop }, o ?? void 0)), typeof T.hostOnly == "boolean" && (v.islandHostOnly = T.hostOnly, f.isFramelessIsland && (Q || T.hostOnly !== f.islandHostOnly) && Y({ type: "setHostOnly", enabled: T.hostOnly }, o ?? void 0)), typeof T.showQuota == "boolean" && (v.popoutShowQuota = T.showQuota), typeof T.autoLaunch == "boolean" && (v.islandAutoLaunch = T.autoLaunch));
+      const P = Number.isFinite(T.prefsSeq) ? T.prefsSeq : -1, j = S < 0;
+      (j || P !== S) && (S = P, typeof T.alwaysOnTop == "boolean" && (v.popoutPinned = T.alwaysOnTop, f.isFramelessIsland && (j || T.alwaysOnTop !== f.popoutPinned) && Y({ type: "setPin", enabled: T.alwaysOnTop }, o ?? void 0)), typeof T.hostOnly == "boolean" && (v.islandHostOnly = T.hostOnly, f.isFramelessIsland && (j || T.hostOnly !== f.islandHostOnly) && Y({ type: "setHostOnly", enabled: T.hostOnly }, o ?? void 0)), typeof T.showQuota == "boolean" && (v.popoutShowQuota = T.showQuota), typeof T.autoLaunch == "boolean" && (v.islandAutoLaunch = T.autoLaunch));
       const oe = Number.isFinite(T.focusSeq) ? T.focusSeq : 0;
       _ >= 0 && oe > _ && f.isFramelessIsland && (Y({ type: "focus" }, o ?? void 0), ce({ lock: !1 })), _ = oe;
     }
@@ -5311,7 +5321,7 @@ function li(t = {}) {
       searchHits: []
     });
     try {
-      const P = R(), Q = await n.request("/api/search", {
+      const P = R(), j = await n.request("/api/search", {
         query: v,
         scope: f.scope,
         ...P ? { conversationId: P } : {}
@@ -5320,7 +5330,7 @@ function li(t = {}) {
       w({
         searchLoading: !1,
         searchMode: "search",
-        searchHits: Array.isArray(Q.hits) ? Q.hits : [],
+        searchHits: Array.isArray(j.hits) ? j.hits : [],
         searchError: ""
       });
     } catch (P) {
@@ -5744,17 +5754,17 @@ function li(t = {}) {
         searchChunksLabel: v
       });
       try {
-        const P = R(), Q = await n.request("/api/source-chunks", {
+        const P = R(), j = await n.request("/api/source-chunks", {
           sourceId: u,
           scope: f.scope,
           ...P ? { conversationId: P } : {}
         });
         if (T !== A) return;
-        if (Array.isArray(Q.chunks) && Q.chunks.length > 0) {
+        if (Array.isArray(j.chunks) && j.chunks.length > 0) {
           w({
             searchLoading: !1,
             searchMode: "chunks",
-            searchChunks: Q.chunks,
+            searchChunks: j.chunks,
             searchChunksLabel: v
           });
           const oe = e?.getElementById("search-inspector-card");

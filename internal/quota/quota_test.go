@@ -238,7 +238,7 @@ func TestVersionParsingAndAuthPreflight(t *testing.T) {
 	})
 	r1, _ := oldPreflight.Check(context.Background(), "/bin/agy", []string{"CI=true"})
 	r2, _ := oldPreflight.Check(context.Background(), "/bin/agy", []string{"CI=true"})
-	if !r1.OK || r1.Checked || r1.SupportsLoginStatus || !r2.OK || len(oldCalls) != 1 {
+	if !r1.OK || r1.Checked || r1.SupportsLoginStatus || r1.LegacyPrint || !r2.OK || len(oldCalls) != 1 {
 		t.Fatalf("unexpected old CLI preflight: r1=%+v r2=%+v calls=%v", r1, r2, oldCalls)
 	}
 
@@ -333,7 +333,7 @@ func TestLoggedOutModernCLISkipsUsageAndAutoRecovers(t *testing.T) {
 			}
 			return "Not signed in.\n", "", 1, errors.New("exit 1")
 		}
-		if len(args) >= 2 && args[0] == "-p" && args[1] == "/usage" {
+		if len(args) >= 2 && args[0] == "usage" && args[1] == "--json" {
 			usageCalls++
 			return sampleUsageJSON, "", 0, nil
 		}
@@ -532,4 +532,167 @@ func TestDefaultCommandRunnerClosesStdinPassesCIAndTimesOut(t *testing.T) {
 		t.Fatalf("timeout settlement took too long: %v", elapsed)
 	}
 	_ = fmt.Sprintf("ok")
+}
+
+func TestVersionProbeFailureNeverStartsPromptAndRecovers(t *testing.T) {
+	cases := []struct {
+		name   string
+		stdout string
+		stderr string
+		code   int
+		err    error
+	}{
+		{"unknown", "unknown", "", 0, nil},
+		{"timeout", "1.6.1", "", -1, context.DeadlineExceeded},
+		{"nonzero_exit", "", "failed to detect 1.5.21", 1, errors.New("exit 1")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			recovered := false
+			runner := func(_ context.Context, _ string, args []string, _ []string) (string, string, int, error) {
+				calls = append(calls, strings.Join(args, " "))
+				if args[0] == "--version" {
+					if !recovered {
+						return tc.stdout, tc.stderr, tc.code, tc.err
+					}
+					return "1.6.1\n", "", 0, nil
+				}
+				if args[0] == "login" {
+					return "Signed in", "", 0, nil
+				}
+				return sampleUsageJSON, "", 0, nil
+			}
+			pf := NewAuthPreflight(runner)
+			f := NewFetcher(WithBinaryPath("/bin/agy"), WithAuthCheck(pf.Check), WithRunner(runner), WithManualCooldown(0))
+			_, _ = f.Fetch(context.Background(), false)
+			_, _ = f.Fetch(context.Background(), true)
+			if strings.Join(calls, "|") != "--version|--version" {
+				t.Fatalf("expected only version probes before recovery, got %v", calls)
+			}
+			recovered = true
+			snap, err := f.Fetch(context.Background(), true)
+			if err != nil || !snap.Available || strings.Join(calls[2:], "|") != "--version|login --status|usage --json" {
+				t.Fatalf("expected recovery after valid version, snap=%+v err=%v calls=%v", snap, err, calls)
+			}
+		})
+	}
+}
+
+func TestLegacyCLIManualOnlyAndNeverFallbackToPrintMode(t *testing.T) {
+	cases := []struct {
+		ver  string
+		want string
+	}{
+		{"1.1.10", ""},
+		{"1.1.11", "-p /usage --output-format json"},
+		{"1.5.21", "-p /usage --output-format json"},
+		{"1.5.22", "usage --json"},
+		{"1.5.27", "usage --json"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.ver, func(t *testing.T) {
+			var calls []string
+			runner := func(_ context.Context, _ string, args []string, _ []string) (string, string, int, error) {
+				if args[0] == "--version" {
+					return tc.ver + "\n", "", 0, nil
+				}
+				calls = append(calls, strings.Join(args, " "))
+				return sampleUsageJSON, "", 0, nil
+			}
+			pf := NewAuthPreflight(runner)
+			f := NewFetcher(WithBinaryPath("/bin/agy"), WithAuthCheck(pf.Check), WithRunner(runner))
+			start, _ := f.Fetch(context.Background(), false)
+			if len(calls) != 0 {
+				t.Fatalf("background fetch must not invoke usage on %s, got %v", tc.ver, calls)
+			}
+			if start.ManualOnly != (tc.want != "") {
+				t.Fatalf("manualOnly=%v want=%v for %s", start.ManualOnly, tc.want != "", tc.ver)
+			}
+			man, _ := f.Fetch(context.Background(), true)
+			if tc.want == "" {
+				if len(calls) != 0 || man.Available {
+					t.Fatalf("CLI %s must remain unavailable, got calls=%v man=%+v", tc.ver, calls, man)
+				}
+				return
+			}
+			if !man.Available || !man.ManualOnly || strings.Join(calls, "|") != tc.want {
+				t.Fatalf("CLI %s manual fetch mismatch: man=%+v calls=%v want=%q", tc.ver, man, calls, tc.want)
+			}
+		})
+	}
+}
+
+func TestManualOnlyLatchPreservedAcrossTransientErrors(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	mode := "auth_fail"
+	var calls []string
+	runner := func(_ context.Context, _ string, args []string, _ []string) (string, string, int, error) {
+		calls = append(calls, strings.Join(args, " "))
+		if args[0] == "--version" {
+			return "1.6.1\n", "", 0, nil
+		}
+		if args[0] == "login" && args[1] == "--status" {
+			if mode == "preflight_timeout" {
+				return "", "", -1, context.DeadlineExceeded
+			}
+			return "Signed in as user@gmail.com (Google OAuth).\n", "", 0, nil
+		}
+		switch mode {
+		case "auth_fail":
+			return "", "authentication required", 1, errors.New("exit 1")
+		case "usage_timeout":
+			return "", "", -1, context.DeadlineExceeded
+		default:
+			return sampleUsageJSON, "", 0, nil
+		}
+	}
+	pf := NewAuthPreflight(runner)
+	f := NewFetcher(
+		WithBinaryPath("/bin/agy"),
+		WithClock(func() time.Time { return now }),
+		WithAuthCheck(pf.Check),
+		WithRunner(runner),
+		WithErrorBackoff(60*time.Second),
+		WithManualCooldown(8*time.Second),
+	)
+
+	s1, _ := f.Fetch(context.Background(), false)
+	if s1.Available || !s1.ManualOnly {
+		t.Fatalf("expected auth failure during usage to latch manualOnly, got %+v", s1)
+	}
+	if len(calls) != 3 || calls[2] != "usage --json" {
+		t.Fatalf("never fall back to print mode, got calls=%v", calls)
+	}
+
+	mode = "usage_timeout"
+	now = now.Add(10 * time.Second)
+	s2, _ := f.Fetch(context.Background(), true)
+	if s2.Status != "error" || s2.Error != "timeout" || !s2.ManualOnly {
+		t.Fatalf("usage timeout must preserve manualOnly latch, got %+v", s2)
+	}
+	beforeBg := len(calls)
+	now = now.Add(2 * time.Minute)
+	_, _ = f.Fetch(context.Background(), false)
+	if len(calls) != beforeBg {
+		t.Fatalf("background fetch must stay suppressed while manualOnly latched, got %v", calls[beforeBg:])
+	}
+
+	mode = "preflight_timeout"
+	s3, _ := f.Fetch(context.Background(), true)
+	if s3.Status != "error" || s3.Error != "timeout" || !s3.ManualOnly {
+		t.Fatalf("preflight timeout must preserve manualOnly latch, got %+v", s3)
+	}
+	beforeBg = len(calls)
+	now = now.Add(2 * time.Minute)
+	_, _ = f.Fetch(context.Background(), false)
+	if len(calls) != beforeBg {
+		t.Fatalf("background fetch must stay suppressed after preflight timeout, got %v", calls[beforeBg:])
+	}
+
+	mode = "ok"
+	s4, _ := f.Fetch(context.Background(), true)
+	if !s4.Available || s4.Status != "ok" || s4.ManualOnly {
+		t.Fatalf("expected manual recovery to clear manualOnly, got %+v", s4)
+	}
 }

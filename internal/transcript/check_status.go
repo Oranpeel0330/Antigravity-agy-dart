@@ -55,6 +55,8 @@ type CheckFailureReceipt struct {
 // CheckStatusOptions configures AnalyzeCheckStatusWithOptions / AnalyzeCheckStatusRecords.
 type CheckStatusOptions struct {
 	WorkspaceCwd   string
+	ConversationID string
+	IsTailSlice    bool
 	OnCheckFailure func(rec TranscriptCheckRecord, receipt *CheckFailureReceipt)
 }
 
@@ -89,6 +91,7 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 		stub     bool
 	}
 	parsed := make([]parsedStep, len(records))
+	maps := make([]map[string]any, 0, len(records))
 	for i, rec := range records {
 		var m map[string]any
 		if len(rec.Raw) > 0 && json.Unmarshal(rec.Raw, &m) == nil && m != nil {
@@ -96,13 +99,19 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 			if !stub {
 				stub, _ = m["_oversizedStub"].(bool)
 			}
+			maps = append(maps, m)
 			parsed[i] = parsedStep{
 				m:        m,
 				typeName: strings.ToUpper(strField(m, "type")),
-				isSub:    isSubagentStepMap(m),
 				ev:       rec.Evidence,
 				stub:     stub,
 			}
+		}
+	}
+	ownsStep := selectContextOwnerMaps(maps, opts.IsTailSlice, strings.TrimSpace(opts.ConversationID))
+	for i := range parsed {
+		if parsed[i].m != nil {
+			parsed[i].isSub = !ownsStep(parsed[i].m, IsContextWorker(parsed[i].m))
 		}
 	}
 
