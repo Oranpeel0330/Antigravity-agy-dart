@@ -44,13 +44,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+** (uses Node's built-in SQLite F
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.16/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.17/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.16/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.17/install.sh | sh
 ```
 
 ### OpenAI Codex (`GTP-dart` standalone plugin)
@@ -66,7 +66,7 @@ See [**`gtp-dart/README.md`**](gtp-dart/README.md) for Codex `/hooks` setup, MCP
 ### Claude Code / DeepSeek Harness / Codex via Unified CLI
 
 ```bash
-git clone --branch v1.22.16 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.22.17 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 node bin/agy-dart.mjs install --target codex     # OpenAI Codex
@@ -80,7 +80,7 @@ node bin/agy-dart.mjs install --target dsh       # DeepSeek Harness (--profile <
 **Let Antigravity install it:**
 
 ```text
-Clone tag v1.22.16 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.22.17 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 **Clone & install with custom flags:**
@@ -112,7 +112,7 @@ All constraints below are enforced continuously by the repository test suite and
 | **Turn-0 prefix stability** | `<= 4,000` tokens budget, canonical sorted `tools/list` SHA-256, zero mid-turn hook prefix pollution | `npm run prefix:budget` · `scripts/cache-audit.mjs` |
 | **JSON-RPC stdio hygiene** | Exact `0` bytes on `stderr` across both MCP servers and all 5 lifecycle hooks | `tests/v1.2-hardening.test.mjs` |
 | **Native Windows Dynamic Island** | `~29 ms` cold start, `~5 MB` RAM (zero-dep C++20 `WinExe`, SHA-256 + Ed25519 verified) | `native/island-win/` · auto-updates atomically |
-| **Automated regression coverage** | `1,247` test cases across `156` suites (`v1.22.16`) | `npm test` · `npm run brief:check` |
+| **Automated regression coverage** | `1,248` test cases across `156` suites (`v1.22.17`) | `npm test` · `npm run brief:check` |
 | **Security boundaries** | SSRF hop-by-hop DNS pinning, static ReDoS filter rejection, shell metacharacter guard, Sidecar CSRF/origin checks, secret redaction | [`SECURITY.md`](SECURITY.md) |
 
 <p align="center">
@@ -238,12 +238,14 @@ After adding or editing tracked modules or tests, keep `scripts/install.mjs` (`R
 
 ---
 
-## Latest Release (`v1.22.16`)
+## Latest Release (`v1.22.17`)
 
-- **Sidecar disconnect & CPU livelock fix**: Eliminates a 100% single-core CPU spin and repeated gateway disconnects in the agy-dart Context sidecar after high-volume batch or multi-session runs by caching archived IDs from `conversations_fts` once per database snapshot, skipping archive scans on non-archive hot paths, upgrading the subagent identity cache to 2,048-entry LRU, and capping older finished idle leases via atomic CAS pruning.
-- **Historical sweep speed-up**: Applies the same single-query per-handle archive set to maintenance summary readers while keeping hook/store lazy-load isolation intact.
+- **Live handoffs** refresh before copying from the sidebar or web popout. Failed requests and late replies after a conversation switch leave the clipboard untouched. Rescue briefs still capture the original incident.
+- **Overview isolation** keeps recent activity visible without presenting one conversation’s workspace or check result as a global verdict. Select a conversation for detailed evidence.
 
-Full release history (`v1.1.0` – `v1.22.16`): [**`CHANGELOG.md`**](CHANGELOG.md) · [**GitHub Releases**](https://github.com/zou172866/Antigravity-agy-dart/releases)
+Update from the agy-dart Context panel using **Check for updates** and **Update now**, then restart Antigravity. Existing settings and history are preserved.
+
+Full release history (`v1.1.0` – `v1.22.17`): [**`CHANGELOG.md`**](CHANGELOG.md) · [**GitHub Releases**](https://github.com/zou172866/Antigravity-agy-dart/releases)
 
 ---
 

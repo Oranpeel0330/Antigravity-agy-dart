@@ -2,6 +2,30 @@
 
 All notable changes to **agy-dart** are documented here. Signed release archives and SHA-256 checksums are published on [GitHub Releases](https://github.com/zou172866/Antigravity-agy-dart/releases).
 
+### v1.22.17
+
+#### 本次更新了什么
+
+- 在侧栏或网页悬浮窗复制当前会话的事实简报、交接指令或压缩提示时，插件会重新读取最新内容。即使简报一直开着，新出现的失败和已通过的重试也能反映在复制结果里。
+- 如果读取失败，或你在等待时切换会话、关闭简报，插件会保留原剪贴板内容。卡顿救援简报仍保留事发时的记录。
+- 应用总览和历史总览不再把某个会话的检查结果当成全局结论。近期活动仍可查看，选中具体会话后可复制该会话的工作区、检查详情和来源。
+
+#### 怎么更新
+
+在 agy-dart Context 面板点击「检查更新」，再点「立即更新」，完成后重启 Antigravity。也可以重新运行安装命令升级。现有设置和历史记录会保留。
+
+#### English Summary
+
+- Live copies from the sidebar and web popout now refresh the selected conversation. A failed or superseded request leaves the clipboard untouched. Rescue snapshots retain their original evidence.
+- App and lifetime overviews keep recent activity separate from individual session checkpoints. Select a conversation for its workspace, checks and sources.
+
+<details>
+<summary>技术细节与验证 / Technical Details & Verification</summary>
+
+`sidecars/dashboard/ui/app.js` 在复制前重新取数并校验会话，取消网页悬浮窗的 5 秒复用窗口。`sidecars/dashboard/server.mjs` 隔离总览和会话检查点，复制触发的读取不会写入长期记忆。回归测试覆盖连续复制、延迟响应、读取失败和多会话总览。
+
+</details>
+
 ### v1.22.16
 
 #### 本次更新了什么
