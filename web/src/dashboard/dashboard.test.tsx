@@ -889,4 +889,301 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
     expect(store2.getState().globalKeepaliveMax).toBe(3);
     store2.stop();
   });
+
+  it('invalidates cached handoff brief on manual switch, auto-follow switch, and delayed A responses', async () => {
+    const copied: string[] = [];
+    const origClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          copied.push(text);
+        },
+      },
+    });
+
+    try {
+      const baseCalls: CallRecord[] = [];
+      const baseFetch = createMockBackend(baseCalls);
+      let activeConv = 'conv-A';
+      let autoFollow = true;
+      const handoffRequestedSessions: string[] = [];
+      let delayHandoffA: (() => void) | null = null;
+      let holdNextA = false;
+      const sseControl: { push: (() => void) | null } = { push: null };
+
+      const makeIslandSnap = () => ({
+        ok: true,
+        status: {
+          enabled: true,
+          hostOnly: false,
+          alwaysOnTop: false,
+          theme: 'auto',
+          palette: 'macaron',
+          lang: 'en',
+          showQuota: true,
+          autoLaunch: false,
+        },
+        autoFollow,
+        activeConversationId: activeConv,
+        activeConversationTitle: `Title ${activeConv}`,
+        activePhase: 'IDLE',
+        isBusy: false,
+        hasUsage: true,
+        contextTokens: 50_000,
+        windowTokens: 200_000,
+        contextPct: 25,
+        watermark: 'ok',
+        ttlRemainingSec: 240,
+        ttlMaxSec: 300,
+        keepalive: { enabled: true, usedCount: 0, maxCount: 3 },
+        quota: {
+          available: true,
+          status: 'ok',
+          refreshing: false,
+          fetchedAt: Date.now(),
+          stale: false,
+        },
+        sessions: [],
+      });
+
+      const makeBrief = (sid: string, marker: string) => ({
+        ok: true,
+        sessionId: sid,
+        mode: 'brief',
+        brief: {
+          sessionId: sid,
+          workspace: `D:/work/${sid}`,
+          branch: `branch-${sid}`,
+          markdown: `# Handoff ${sid}\n- Marker: ${marker}`,
+          summary: `summary-${sid}`,
+          truncated: false,
+          openTasks: [`Finish ${sid}`],
+          recentSources: [],
+        },
+      });
+
+      const customFetch: FetchLike = async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        const u = new URL(url, 'http://127.0.0.1');
+        let bodyObj: Record<string, unknown> = {};
+        if (init?.body && typeof init.body === 'string') {
+          try {
+            bodyObj = JSON.parse(init.body) as Record<string, unknown>;
+          } catch {
+            // ignore
+          }
+        }
+        if (u.pathname === '/api/island-state' || u.pathname === '/api/island-stream') {
+          if (u.pathname === '/api/island-stream') {
+            const encoder = new TextEncoder();
+            const stream = new ReadableStream<Uint8Array>({
+              start(controller) {
+                const send = () => {
+                  try {
+                    controller.enqueue(
+                      encoder.encode(`event: snapshot\ndata: ${JSON.stringify(makeIslandSnap())}\n\n`)
+                    );
+                  } catch {
+                    // stream already closed
+                  }
+                };
+                sseControl.push = send;
+                send();
+                init?.signal?.addEventListener('abort', () => {
+                  try {
+                    controller.close();
+                  } catch {
+                    // ignore
+                  }
+                });
+              },
+            });
+            return new Response(stream, {
+              status: 200,
+              headers: { 'Content-Type': 'text/event-stream' },
+            });
+          }
+          return jsonResp(makeIslandSnap());
+        }
+        if (u.pathname === '/api/stats') {
+          return jsonResp({
+            ok: true,
+            sessionId: activeConv,
+            totals: {
+              events: 1,
+              rawBytes: 1000,
+              keptOutBytes: 250,
+              savingsBytes: 750,
+              savingsRate: 75,
+              estimatedTokensSaved: 187,
+              sources: 1,
+              chunks: 1,
+            },
+            byFeature: {},
+          });
+        }
+        if (u.pathname === '/api/cache-diagnostics') {
+          return jsonResp({ ok: true, sessionId: activeConv, summary: {} });
+        }
+        if (u.pathname === '/api/handoff') {
+          const sid = String(bodyObj.sessionId || '');
+          handoffRequestedSessions.push(sid);
+          if (sid === 'conv-A' && holdNextA) {
+            holdNextA = false;
+            await new Promise<void>((resolve) => {
+              delayHandoffA = resolve;
+            });
+          }
+          const marker =
+            sid === 'conv-A' ? 'BRIEF-A' : sid === 'conv-B' ? 'BRIEF-B' : `BRIEF-${sid}`;
+          return jsonResp(makeBrief(sid, marker));
+        }
+        return baseFetch(input, init);
+      };
+
+      const client = new ApiClient({ fetchImpl: customFetch, doc: document });
+      const store = createDashboardStore({
+        api: client,
+        doc: document,
+        storage: localStorage,
+        pollIntervalMs: 60_000,
+      });
+      activeStore = store;
+      await store.refreshAll(false);
+
+      // 1. Manual switch A -> B: open drawer on A, close, select B, reopen without manual refresh.
+      await store.toggleHandoffDrawer();
+      expect(store.getState().handoffBrief?.markdown).toContain('BRIEF-A');
+      store.closeHandoffDrawer();
+
+      autoFollow = false;
+      activeConv = 'conv-B';
+      await store.selectWatchdogSession('conv-B');
+      expect(store.getState().handoffBrief).toBeNull();
+
+      await store.toggleHandoffDrawer();
+      expect(store.getState().handoffBrief?.sessionId).toBe('conv-B');
+      expect(store.getState().handoffBrief?.markdown).toContain('BRIEF-B');
+
+      copied.length = 0;
+      await store.copyHandoffBrief();
+      await store.copyHandoffPrompt();
+      await store.copyCompactCommand();
+      expect(copied).toHaveLength(3);
+      expect(copied[0]).toContain('BRIEF-B');
+      expect(copied[0]).not.toContain('BRIEF-A');
+      expect(copied[1]).toContain("ctx_resume(sessionId='conv-B')");
+      expect(copied[1]).not.toContain('conv-A');
+      expect(copied[2]).toContain('ctx_resume(conv-B)');
+      expect(copied[2]).not.toContain('conv-A');
+
+      // 2. Auto-follow switch B -> C via live SSE island snapshot: popout quick copy and rescue brief must fetch C, never copy B.
+      store.closeHandoffDrawer();
+      autoFollow = true;
+      await store.toggleAutoFollow();
+      await flushUi(10);
+      activeConv = 'conv-C';
+      sseControl.push?.();
+      await flushUi(15);
+      expect(store.getState().island?.activeConversationId).toBe('conv-C');
+      expect(store.getState().handoffBrief).toBeNull();
+
+      copied.length = 0;
+      await store.quickCopyPopoutHandoff('brief');
+      await store.quickCopyPopoutHandoff('prompt');
+      await store.quickCopyPopoutHandoff('compact');
+      await store.copyWatchdogRescueBrief();
+      expect(copied).toHaveLength(4);
+      expect(copied[0]).toContain('BRIEF-conv-C');
+      expect(copied[0]).not.toContain('BRIEF-B');
+      expect(copied[1]).toContain("ctx_resume(sessionId='conv-C')");
+      expect(copied[2]).toContain('ctx_resume(conv-C)');
+      expect(copied[3]).toContain('BRIEF-conv-C');
+
+      // 3. Delayed response from A arriving after switching to B must be discarded.
+      activeConv = 'conv-A';
+      autoFollow = false;
+      await store.selectWatchdogSession('conv-A');
+      holdNextA = true;
+      const pendingA = store.loadHandoffBrief();
+      await flushUi(1);
+      expect(delayHandoffA).not.toBeNull();
+
+      activeConv = 'conv-B';
+      await store.selectWatchdogSession('conv-B');
+      // Resolve delayed A response AFTER switching to B.
+      delayHandoffA!();
+      await pendingA;
+      await flushUi(1);
+
+      expect(store.getState().handoffBrief).toBeNull();
+      copied.length = 0;
+      await store.copyHandoffBrief();
+      await store.copyHandoffPrompt();
+      await store.copyCompactCommand();
+      expect(copied).toHaveLength(3);
+      expect(copied[0]).toContain('BRIEF-B');
+      expect(copied[0]).not.toContain('BRIEF-A');
+      expect(copied[1]).toContain("ctx_resume(sessionId='conv-B')");
+      expect(copied[2]).toContain('ctx_resume(conv-B)');
+      expect(handoffRequestedSessions).toContain('conv-B');
+      expect(handoffRequestedSessions).toContain('conv-C');
+
+      // 4. Switching B -> C in the microtask between /api/handoff resolving and clipboard dispatch must abort copy.
+      let resolveB: (() => void) | null = null;
+      const raceStore = createDashboardStore({
+        api: {
+          connectIslandStream(h: { onSnapshot: (snap: unknown) => void }) {
+            sseControl.push = () =>
+              h.onSnapshot({
+                ...makeIslandSnap(),
+                autoFollow: true,
+                activeConversationId: activeConv,
+              });
+            sseControl.push();
+            return { stop() {} };
+          },
+          request: async (path: string, payload?: unknown) => {
+            if (path === '/api/handoff') {
+              const sid = String((payload as { sessionId?: string } | undefined)?.sessionId || '');
+              await new Promise<void>((resolve) => {
+                resolveB = resolve;
+              });
+              return makeBrief(sid, `BRIEF-${sid}`);
+            }
+            return { ok: true };
+          },
+        } as unknown as ApiClient,
+        doc: document,
+        storage: localStorage,
+        pollIntervalMs: 60_000,
+      });
+      activeConv = 'conv-B';
+      raceStore.start();
+      copied.length = 0;
+      const copyInFlight = raceStore.copyHandoffBrief();
+      expect(resolveB).not.toBeNull();
+      resolveB!();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(raceStore.getState().handoffBrief?.sessionId).toBe('conv-B');
+      activeConv = 'conv-C';
+      sseControl.push?.();
+      await copyInFlight;
+      expect(copied).toEqual([]);
+      raceStore.stop();
+      store.stop();
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: origClipboard,
+      });
+    }
+  });
 });
