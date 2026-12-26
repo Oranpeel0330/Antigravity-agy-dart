@@ -1903,6 +1903,49 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
       expect(copied).toHaveLength(1);
       expect(copied[0]).toContain('CONCURRENT_COPY_OK');
 
+      // 10. Missing or non-specific brief.sessionId ('', 'app', 'default', 'all') returned for a specific session must be rejected with zero writes.
+      for (const badSessionId of ['', 'app', 'default', 'all']) {
+        const badFetch: FetchLike = async (input, init) => {
+          const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          const u = new URL(raw, 'http://127.0.0.1');
+          if (u.pathname === '/api/handoff') {
+            return jsonResp({
+              ok: true,
+              sessionId: badSessionId,
+              mode: 'brief',
+              brief: {
+                sessionId: badSessionId,
+                workspace: '/repo',
+                branch: 'main',
+                markdown: `# Wrong ${badSessionId}`,
+                summary: badSessionId,
+                truncated: false,
+                openTasks: [],
+                recentSources: [],
+              },
+            });
+          }
+          return customFetch(input, init);
+        };
+        const badStore = createDashboardStore({
+          api: new ApiClient({ fetchImpl: badFetch, doc: document }),
+          doc: document,
+          storage: localStorage,
+          pollIntervalMs: 60_000,
+        });
+        await badStore.refreshAll(false);
+        copied.length = 0;
+        await badStore.copyHandoffBrief();
+        await badStore.copyHandoffPrompt();
+        await badStore.copyCompactCommand();
+        await badStore.quickCopyPopoutHandoff('brief');
+        await badStore.quickCopyPopoutHandoff('prompt');
+        await badStore.quickCopyPopoutHandoff('compact');
+        expect(copied).toEqual([]);
+        expect(badStore.getState().handoffBrief).toBeNull();
+        badStore.stop();
+      }
+
       store.stop();
     } finally {
       Object.defineProperty(navigator, 'clipboard', {

@@ -641,7 +641,11 @@ function appendCompactSlotParts(
   }
 
   const failCmd = flattenDisplayAnchor(redactDisplayAnchor(slot.command || kind), 48);
-  parts.push(`${failKey}=${failCmd}`);
+  const failErr = flattenDisplayAnchor(
+    redactDisplayAnchor(firstNonEmptyLine(slot.failureExcerpt) || slot.summary || ''),
+    72
+  );
+  parts.push(failErr ? `${failKey}=${failCmd}: ${failErr}` : `${failKey}=${failCmd}`);
   if (totalUnresolved > 1) {
     const distinct = failures.filter((f) => !slotMatchesFailure(slot, f));
     parts.push(

@@ -307,11 +307,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
   ): brief is HandoffBriefDTO {
     if (!brief) return false;
     if (handoffBriefSessionId !== expectedSessionId) return false;
-    if (
-      expectedSessionId &&
-      isSpecificSessionId(brief.sessionId) &&
-      brief.sessionId !== expectedSessionId
-    ) {
+    if (expectedSessionId && brief.sessionId !== expectedSessionId) {
       return false;
     }
     return true;
@@ -668,10 +664,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
         }
         const rawBrief = res.brief ?? null;
         const mismatched = Boolean(
-          rawBrief &&
-            reqSessionId &&
-            isSpecificSessionId(rawBrief.sessionId) &&
-            rawBrief.sessionId !== reqSessionId
+          rawBrief && reqSessionId && rawBrief.sessionId !== reqSessionId
         );
         const validBrief = mismatched ? null : rawBrief;
         handoffBriefSessionId = validBrief ? reqSessionId : '';

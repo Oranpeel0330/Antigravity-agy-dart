@@ -555,8 +555,10 @@ func (s *Service) handleHandoff(ctx context.Context, r *http.Request, data map[s
 	if _, _, err := boolField(data, "includeSafety"); err != nil {
 		return nil, err
 	}
-	if _, _, err := boolField(data, "forCopy"); err != nil {
-		return nil, err
+	if rawForCopy, ok := data["forCopy"]; ok {
+		if _, isBool := rawForCopy.(bool); !isBool {
+			return nil, badRequest("forCopy must be a boolean")
+		}
 	}
 
 	mode := strField(data, "mode")

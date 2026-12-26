@@ -262,8 +262,33 @@ describe('Go <-> TS handoff-prompt golden parity', () => {
     expect(enCompact).toContain('passingTest=node good.cjs');
     expect(enCompact).toContain('unresolvedTests=3');
     expect(enCompact).toContain('ctx_resume');
-    expect(enCompact).toContain('failingBuild=go build -ldflags=[REDACTED:ANTHROPIC_KEY]');
+    expect(enCompact).toContain(
+      'failingBuild=go build -ldflags=[REDACTED:ANTHROPIC_KEY]: leaked=[REDACTED:ANTHROPIC_KEY]'
+    );
     expect(enCompact).toContain('unresolvedBuilds=2(go build ./other: token=[REDACTED:ANTHROPIC_KEY]; +1 more)');
     expect(enCompact).not.toContain(secret);
+
+    const directFailCompact = buildCompactCommand(
+      {
+        ...brief,
+        sessionId: 'conv-A',
+        checkpoint: {
+          worktree: '/repo',
+          modifiedFiles: [],
+          modifiedFileCount: 0,
+          lastTest: {
+            ok: false,
+            outcome: 'fail',
+            exitCode: 7,
+            command: 'node bad.cjs',
+            failureExcerpt: 'ERR_731\nstack trace',
+            at: '2026-12-26T09:02:00Z',
+          },
+          lastBuild: null,
+        },
+      },
+      'en'
+    );
+    expect(directFailCompact).toContain('failingTest=node bad.cjs: ERR_731');
   });
 });

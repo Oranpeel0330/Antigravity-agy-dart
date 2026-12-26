@@ -517,4 +517,26 @@ func TestOverviewResumeAndHandoffIsolateSingleSessionCheckpoints(t *testing.T) {
 	if !strings.Contains(appRaw, "explicit-app-file.go") || !strings.Contains(appRaw, "explicit-app-source.log") {
 		t.Fatalf("app /api/handoff must preserve explicit app rows: %s", appRaw)
 	}
+
+	// Strict boolean validation on forCopy: accept true/false, reject null and string/number encodings.
+	for _, validVal := range []bool{true, false} {
+		code, _, raw := post("/api/handoff", map[string]any{
+			"scope":          "app",
+			"conversationId": string(convA),
+			"forCopy":        validVal,
+		})
+		if code != http.StatusOK {
+			t.Fatalf("forCopy=%v expected 200, got %d: %s", validVal, code, raw)
+		}
+	}
+	for _, badVal := range []any{nil, "true", "false", "1", 1, []any{}} {
+		code, _, raw := post("/api/handoff", map[string]any{
+			"scope":          "app",
+			"conversationId": string(convA),
+			"forCopy":        badVal,
+		})
+		if code != http.StatusBadRequest {
+			t.Fatalf("forCopy=%#v expected 400, got %d: %s", badVal, code, raw)
+		}
+	}
 }
