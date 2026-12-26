@@ -68,6 +68,19 @@ type fileStatKey struct {
 	size    int64
 }
 
+type ignoreStatKey struct {
+	modTime    int64
+	size       int64
+	changeTime int64
+}
+
+func ignoreStatChanged(prev, cur ignoreStatKey) bool {
+	if prev.modTime != cur.modTime || prev.size != cur.size {
+		return true
+	}
+	return prev.changeTime != 0 && cur.changeTime != 0 && prev.changeTime != cur.changeTime
+}
+
 type Workspace struct {
 	rebuildMu         sync.Mutex
 	mu                sync.RWMutex
@@ -78,7 +91,7 @@ type Workspace struct {
 	files             []FileRecord
 	byRel             map[string]int
 	skippedBinary     map[string]fileStatKey
-	ignoreFiles       map[string]fileStatKey
+	ignoreFiles       map[string]ignoreStatKey
 	postings          map[uint32][]uint32
 	nonASCIIFids      []uint32
 	asciiFoldFids     []uint32
@@ -137,12 +150,17 @@ func isSensitivePath(relPosix string) bool {
 
 const gitInfoExcludeRel = ".git/info/exclude"
 
-func statGitInfoExclude(root string) (fileStatKey, bool) {
-	info, err := os.Stat(filepath.Join(root, ".git", "info", "exclude"))
+func statGitInfoExclude(root string) (ignoreStatKey, bool) {
+	abs := filepath.Join(root, ".git", "info", "exclude")
+	info, err := os.Stat(abs)
 	if err != nil || !info.Mode().IsRegular() {
-		return fileStatKey{}, false
+		return ignoreStatKey{}, false
 	}
-	return fileStatKey{modTime: info.ModTime().UnixNano(), size: info.Size()}, true
+	return ignoreStatKey{
+		modTime:    info.ModTime().UnixNano(),
+		size:       info.Size(),
+		changeTime: fileChangeTime(abs, info),
+	}, true
 }
 
 func hasHiddenDirSegment(relPosix string) bool {
@@ -158,8 +176,8 @@ func hasHiddenDirSegment(relPosix string) bool {
 	return false
 }
 
-func collectIgnoreFiles(root string, matcher *ignore.Matcher) map[string]fileStatKey {
-	out := make(map[string]fileStatKey)
+func collectIgnoreFiles(root string, matcher *ignore.Matcher) map[string]ignoreStatKey {
+	out := make(map[string]ignoreStatKey)
 	if key, ok := statGitInfoExclude(root); ok {
 		out[gitInfoExcludeRel] = key
 	}
@@ -182,7 +200,11 @@ func collectIgnoreFiles(root string, matcher *ignore.Matcher) map[string]fileSta
 		}
 		if ignore.IsIgnoreFile(base) {
 			if info, iErr := d.Info(); iErr == nil && info.Mode().IsRegular() {
-				out[relPosix] = fileStatKey{modTime: info.ModTime().UnixNano(), size: info.Size()}
+				out[relPosix] = ignoreStatKey{
+					modTime:    info.ModTime().UnixNano(),
+					size:       info.Size(),
+					changeTime: fileChangeTime(p, info),
+				}
 			}
 		}
 		return nil
@@ -195,7 +217,7 @@ func WalkWorkspaceFiles(root pathutil.Abs, includeHidden bool) ([]string, *ignor
 	return rels, matcher, err
 }
 
-func walkWorkspaceFilesAndIgnore(root pathutil.Abs, includeHidden, collectIgnore bool) ([]string, *ignore.Matcher, map[string]fileStatKey, error) {
+func walkWorkspaceFilesAndIgnore(root pathutil.Abs, includeHidden, collectIgnore bool) ([]string, *ignore.Matcher, map[string]ignoreStatKey, error) {
 	absRoot, err := pathutil.Resolve("", string(root))
 	if err != nil {
 		return nil, nil, nil, err
@@ -204,9 +226,9 @@ func walkWorkspaceFilesAndIgnore(root pathutil.Abs, includeHidden, collectIgnore
 	matcher := ignore.Load(rootStr, ignore.ProfileWalk)
 	matcher.SetIncludeHidden(includeHidden)
 
-	var ignoreFiles map[string]fileStatKey
+	var ignoreFiles map[string]ignoreStatKey
 	if collectIgnore {
-		ignoreFiles = make(map[string]fileStatKey)
+		ignoreFiles = make(map[string]ignoreStatKey)
 		if key, ok := statGitInfoExclude(rootStr); ok {
 			ignoreFiles[gitInfoExcludeRel] = key
 		}
@@ -237,7 +259,11 @@ func walkWorkspaceFilesAndIgnore(root pathutil.Abs, includeHidden, collectIgnore
 		}
 		if collectIgnore && ignore.IsIgnoreFile(name) && !hasHiddenDirSegment(relPosix) {
 			if info, iErr := d.Info(); iErr == nil && info.Mode().IsRegular() {
-				ignoreFiles[relPosix] = fileStatKey{modTime: info.ModTime().UnixNano(), size: info.Size()}
+				ignoreFiles[relPosix] = ignoreStatKey{
+					modTime:    info.ModTime().UnixNano(),
+					size:       info.Size(),
+					changeTime: fileChangeTime(p, info),
+				}
 			}
 		}
 		if !includeHidden && strings.HasPrefix(name, ".") {
@@ -888,7 +914,7 @@ func (ws *Workspace) collectFullWalkChanges() ([]pathutil.Abs, bool) {
 	seenIgnoreCount := 0
 	if key, ok := statGitInfoExclude(root); ok {
 		prev, existed := ignoreFiles[gitInfoExcludeRel]
-		if !existed || prev != key {
+		if !existed || ignoreStatChanged(prev, key) {
 			return nil, true
 		}
 		seenIgnoreCount++
@@ -932,9 +958,14 @@ func (ws *Workspace) collectFullWalkChanges() ([]pathutil.Abs, bool) {
 			if ignore.IsIgnoreFile(base) {
 				info, iErr := d.Info()
 				if iErr == nil && info.Mode().IsRegular() {
-					cur := fileStatKey{modTime: info.ModTime().UnixNano(), size: info.Size()}
+					absChild := joinAbsChild(task.absDir, base)
+					cur := ignoreStatKey{
+						modTime:    info.ModTime().UnixNano(),
+						size:       info.Size(),
+						changeTime: fileChangeTime(absChild, info),
+					}
 					prev, existed := ignoreFiles[relPosix]
-					if !existed || prev != cur {
+					if !existed || ignoreStatChanged(prev, cur) {
 						ignoreChanged.Store(true)
 						return nil
 					}
@@ -1842,58 +1873,22 @@ func (ws *Workspace) hasSnapChangeTime() bool {
 	return ws.snapHasChangeTime
 }
 
-func (ws *Workspace) backfillMissingChangeTimes() {
-	type pending struct {
-		fid     int
-		abs     string
-		size    int64
-		modTime int64
-	}
+func (ws *Workspace) hasIgnoredIndexedFile() bool {
 	ws.mu.RLock()
-	var todo []pending
+	defer ws.mu.RUnlock()
+	if ws.matcher == nil {
+		return false
+	}
 	for i := range ws.files {
-		rec := ws.files[i]
-		if rec.Size >= 0 && rec.ChangeTime == 0 {
-			todo = append(todo, pending{
-				fid:     i,
-				abs:     string(rec.AbsPath),
-				size:    rec.Size,
-				modTime: rec.ModTime,
-			})
+		rec := &ws.files[i]
+		if rec.Size >= 0 && ws.matcher.Ignored(rec.RelPosix, false) {
+			return true
 		}
 	}
-	ws.mu.RUnlock()
-	if len(todo) == 0 {
-		ws.mu.Lock()
-		ws.snapHasChangeTime = true
-		ws.mu.Unlock()
-		return
-	}
-	cts := make([]int64, len(todo))
-	for i, it := range todo {
-		st, err := os.Stat(it.abs)
-		if err != nil || !st.Mode().IsRegular() {
-			continue
-		}
-		if st.Size() == it.size && st.ModTime().UnixNano() == it.modTime {
-			cts[i] = fileChangeTime(it.abs, st)
-		}
-	}
-	ws.mu.Lock()
-	for i, it := range todo {
-		if cts[i] == 0 || it.fid >= len(ws.files) {
-			continue
-		}
-		rec := &ws.files[it.fid]
-		if rec.Size == it.size && rec.ModTime == it.modTime && rec.ChangeTime == 0 && string(rec.AbsPath) == it.abs {
-			rec.ChangeTime = cts[i]
-		}
-	}
-	ws.snapHasChangeTime = true
-	ws.mu.Unlock()
+	return false
 }
 
-func (p *Pool) saveSnapshotAsync(ws *Workspace, snapDir, snapPath string, backfillCT bool) {
+func (p *Pool) saveSnapshotAsync(ws *Workspace, snapDir, snapPath string) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -1903,9 +1898,6 @@ func (p *Pool) saveSnapshotAsync(ws *Workspace, snapDir, snapPath string, backfi
 	p.mu.Unlock()
 	go func() {
 		defer p.snapWG.Done()
-		if backfillCT {
-			ws.backfillMissingChangeTimes()
-		}
 		_ = ws.SaveSnapshot(snapPath)
 		PruneSnapshots(snapDir, snapPath, defaultMaxSnapshotDirBytes, defaultMaxSnapshotFiles, defaultMaxSnapshotAge)
 	}()
@@ -1928,15 +1920,18 @@ func (p *Pool) startFlightLocked(key string, root pathutil.Abs) (*buildFlight, b
 		)
 		if snapDir != "" {
 			snapPath = snapshotPathForKey(snapDir, key)
-			if loaded, loadErr := LoadSnapshot(snapPath, root, budget); loadErr == nil && loaded != nil {
+			if loaded, loadErr := LoadSnapshot(snapPath, root, budget); loadErr == nil && loaded != nil && loaded.hasSnapChangeTime() {
 				ws = loaded
 				fromSnap = true
 				now := time.Now()
 				_ = os.Chtimes(snapPath, now, now)
-				_ = ws.syncFullWalk()
-				needBackfill := !ws.hasSnapChangeTime()
-				if ws.Generation() > 1 || needBackfill || isLegacySnapshotFile(snapPath) {
-					p.saveSnapshotAsync(ws, snapDir, snapPath, needBackfill)
+				if ws.hasIgnoredIndexedFile() {
+					err = ws.Invalidate(nil)
+				} else {
+					_ = ws.syncFullWalk()
+				}
+				if err == nil && ws.Generation() > 1 {
+					p.saveSnapshotAsync(ws, snapDir, snapPath)
 				}
 			}
 		}
@@ -1944,7 +1939,7 @@ func (p *Pool) startFlightLocked(key string, root pathutil.Abs) (*buildFlight, b
 			ws, err = BuildWorkspace(root, budget)
 		}
 		if err == nil && ws != nil && snapPath != "" && !fromSnap {
-			p.saveSnapshotAsync(ws, snapDir, snapPath, false)
+			p.saveSnapshotAsync(ws, snapDir, snapPath)
 		}
 		for err == nil && ws != nil {
 			p.mu.Lock()
