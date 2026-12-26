@@ -112,6 +112,10 @@ func (r *bicBitReader) refill() {
 	}
 }
 
+func (r *bicBitReader) hasTrailingData() bool {
+	return r.pos < len(r.buf) || r.nbits >= 8 || r.acc != 0
+}
+
 func (r *bicBitReader) readBits(n uint) uint32 {
 	if n == 0 {
 		return 0
@@ -683,6 +687,11 @@ func loadSnapshotV4(data []byte, expectedRoot pathutil.Abs, budgetBytes int64) (
 			}
 			postings[triKeys[i]] = fids
 		}
+		if br.hasTrailingData() {
+			return nil, errors.New("trailing bytes in snapshot postings")
+		}
+	} else if len(bicStream) != 0 {
+		return nil, errors.New("trailing bytes in snapshot postings")
 	}
 
 	if budgetBytes <= 0 {

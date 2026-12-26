@@ -1261,3 +1261,78 @@ func TestPoolRebuildsWhenGitignoreCreatedOfflineBeforeSnapshotLoad(t *testing.T)
 		t.Fatalf("expected sub/nested.txt restored after offline .gitignore deletion, got ok=%v cands=%v", ok, cands)
 	}
 }
+
+func appendTrailingBodyWithRecomputedCRC(t *testing.T, raw []byte, extra ...byte) []byte {
+	t.Helper()
+	pos := len(snapshotMagicV4)
+	if len(raw)-pos < 4 {
+		t.Fatalf("snapshot too short: %d", len(raw))
+	}
+	rootLen := int(binary.LittleEndian.Uint32(raw[pos:]))
+	crcOffset := pos + 4 + rootLen
+	if crcOffset+4 > len(raw) {
+		t.Fatalf("snapshot header truncated: crcOffset=%d len=%d", crcOffset, len(raw))
+	}
+	body := append([]byte(nil), raw[crcOffset+4:]...)
+	body = append(body, extra...)
+	tampered := make([]byte, crcOffset+4+len(body))
+	copy(tampered[:crcOffset], raw[:crcOffset])
+	binary.LittleEndian.PutUint32(tampered[crcOffset:], crc32.ChecksumIEEE(body))
+	copy(tampered[crcOffset+4:], body)
+	return tampered
+}
+
+func TestSnapshotV4RejectsTrailingPostingsBytesWithRecomputedCRC(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("alpha beta gamma\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("beta gamma delta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := absPath(t, dir)
+	ws, err := BuildWorkspace(root, DefaultFullBudgetBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapPath := filepath.Join(t.TempDir(), "snap.bin")
+	if err := ws.SaveSnapshot(snapPath); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(snapPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := appendTrailingBodyWithRecomputedCRC(t, raw, 0x21)
+	tamperedPath := filepath.Join(t.TempDir(), "tampered.bin")
+	if err := os.WriteFile(tamperedPath, tampered, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSnapshot(tamperedPath, root, DefaultFullBudgetBytes); err == nil || !strings.Contains(err.Error(), "trailing bytes in snapshot postings") {
+		t.Fatalf("expected trailing postings error with recomputed CRC, got %v", err)
+	}
+
+	// Also verify triCount == 0 rejects trailing postings bytes.
+	emptyDir := t.TempDir()
+	emptyRoot := absPath(t, emptyDir)
+	emptyWS, err := BuildWorkspace(emptyRoot, DefaultFullBudgetBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptySnap := filepath.Join(t.TempDir(), "empty.bin")
+	if err := emptyWS.SaveSnapshot(emptySnap); err != nil {
+		t.Fatal(err)
+	}
+	emptyRaw, err := os.ReadFile(emptySnap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyTampered := appendTrailingBodyWithRecomputedCRC(t, emptyRaw, 0x00)
+	emptyTamperedPath := filepath.Join(t.TempDir(), "empty-tampered.bin")
+	if err := os.WriteFile(emptyTamperedPath, emptyTampered, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSnapshot(emptyTamperedPath, emptyRoot, DefaultFullBudgetBytes); err == nil || !strings.Contains(err.Error(), "trailing bytes in snapshot postings") {
+		t.Fatalf("expected trailing postings error on empty postings stream, got %v", err)
+	}
+}
