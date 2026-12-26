@@ -1602,7 +1602,7 @@ test("v1.13.0-12: slim ?popout=1 mode sets data-popout, skips hidden-card polls,
               scope: "conversation",
               conversationId: cid,
               confirmedConversation: body.conversationConfirmed === true,
-              markdown: `# Live Fact Brief for ${cid}\n- Context: 42k / 200k`,
+              markdown: `# Live Fact Brief for ${cid}\n- Check revision: ${handoffCalls.length}`,
               summary: "Live summary",
               bytes: 64,
               truncated: false,
@@ -1679,11 +1679,12 @@ test("v1.13.0-12: slim ?popout=1 mode sets data-popout, skips hidden-card polls,
   assert.ok(vmEnv.copiedTexts[0].includes("conv-followed-live"), "copied prompt must include followed conversation anchor");
   assert.equal(vmEnv.getEl("popout-copy-prompt-btn").textContent, "指令已复制");
 
-  // 4. Immediate follow-up Copy Live Brief reuses fresh (<5s) snapshot without duplicate fetch
+  // 4. A new check may have finished even between two consecutive clicks.
   const briefRes = await vmEnv.evalExpr("quickCopyPopoutHandoff('brief')");
   assert.equal(briefRes.ok, true);
   assert.equal(briefRes.kind, "brief");
-  assert.equal(handoffCalls.length, 1, "fresh snapshot (<5s) should be reused for back-to-back copy");
+  assert.equal(handoffCalls.length, 2);
+  assert.match(vmEnv.copiedTexts[1], /Check revision: 2/);
   assert.equal(vmEnv.copiedTexts.length, 2);
   assert.ok(vmEnv.copiedTexts[1].includes("# Live Fact Brief for conv-followed-live"));
   assert.equal(vmEnv.getEl("popout-copy-brief-btn").textContent, "已复制");
@@ -1706,7 +1707,6 @@ test("v1.13.0-12: slim ?popout=1 mode sets data-popout, skips hidden-card polls,
   assert.equal(toggleLabel.textContent, "预览实时简报");
 
   // 6. Mid-flight conversation switch cancels quickCopyPopoutHandoff with zero stale clipboard write
-  vmEnv.evalExpr("lastHandoffLoadedMs = 0;");
   delayNextHandoff = true;
   const pendingCopy = vmEnv.evalExpr("quickCopyPopoutHandoff('brief')");
   await flushMicrotasks(4);

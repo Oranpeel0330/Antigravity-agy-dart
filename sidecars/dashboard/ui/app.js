@@ -230,7 +230,6 @@
 
     const POPOUT_WINDOW_TITLE = 'agy-dart Companion';
     const POPOUT_POLL_INTERVAL_MS = 1200;
-    const POPOUT_HANDOFF_FRESH_MS = 5000;
     const AUTO_REFRESH_TIMEOUT_MS = 6500;
     const WAKEUP_PREEMPT_STALE_MS = 1500;
     const POPOUT_NEW_SEEN_STORAGE_KEY = 'agy-dart-popout-new-seen';
@@ -286,7 +285,6 @@
     let popoutFeedbackTimer = null;
     let popoutFeedbackTipKey = '';
     let popoutFeedbackLabelKey = '';
-    let lastHandoffLoadedMs = 0;
     let popoutQuickHandoffBusyKind = '';
     let popoutQuickPromptResetTimer = null;
     let popoutQuickBriefResetTimer = null;
@@ -1845,11 +1843,6 @@
         return { ok: false, reason: 'no_target' };
       }
 
-      const snapFresh =
-        isHandoffSnapshotCurrent(cachedHandoffSnapshot) &&
-        lastHandoffLoadedMs > 0 &&
-        Date.now() - lastHandoffLoadedMs < POPOUT_HANDOFF_FRESH_MS;
-
       const flashQuickCopyBtn = (labelKey) => {
         const btn = document.getElementById(
           normKind === 'prompt'
@@ -1885,9 +1878,7 @@
       updatePopoutHandoffControls();
 
       try {
-        if (!snapFresh) {
-          await loadHandoffBrief({ forceRefresh: true });
-        }
+        const loaded = await loadHandoffBrief({ forceRefresh: true, forCopy: true });
         syncNativeHostConversation({ reloadIfOpen: false });
         if (
           popoutQuickActionSeq !== reqSeq ||
@@ -1897,7 +1888,7 @@
         ) {
           return { ok: false, reason: 'stale_target' };
         }
-        if (!isHandoffSnapshotCurrent(cachedHandoffSnapshot)) {
+        if (loaded !== cachedHandoffSnapshot || !isHandoffSnapshotCurrent(loaded)) {
           flashQuickCopyBtn('copyFailedBtn');
           return { ok: false, reason: 'load_failed' };
         }
@@ -5610,7 +5601,6 @@
       ++rescueCopySeq;
       ++popoutQuickActionSeq;
       popoutQuickHandoffBusyKind = '';
-      lastHandoffLoadedMs = 0;
       handoffLoading = false;
       handoffInFlightRequest = null;
       pendingServerAheadSync = null;
@@ -5770,7 +5760,6 @@
         source
       };
       handoffLoading = false;
-      lastHandoffLoadedMs = Date.now();
       cachedHandoffSnapshot = snap;
       cachedHandoffData = snap;
       lastHandoffMarkdown = md;
@@ -6061,7 +6050,7 @@
       return HANDOFF_PROMPT_SHARED.formatSemanticHandoffPrompt(snapshot, lang, greetingPref);
     }
 
-    async function loadHandoffBrief({ forceRefresh = false, stallConversationId, expectedIncidentKey, _retryDepth = 0 } = {}) {
+    async function loadHandoffBrief({ forceRefresh = false, forCopy = false, stallConversationId, expectedIncidentKey, _retryDepth = 0 } = {}) {
       const previewEl = document.getElementById('kv-handoff-preview');
       const metaEl = document.getElementById('kv-handoff-meta');
       // Sync native conversation transition BEFORE incrementing handoffFetchSeq to avoid re-entrant double fetch
@@ -6131,6 +6120,7 @@
             handoffDrawerTargetedEnded = false;
             return loadHandoffBrief({
               forceRefresh: true,
+              forCopy,
               stallConversationId: nextTarget.stallConversationId,
               expectedIncidentKey: nextTarget.incidentKey,
               _retryDepth: _retryDepth + 1
@@ -6139,7 +6129,7 @@
           markTargetedHandoffAlertEnded();
           return null;
         }
-        return loadHandoffBrief({ forceRefresh: true, _retryDepth: _retryDepth + 1 });
+        return loadHandoffBrief({ forceRefresh: true, forCopy, _retryDepth: _retryDepth + 1 });
       };
       const rawFetch = (async () => {
         try {
@@ -6147,6 +6137,7 @@
             scope: reqScope,
             conversationId: convId,
             ...(reqStallConvId ? { stallConversationId: reqStallConvId } : {}),
+            ...(forCopy ? { forCopy: true } : {}),
             mode: 'agent',
             conversationConfirmed: confirmed,
             ...(window.sidecar ? { fromSidecarHost: true } : {})
@@ -6409,11 +6400,28 @@
       updatePopoutHandoffControls();
     }
 
+    async function handoffForCopy({ allowLoad = false } = {}) {
+      syncNativeHostConversation({ reloadIfOpen: !allowLoad && handoffDrawerOpen });
+      const previous = cachedHandoffSnapshot;
+      if (isHandoffSnapshotCurrent(previous)) {
+        // A rescue captures a specific incident. A live conversation can change between clicks.
+        if (!previous.confirmedConversation || previous.source === 'rescue' || previous.incidentKey) return previous;
+      } else if (!allowLoad) return null;
+
+      const epoch = hostSwitchEpoch;
+      const scope = currentScope;
+      const target = getConfirmedConversationId();
+      const loaded = await loadHandoffBrief({ forceRefresh: !allowLoad, forCopy: true });
+      syncNativeHostConversation({ reloadIfOpen: false });
+      return epoch === hostSwitchEpoch && scope === currentScope && target === getConfirmedConversationId() &&
+        loaded === cachedHandoffSnapshot && isHandoffSnapshotCurrent(loaded) ? loaded : null;
+    }
+
     async function copyHandoffBrief() {
-      syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
-      if (!isHandoffSnapshotCurrent(cachedHandoffSnapshot)) return;
+      const snap = await handoffForCopy();
+      if (!snap) return;
       const btn = document.getElementById('kv-handoff-copy-btn');
-      const text = cachedHandoffSnapshot?.markdown || '';
+      const text = snap.markdown;
       if (!text) return;
       const copied = await copyTextToClipboard(text);
       if (btn) {
@@ -6427,13 +6435,13 @@
     }
 
     async function copyHandoffPrompt() {
-      syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
-      if (!isHandoffSnapshotCurrent(cachedHandoffSnapshot)) return;
+      const snap = await handoffForCopy();
+      if (!snap) return;
       const btn = document.getElementById('kv-handoff-prompt-btn');
       if (cachedHandoffGreeting.mode === 'custom' && handoffGreetingCustomDirty) {
         void commitHandoffGreetingCustom(cachedHandoffGreeting.custom, { fromDebounce: true });
       }
-      const promptText = buildSemanticHandoffPrompt(cachedHandoffSnapshot, currentLang);
+      const promptText = buildSemanticHandoffPrompt(snap, currentLang);
       if (!promptText) return;
       const copied = await copyTextToClipboard(promptText);
       if (btn) {
@@ -6447,10 +6455,10 @@
     }
 
     async function copyCompactCommand() {
-      syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
-      if (!isHandoffSnapshotCurrent(cachedHandoffSnapshot)) return;
+      const snap = await handoffForCopy();
+      if (!snap) return;
       const btn = document.getElementById('kv-handoff-compact-btn');
-      const cmdText = resolveCompactCommandText(cachedHandoffSnapshot, currentLang);
+      const cmdText = resolveCompactCommandText(snap, currentLang);
       if (!cmdText) return;
       const copied = await copyTextToClipboard(cmdText);
       if (btn) {
@@ -7452,25 +7460,9 @@
     }
 
     async function copyGuidanceHandoffBrief() {
-      syncNativeHostConversation({ reloadIfOpen: false });
-      const reqHostEpoch = hostSwitchEpoch;
-      const reqScope = currentScope;
-      const reqConfirmedConv = getConfirmedConversationId();
       const btn = document.getElementById('kv-guidance-handoff-btn');
-
-      if (!isHandoffSnapshotCurrent(cachedHandoffSnapshot)) {
-        await loadHandoffBrief({ forceRefresh: false });
-      }
-      syncNativeHostConversation({ reloadIfOpen: false });
-      if (
-        hostSwitchEpoch !== reqHostEpoch ||
-        currentScope !== reqScope ||
-        getConfirmedConversationId() !== reqConfirmedConv ||
-        !isHandoffSnapshotCurrent(cachedHandoffSnapshot)
-      ) {
-        return { ok: false, markdown: '' };
-      }
-      const text = cachedHandoffSnapshot?.markdown || '';
+      const snap = await handoffForCopy({ allowLoad: true });
+      const text = snap?.markdown || '';
       if (!text) return { ok: false, markdown: '' };
       const copied = await copyTextToClipboard(text);
       if (btn) {
@@ -7484,7 +7476,7 @@
       return {
         ok: copied,
         markdown: text,
-        conversationId: cachedHandoffSnapshot?.conversationId || ''
+        conversationId: snap.conversationId || ''
       };
     }
 

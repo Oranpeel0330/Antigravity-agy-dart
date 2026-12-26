@@ -4599,6 +4599,8 @@ function getResumePayload(data = {}, defaultConvId = "default") {
   } else {
     res = store.getResumeState(convId, 10);
   }
+  // Aggregate history is useful, but its newest session's checkpoint is not an aggregate verdict.
+  if (scope !== "conversation") return { ...res, sessionCheckpoint: null };
   return confirmed ? res : stripResumeFailureExcerpts(res);
 }
 
@@ -4850,7 +4852,8 @@ function getHandoffPayload(data = {}, defaultConvId = "default", safetyAuditOpti
   }
 
   const rawCwd = typeof data.cwd === "string" ? data.cwd.trim() : "";
-  const skipWorkspaceInference = isIsolatedUnconfirmed || (scope === "conversation" && !confirmed && mode === "agent");
+  const aggregate = scope !== "conversation";
+  const skipWorkspaceInference = aggregate || isIsolatedUnconfirmed || (!confirmed && mode === "agent");
   const knownWorktrees =
     skipWorkspaceInference || !rawCwd
       ? []
@@ -4951,7 +4954,8 @@ function getHandoffPayload(data = {}, defaultConvId = "default", safetyAuditOpti
   }
 
   const brief = buildHandoffBrief({
-    store,
+    // Both renderers read the checkpoint directly and via getResumeState.
+    store: aggregate ? null : store,
     mode,
     conversationId: confirmedConversationId,
     conversationConfirmed: confirmed,
@@ -4966,7 +4970,7 @@ function getHandoffPayload(data = {}, defaultConvId = "default", safetyAuditOpti
     brainRoots: Array.isArray(monitor?.brainRoots) ? monitor.brainRoots : []
   });
 
-  const allowDistill = options?.allowDistill !== false;
+  const allowDistill = options?.allowDistill !== false && data.forCopy !== true;
   if (
     allowDistill &&
     confirmed &&

@@ -765,6 +765,39 @@ test("v1.7.3-2: >512 KiB transcript fixed window (<=64 KiB head / <=128 KiB tail
   }
 });
 
+test("Live handoff copies check changes without reopening and never falls back to stale text", async () => {
+  const copied = [];
+  const id = "conv-live-copy";
+  let revision = "PASS_0";
+  const host = {
+    conversationId: id,
+    fetch: async (url) => {
+      if (url !== "/api/handoff") return { ok: true, json: async () => ({ ok: true }) };
+      if (!revision) return { ok: false, status: 503 };
+      const marker = revision;
+      return { ok: true, json: async () => ({
+        ok: true, mode: "agent", scope: "conversation", conversationId: id, confirmedConversation: true,
+        markdown: "# " + marker, compactCommand: { zh: "/compact " + marker },
+        anchors: { confirmed: true, conversationId: id, nextTasks: [marker], resumeSameWindow: "ctx_resume({})" }
+      }) };
+    }
+  };
+  const { ctx } = createDashboardVmSandbox({ sidecarObj: host, fetchImpl: host.fetch, copiedOut: copied });
+  const run = expr => vm.runInContext(expr, ctx);
+  await run("loadHandoffBrief({ forceRefresh: true })");
+  for (const [action, marker] of [
+    ["copyHandoffBrief", "FAIL_1"], ["copyHandoffPrompt", "RETRY_2"],
+    ["copyCompactCommand", "FAIL_3"], ["copyGuidanceHandoffBrief", "PASS_4"]
+  ]) {
+    revision = marker;
+    await run(action + "()");
+    assert.ok(copied.pop()?.includes(marker), action);
+  }
+  revision = "";
+  await run("copyHandoffBrief()");
+  assert.equal(copied.length, 0, "a failed refresh must not touch the clipboard");
+});
+
 test("v1.7.3-3: Dual-window A/B stall isolation across /api/handoff, /api/resume, /api/watchdog, /api/watchdog/action & VM DOM late-response guard", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-v173-dual-"));
   const brainRoot = path.join(tmpDir, "brain");
@@ -951,6 +984,7 @@ test("v1.7.3-3: Dual-window A/B stall isolation across /api/handoff, /api/resume
         "Aggregate stall must retain model"
       );
       assertHasNone(hoAgg.raw, [...markersA, ...markersB], `Aggregate(${aggScope}) /api/handoff`);
+      assert.doesNotMatch(hoAgg.raw, /npm test --|Last Test|ws-[ab]\b/);
 
       const resAgg = await httpJsonRequest(port, "/api/resume", {
         method: "POST",
@@ -959,6 +993,7 @@ test("v1.7.3-3: Dual-window A/B stall isolation across /api/handoff, /api/resume
       });
       assert.equal(resAgg.status, 200);
       assertHasNone(resAgg.raw, [...markersA, ...markersB], `Aggregate(${aggScope}) /api/resume`);
+      assert.equal(resAgg.json.sessionCheckpoint, null);
 
       const wdAgg = await httpJsonRequest(port, "/api/watchdog", {
         method: "POST",
@@ -1175,8 +1210,11 @@ test("v1.7.3-3: Dual-window A/B stall isolation across /api/handoff, /api/resume
     assert.ok(elements.get("kv-handoff-preview").textContent.includes("MARKER_QUOTE_BETA"));
     assert.ok(!elements.get("kv-handoff-preview").textContent.includes("MARKER_QUOTE_ALPHA"));
 
-    await vm.runInContext("copyHandoffBrief();", ctx);
-    await vm.runInContext("copyHandoffPrompt();", ctx);
+    for (const action of ["copyHandoffBrief()", "copyHandoffPrompt()"]) {
+      const copying = vm.runInContext(action, ctx);
+      pendingByConv.get(convB)();
+      await copying;
+    }
     assert.equal(copied.length, 2);
     assert.ok(copied[0].includes("MARKER_QUOTE_BETA") && !copied[0].includes("MARKER_QUOTE_ALPHA"));
     assert.ok(copied[1].includes("MARKER_TASK_BETA") && !copied[1].includes("MARKER_TASK_ALPHA"));
@@ -2059,7 +2097,10 @@ test("v1.7.3-6: P1-01/P1-02/P1-05/P2-03 session isolation, trusted child->root c
         const res = await httpJsonRequest(port, "/api/resume", { method: "POST", headers: authHeaders, body });
         assert.equal(res.status, 200);
         assertHasNone(res.raw, ["P105_SINGLE_LINE_ONLY_ERR_991"], `${label} /api/resume must not leak single-line error in summary or failureExcerpt`);
-        if (label !== "unbound") {
+        if (label.startsWith("aggregate-")) {
+          assert.equal(res.json.sessionCheckpoint, null, "the latest session is not an application-wide verdict");
+          assert.ok(Array.isArray(res.json.recentEvents) && Array.isArray(res.json.recentSources));
+        } else if (label === "inferred") {
           assert.equal(res.json.sessionCheckpoint?.lastTest?.ok, false, `${label} /api/resume must preserve verification failed status`);
           assert.equal(res.json.sessionCheckpoint?.lastTest?.exitCode, 1, `${label} /api/resume must preserve exitCode`);
           assert.equal(res.json.sessionCheckpoint?.lastTest?.summary, "failed (exit 1)", `${label} /api/resume must use structured summary`);
@@ -2067,16 +2108,16 @@ test("v1.7.3-6: P1-01/P1-02/P1-05/P2-03 session isolation, trusted child->root c
         }
       }
 
-      // Overview /api/handoff (full & agent) on aggregate must also omit P105_SINGLE_LINE_ONLY_ERR_991 while keeping FAIL (exit 1)
+      // No conversation owns the aggregate. Even a supplied conversation or cwd cannot select a checkpoint.
       for (const mode of ["agent", "full"]) {
         const ovHo = await httpJsonRequest(port, "/api/handoff", {
           method: "POST",
           headers: authHeaders,
-          body: { scope: "lifetime", conversationId: rootC, mode }
+          body: { scope: "lifetime", conversationId: convA, cwd: wsC, mode }
         });
         assert.equal(ovHo.status, 200);
         assertHasNone(ovHo.raw, ["P105_SINGLE_LINE_ONLY_ERR_991"], `Overview /api/handoff (${mode}) must not leak single-line error`);
-        assert.ok(ovHo.json.markdown.includes("FAIL (exit 1)"), `Overview /api/handoff (${mode}) must still render FAIL (exit 1)`);
+        assertHasNone(ovHo.raw, ["FAIL (exit 1)", "single-err.mjs", "root-c-file.js", path.basename(wsC)], `Overview ${mode}`);
       }
 
       // === Adversarial P1-02 / P2-03: Multi-hop grandchild->child->root & cyclic leases + scoped /api/watchdog/action status ===
@@ -2246,8 +2287,11 @@ test("v1.7.3-7: P1-03/P1-04/P2-01/P2-02/P2-09 Dashboard VM DOM host sync, watchd
     assert.equal(elements.get("kv-handoff-copy-btn").disabled, false);
     assert.equal(elements.get("kv-handoff-prompt-btn").disabled, false);
 
-    await vm.runInContext("copyHandoffBrief();", ctx);
-    await vm.runInContext("copyHandoffPrompt();", ctx);
+    for (const action of ["copyHandoffBrief()", "copyHandoffPrompt()"]) {
+      const copying = vm.runInContext(action, ctx);
+      deferredByConv.get(convB).shift()();
+      await copying;
+    }
     assert.equal(copied.length, 2);
     assert.ok(copied[0].includes(`MARKER_${convB}`) && !copied[0].includes(`MARKER_${convA}`));
     assert.ok(copied[1].includes(`TASK_${convB}`) && !copied[1].includes(`TASK_${convA}`));
@@ -3908,8 +3952,13 @@ test("v1.7.3-10: Round-2 P1-03 (stalled A->healthy B both arrival orders), P1-04
     await new Promise((r) => setTimeout(r, 20));
     assert.ok(elements.get("kv-handoff-preview").textContent.includes("HEALTHY_B_"), `(${order}) Late A must NOT overwrite B`);
 
-    await vm.runInContext("copyHandoffBrief();", ctx);
-    await vm.runInContext("copyHandoffPrompt();", ctx);
+    for (const action of ["copyHandoffBrief()", "copyHandoffPrompt()"]) {
+      const copying = vm.runInContext(action, ctx);
+      const req = deferredHandoffs.shift();
+      assert.equal(req.body.conversationId, convB);
+      req.resolve(makeBriefPayload(convB, "HEALTHY_B_FRESH", ""));
+      await copying;
+    }
     assert.equal(copied.length, 2);
     assert.ok(copied[0].includes("HEALTHY_B_") && !copied[0].includes(convA));
     assert.ok(copied[1].includes("TASK_HEALTHY_B_") && !copied[1].includes(convA));
@@ -4382,8 +4431,10 @@ test("v1.7.3-10: Round-2 P1-03 (stalled A->healthy B both arrival orders), P1-04
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(elements.get("kv-handoff-copy-btn").disabled, false);
     assert.equal(elements.get("kv-handoff-prompt-btn").disabled, false);
-    await vm.runInContext("copyHandoffBrief();", ctx);
-    assert.ok(copied.pop().includes("BRIEF_RECOVERED_HEALTHY"));
+    const copyRecovered = vm.runInContext("copyHandoffBrief();", ctx);
+    deferredHandoffs.shift().resolve(makeBriefPayload(convA, "RECOVERED_HEALTHY_LIVE", ""));
+    await copyRecovered;
+    assert.ok(copied.pop().includes("BRIEF_RECOVERED_HEALTHY_LIVE"));
   }
 
   // === P2-01: Inferred conversation confirmation entry works when Watchdog is DISABLED AND when ENABLED with empty sessions ===
@@ -5684,7 +5735,7 @@ test("v1.7.3-12: Enhancements 9 (Git snapshot state/drift/rescue/isolation/budge
       nowFn: () => fixedTs2
     });
 
-    // Drive BOTH positive and negative fixtures through real Sidecar VM DOM copyHandoffPrompt() in ZH and EN -> strictly clipboard-only (0 fetches)!
+    // Live copies request a read-only refresh. The snapshot tests above cover pinned rescue copies.
     for (const [fixLabel, fixConv, fixBrief] of [
       ["positive", convItem11Pos, item11PosBrief],
       ["negative", convItem11Neg, item11NegBrief]
@@ -5696,7 +5747,7 @@ test("v1.7.3-12: Enhancements 9 (Git snapshot state/drift/rescue/isolation/budge
         ui: { toggleConversation() {} },
         fetch: async (url, opts) => {
           fixFetches.push({ url, opts });
-          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+          return { ok: true, status: 200, json: async () => url === "/api/handoff" ? fixBrief : { ok: true } };
         }
       };
       const { ctx: fixCtx } = createDashboardVmSandbox({
@@ -5712,11 +5763,11 @@ test("v1.7.3-12: Enhancements 9 (Git snapshot state/drift/rescue/isolation/budge
       await vm.runInContext("setLanguage('zh', false);", fixCtx);
       fixFetches.length = 0;
       await vm.runInContext("copyHandoffPrompt();", fixCtx);
-      assert.equal(fixFetches.length, 0, `Item 11 (${fixLabel} ZH): copyHandoffPrompt must be strictly clipboard-only (0 fetches)`);
+      assert.deepEqual(fixFetches.map(f => [f.url, JSON.parse(f.opts.body).forCopy]), [["/api/handoff", true]]);
       await vm.runInContext("setLanguage('en', false);", fixCtx);
       fixFetches.length = 0;
       await vm.runInContext("copyHandoffPrompt();", fixCtx);
-      assert.equal(fixFetches.length, 0, `Item 11 (${fixLabel} EN): copyHandoffPrompt must be strictly clipboard-only (0 fetches)`);
+      assert.deepEqual(fixFetches.map(f => [f.url, JSON.parse(f.opts.body).forCopy]), [["/api/handoff", true]]);
       assert.equal(fixCopied.length, 2);
       const [outZh, outEn] = fixCopied;
 
@@ -6625,7 +6676,8 @@ test("v1.7.3-14: Review fixes Item 2 (unbound panel overview copy), Item 3 (app/
       assert.ok(nEl.get("kv-handoff-preview").textContent.includes("QUOTE_ITEM3_AGG_NATIVE"));
       assert.equal(nEl.get("kv-handoff-copy-btn").disabled, false);
       assert.equal(nEl.get("kv-handoff-prompt-btn").disabled, false);
-      await vm.runInContext("copyHandoffBrief(); copyHandoffPrompt();", nCtx);
+      await vm.runInContext("copyHandoffBrief();", nCtx);
+      await vm.runInContext("copyHandoffPrompt();", nCtx);
       assert.equal(nativeCopied.length, 2);
       assert.ok(nativeCopied[0].includes("QUOTE_ITEM3_AGG_NATIVE") && nativeCopied[1].includes("TASK_ITEM3_AGG_NATIVE"));
     }
@@ -6758,7 +6810,8 @@ test("v1.7.3-14: Review fixes Item 2 (unbound panel overview copy), Item 3 (app/
       assert.ok(elements.get("kv-handoff-preview").textContent.includes("QUOTE_ITEM4_INFERRED"));
       assert.equal(elements.get("kv-handoff-copy-btn").disabled, false);
       assert.equal(elements.get("kv-handoff-prompt-btn").disabled, false);
-      await vm.runInContext("copyHandoffBrief(); copyHandoffPrompt();", ctx);
+      await vm.runInContext("copyHandoffBrief();", ctx);
+      await vm.runInContext("copyHandoffPrompt();", ctx);
       assert.equal(copied.length, 2);
       assert.ok(copied[0].includes("QUOTE_ITEM4_INFERRED") && copied[1].includes("TASK_ITEM4_INFERRED"));
     }
