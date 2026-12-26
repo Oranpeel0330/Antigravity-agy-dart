@@ -104,8 +104,9 @@ type Bank struct {
 	maxIndexLines int
 	maxIndexBytes int
 	maxTopicBytes int
-	workspaceSlug string
-	workspaceHash string
+	workspaceSlug  string
+	workspaceHash  string
+	evalSymlinksFn func(string) (string, error)
 
 	syncMu     sync.Mutex
 	syncedHash map[string]string
@@ -297,10 +298,59 @@ func (b *Bank) resolveSafeChild(rel string) (pathutil.Abs, string, error) {
 	if !pathutil.Contains(b.root, target) || target == b.root {
 		return "", "", ErrUnsafePath
 	}
+	if !b.ensureSafeChildInRoot(string(b.root), string(target)) {
+		return "", "", ErrUnsafePath
+	}
 	if security.IsSensitivePath(cleanRel) {
 		return "", "", ErrSensitivePath
 	}
 	return target, cleanRel, nil
+}
+
+func (b *Bank) resolveDeepestExistingCanonical(targetPath string) (string, bool) {
+	eval := b.evalSymlinksFn
+	if eval == nil {
+		eval = filepath.EvalSymlinks
+	}
+	cursor := filepath.Clean(targetPath)
+	var tail []string
+	for {
+		realBase, err := eval(cursor)
+		if err == nil {
+			if runtime.GOOS == "windows" && strings.HasPrefix(realBase, `\\?\`) && len(realBase) >= 7 && realBase[5] == ':' && realBase[6] == '\\' {
+				realBase = realBase[4:]
+			}
+			for i := len(tail) - 1; i >= 0; i-- {
+				realBase = filepath.Join(realBase, tail[i])
+			}
+			return filepath.Clean(realBase), true
+		}
+		if errors.Is(err, os.ErrNotExist) || isTransientWinLockErr(err) {
+			if st, lerr := os.Lstat(cursor); lerr == nil && st.Mode()&os.ModeSymlink != 0 {
+				return "", false
+			}
+			parent := filepath.Dir(cursor)
+			if parent == cursor {
+				return "", false
+			}
+			tail = append(tail, filepath.Base(cursor))
+			cursor = parent
+			continue
+		}
+		return "", false
+	}
+}
+
+func (b *Bank) ensureSafeChildInRoot(memoryRoot, targetPath string) bool {
+	realRoot, ok := b.resolveDeepestExistingCanonical(memoryRoot)
+	if !ok {
+		return false
+	}
+	realTarget, ok := b.resolveDeepestExistingCanonical(targetPath)
+	if !ok {
+		return false
+	}
+	return pathutil.Contains(pathutil.Abs(realRoot), pathutil.Abs(realTarget))
 }
 
 func (b *Bank) ReadState(rel string) (FileState, error) {
@@ -450,6 +500,9 @@ func (b *Bank) acquireLock() (func(), error) {
 	}
 	lockPath := filepath.Join(string(b.root), LockFilename)
 	reclaimGuardPath := filepath.Join(string(b.root), reclaimLockFile)
+	if !b.ensureSafeChildInRoot(string(b.root), lockPath) {
+		return nil, ErrUnsafePath
+	}
 
 	token := randomHex(12)
 	deadline := b.nowFn().Add(b.lockTimeout)
@@ -1066,8 +1119,10 @@ func isTransientWinLockErr(err error) bool {
 	if errors.As(err, &pathErr) {
 		msg := strings.ToLower(pathErr.Err.Error())
 		return strings.Contains(msg, "access is denied") ||
+			strings.Contains(msg, "permission denied") ||
 			strings.Contains(msg, "being used by another process") ||
-			strings.Contains(msg, "sharing violation")
+			strings.Contains(msg, "sharing violation") ||
+			strings.Contains(msg, "locked a portion")
 	}
 	return errors.Is(err, fs.ErrPermission)
 }

@@ -10,6 +10,7 @@ import (
 	"agy-dart/internal/store"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -313,9 +314,9 @@ var (
 	psHashValLeadRE         = lazyre.New(`(?i)^(?:['"$@({[\d]|-\d|-not\b)`)
 	psHashKwLeadRE          = lazyre.New(`(?i)^(?:true|false|null|if|for|foreach|while|switch|try)\b`)
 	psHashCmdletLeadRE      = lazyre.New(`^[A-Za-z]+-[A-Za-z]+\b`)
-	envTmpPathRE            = lazyre.New(`(?i)^(?:\$\{(?:env:)?(?:TMPDIR|TEMP|TMP)\}|\$(?:env:)?(?:TMPDIR|TEMP|TMP)|%(?:TEMP|TMP)%)(?:[\\/](.*))?$`)
-	envHomePathRE           = lazyre.New(`(?i)^(?:\$\{(?:env:)?(?:HOME|USERPROFILE)\}|\$(?:env:)?(?:HOME|USERPROFILE)|%(?:HOME|USERPROFILE)%)(?:[\\/](.*))?$`)
-	envLocalAppPathRE       = lazyre.New(`(?i)^(?:\$\{(?:env:)?LOCALAPPDATA\}|\$(?:env:)?LOCALAPPDATA|%LOCALAPPDATA%)(?:[\\/](.*))?$`)
+	envAutoHomeRE           = lazyre.New(`(?i)^(?:\$\{HOME\}|\$HOME)(?:[\\/](.*))?$`)
+	envNamedPathRE          = lazyre.New(`(?i)^(?:\$\{(env:)?(TMPDIR|TEMP|TMP|HOME|USERPROFILE|LOCALAPPDATA|APPDATA)\}|\$(env:)?(TMPDIR|TEMP|TMP|HOME|USERPROFILE|LOCALAPPDATA|APPDATA)|%(TMPDIR|TEMP|TMP|HOME|USERPROFILE|LOCALAPPDATA|APPDATA)%)(?:[\\/](.*))?$`)
+	psEnvPrefixRE           = lazyre.New(`(?i)^\$(?:env:(\w+)|\{env:(\w+)\})([\\/])`)
 	stdoutRedirectRE        = lazyre.New(`>\s*[^>]*`)
 	psActionPrefRE          = lazyre.New(`(?i)^(?:silentlycontinue|continue|stop|inquire|ignore|suspend|break|[0-6]|\$[A-Za-z_][A-Za-z0-9_]*)$`)
 	cdSegmentRE             = lazyre.New(`(?i)^(?:cd(?:\s+\/d)?|Set-Location|sl)\s+("[^"]+"|'[^']+'|\S+)\s*$`)
@@ -394,9 +395,6 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmSco
 		return shellDumpResult{}
 	}
 
-	unquotedFull := stripQuotedLiterals(cleanCmd)
-	hasOuterSummaryLimiter := hasBoundedOuterSummaryLimiter(unquotedFull)
-
 	segments := splitTopLevelCommandSegments(cleanCmd)
 	if len(segments) == 0 {
 		return shellDumpResult{}
@@ -417,17 +415,32 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmSco
 			continue
 		}
 
-		segCtx := parentCtx
-		segCtx.hasOuterSummaryLimiter = parentCtx.hasOuterSummaryLimiter || hasOuterSummaryLimiter
-
 		pipeStages := splitTopLevelPipeStages(seg)
 		for idx, stage := range pipeStages {
+			downstreamTail := ""
+			hasDownstreamSummaryLimiter := false
+			stageTailLimited := false
+			if idx+1 < len(pipeStages) {
+				downstreamTail = " | " + strings.Join(pipeStages[idx+1:], " | ")
+				tailUnquoted := stripQuotedLiterals("| " + strings.Join(pipeStages[idx+1:], " | "))
+				stageTailLimited = hasBoundedPipeLimiter(tailUnquoted)
+				for _, down := range pipeStages[idx+1:] {
+					if hasBoundedOuterSummaryLimiter("| " + stripQuotedLiterals(down)) {
+						hasDownstreamSummaryLimiter = true
+						break
+					}
+				}
+			}
+			stageCtx := parentCtx
+			stageCtx.hasOuterSummaryLimiter = parentCtx.hasOuterSummaryLimiter || hasDownstreamSummaryLimiter
+			standalone := depth == 0 && len(segments) == 1 && len(pipeStages) == 1
+
 			stageAndRest := strings.Join(pipeStages[idx:], " | ")
-			if res := inspectSingleShellDumpSegment(rt, activeCwd, sessionID, confirmScope, stageAndRest, depth, segCtx, db); res.blocked || res.needDBForWarn {
+			if res := inspectSingleShellDumpSegment(rt, activeCwd, sessionID, confirmScope, stageAndRest, depth, standalone, stageCtx, db); res.blocked || res.needDBForWarn {
 				return res
 			}
 
-			nestedItems, nmeta := extractNestedShellCommandsWithMeta(stage, depth)
+			nestedItems, nmeta := extractNestedShellCommandsWithMeta(stage, downstreamTail, depth)
 			if nmeta.hitCap {
 				if res := wrapperCapExceededResult(rt, sessionID, confirmScope, db); res.blocked || res.needDBForWarn {
 					return res
@@ -444,13 +457,6 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmSco
 				}
 			}
 			if len(nestedItems) > 0 {
-				stageTailLimited := false
-				stageTailSummaryLimited := false
-				if idx+1 < len(pipeStages) {
-					tailUnquoted := stripQuotedLiterals("| " + strings.Join(pipeStages[idx+1:], " | "))
-					stageTailLimited = hasBoundedPipeLimiter(tailUnquoted)
-					stageTailSummaryLimited = hasBoundedOuterSummaryLimiter(tailUnquoted)
-				}
 				for _, nestedItem := range nestedItems {
 					nextDepth := max(depth, nestedItem.baseDepth) + 1
 					if nextDepth >= maxShellDumpInspectDepth {
@@ -460,10 +466,10 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmSco
 						continue
 					}
 					mergedCtx := shellDumpContext{
-						isScalarOutput:         nestedItem.ctx.isScalarOutput || segCtx.isScalarOutput,
-						isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || segCtx.isOuterLimitedPipe || stageTailLimited,
-						isCapturedExpr:         nestedItem.ctx.isCapturedExpr || segCtx.isCapturedExpr,
-						hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe || stageTailSummaryLimited,
+						isScalarOutput:         nestedItem.ctx.isScalarOutput || stageCtx.isScalarOutput,
+						isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || stageCtx.isOuterLimitedPipe || stageTailLimited,
+						isCapturedExpr:         nestedItem.ctx.isCapturedExpr || stageCtx.isCapturedExpr,
+						hasOuterSummaryLimiter: stageCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
 					}
 					if res := inspectShellDumpRecursive(rt, nestedCwd, sessionID, confirmScope, nestedItem.command, nextDepth, mergedCtx, db); res.blocked || res.needDBForWarn {
 						return res
@@ -474,6 +480,22 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, sessionID string, confirmSco
 	}
 
 	return shellDumpResult{}
+}
+
+func lookupShellEnvVar(rt *Runtime, varName string, caseInsensitive bool) string {
+	lookup := os.LookupEnv
+	if rt != nil && rt.Env != nil {
+		lookup = rt.Env.Lookup
+	}
+	if v, ok := lookup(varName); ok && v != "" {
+		return v
+	}
+	if caseInsensitive {
+		if v, ok := lookup(strings.ToUpper(varName)); ok && v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func expandShellDumpPath(rt *Runtime, raw string) string {
@@ -489,29 +511,6 @@ func expandShellDumpPath(rt *Runtime, raw string) string {
 		}
 		if h, err := os.UserHomeDir(); err == nil && h != "" {
 			return h
-		}
-		return ""
-	}
-	tempDir := func() string {
-		if rt != nil && rt.Env != nil {
-			for _, k := range []string{"TMPDIR", "TEMP", "TMP"} {
-				if v, ok := rt.Env.Lookup(k); ok && v != "" {
-					return v
-				}
-			}
-		}
-		return os.TempDir()
-	}
-	localAppDataDir := func() string {
-		if rt != nil && rt.Env != nil {
-			if v, ok := rt.Env.Lookup("LOCALAPPDATA"); ok && v != "" {
-				return v
-			}
-		} else if v := os.Getenv("LOCALAPPDATA"); v != "" {
-			return v
-		}
-		if h := homeDir(); h != "" {
-			return filepath.Join(h, "AppData", "Local")
 		}
 		return ""
 	}
@@ -538,19 +537,54 @@ func expandShellDumpPath(rt *Runtime, raw string) string {
 	if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
 		return joinExpandedTail(homeDir(), p[2:])
 	}
-	if m := envTmpPathRE.FindStringSubmatch(p); m != nil {
-		return joinExpandedTail(tempDir(), m[1])
-	}
-	if m := envHomePathRE.FindStringSubmatch(p); m != nil {
+	if m := envAutoHomeRE.FindStringSubmatch(p); m != nil {
 		return joinExpandedTail(homeDir(), m[1])
 	}
-	if m := envLocalAppPathRE.FindStringSubmatch(p); m != nil {
-		return joinExpandedTail(localAppDataDir(), m[1])
+	// Expand explicit env vars strictly by referenced name (fail-closed when unset).
+	if m := envNamedPathRE.FindStringSubmatch(p); m != nil {
+		isCaseInsensitiveSyntax := m[1] != "" || m[3] != "" || m[5] != ""
+		varName := m[2]
+		if varName == "" {
+			varName = m[4]
+		}
+		if varName == "" {
+			varName = m[5]
+		}
+		if base := lookupShellEnvVar(rt, varName, runtime.GOOS == "windows" || isCaseInsensitiveSyntax); base != "" {
+			return joinExpandedTail(base, m[6])
+		}
 	}
 	return p
 }
 
-func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, seg string, depth int, parentCtx shellDumpContext, db *store.DB) shellDumpResult {
+// Missing files produce no dump only when the target is known before execution.
+func isConcretePowerShellPath(rt *Runtime, raw, expanded string) bool {
+	if !filepath.IsAbs(expanded) || strings.HasPrefix(expanded, "//") || strings.HasPrefix(expanded, `\\`) {
+		return false
+	}
+	literal := psEnvPrefixRE.ReplaceAllStringFunc(strings.TrimSpace(raw), func(ref string) string {
+		m := psEnvPrefixRE.FindStringSubmatch(ref)
+		name := m[1]
+		if name == "" {
+			name = m[2]
+		}
+		if base := lookupShellEnvVar(rt, name, true); base != "" {
+			return base + m[3]
+		}
+		return ref
+	})
+	if strings.ContainsAny(literal, "$%`,?#*[]") {
+		return false
+	}
+	normLit := filepath.Clean(strings.ReplaceAll(literal, `\`, string(filepath.Separator)))
+	normExp := filepath.Clean(expanded)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(normLit, normExp)
+	}
+	return normLit == normExp
+}
+
+func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confirmScope pathutil.Abs, seg string, depth int, standalone bool, parentCtx shellDumpContext, db *store.DB) shellDumpResult {
 	cleanCmd := strings.TrimSpace(seg)
 	if cleanCmd == "" {
 		return shellDumpResult{}
@@ -659,6 +693,7 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 
 	hasFilteredLoopPipe := filteredLoopPipeRE.MatchString(unquotedNoStderr) || parentCtx.hasOuterSummaryLimiter
 
+	isPowerShellDumpVerb := verb == "get-content" || verb == "gc"
 	maxBytes := int64(rt.Config.ShellDumpMaxBytes)
 	var cumulativeNonExemptBytes int64
 	for _, rawTarget := range rawTargets {
@@ -670,9 +705,15 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, sessionID string, confir
 		var maxNonExemptSize int64
 		sawNonExempt := false
 		if cleanTarget != "" {
-			for _, absPath := range resolveDumpTargetCandidates(effectiveCwd, cleanTarget, verb) {
+			cands := resolveDumpTargetCandidates(effectiveCwd, cleanTarget, verb)
+			for _, absPath := range cands {
 				info, sErr := os.Stat(string(absPath))
 				if sErr != nil {
+					if errors.Is(sErr, os.ErrNotExist) && standalone && isPowerShellDumpVerb &&
+						len(rawTargets) == 1 && len(cands) == 1 &&
+						isConcretePowerShellPath(rt, rawTarget, cleanTarget) {
+						return shellDumpResult{}
+					}
 					continue
 				}
 				checked = true
@@ -2304,11 +2345,11 @@ func parsePowerShellHashtableEntries(inner string) ([]string, bool) {
 }
 
 func extractNestedShellCommands(seg string) []nestedShellCmd {
-	nested, _ := extractNestedShellCommandsWithMeta(seg, 0)
+	nested, _ := extractNestedShellCommandsWithMeta(seg, "", 0)
 	return nested
 }
 
-func extractNestedShellCommandsWithMeta(seg string, baseDepth int) ([]nestedShellCmd, wrapperMeta) {
+func extractNestedShellCommandsWithMeta(seg, downstreamTail string, baseDepth int) ([]nestedShellCmd, wrapperMeta) {
 	var nested []nestedShellCmd
 	var meta wrapperMeta
 	pushNested := func(inner string, ctx shellDumpContext, itemBaseDepth int) {
@@ -2510,7 +2551,7 @@ func extractNestedShellCommandsWithMeta(seg string, baseDepth int) ([]nestedShel
 						if braceKind == "hashtable" {
 							beforeBrace = seg[:i-1]
 						}
-						afterBrace := seg[closeBrace:]
+						afterBrace := seg[closeBrace:] + downstreamTail
 						isScalarOutput := scalarOutputAfterRE.MatchString(afterBrace)
 						isOuterLimitedPipe := outerLimitedPipeAfterRE.MatchString(afterBrace) && hasBoundedPipeLimiter(afterBrace)
 						isCapturedExpr := isScalarOutput || isOuterLimitedPipe || psBraceCaptureRE.MatchString(beforeBrace)
@@ -2541,7 +2582,7 @@ func extractNestedShellCommandsWithMeta(seg string, baseDepth int) ([]nestedShel
 				inner := strings.TrimSpace(seg[i+1 : closeParen-1])
 				if inner != "" {
 					beforeParen := seg[:i]
-					afterParen := seg[closeParen:]
+					afterParen := seg[closeParen:] + downstreamTail
 					isScalarOutput := scalarOutputAfterRE.MatchString(afterParen)
 					isOuterLimitedPipe := outerLimitedPipeAfterRE.MatchString(afterParen) && hasBoundedPipeLimiter(afterParen)
 					isCapturedExpr := isScalarOutput ||

@@ -337,9 +337,16 @@ func TestHooksRespectInjectedEnvOverProcessEnv(t *testing.T) {
 	if strings.Contains(got, "should-not-leak") {
 		t.Fatalf("expandHookPath leaked process LOCALAPPDATA: %q", got)
 	}
-	want := filepath.Join("/fake/home", "AppData", "Local", "pkg", "file.txt")
+	// Upstream bf003bb / B5: explicit env vars expand strictly by referenced name (fail-closed when unset).
+	want := `%LOCALAPPDATA%\pkg\file.txt`
 	if got != want {
 		t.Fatalf("expandHookPath=%q, want %q", got, want)
+	}
+	if homeGot := expandShellDumpPath(rt, `~/pkg/file.txt`); homeGot != filepath.Join("/fake/home", "pkg", "file.txt") {
+		t.Fatalf("tilde expansion broken: got %q", homeGot)
+	}
+	if autoHomeGot := expandShellDumpPath(rt, `$HOME/pkg/file.txt`); autoHomeGot != filepath.Join("/fake/home", "pkg", "file.txt") {
+		t.Fatalf("$HOME expansion broken: got %q", autoHomeGot)
 	}
 }
 
@@ -2760,7 +2767,7 @@ func TestEnvSSplitStateSpanBoundary(t *testing.T) {
 			}
 		}
 		nestedCmd := `env -S "FOO=1 env -u 'a\\''" -u 'b\' -C '` + sensDir + `' sh -c 'cat only_in_other.txt'`
-		nested, nmeta := extractNestedShellCommandsWithMeta(nestedCmd, 0)
+		nested, nmeta := extractNestedShellCommandsWithMeta(nestedCmd, "", 0)
 		if len(nested) != 1 || nested[0].command != "cat only_in_other.txt" {
 			t.Fatalf("nested = %+v, want [cat only_in_other.txt]", nested)
 		}

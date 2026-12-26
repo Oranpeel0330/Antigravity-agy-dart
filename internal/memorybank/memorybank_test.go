@@ -345,3 +345,64 @@ func TestTryAcquireReclaimGuardRespectsFreshPayloadTimestamp(t *testing.T) {
 		t.Fatalf("expected winner token in guard file, got %q err=%v", string(raw), err)
 	}
 }
+
+func TestB1LockTOCTOUAndSymlinkEscapeSafety(t *testing.T) {
+	tmp := t.TempDir()
+	memDir := filepath.Join(tmp, "mem")
+	outsideDir := filepath.Join(tmp, "outside")
+	if err := os.MkdirAll(filepath.Join(memDir, TopicsDirname), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	bank, err := New(memDir, WithLockTimeout(500*time.Millisecond))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	lockPath := filepath.Join(memDir, LockFilename)
+	normLock := strings.ToLower(filepath.Clean(lockPath))
+
+	// Simulate .memory.lock disappearing with ENOENT right during EvalSymlinks.
+	injected := false
+	bank.evalSymlinksFn = func(p string) (string, error) {
+		if !injected && strings.ToLower(filepath.Clean(p)) == normLock {
+			injected = true
+			_ = os.Remove(lockPath)
+			return "", os.ErrNotExist
+		}
+		return filepath.EvalSymlinks(p)
+	}
+	if err := os.WriteFile(lockPath, []byte(`{"pid":99999999,"token":"vanishing","acquiredAt":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rel, err := bank.acquireLock()
+	if !injected {
+		t.Fatal("expected TOCTOU fault to fire")
+	}
+	if err != nil {
+		t.Fatalf("acquireLock must survive ENOENT TOCTOU, got %v", err)
+	}
+	rel()
+
+	// Real symlink escape inside memoryRoot MUST be rejected.
+	escapedSub := filepath.Join(memDir, TopicsDirname, "escaped")
+	if err := os.Symlink(outsideDir, escapedSub); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	bank.evalSymlinksFn = nil
+	if _, err := bank.UpdateWithCAS(TopicsDirname+"/escaped/pwn.md", nil, func(FileState) (string, bool, error) {
+		return "# pwn\n", true, nil
+	}); !errors.Is(err, ErrUnsafePath) {
+		t.Fatalf("expected ErrUnsafePath for symlink escape inside memoryRoot, got %v", err)
+	}
+
+	// Direct symlink at memoryRoot itself MUST be rejected.
+	directLink := filepath.Join(tmp, "direct-mem-link")
+	if err := os.Symlink(memDir, directLink); err == nil {
+		if _, err := New(directLink); !errors.Is(err, ErrInvalidRoot) {
+			t.Fatalf("expected ErrInvalidRoot for direct symlink root, got %v", err)
+		}
+	}
+}
