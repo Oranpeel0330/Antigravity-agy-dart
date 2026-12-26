@@ -2,11 +2,14 @@ package contexttools
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"agy-dart/internal/filters"
 	"agy-dart/internal/mcp"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/sandbox"
@@ -42,7 +45,7 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_execute): %v", err)
 	}
-	snap := d.snapshot()
+	snap := d.snapshotFor(string(cr.Logical()))
 	sessionID, _ := d.resolveSession(c, cr, true, args.SessionID, "")
 
 	expandedFile := strings.TrimSpace(args.File)
@@ -54,12 +57,25 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 		}
 		absFile = filepath.Clean(absFile)
 		realFile := absFile
-		if resolved, rErr := filepath.EvalSymlinks(absFile); rErr == nil {
+		if denySensitiveFor(snap) {
+			resolved, rErr := filepath.EvalSymlinks(absFile)
+			if rErr != nil {
+				isSymlink := false
+				if fi, lErr := os.Lstat(absFile); lErr == nil && fi.Mode()&os.ModeSymlink != 0 {
+					isSymlink = true
+				}
+				if !errors.Is(rErr, os.ErrNotExist) || isSymlink {
+					return mcp.Errorf("Tool error (ctx_execute): Blocked executing %q because symlink resolution failed under sensitive file guard: %v.", filepath.Base(absFile), rErr)
+				}
+			} else {
+				realFile = resolved
+			}
+		} else if resolved, rErr := filepath.EvalSymlinks(absFile); rErr == nil {
 			realFile = resolved
 		}
 		if (security.IsSensitivePath(absFile) || security.IsSensitivePath(realFile)) &&
-			strings.EqualFold(snap.SensitiveFileGuard, "deny") {
-			return mcp.Errorf("Tool error (ctx_execute): Blocked executing sensitive file %q because sensitiveFileGuard is set to 'deny'.", filepath.Base(absFile))
+			denySensitiveFor(snap) {
+			return mcp.Errorf("Tool error (ctx_execute): Blocked executing sensitive file %q because %s.", filepath.Base(absFile), snap.SensitiveFileGuardReason())
 		}
 		expandedFile = absFile
 	}
@@ -96,6 +112,18 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 		timeout = req
 	}
 
+	db, dbErr := d.openStore()
+	var execSnap *sandbox.ExecutionSnapshot
+	if dbErr == nil && db != nil {
+		execSnap = sandbox.NewExecutionSnapshot(&dbSnapshotSink{
+			ctx:       ctx,
+			db:        db,
+			sessionID: sessionID,
+			worktree:  string(cr.Logical()),
+		})
+		defer execSnap.Stop()
+	}
+
 	start := d.now()
 	out, runErr := sandbox.Run(ctx, sandbox.Job{
 		Language:     lang,
@@ -105,8 +133,12 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 		Dir:          cr.Logical(),
 		Timeout:      timeout,
 		EnvAllowlist: snap.ExecEnvAllowlist,
+		Snapshot:     execSnap,
 	})
-	if runErr != nil && out.Stderr == "" && out.Stdout == "" {
+	if execSnap != nil {
+		execSnap.EndCommand()
+	}
+	if runErr != nil && !out.TimedOut && out.ExitCode < 0 && out.Stderr == "" && out.Stdout == "" {
 		return mcp.Errorf("Tool error (ctx_execute): %v", runErr)
 	}
 
@@ -129,6 +161,7 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 	rawCombined += timeoutHint
 
+	rawCombined = filters.StripANSIAndProgress(rawCombined)
 	fullOutput := rawCombined
 	redactedCount := out.PEMRedactions
 	if snap.SecretRedaction {
@@ -159,7 +192,6 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 		label = fmt.Sprintf("%s script (%dms)", lang.String(), elapsedMs)
 	}
 
-	db, dbErr := d.openStore()
 	var sourceID string
 	var deduplicated bool
 	if dbErr == nil && db != nil && fullBytes > 0 {
@@ -179,6 +211,11 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 			}
 			return iErr
 		})
+		if execSnap != nil && sourceID != "" {
+			execSnap.Discard()
+		}
+	} else if execSnap != nil {
+		execSnap.Discard()
 	}
 
 	previewCap := execPreviewBytes * 2
@@ -190,9 +227,9 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 	crushedJSON := false
 	truncated := false
 	if fullBytes > previewCap {
-		if !out.Truncated && IsJSONLike(fullOutput) {
-			if crushed, ok := CrushJSONWithOptions(fullOutput, CrushOptions{
-				MaxBytes:         minInt(previewCap, 6200),
+		if !out.Truncated && filters.IsJSONLike(fullOutput) {
+			if crushed, ok := filters.CrushJSONWithOptions(fullOutput, filters.CrushOptions{
+				MaxBytes:         min(previewCap, 6200),
 				SourceID:         sourceID,
 				CaptureTruncated: out.Truncated,
 				EmittedRawBytes:  emittedRawBytes,
@@ -202,7 +239,7 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 			}
 		}
 		if !crushedJSON {
-			returnedText = executionPreview(fullOutput, previewCap)
+			returnedText = executionPreviewForIntent(fullOutput, intent, previewCap)
 			truncated = true
 		}
 	}
@@ -290,7 +327,7 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_batch): %v", err)
 	}
-	snap := d.snapshot()
+	snap := d.snapshotFor(string(cr.Logical()))
 	sessionID, _ := d.resolveSession(c, cr, true, "", "")
 
 	timeout := time.Duration(snap.ExecTimeoutMs) * time.Millisecond
@@ -298,20 +335,69 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 		timeout = 30 * time.Second
 	}
 
+	var cmdList []string
+	for _, cmd := range args.Commands {
+		if strings.TrimSpace(cmd) != "" {
+			cmdList = append(cmdList, cmd)
+		}
+	}
+	if len(cmdList) == 0 {
+		return mcp.Errorf("Tool error (ctx_batch): 'commands' must contain at least one non-empty command")
+	}
+
+	db, dbErr := d.openStore()
+	var batchSnap *sandbox.ExecutionSnapshot
+	if dbErr == nil && db != nil {
+		batchSnap = sandbox.NewExecutionSnapshot(&dbSnapshotSink{
+			ctx:       ctx,
+			db:        db,
+			sessionID: sessionID,
+			worktree:  string(cr.Logical()),
+		})
+		defer batchSnap.Stop()
+	}
+
 	var sections []string
 	var captureDelta int64
 	pemRedactions := 0
-	for _, cmd := range args.Commands {
-		if strings.TrimSpace(cmd) == "" {
-			continue
+	failures := 0
+	firstFailure := ""
+	for i, cmd := range cmdList {
+		res, runErr := sandbox.Run(ctx, sandbox.Job{
+			Language:     sandbox.Shell,
+			Code:         cmd,
+			Dir:          cr.Logical(),
+			Timeout:      timeout,
+			EnvAllowlist: snap.ExecEnvAllowlist,
+			Snapshot:     batchSnap,
+		})
+		if batchSnap != nil {
+			batchSnap.EndCommand()
 		}
-		res, _ := sandbox.ShellExec(ctx, cmd, cr.Logical(), timeout)
+		isSpawnErr := runErr != nil && !res.TimedOut && res.ExitCode == 0
+		if isSpawnErr {
+			failures++
+			if firstFailure == "" {
+				firstFailure = fmt.Sprintf("command %d (spawn error: %v)", i+1, runErr)
+			}
+		} else if !res.OK || res.ExitCode != 0 {
+			failures++
+			if firstFailure == "" {
+				firstFailure = fmt.Sprintf("command %d (exit: %d)", i+1, res.ExitCode)
+			}
+		}
 		pemRedactions += res.PEMRedactions
-		sec := fmt.Sprintf("=== Command: %s (exit: %d) ===\n%s", cmd, res.ExitCode, res.Stdout)
+		var sec string
+		if isSpawnErr {
+			sec = fmt.Sprintf("=== Command: %s (spawn error: %v) ===\n%s", cmd, runErr, res.Stdout)
+		} else {
+			sec = fmt.Sprintf("=== Command: %s (exit: %d) ===\n%s", cmd, res.ExitCode, res.Stdout)
+		}
 		if res.Stderr != "" {
 			sec += "\n[stderr]\n" + res.Stderr
 		}
 		sec += "\n"
+		sec = filters.StripANSIAndProgress(sec)
 		if snap.SecretRedaction {
 			var hits int
 			sec, hits = security.Redact(sec)
@@ -335,7 +421,6 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 		executionReceipt = randomReceiptHex()
 	}
 
-	db, dbErr := d.openStore()
 	var sourceID string
 	var deduplicated bool
 	if dbErr == nil && db != nil && len(combined) > 0 {
@@ -345,7 +430,7 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 				Worktree:  string(cr.Logical()),
 				Agent:     "antigravity",
 				Kind:      "batch",
-				Label:     fmt.Sprintf("batch: %d commands", len(args.Commands)),
+				Label:     fmt.Sprintf("batch: %d commands", len(cmdList)),
 				Content:   combined,
 				Dedup:     !anon,
 			})
@@ -355,10 +440,19 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 			}
 			return iErr
 		})
+		if batchSnap != nil && sourceID != "" {
+			batchSnap.Discard()
+		}
+	} else if batchSnap != nil {
+		batchSnap.Discard()
 	}
 
 	var returnedContent string
 	batchTruncated := false
+	var notices []string
+	if failures > 0 {
+		notices = append(notices, fmt.Sprintf("[%d failed, first %s]", failures, firstFailure))
+	}
 	if len(args.Queries) > 0 && dbErr == nil && db != nil && sourceID != "" {
 		sRes, sErr := db.Search(store.SearchQuery{
 			Queries:   []string(args.Queries),
@@ -368,22 +462,35 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 		})
 		if sErr == nil {
 			var parts []string
-			sep := "\n\n---\n\n"
-			rem := maxInlinePreview
 			for _, h := range sRes.Hits {
-				part := fmt.Sprintf("[ord %d] %s", h.Ord, h.Snippet)
-				cost := len(part)
-				if len(parts) > 0 {
-					cost += len(sep)
-				}
-				if cost > rem {
+				parts = append(parts, fmt.Sprintf("[ord %d] %s", h.Ord, h.Snippet))
+			}
+			sep := "\n\n---\n\n"
+			for {
+				var curNotices []string
+				curNotices = append(curNotices, notices...)
+				if len(parts) < sRes.TotalMatches {
 					batchTruncated = true
+					curNotices = append(curNotices, fmt.Sprintf(
+						"[Showing %d of %d matches. Repeat the same queries with ctx_search(queries: %q, sourceId: %q, offset: %d)]",
+						len(parts), sRes.TotalMatches, []string(args.Queries), sourceID, len(parts),
+					))
+				}
+				candidate := strings.Join(parts, sep)
+				if len(curNotices) > 0 {
+					if candidate != "" {
+						candidate += "\n\n"
+					}
+					candidate += strings.Join(curNotices, "\n")
+				}
+				if len(candidate) <= maxInlinePreview-400 || len(parts) == 0 {
+					returnedContent = candidate
 					break
 				}
-				parts = append(parts, part)
-				rem -= cost
+				parts = parts[:len(parts)-1]
 			}
-			returnedContent = strings.Join(parts, sep)
+		} else if len(notices) > 0 {
+			returnedContent = strings.Join(notices, "\n")
 		}
 	} else {
 		want := make([]int, len(sections))
@@ -404,10 +511,15 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 		if totalWant > execPreviewBytes*2 {
 			batchTruncated = true
 		}
-	}
-
-	if batchTruncated && sourceID != "" {
-		returnedContent += fmt.Sprintf("\n\n... [truncated to stay <=8.8 KB inline; use ctx_search(queries: [...], sourceId: %q) to query captured output]", sourceID)
+		if len(notices) > 0 {
+			if returnedContent != "" {
+				returnedContent += "\n\n"
+			}
+			returnedContent += strings.Join(notices, "\n")
+		}
+		if batchTruncated && sourceID != "" {
+			returnedContent += fmt.Sprintf("\n\n... [truncated to stay <=8.8 KB inline; use ctx_search(queries: [...], sourceId: %q) to query captured output]", sourceID)
+		}
 	}
 
 	returnedBytes := len(returnedContent)
@@ -421,7 +533,7 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 				Tool:             "ctx_batch",
 				ExecutionReceipt: executionReceipt,
 				SourceID:         sourceID,
-				OK:               true,
+				OK:               failures == 0,
 				Bytes:            int(totalRawBytes),
 				Body:             returnedContent,
 				SandboxBytes:     int(totalRawBytes),
@@ -436,7 +548,7 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 		fields = append(fields, stablejson.Field{Key: "executionReceipt", Value: executionReceipt})
 	}
 	fields = append(fields,
-		stablejson.Field{Key: "commandsRun", Value: len(args.Commands)},
+		stablejson.Field{Key: "commandsRun", Value: len(cmdList)},
 		stablejson.Field{Key: "sourceId", Value: nullableStr(sourceID)},
 		stablejson.Field{Key: "deduplicated", Value: deduplicated},
 		stablejson.Field{Key: "rawBytes", Value: totalRawBytes},

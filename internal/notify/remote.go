@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"agy-dart/internal/lazyre"
 	"bytes"
 	"context"
 	"crypto/hmac"
@@ -21,7 +22,6 @@ import (
 	"strings"
 	"time"
 
-	"agy-dart/internal/lazyre"
 	"agy-dart/internal/security"
 	"agy-dart/internal/utf8cap"
 )

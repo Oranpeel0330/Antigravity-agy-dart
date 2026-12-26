@@ -169,8 +169,7 @@ func (c *CopyActionController) Trigger(btn FlashButtonID, state *IslandState, ha
 
 	if state.IsDemoMode {
 		if c.pending {
-			c.pending = false
-			c.activeOpSeq = 0
+			c.clearActive()
 			eff.StopDeadlineTimer = true
 		}
 		c.nextOpSeq++
@@ -334,16 +333,7 @@ func (c *CopyActionController) OnHTTPResponse(opSeq int, snap map[string]any, st
 			finishError("copyErr")
 			return eff
 		}
-		if confirmedVal, present := snap["confirmedConversation"]; present && !jAsBool(confirmedVal, false) {
-			finishError("copyFail")
-			return eff
-		}
 		md, ok := jsonString(snap["markdown"])
-		if !ok || trimASCII(md) == "" {
-			if briefObj, briefOK := jsonObject(snap["brief"]); briefOK {
-				md, ok = jsonString(briefObj["markdown"])
-			}
-		}
 		if !ok || trimASCII(md) == "" {
 			finishError("copyErr")
 			return eff
@@ -357,10 +347,6 @@ func (c *CopyActionController) OnHTTPResponse(opSeq int, snap map[string]any, st
 		}
 		if !scopeMatches() {
 			finishError("copyErr")
-			return eff
-		}
-		if confirmedVal, present := snap["confirmedConversation"]; present && !jAsBool(confirmedVal, false) {
-			finishError("copyFail")
 			return eff
 		}
 		cmd := ""

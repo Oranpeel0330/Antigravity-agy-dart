@@ -453,3 +453,226 @@ func TestMainJSONOutput(t *testing.T) {
 		t.Fatalf("unexpected Main result: %+v", res)
 	}
 }
+
+func TestOptInBinShimInstallAndUninstall(t *testing.T) {
+	ctx := context.Background()
+	env, srcBin := testEnvAndSourceBin(t)
+	defaultShimDir := filepath.Join(env.HomeDir, ".local", "bin")
+
+	// 1. Strictly opt-in: without --bin-shim, ~/.local/bin must NOT be created or touched.
+	if _, err := Install(ctx, env, Options{Targets: []TargetName{TargetAgy}, SourceBinary: srcBin}); err != nil {
+		t.Fatalf("Install without BinShim: %v", err)
+	}
+	if _, err := os.Stat(defaultShimDir); !os.IsNotExist(err) {
+		t.Fatalf("expected %s to remain untouched when BinShim is false", defaultShimDir)
+	}
+
+	// 2. With BinShim: true (default ~/.local/bin), creates shims with marker.
+	res, err := Install(ctx, env, Options{Targets: []TargetName{TargetAgy}, BinShim: true, SourceBinary: srcBin})
+	if err != nil {
+		t.Fatalf("Install with BinShim: %v", err)
+	}
+	if !res.OK || res.Changed == 0 {
+		t.Fatalf("unexpected Install result: %+v", res)
+	}
+	for _, name := range shimFileNamesForOS() {
+		p := filepath.Join(defaultShimDir, name)
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("expected shim %s to exist: %v", p, err)
+		}
+		if !strings.Contains(string(raw), binShimMarker) {
+			t.Fatalf("shim %s missing marker %q: %s", p, binShimMarker, string(raw))
+		}
+	}
+
+	// 3. Uninstall with BinShim: true removes only marker-bearing shims.
+	if _, err := Uninstall(ctx, env, Options{Targets: []TargetName{TargetAgy}, BinShim: true}); err != nil {
+		t.Fatalf("Uninstall with BinShim: %v", err)
+	}
+	for _, name := range shimFileNamesForOS() {
+		p := filepath.Join(defaultShimDir, name)
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected shim %s to be removed on Uninstall --bin-shim", p)
+		}
+	}
+
+	// 4. Custom --bin-shim-dir: refuse to overwrite non-agy-dart file, and uninstall must NOT remove foreign file.
+	customDir := filepath.Join(t.TempDir(), "custom-bin")
+	if err := os.MkdirAll(customDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	foreignPath := filepath.Join(customDir, shimFileNamesForOS()[0])
+	foreignContent := "#!/bin/sh\necho keep-me\n"
+	if err := os.WriteFile(foreignPath, []byte(foreignContent), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Install(ctx, env, Options{
+		Targets:      []TargetName{TargetAgy},
+		BinShim:      true,
+		BinShimDir:   customDir,
+		SourceBinary: srcBin,
+	})
+	if err == nil || !strings.Contains(err.Error(), "refusing to overwrite") {
+		t.Fatalf("expected refusal to overwrite foreign file, got %v", err)
+	}
+	gotForeign, _ := os.ReadFile(foreignPath)
+	if string(gotForeign) != foreignContent {
+		t.Fatalf("foreign file was modified: %q", string(gotForeign))
+	}
+
+	if _, err := Uninstall(ctx, env, Options{
+		Targets:    []TargetName{TargetAgy},
+		BinShim:    true,
+		BinShimDir: customDir,
+	}); err != nil {
+		t.Fatalf("Uninstall --bin-shim with foreign file: %v", err)
+	}
+	gotForeign, err = os.ReadFile(foreignPath)
+	if err != nil || string(gotForeign) != foreignContent {
+		t.Fatalf("uninstall must NEVER remove non-agy-dart file: err=%v content=%q", err, string(gotForeign))
+	}
+}
+
+func TestDoctorFilterDiagnosticsGlobalProjectDedupAndSanitize(t *testing.T) {
+	env, srcBin := testEnvAndSourceBin(t)
+	ctx := context.Background()
+	if _, err := Install(ctx, env, Options{Targets: []TargetName{TargetAgy}, SourceBinary: srcBin}); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+
+	projDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(projDir, ".agy-dart"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(env.HomeDir, ".agy-dart"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Project filters with 7 rejected rules (tests 5-item cap + sanitization).
+	projFilters := `{
+  "rules": [
+    {"id": "good-proj", "match": "^projtool\\b"},
+    {"id": "bad1", "match": "[unclosed"},
+    {"id": "bad2", "match": "[unclosed"},
+    {"id": "bad3", "match": "[unclosed"},
+    {"id": "bad4", "match": "[unclosed"},
+    {"id": "bad5", "match": "[unclosed"},
+    {"id": "bad6", "match": "[unclosed"},
+    {"id": "bad7", "match": "[unclosed"}
+  ]
+}`
+	if err := os.WriteFile(filepath.Join(projDir, ".agy-dart", "filters.json"), []byte(projFilters), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	globalFilters := `{"rules":[{"id":"good-global","match":"^gtool\\b"}]}`
+	if err := os.WriteFile(filepath.Join(env.HomeDir, ".agy-dart", "filters.json"), []byte(globalFilters), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	envProj := env
+	envProj.CwdDir = projDir
+	rep, err := Doctor(ctx, envProj, Options{Targets: []TargetName{TargetAgy}})
+	if err != nil {
+		t.Fatalf("Doctor: %v", err)
+	}
+	if rep.ProjectFilters == nil || !rep.ProjectFilters.Exists || rep.ProjectFilters.LoadedCount != 1 || rep.ProjectFilters.RejectedCount != 7 {
+		t.Fatalf("unexpected ProjectFilters: %+v", rep.ProjectFilters)
+	}
+	if rep.GlobalFilters == nil || !rep.GlobalFilters.Exists || rep.GlobalFilters.LoadedCount != 1 {
+		t.Fatalf("unexpected GlobalFilters: %+v", rep.GlobalFilters)
+	}
+
+	// CLI Main text output prints both sections and caps rejected at 5 with "+2 more".
+	var out, errBuf bytes.Buffer
+	code := Main(proc.Stdio{Out: &out, Err: &errBuf}, envProj, Options{Action: ActionDoctor, Targets: []TargetName{TargetAgy}, SourceBinary: srcBin})
+	if code != 0 {
+		t.Fatalf("Main doctor exit=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
+	}
+	txt := out.String()
+	if !strings.Contains(txt, "Project filters : 1 loaded, 7 rejected") {
+		t.Fatalf("missing Project filters summary:\n%s", txt)
+	}
+	if !strings.Contains(txt, "(+2 more rejected; pass --json for full list)") {
+		t.Fatalf("expected 5-item cap notice:\n%s", txt)
+	}
+	if !strings.Contains(txt, "Global filters  : 1 loaded, 0 rejected") {
+		t.Fatalf("missing Global filters summary:\n%s", txt)
+	}
+
+	// When cwd == HOME, Global filters section is deduped in text output.
+	out.Reset()
+	errBuf.Reset()
+	envHome := env
+	envHome.CwdDir = env.HomeDir
+	code = Main(proc.Stdio{Out: &out, Err: &errBuf}, envHome, Options{Action: ActionDoctor, Targets: []TargetName{TargetAgy}, SourceBinary: srcBin})
+	if code != 0 {
+		t.Fatalf("Main doctor at home exit=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
+	}
+	if strings.Contains(out.String(), "Global filters") {
+		t.Fatalf("expected Global filters section deduped when cwd == HOME:\n%s", out.String())
+	}
+}
+
+func TestApplySavesJournalOnlyForSucceededMutations(t *testing.T) {
+	dir := t.TempDir()
+	okPath := pathutil.Abs(filepath.Join(dir, "ok.txt"))
+	blocker := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	failPath := pathutil.Abs(filepath.Join(blocker, "child.txt"))
+	laterPath := pathutil.Abs(filepath.Join(dir, "later.txt"))
+	jPath := pathutil.Abs(filepath.Join(dir, "journal.json"))
+
+	changes := []Change{
+		{Path: okPath, Kind: ChangeCreate, After: []byte("ok"), Mode: 0o600, OwnedNew: true},
+		{Path: failPath, Kind: ChangeCreate, After: []byte("fail"), Mode: 0o600, OwnedNew: true},
+		{Path: laterPath, Kind: ChangeCreate, After: []byte("later"), Mode: 0o600, OwnedNew: true},
+	}
+
+	j := NewJournal()
+	if err := Apply(context.Background(), changes, j, jPath); err == nil {
+		t.Fatalf("expected mid-apply error when parent path is a regular file")
+	}
+
+	loaded, err := LoadJournal(jPath)
+	if err != nil {
+		t.Fatalf("LoadJournal after partial apply: %v", err)
+	}
+	if _, hasOK := loaded.Files[normFileKey(okPath)]; !hasOK {
+		t.Fatalf("expected succeeded file recorded in journal: %+v", loaded.Files)
+	}
+	if _, hasFail := loaded.Files[normFileKey(failPath)]; hasFail {
+		t.Fatalf("failed file must not be recorded in journal: %+v", loaded.Files)
+	}
+	if _, hasLater := loaded.Files[normFileKey(laterPath)]; hasLater {
+		t.Fatalf("unapplied later file must not be recorded in journal: %+v", loaded.Files)
+	}
+	if _, err := os.Stat(string(laterPath)); !os.IsNotExist(err) {
+		t.Fatalf("later file must not have been written after failure")
+	}
+
+	// Verify ChangeDelete is retained in journal if removal fails.
+	dirPath := pathutil.Abs(filepath.Join(dir, "nonempty-dir"))
+	if err := os.MkdirAll(filepath.Join(string(dirPath), "inside"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	delJ := NewJournal()
+	delJ.Files[normFileKey(dirPath)] = JournalEntry{Path: string(dirPath), Kind: "create", OwnedNew: true}
+	delJPath := pathutil.Abs(filepath.Join(dir, "del-journal.json"))
+	if err := Apply(context.Background(), []Change{{Path: dirPath, Kind: ChangeDelete}}, delJ, delJPath); err == nil {
+		t.Fatalf("expected error deleting non-empty directory")
+	}
+	if _, stillTracked := delJ.Files[normFileKey(dirPath)]; !stillTracked {
+		t.Fatalf("failed delete must stay tracked in journal")
+	}
+}
+
+func TestDSHDesiredCheckedSurfacesInvalidProfile(t *testing.T) {
+	home := pathutil.Abs(t.TempDir())
+	l := Layout{Home: home, Runtime: pathutil.Abs(filepath.Join(string(home), ".agy-dart"))}
+	if _, err := (dshTarget{}).desiredChecked(l, Options{Profile: "../escape"}); err == nil {
+		t.Fatalf("expected invalid DSH profile error from desiredChecked")
+	}
+}

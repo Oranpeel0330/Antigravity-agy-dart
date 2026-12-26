@@ -1,10 +1,13 @@
 package index
 
 import (
+	"agy-dart/internal/ignore"
+	"agy-dart/internal/pathutil"
+	"agy-dart/internal/security"
+	"agy-dart/internal/utf8cap"
 	"bytes"
-	"crypto/sha256"
+	"context"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"hash/fnv"
 	"io"
@@ -19,15 +22,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"agy-dart/internal/ignore"
-	"agy-dart/internal/pathutil"
 )
 
 const (
 	DefaultFullBudgetBytes = 48 * 1024 * 1024
 	DefaultMaxWorkspaces   = 4
 	MaxFileBytes           = 4 * 1024 * 1024
+	DefaultWalkTimeout     = 12 * time.Second
+	DefaultWalkMaxDirs     = 20_000
 	snapshotMagicV2        = "AGYFST02"
 	snapshotMagic          = "AGYFST03"
 )
@@ -44,10 +46,21 @@ type FileRecord struct {
 	AbsPath     pathutil.Abs
 	Size        int64
 	ModTime     int64
-	ChangeTime  int64
 	Sensitive   bool
 	HasNonASCII bool
+	Encoding    string
 	Content     []byte
+}
+
+type WalkOptions struct {
+	Timeout time.Duration
+	MaxDirs int
+}
+
+type WalkResult struct {
+	Files     []string
+	Matcher   *ignore.Matcher
+	Truncated bool
 }
 
 type Stats struct {
@@ -68,42 +81,30 @@ type fileStatKey struct {
 	size    int64
 }
 
-type ignoreStatKey struct {
-	modTime    int64
-	size       int64
-	changeTime int64
-}
-
-func ignoreStatChanged(prev, cur ignoreStatKey) bool {
-	if prev.modTime != cur.modTime || prev.size != cur.size {
-		return true
-	}
-	return prev.changeTime != 0 && cur.changeTime != 0 && prev.changeTime != cur.changeTime
-}
-
 type Workspace struct {
-	rebuildMu         sync.Mutex
-	mu                sync.RWMutex
-	id                uint64
-	root              pathutil.Abs
-	budgetBytes       int64
-	mode              Mode
-	files             []FileRecord
-	byRel             map[string]int
-	skippedBinary     map[string]fileStatKey
-	ignoreFiles       map[string]ignoreStatKey
-	postings          map[uint32][]uint32
-	nonASCIIFids      []uint32
-	asciiFoldFids     []uint32
-	orderDirty        bool
-	corpusBytes       int64
-	buildMs           float64
-	walkMs            float64
-	cacheHits         uint64
-	lastSeq           uint64
-	generation        uint64
-	snapHasChangeTime bool
-	matcher           *ignore.Matcher
+	rebuildMu      sync.Mutex
+	mu             sync.RWMutex
+	id             uint64
+	root           pathutil.Abs
+	budgetBytes    int64
+	mode           Mode
+	files          []FileRecord
+	byRel          map[string]int
+	skippedBinary  map[string]fileStatKey
+	postings       map[uint32][]uint32
+	nonASCIIFids   []uint32
+	asciiFoldFids  []uint32
+	orderDirty     bool
+	corpusBytes    int64
+	buildMs        float64
+	walkMs         float64
+	cacheHits      uint64
+	lastSeq        uint64
+	generation     uint64
+	matcher        *ignore.Matcher
+	watcher        *dirWatcher
+	buildFileReads int64
+	syncFileReads  atomic.Int64
 }
 
 var nextWorkspaceID atomic.Uint64
@@ -132,114 +133,51 @@ func NormalizeRoot(root pathutil.Abs) string {
 	return k
 }
 
-func isSensitivePath(relPosix string) bool {
-	base := strings.ToLower(path.Base(relPosix))
-	if base == ".env" || strings.HasPrefix(base, ".env.") {
-		return base != ".env.example" && base != ".env.template" && base != ".env.sample"
-	}
-	ext := path.Ext(base)
-	switch ext {
-	case ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore":
-		return true
-	}
-	if strings.HasPrefix(base, "id_rsa") || strings.HasPrefix(base, "id_ed25519") || strings.HasPrefix(base, "id_ecdsa") {
-		return true
-	}
-	return strings.Contains(base, "credentials") || strings.Contains(base, "secrets.")
-}
-
-const gitInfoExcludeRel = ".git/info/exclude"
-
-func statGitInfoExclude(root string) (ignoreStatKey, bool) {
-	abs := filepath.Join(root, ".git", "info", "exclude")
-	info, err := os.Stat(abs)
-	if err != nil || !info.Mode().IsRegular() {
-		return ignoreStatKey{}, false
-	}
-	return ignoreStatKey{
-		modTime:    info.ModTime().UnixNano(),
-		size:       info.Size(),
-		changeTime: fileChangeTime(abs, info),
-	}, true
-}
-
-func hasHiddenDirSegment(relPosix string) bool {
-	dir := path.Dir(relPosix)
-	if dir == "." || dir == "" {
-		return false
-	}
-	for _, seg := range strings.Split(dir, "/") {
-		if strings.HasPrefix(seg, ".") {
-			return true
-		}
-	}
-	return false
-}
-
-func collectIgnoreFiles(root string, matcher *ignore.Matcher) map[string]ignoreStatKey {
-	out := make(map[string]ignoreStatKey)
-	if key, ok := statGitInfoExclude(root); ok {
-		out[gitInfoExcludeRel] = key
-	}
-	pruned := ignore.Pruned(ignore.ProfileWalk)
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || p == root {
-			return nil
-		}
-		base := d.Name()
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return nil
-		}
-		relPosix := filepath.ToSlash(rel)
-		if d.IsDir() {
-			if _, skip := pruned[base]; skip || strings.HasPrefix(base, ".") || (matcher != nil && matcher.Ignored(relPosix, true)) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if ignore.IsIgnoreFile(base) {
-			if info, iErr := d.Info(); iErr == nil && info.Mode().IsRegular() {
-				out[relPosix] = ignoreStatKey{
-					modTime:    info.ModTime().UnixNano(),
-					size:       info.Size(),
-					changeTime: fileChangeTime(p, info),
-				}
-			}
-		}
-		return nil
-	})
-	return out
-}
-
 func WalkWorkspaceFiles(root pathutil.Abs, includeHidden bool) ([]string, *ignore.Matcher, error) {
-	rels, matcher, _, err := walkWorkspaceFilesAndIgnore(root, includeHidden, false)
-	return rels, matcher, err
+	res, err := WalkWorkspaceFilesCtx(context.Background(), root, includeHidden, WalkOptions{})
+	return res.Files, res.Matcher, err
 }
 
-func walkWorkspaceFilesAndIgnore(root pathutil.Abs, includeHidden, collectIgnore bool) ([]string, *ignore.Matcher, map[string]ignoreStatKey, error) {
+func WalkWorkspaceFilesCtx(ctx context.Context, root pathutil.Abs, includeHidden bool, opts WalkOptions) (WalkResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = DefaultWalkTimeout
+	}
+	maxDirs := opts.MaxDirs
+	if maxDirs <= 0 {
+		maxDirs = DefaultWalkMaxDirs
+	}
+	walkCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	absRoot, err := pathutil.Resolve("", string(root))
 	if err != nil {
-		return nil, nil, nil, err
+		return WalkResult{}, err
 	}
 	rootStr := string(absRoot)
 	matcher := ignore.Load(rootStr, ignore.ProfileWalk)
 	matcher.SetIncludeHidden(includeHidden)
 
-	var ignoreFiles map[string]ignoreStatKey
-	if collectIgnore {
-		ignoreFiles = make(map[string]ignoreStatKey)
-		if key, ok := statGitInfoExclude(rootStr); ok {
-			ignoreFiles[gitInfoExcludeRel] = key
-		}
-	}
-
 	var rels []string
+	dirsVisited := 0
+	truncated := false
 	err = filepath.WalkDir(rootStr, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkCtx.Err() != nil {
+			truncated = true
+			return filepath.SkipAll
+		}
 		if walkErr != nil {
 			return nil
 		}
 		if p == rootStr {
+			dirsVisited++
+			if dirsVisited > maxDirs {
+				truncated = true
+				return filepath.SkipAll
+			}
 			return nil
 		}
 		name := d.Name()
@@ -252,19 +190,15 @@ func walkWorkspaceFilesAndIgnore(root pathutil.Abs, includeHidden, collectIgnore
 			if matcher.Ignored(relPosix, true) {
 				return filepath.SkipDir
 			}
+			dirsVisited++
+			if dirsVisited > maxDirs {
+				truncated = true
+				return filepath.SkipAll
+			}
 			return nil
 		}
 		if !d.Type().IsRegular() {
 			return nil
-		}
-		if collectIgnore && ignore.IsIgnoreFile(name) && !hasHiddenDirSegment(relPosix) {
-			if info, iErr := d.Info(); iErr == nil && info.Mode().IsRegular() {
-				ignoreFiles[relPosix] = ignoreStatKey{
-					modTime:    info.ModTime().UnixNano(),
-					size:       info.Size(),
-					changeTime: fileChangeTime(p, info),
-				}
-			}
 		}
 		if !includeHidden && strings.HasPrefix(name, ".") {
 			return nil
@@ -276,7 +210,11 @@ func walkWorkspaceFilesAndIgnore(root pathutil.Abs, includeHidden, collectIgnore
 		return nil
 	})
 	sort.Strings(rels)
-	return rels, matcher, ignoreFiles, err
+	return WalkResult{
+		Files:     rels,
+		Matcher:   matcher,
+		Truncated: truncated,
+	}, err
 }
 
 func hasNonASCIIBytes(b []byte) bool {
@@ -289,6 +227,8 @@ func hasNonASCIIBytes(b []byte) bool {
 }
 
 var (
+	// Exhaustive set of non-ASCII UTF-8 runes that case-fold to ASCII under Go's
+	// unicode.SimpleFold / strings.ToLower: U+0130 ('İ'->'i'), U+017F ('ſ'->'s'), U+212A ('K'->'k').
 	utf8DottedCapI = []byte{0xc4, 0xb0}
 	utf8LongS      = []byte{0xc5, 0xbf}
 	utf8KelvinSign = []byte{0xe2, 0x84, 0xaa}
@@ -333,6 +273,9 @@ func asciiLower(b byte) byte {
 	return asciiLowerTab[b]
 }
 
+// trigramBitset accelerates per-file trigram deduplication for 7-bit ASCII trigrams
+// (128^3 = 2,097,152 bits = 256 KiB, resident in L2 cache) while tracking dirty words
+// so reset is O(unique trigrams in file) instead of clearing 256 KiB.
 type trigramBitset struct {
 	words [1 << 15]uint64
 	dirty []uint32
@@ -389,6 +332,10 @@ func extractFileTrigrams(b []byte, seen map[uint32]int, stamp int, dst map[uint3
 }
 
 func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
+	return buildWorkspaceInternal(root, budgetBytes, false)
+}
+
+func buildWorkspaceInternal(root pathutil.Abs, budgetBytes int64, enableWatch bool) (*Workspace, error) {
 	if budgetBytes <= 0 {
 		budgetBytes = DefaultBudgetFromEnv()
 	}
@@ -396,21 +343,27 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 	if err != nil {
 		return nil, err
 	}
+	var watcher *dirWatcher
+	if enableWatch {
+		watcher = startDirWatcher(absRoot)
+	}
 	t0 := time.Now()
-	rels, matcher, ignoreFiles, err := walkWorkspaceFilesAndIgnore(absRoot, false, true)
+	rels, matcher, err := WalkWorkspaceFiles(absRoot, false)
 	if err != nil {
+		if watcher != nil {
+			watcher.Close()
+		}
 		return nil, err
 	}
 	tWalk := time.Since(t0)
 
 	type fileMeta struct {
-		rel        string
-		abs        pathutil.Abs
-		size       int64
-		modTime    int64
-		changeTime int64
-		valid      bool
-		sensitive  bool
+		rel       string
+		abs       pathutil.Abs
+		size      int64
+		modTime   int64
+		valid     bool
+		sensitive bool
 	}
 	metas := make([]fileMeta, len(rels))
 	var totalEstimated int64
@@ -421,13 +374,12 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 			continue
 		}
 		metas[i] = fileMeta{
-			rel:        rel,
-			abs:        abs,
-			size:       st.Size(),
-			modTime:    st.ModTime().UnixNano(),
-			changeTime: fileChangeTime(string(abs), st),
-			valid:      true,
-			sensitive:  isSensitivePath(rel),
+			rel:       rel,
+			abs:       abs,
+			size:      st.Size(),
+			modTime:   st.ModTime().UnixNano(),
+			valid:     true,
+			sensitive: security.IsSensitivePath(rel),
 		}
 		totalEstimated += st.Size()
 	}
@@ -465,6 +417,7 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 	localMaps := make([]map[uint32][]uint32, workers)
 	localSkipped := make([]map[string]fileStatKey, workers)
 	var corpusBytes int64
+	var buildReads atomic.Int64
 	var bytesMu sync.Mutex
 	var wg sync.WaitGroup
 
@@ -479,35 +432,40 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 			var localBytes int64
 			for fid := range jobs {
 				m := metas[validIndices[fid]]
+				buildReads.Add(1)
 				data, readErr := os.ReadFile(string(m.abs))
 				if readErr != nil || len(data) == 0 || len(data) > MaxFileBytes {
 					continue
 				}
-				if ignore.LikelyBinary(data) {
-					if localSkipped[wid] == nil {
-						localSkipped[wid] = make(map[string]fileStatKey)
+				dec, decErr := utf8cap.DecodeText(data)
+				if decErr != nil {
+					if errors.Is(decErr, utf8cap.ErrBinaryFile) {
+						if localSkipped[wid] == nil {
+							localSkipped[wid] = make(map[string]fileStatKey)
+						}
+						localSkipped[wid][m.rel] = fileStatKey{modTime: m.modTime, size: m.size}
 					}
-					localSkipped[wid][m.rel] = fileStatKey{modTime: m.modTime, size: m.size}
 					continue
 				}
-				localBytes += int64(len(data))
+				textBytes := dec.Data
+				localBytes += int64(len(textBytes))
 				rec := FileRecord{
 					RelPosix:    m.rel,
 					AbsPath:     m.abs,
-					Size:        int64(len(data)),
+					Size:        m.size,
 					ModTime:     m.modTime,
-					ChangeTime:  m.changeTime,
 					Sensitive:   m.sensitive,
-					HasNonASCII: hasNonASCIIBytes(data),
+					HasNonASCII: hasNonASCIIBytes(textBytes),
+					Encoding:    dec.Encoding,
 				}
 				if keepContent {
-					rec.Content = data
+					rec.Content = textBytes
 				}
 				files[fid] = rec
-				if rec.HasNonASCII && hasASCIIFoldNonASCIIBytes(data) {
+				if rec.HasNonASCII && hasASCIIFoldNonASCIIBytes(textBytes) {
 					asciiFoldFlags[fid] = true
 				}
-				extractFileTrigramsFast(data, tb, seen, fid+1, lm, uint32(fid))
+				extractFileTrigramsFast(textBytes, tb, seen, fid+1, lm, uint32(fid))
 			}
 			bytesMu.Lock()
 			corpusBytes += localBytes
@@ -566,23 +524,70 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 	}
 
 	return &Workspace{
-		id:            nextWorkspaceID.Add(1),
-		root:          absRoot,
-		budgetBytes:   budgetBytes,
-		mode:          mode,
-		files:         compact,
-		byRel:         byRel,
-		skippedBinary: skippedBinary,
-		ignoreFiles:   ignoreFiles,
-		postings:      postings,
-		nonASCIIFids:  nonASCIIFids,
-		asciiFoldFids: asciiFoldFids,
-		corpusBytes:   corpusBytes,
-		buildMs:       float64(time.Since(t0).Microseconds()) / 1000.0,
-		walkMs:        float64(tWalk.Microseconds()) / 1000.0,
-		generation:    1,
-		matcher:       matcher,
+		id:             nextWorkspaceID.Add(1),
+		root:           absRoot,
+		budgetBytes:    budgetBytes,
+		mode:           mode,
+		files:          compact,
+		byRel:          byRel,
+		skippedBinary:  skippedBinary,
+		postings:       postings,
+		nonASCIIFids:   nonASCIIFids,
+		asciiFoldFids:  asciiFoldFids,
+		corpusBytes:    corpusBytes,
+		buildMs:        float64(time.Since(t0).Microseconds()) / 1000.0,
+		walkMs:         float64(tWalk.Microseconds()) / 1000.0,
+		generation:     1,
+		matcher:        matcher,
+		watcher:        watcher,
+		buildFileReads: buildReads.Load(),
 	}, nil
+}
+
+// StartWatch enables OS directory change monitoring on ws when supported while
+// Sync always runs a full StatSweep so async watcher lag cannot serve stale reads.
+func (ws *Workspace) StartWatch() bool {
+	if ws == nil {
+		return false
+	}
+	ws.mu.Lock()
+	if ws.watcher != nil {
+		ws.mu.Unlock()
+		return true
+	}
+	root := ws.root
+	ws.mu.Unlock()
+
+	w := startDirWatcher(root)
+	if w == nil {
+		return false
+	}
+	ws.mu.Lock()
+	if ws.watcher != nil {
+		ws.mu.Unlock()
+		w.Close()
+		return true
+	}
+	ws.watcher = w
+	ws.mu.Unlock()
+	// Drain before walking so events arriving during the walk remain queued for the next Sync.
+	_, _ = w.Drain()
+	_ = ws.syncFullWalk()
+	return true
+}
+
+// Close releases background watcher resources associated with ws.
+func (ws *Workspace) Close() {
+	if ws == nil {
+		return
+	}
+	ws.mu.Lock()
+	w := ws.watcher
+	ws.watcher = nil
+	ws.mu.Unlock()
+	if w != nil {
+		w.Close()
+	}
 }
 
 func (ws *Workspace) ID() uint64 {
@@ -729,6 +734,8 @@ func unionSorted(a, b []uint32) []uint32 {
 	return out
 }
 
+// intersectSorted computes the sorted intersection of a and b in-place into a[:0],
+// using 1976 Bentley-Yao galloping (exponential) search when len(b) >> len(a).
 func intersectSorted(a, b []uint32) []uint32 {
 	if len(a) == 0 || len(b) == 0 {
 		return a[:0]
@@ -797,15 +804,19 @@ func (ws *Workspace) ReadFreshContent(fid int) (FileRecord, []byte, bool) {
 	if err != nil || !st.Mode().IsRegular() || st.Size() > MaxFileBytes {
 		return rec, nil, false
 	}
-	if rec.Content != nil && st.Size() == rec.Size && st.ModTime().UnixNano() == rec.ModTime &&
-		(rec.ChangeTime == 0 || fileChangeTime(string(rec.AbsPath), st) == rec.ChangeTime) {
+	if rec.Content != nil && st.Size() == rec.Size && st.ModTime().UnixNano() == rec.ModTime {
 		return rec, rec.Content, true
 	}
 	data, err := os.ReadFile(string(rec.AbsPath))
-	if err != nil || len(data) == 0 || ignore.LikelyBinary(data) {
+	if err != nil || len(data) == 0 {
 		return rec, nil, false
 	}
-	return rec, data, true
+	dec, decErr := utf8cap.DecodeText(data)
+	if decErr != nil {
+		return rec, nil, false
+	}
+	rec.Encoding = dec.Encoding
+	return rec, dec.Data, true
 }
 
 func (ws *Workspace) toRelPosix(raw pathutil.Abs) (pathutil.Abs, string, bool) {
@@ -837,6 +848,12 @@ func pathsContainIgnoreFile(paths []pathutil.Abs) bool {
 }
 
 func (ws *Workspace) Sync() error {
+	ws.mu.RLock()
+	w := ws.watcher
+	ws.mu.RUnlock()
+	if w != nil {
+		_, _ = w.Drain()
+	}
 	return ws.syncFullWalk()
 }
 
@@ -886,10 +903,7 @@ func joinCleanRel(rootPrefix, cleanRoot, relPosix string) string {
 }
 
 func (ws *Workspace) syncFullWalk() error {
-	changed, ignoreChanged := ws.collectFullWalkChanges()
-	if ignoreChanged {
-		return ws.Invalidate(nil)
-	}
+	changed := ws.collectFullWalkChanges()
 	if len(changed) == 0 {
 		return nil
 	}
@@ -899,7 +913,7 @@ func (ws *Workspace) syncFullWalk() error {
 	return ws.Invalidate(changed)
 }
 
-func (ws *Workspace) collectFullWalkChanges() ([]pathutil.Abs, bool) {
+func (ws *Workspace) collectFullWalkChanges() []pathutil.Abs {
 	ws.mu.RLock()
 	defer ws.mu.RUnlock()
 
@@ -908,36 +922,17 @@ func (ws *Workspace) collectFullWalkChanges() ([]pathutil.Abs, bool) {
 	files := ws.files
 	byRel := ws.byRel
 	skippedBin := ws.skippedBinary
-	ignoreFiles := ws.ignoreFiles
 	pruned := ignore.Pruned(ignore.ProfileWalk)
 
-	seenIgnoreCount := 0
-	if key, ok := statGitInfoExclude(root); ok {
-		prev, existed := ignoreFiles[gitInfoExcludeRel]
-		if !existed || ignoreStatChanged(prev, key) {
-			return nil, true
-		}
-		seenIgnoreCount++
-	} else if _, existed := ignoreFiles[gitInfoExcludeRel]; existed {
-		return nil, true
-	}
-
 	seen := make([]atomic.Bool, len(files))
-	var ignoreChanged atomic.Bool
 
-	walkOneDir := func(task walkDirTask, localChanged *[]pathutil.Abs, localSkipped *[]string, localIgnoreCount *int) []walkDirTask {
-		if ignoreChanged.Load() {
-			return nil
-		}
+	walkOneDir := func(task walkDirTask, localChanged *[]pathutil.Abs, localSkipped *[]string) []walkDirTask {
 		entries, err := readDirUnsorted(task.absDir)
 		if err != nil && len(entries) == 0 {
 			return nil
 		}
 		var childDirs []walkDirTask
 		for _, d := range entries {
-			if ignoreChanged.Load() {
-				return nil
-			}
 			base := d.Name()
 			var relPosix string
 			if task.relDir == "" {
@@ -946,31 +941,13 @@ func (ws *Workspace) collectFullWalkChanges() ([]pathutil.Abs, bool) {
 				relPosix = task.relDir + "/" + base
 			}
 			if d.IsDir() {
-				if _, skip := pruned[base]; skip || strings.HasPrefix(base, ".") || (matcher != nil && matcher.Ignored(relPosix, true)) {
+				if _, skip := pruned[base]; skip || (matcher == nil && strings.HasPrefix(base, ".") && base != ".agents") || (matcher != nil && matcher.Ignored(relPosix, true)) {
 					continue
 				}
 				childDirs = append(childDirs, walkDirTask{
 					absDir: joinAbsChild(task.absDir, base),
 					relDir: relPosix,
 				})
-				continue
-			}
-			if ignore.IsIgnoreFile(base) {
-				info, iErr := d.Info()
-				if iErr == nil && info.Mode().IsRegular() {
-					absChild := joinAbsChild(task.absDir, base)
-					cur := ignoreStatKey{
-						modTime:    info.ModTime().UnixNano(),
-						size:       info.Size(),
-						changeTime: fileChangeTime(absChild, info),
-					}
-					prev, existed := ignoreFiles[relPosix]
-					if !existed || ignoreStatChanged(prev, cur) {
-						ignoreChanged.Store(true)
-						return nil
-					}
-					*localIgnoreCount++
-				}
 				continue
 			}
 			if strings.HasPrefix(base, ".") || (matcher != nil && matcher.Ignored(relPosix, false)) {
@@ -1001,11 +978,6 @@ func (ws *Workspace) collectFullWalkChanges() ([]pathutil.Abs, bool) {
 					*localChanged = append(*localChanged, pathutil.Abs(joinAbsChild(task.absDir, base)))
 				} else if files[fid].ModTime != mt || files[fid].Size != sz {
 					*localChanged = append(*localChanged, pathutil.Abs(joinAbsChild(task.absDir, base)))
-				} else if files[fid].ChangeTime != 0 {
-					absChild := joinAbsChild(task.absDir, base)
-					if ct := fileChangeTime(absChild, info); ct != 0 && ct != files[fid].ChangeTime {
-						*localChanged = append(*localChanged, pathutil.Abs(absChild))
-					}
 				}
 			} else {
 				if sk, isBin := skippedBin[relPosix]; isBin {
@@ -1022,9 +994,9 @@ func (ws *Workspace) collectFullWalkChanges() ([]pathutil.Abs, bool) {
 
 	var changed []pathutil.Abs
 	var allSeenSkipped []string
-	rootDirs := walkOneDir(walkDirTask{absDir: root, relDir: ""}, &changed, &allSeenSkipped, &seenIgnoreCount)
+	rootDirs := walkOneDir(walkDirTask{absDir: root, relDir: ""}, &changed, &allSeenSkipped)
 
-	if len(rootDirs) > 0 && !ignoreChanged.Load() {
+	if len(rootDirs) > 0 {
 		workers := runtime.NumCPU()
 		if workers > 8 {
 			workers = 8
@@ -1034,10 +1006,7 @@ func (ws *Workspace) collectFullWalkChanges() ([]pathutil.Abs, bool) {
 		}
 		if workers == 1 {
 			for head := 0; head < len(rootDirs); head++ {
-				if ignoreChanged.Load() {
-					break
-				}
-				sub := walkOneDir(rootDirs[head], &changed, &allSeenSkipped, &seenIgnoreCount)
+				sub := walkOneDir(rootDirs[head], &changed, &allSeenSkipped)
 				if len(sub) > 0 {
 					rootDirs = append(rootDirs, sub...)
 				}
@@ -1052,7 +1021,6 @@ func (ws *Workspace) collectFullWalkChanges() ([]pathutil.Abs, bool) {
 			)
 			workerChanged := make([][]pathutil.Abs, workers)
 			workerSkipped := make([][]string, workers)
-			workerIgnoreCount := make([]int, workers)
 			var wg sync.WaitGroup
 			wg.Add(workers)
 			for w := 0; w < workers; w++ {
@@ -1060,7 +1028,6 @@ func (ws *Workspace) collectFullWalkChanges() ([]pathutil.Abs, bool) {
 					defer wg.Done()
 					var localChanged []pathutil.Abs
 					var localSkipped []string
-					var localIgnoreCount int
 					for {
 						qMu.Lock()
 						for head >= len(queue) && pending > 0 {
@@ -1084,7 +1051,7 @@ func (ws *Workspace) collectFullWalkChanges() ([]pathutil.Abs, bool) {
 						}
 						qMu.Unlock()
 
-						sub := walkOneDir(task, &localChanged, &localSkipped, &localIgnoreCount)
+						sub := walkOneDir(task, &localChanged, &localSkipped)
 
 						qMu.Lock()
 						if len(sub) > 0 {
@@ -1103,20 +1070,14 @@ func (ws *Workspace) collectFullWalkChanges() ([]pathutil.Abs, bool) {
 					}
 					workerChanged[wid] = localChanged
 					workerSkipped[wid] = localSkipped
-					workerIgnoreCount[wid] = localIgnoreCount
 				}(w)
 			}
 			wg.Wait()
 			for w := 0; w < workers; w++ {
 				changed = append(changed, workerChanged[w]...)
 				allSeenSkipped = append(allSeenSkipped, workerSkipped[w]...)
-				seenIgnoreCount += workerIgnoreCount[w]
 			}
 		}
-	}
-
-	if ignoreChanged.Load() || seenIgnoreCount != len(ignoreFiles) {
-		return nil, true
 	}
 
 	for fid, rec := range files {
@@ -1142,10 +1103,25 @@ func (ws *Workspace) collectFullWalkChanges() ([]pathutil.Abs, bool) {
 			}
 		}
 	}
-	return changed, false
+	return changed
+}
+
+func (ws *Workspace) markFileDeletedLocked(fid int) bool {
+	if ws.files[fid].Size < 0 {
+		return false
+	}
+	ws.corpusBytes -= ws.files[fid].Size
+	if ws.corpusBytes < 0 {
+		ws.corpusBytes = 0
+	}
+	ws.files[fid].Content = nil
+	ws.files[fid].Size = -1
+	ws.files[fid].ModTime = 0
+	return true
 }
 
 func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
+	// Serialize full rebuilds against incremental updates without blocking readers during BuildWorkspace.
 	ws.rebuildMu.Lock()
 	defer ws.rebuildMu.Unlock()
 
@@ -1159,7 +1135,6 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 		ws.files = rebuilt.files
 		ws.byRel = rebuilt.byRel
 		ws.skippedBinary = rebuilt.skippedBinary
-		ws.ignoreFiles = rebuilt.ignoreFiles
 		ws.postings = rebuilt.postings
 		ws.nonASCIIFids = rebuilt.nonASCIIFids
 		ws.asciiFoldFids = rebuilt.asciiFoldFids
@@ -1169,6 +1144,7 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 		ws.walkMs = rebuilt.walkMs
 		ws.generation++
 		ws.matcher = rebuilt.matcher
+		ws.syncFileReads.Add(rebuilt.buildFileReads)
 		ws.mu.Unlock()
 		return nil
 	}
@@ -1178,19 +1154,25 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 	if ws.skippedBinary == nil {
 		ws.skippedBinary = make(map[string]fileStatKey)
 	}
+	confirmedRoot, rootErr := pathutil.ConfirmRoot(string(ws.root))
+	var verifiedDirs map[string]pathutil.Abs
+	var badDirs map[string]bool
+	if rootErr == nil {
+		verifiedDirs = map[string]pathutil.Abs{
+			filepath.Clean(string(ws.root)): confirmedRoot.Real(),
+		}
+		badDirs = make(map[string]bool)
+	}
 	changedAny := false
 	for _, raw := range paths {
 		abs, relPosix, ok := ws.toRelPosix(raw)
 		if !ok {
 			continue
 		}
+		fid, exists := ws.byRel[relPosix]
 		base := path.Base(relPosix)
 		if strings.HasPrefix(base, ".") || (ws.matcher != nil && ws.matcher.Ignored(relPosix, false)) {
-			if fid, exists := ws.byRel[relPosix]; exists && ws.files[fid].Size >= 0 {
-				ws.files[fid].Content = nil
-				ws.files[fid].Size = -1
-				ws.files[fid].ModTime = 0
-				ws.files[fid].ChangeTime = 0
+			if exists && ws.markFileDeletedLocked(fid) {
 				changedAny = true
 			}
 			if _, wasBin := ws.skippedBinary[relPosix]; wasBin {
@@ -1200,13 +1182,8 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 			continue
 		}
 		st, statErr := os.Lstat(string(abs))
-		fid, exists := ws.byRel[relPosix]
 		if statErr != nil || !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > MaxFileBytes {
-			if exists && ws.files[fid].Size >= 0 {
-				ws.files[fid].Content = nil
-				ws.files[fid].Size = -1
-				ws.files[fid].ModTime = 0
-				ws.files[fid].ChangeTime = 0
+			if exists && ws.markFileDeletedLocked(fid) {
 				changedAny = true
 			}
 			if _, wasBin := ws.skippedBinary[relPosix]; wasBin {
@@ -1215,36 +1192,74 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 			}
 			continue
 		}
-		data, readErr := os.ReadFile(string(abs))
-		if readErr != nil || len(data) == 0 {
-			if exists && ws.files[fid].Size >= 0 {
-				ws.files[fid].Content = nil
-				ws.files[fid].Size = -1
-				ws.files[fid].ModTime = 0
-				ws.files[fid].ChangeTime = 0
+		if rootErr != nil {
+			continue
+		}
+		parentDir := filepath.Clean(filepath.Dir(string(abs)))
+		if badDirs[parentDir] {
+			if exists && ws.markFileDeletedLocked(fid) {
+				changedAny = true
+			}
+			if _, wasBin := ws.skippedBinary[relPosix]; wasBin {
+				delete(ws.skippedBinary, relPosix)
 				changedAny = true
 			}
 			continue
 		}
-		if ignore.LikelyBinary(data) {
-			key := fileStatKey{modTime: st.ModTime().UnixNano(), size: st.Size()}
-			if prev, wasBin := ws.skippedBinary[relPosix]; !wasBin || prev != key {
-				ws.skippedBinary[relPosix] = key
+		realParent, ok := verifiedDirs[parentDir]
+		if !ok {
+			safeParent, safeErr := confirmedRoot.ResolveSafe(parentDir)
+			if safeErr != nil {
+				badDirs[parentDir] = true
+				if exists && ws.markFileDeletedLocked(fid) {
+					changedAny = true
+				}
+				if _, wasBin := ws.skippedBinary[relPosix]; wasBin {
+					delete(ws.skippedBinary, relPosix)
+					changedAny = true
+				}
+				continue
+			}
+			realParent = safeParent.Real()
+			verifiedDirs[parentDir] = realParent
+		}
+		realPath := pathutil.Abs(filepath.Join(string(realParent), filepath.Base(string(abs))))
+		if !pathutil.Contains(confirmedRoot.Real(), realPath) {
+			if exists && ws.markFileDeletedLocked(fid) {
 				changedAny = true
 			}
-			if exists && ws.files[fid].Size >= 0 {
-				ws.files[fid].Content = nil
-				ws.files[fid].Size = -1
-				ws.files[fid].ModTime = 0
-				ws.files[fid].ChangeTime = 0
+			if _, wasBin := ws.skippedBinary[relPosix]; wasBin {
+				delete(ws.skippedBinary, relPosix)
+				changedAny = true
+			}
+			continue
+		}
+		ws.syncFileReads.Add(1)
+		data, readErr := os.ReadFile(string(realPath))
+		if readErr != nil || len(data) == 0 {
+			if exists && ws.markFileDeletedLocked(fid) {
+				changedAny = true
+			}
+			continue
+		}
+		dec, decErr := utf8cap.DecodeText(data)
+		if decErr != nil {
+			if errors.Is(decErr, utf8cap.ErrBinaryFile) {
+				key := fileStatKey{modTime: st.ModTime().UnixNano(), size: st.Size()}
+				if prev, wasBin := ws.skippedBinary[relPosix]; !wasBin || prev != key {
+					ws.skippedBinary[relPosix] = key
+					changedAny = true
+				}
+			}
+			if exists && ws.markFileDeletedLocked(fid) {
 				changedAny = true
 			}
 			continue
 		}
 		delete(ws.skippedBinary, relPosix)
 		changedAny = true
-		nonASCII := hasNonASCIIBytes(data)
-		ct := fileChangeTime(string(abs), st)
+		textBytes := dec.Data
+		nonASCII := hasNonASCIIBytes(textBytes)
 		if !exists {
 			fid = len(ws.files)
 			ws.byRel[relPosix] = fid
@@ -1252,32 +1267,42 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 			ws.files = append(ws.files, FileRecord{
 				RelPosix:    relPosix,
 				AbsPath:     abs,
-				Size:        int64(len(data)),
+				Size:        st.Size(),
 				ModTime:     st.ModTime().UnixNano(),
-				ChangeTime:  ct,
-				Sensitive:   isSensitivePath(relPosix),
+				Sensitive:   security.IsSensitivePath(relPosix),
 				HasNonASCII: nonASCII,
+				Encoding:    dec.Encoding,
 			})
+			ws.corpusBytes += st.Size()
 		} else {
-			ws.files[fid].Size = int64(len(data))
+			oldSize := ws.files[fid].Size
+			if oldSize < 0 {
+				oldSize = 0
+			}
+			ws.corpusBytes += st.Size() - oldSize
+			if ws.corpusBytes < 0 {
+				ws.corpusBytes = 0
+			}
+			ws.files[fid].Size = st.Size()
 			ws.files[fid].ModTime = st.ModTime().UnixNano()
-			ws.files[fid].ChangeTime = ct
+			ws.files[fid].Sensitive = security.IsSensitivePath(relPosix)
 			ws.files[fid].HasNonASCII = nonASCII
+			ws.files[fid].Encoding = dec.Encoding
 		}
 		if nonASCII {
 			ws.nonASCIIFids = insertSortedUnique(ws.nonASCIIFids, uint32(fid))
-			if hasASCIIFoldNonASCIIBytes(data) {
+			if hasASCIIFoldNonASCIIBytes(textBytes) {
 				ws.asciiFoldFids = insertSortedUnique(ws.asciiFoldFids, uint32(fid))
 			}
 		}
 		if ws.mode == ModeFull {
-			ws.files[fid].Content = data
+			ws.files[fid].Content = textBytes
 		} else {
 			ws.files[fid].Content = nil
 		}
 		seen := make(map[uint32]int, 256)
 		tmp := make(map[uint32][]uint32, 256)
-		extractFileTrigrams(data, seen, 1, tmp, uint32(fid))
+		extractFileTrigrams(textBytes, seen, 1, tmp, uint32(fid))
 		for tri := range tmp {
 			ws.postings[tri] = insertSortedUnique(ws.postings[tri], uint32(fid))
 		}
@@ -1318,6 +1343,79 @@ func (ws *Workspace) SaveSnapshot(filePath string) error {
 
 func (ws *Workspace) saveSnapshotWithLimit(filePath string, maxBytes int) error {
 	return ws.saveSnapshotV4WithLimit(filePath, maxBytes)
+}
+
+func (ws *Workspace) saveSnapshotV3WithLimit(filePath string, maxBytes int) error {
+	ws.mu.RLock()
+	rootStr := string(ws.root)
+	var totalPostings uint64
+	totalBytes := len(snapshotMagic) + 4 + len(rootStr) + 4
+	for _, rec := range ws.files {
+		totalBytes += 4 + len(rec.RelPosix) + 17
+	}
+	totalBytes += 12
+	for _, fids := range ws.postings {
+		totalPostings += uint64(len(fids))
+		totalBytes += 8 + 4*len(fids)
+	}
+	totalBytes += 4
+	for rel := range ws.skippedBinary {
+		totalBytes += 4 + len(rel) + 16
+	}
+	if maxBytes > 0 && totalBytes > maxBytes {
+		ws.mu.RUnlock()
+		_ = os.Remove(filePath)
+		return ErrSnapshotTooLarge
+	}
+
+	buf := make([]byte, totalBytes)
+	pos := copy(buf, snapshotMagic)
+	binary.LittleEndian.PutUint32(buf[pos:], uint32(len(rootStr)))
+	pos += 4
+	pos += copy(buf[pos:], rootStr)
+
+	binary.LittleEndian.PutUint32(buf[pos:], uint32(len(ws.files)))
+	pos += 4
+	for _, rec := range ws.files {
+		binary.LittleEndian.PutUint32(buf[pos:], uint32(len(rec.RelPosix)))
+		pos += 4
+		pos += copy(buf[pos:], rec.RelPosix)
+		binary.LittleEndian.PutUint64(buf[pos:], uint64(rec.Size))
+		binary.LittleEndian.PutUint64(buf[pos+8:], uint64(rec.ModTime))
+		var flags uint8
+		if rec.HasNonASCII {
+			flags |= 1
+		}
+		buf[pos+16] = flags
+		pos += 17
+	}
+
+	binary.LittleEndian.PutUint32(buf[pos:], uint32(len(ws.postings)))
+	binary.LittleEndian.PutUint64(buf[pos+4:], totalPostings)
+	pos += 12
+	for tri, fids := range ws.postings {
+		binary.LittleEndian.PutUint32(buf[pos:], tri)
+		binary.LittleEndian.PutUint32(buf[pos+4:], uint32(len(fids)))
+		pos += 8
+		for _, fid := range fids {
+			binary.LittleEndian.PutUint32(buf[pos:], fid)
+			pos += 4
+		}
+	}
+
+	binary.LittleEndian.PutUint32(buf[pos:], uint32(len(ws.skippedBinary)))
+	pos += 4
+	for rel, sk := range ws.skippedBinary {
+		binary.LittleEndian.PutUint32(buf[pos:], uint32(len(rel)))
+		pos += 4
+		pos += copy(buf[pos:], rel)
+		binary.LittleEndian.PutUint64(buf[pos:], uint64(sk.size))
+		binary.LittleEndian.PutUint64(buf[pos+8:], uint64(sk.modTime))
+		pos += 16
+	}
+	ws.mu.RUnlock()
+
+	return writeSnapshotAtomic(filePath, buf)
 }
 
 var snapshotRenameStripes [64]sync.Mutex
@@ -1423,6 +1521,9 @@ func readSnapshotRootHeader(filePath string) (string, bool) {
 	return string(rootBuf), true
 }
 
+// PruneSnapshots removes stale temp files, corrupt/oversized/expired snapshots,
+// snapshots whose source workspace directory no longer exists, and oldest LRU
+// entries exceeding maxFiles or maxTotalBytes.
 func PruneSnapshots(dir, keepPath string, maxTotalBytes int64, maxFiles int, maxAge time.Duration) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -1506,614 +1607,5 @@ func PruneSnapshots(dir, keepPath string, maxTotalBytes int64, maxFiles int, max
 		}
 		totalBytes += it.size
 		keptCount++
-	}
-}
-
-func LoadSnapshot(filePath string, expectedRoot pathutil.Abs, budgetBytes int64) (*Workspace, error) {
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return nil, err
-	}
-	if len(data) < len(snapshotMagic) {
-		return nil, errors.New("invalid snapshot magic")
-	}
-	var isV3 bool
-	switch string(data[:len(snapshotMagic)]) {
-	case snapshotMagicV4:
-		return loadSnapshotV4(data, expectedRoot, budgetBytes)
-	case snapshotMagic:
-		isV3 = true
-	case snapshotMagicV2:
-		isV3 = false
-	default:
-		return nil, errors.New("invalid snapshot magic")
-	}
-	pos := len(snapshotMagic)
-
-	readU32 := func() (uint32, error) {
-		if len(data)-pos < 4 {
-			return 0, io.ErrUnexpectedEOF
-		}
-		v := binary.LittleEndian.Uint32(data[pos:])
-		pos += 4
-		return v, nil
-	}
-	readU64 := func() (uint64, error) {
-		if len(data)-pos < 8 {
-			return 0, io.ErrUnexpectedEOF
-		}
-		v := binary.LittleEndian.Uint64(data[pos:])
-		pos += 8
-		return v, nil
-	}
-	readStr := func() (string, error) {
-		n, err := readU32()
-		if err != nil {
-			return "", err
-		}
-		if n > 16*1024 {
-			return "", errors.New("corrupt string length")
-		}
-		if uint64(n) > uint64(len(data)-pos) {
-			return "", io.ErrUnexpectedEOF
-		}
-		s := string(data[pos : pos+int(n)])
-		pos += int(n)
-		return s, nil
-	}
-
-	rawRoot, err := readStr()
-	if err != nil {
-		return nil, err
-	}
-	root := pathutil.Abs(rawRoot)
-	if expectedRoot != "" && NormalizeRoot(root) != NormalizeRoot(expectedRoot) {
-		return nil, errors.New("snapshot root mismatch")
-	}
-
-	fileCount, err := readU32()
-	if err != nil {
-		return nil, err
-	}
-	if fileCount > 500000 {
-		return nil, errors.New("snapshot fileCount exceeds safety limit")
-	}
-	if uint64(fileCount)*21 > uint64(len(data)-pos) {
-		return nil, io.ErrUnexpectedEOF
-	}
-
-	cleanRoot := filepath.Clean(string(root))
-	rootPrefix := cleanRoot
-	if len(rootPrefix) > 0 && rootPrefix[len(rootPrefix)-1] != os.PathSeparator {
-		rootPrefix += string(os.PathSeparator)
-	}
-
-	files := make([]FileRecord, fileCount)
-	byRel := make(map[string]int, fileCount)
-	var nonASCIIFids []uint32
-	var corpusBytes int64
-	for i := uint32(0); i < fileCount; i++ {
-		rel, err := readStr()
-		if err != nil {
-			return nil, err
-		}
-		if !isValidSnapshotRel(rel) {
-			return nil, errors.New("invalid relative path in snapshot")
-		}
-		if len(data)-pos < 17 {
-			return nil, io.ErrUnexpectedEOF
-		}
-		sz := int64(binary.LittleEndian.Uint64(data[pos:]))
-		mt := int64(binary.LittleEndian.Uint64(data[pos+8:]))
-		flags := data[pos+16]
-		pos += 17
-		hasNonASCII := (flags & 1) != 0
-		files[i] = FileRecord{
-			RelPosix:    rel,
-			AbsPath:     pathutil.Abs(joinCleanRel(rootPrefix, cleanRoot, rel)),
-			Size:        sz,
-			ModTime:     mt,
-			Sensitive:   isSensitivePath(rel),
-			HasNonASCII: hasNonASCII,
-		}
-		if hasNonASCII {
-			nonASCIIFids = append(nonASCIIFids, i)
-		}
-		byRel[rel] = int(i)
-		corpusBytes += sz
-	}
-
-	triCount, err := readU32()
-	if err != nil {
-		return nil, err
-	}
-	if triCount > 2000000 {
-		return nil, errors.New("snapshot triCount exceeds safety limit")
-	}
-	if uint64(triCount)*8 > uint64(len(data)-pos) {
-		return nil, io.ErrUnexpectedEOF
-	}
-
-	postings := make(map[uint32][]uint32, triCount)
-	if isV3 {
-		totalPostings, err := readU64()
-		if err != nil {
-			return nil, err
-		}
-		if totalPostings > uint64(len(data)-pos)/4 {
-			return nil, io.ErrUnexpectedEOF
-		}
-		arena := make([]uint32, totalPostings)
-		arenaPos := 0
-		for i := uint32(0); i < triCount; i++ {
-			if len(data)-pos < 8 {
-				return nil, io.ErrUnexpectedEOF
-			}
-			tri := binary.LittleEndian.Uint32(data[pos:])
-			n := binary.LittleEndian.Uint32(data[pos+4:])
-			pos += 8
-			if n > fileCount {
-				return nil, errors.New("snapshot posting list exceeds fileCount")
-			}
-			if uint64(n) > uint64(len(data)-pos)/4 {
-				return nil, io.ErrUnexpectedEOF
-			}
-			if int(n) > len(arena)-arenaPos {
-				return nil, errors.New("snapshot posting total mismatch")
-			}
-			fids := arena[arenaPos : arenaPos+int(n) : arenaPos+int(n)]
-			arenaPos += int(n)
-			for j := 0; j < int(n); j++ {
-				fid := binary.LittleEndian.Uint32(data[pos:])
-				pos += 4
-				if fid >= fileCount {
-					return nil, errors.New("snapshot fid out of range")
-				}
-				fids[j] = fid
-			}
-			postings[tri] = fids
-		}
-		if arenaPos != len(arena) {
-			return nil, errors.New("snapshot posting total mismatch")
-		}
-	} else {
-		var slab []uint32
-		slabPos := 0
-		for i := uint32(0); i < triCount; i++ {
-			if len(data)-pos < 8 {
-				return nil, io.ErrUnexpectedEOF
-			}
-			tri := binary.LittleEndian.Uint32(data[pos:])
-			n := binary.LittleEndian.Uint32(data[pos+4:])
-			pos += 8
-			if n > fileCount {
-				return nil, errors.New("snapshot posting list exceeds fileCount")
-			}
-			if uint64(n) > uint64(len(data)-pos)/4 {
-				return nil, io.ErrUnexpectedEOF
-			}
-			if len(slab)-slabPos < int(n) {
-				remU32 := (len(data) - pos) / 4
-				allocN := int(n)
-				if allocN < 16384 {
-					allocN = 16384
-				}
-				if allocN > remU32 {
-					allocN = remU32
-				}
-				slab = make([]uint32, allocN)
-				slabPos = 0
-			}
-			fids := slab[slabPos : slabPos+int(n) : slabPos+int(n)]
-			slabPos += int(n)
-			for j := 0; j < int(n); j++ {
-				fid := binary.LittleEndian.Uint32(data[pos:])
-				pos += 4
-				if fid >= fileCount {
-					return nil, errors.New("snapshot fid out of range")
-				}
-				fids[j] = fid
-			}
-			postings[tri] = fids
-		}
-	}
-
-	var skippedBinary map[string]fileStatKey
-	if isV3 {
-		skippedCount, err := readU32()
-		if err != nil {
-			return nil, err
-		}
-		if skippedCount > 500000 {
-			return nil, errors.New("snapshot skippedBinary exceeds safety limit")
-		}
-		if uint64(skippedCount)*20 > uint64(len(data)-pos) {
-			return nil, io.ErrUnexpectedEOF
-		}
-		skippedBinary = make(map[string]fileStatKey, skippedCount)
-		for i := uint32(0); i < skippedCount; i++ {
-			rel, err := readStr()
-			if err != nil {
-				return nil, err
-			}
-			if !isValidSnapshotRel(rel) {
-				return nil, errors.New("invalid relative path in snapshot")
-			}
-			if len(data)-pos < 16 {
-				return nil, io.ErrUnexpectedEOF
-			}
-			sz := int64(binary.LittleEndian.Uint64(data[pos:]))
-			mt := int64(binary.LittleEndian.Uint64(data[pos+8:]))
-			pos += 16
-			skippedBinary[rel] = fileStatKey{modTime: mt, size: sz}
-		}
-	} else {
-		skippedBinary = make(map[string]fileStatKey)
-	}
-
-	if budgetBytes <= 0 {
-		budgetBytes = DefaultBudgetFromEnv()
-	}
-	matcher := ignore.Load(string(root), ignore.ProfileWalk)
-	return &Workspace{
-		id:            nextWorkspaceID.Add(1),
-		root:          root,
-		budgetBytes:   budgetBytes,
-		mode:          ModeTrigramOnly,
-		files:         files,
-		byRel:         byRel,
-		skippedBinary: skippedBinary,
-		ignoreFiles:   collectIgnoreFiles(string(root), matcher),
-		postings:      postings,
-		nonASCIIFids:  nonASCIIFids,
-		asciiFoldFids: nonASCIIFids,
-		corpusBytes:   corpusBytes,
-		generation:    1,
-		matcher:       matcher,
-	}, nil
-}
-
-type buildFlight struct {
-	done               chan struct{}
-	ws                 *Workspace
-	err                error
-	pendingFullRebuild bool
-	pendingInvalidates []pathutil.Abs
-}
-
-type Pool struct {
-	mu          sync.Mutex
-	maxCount    int
-	budgetBytes int64
-	snapshotDir string
-	closed      bool
-	snapWG      sync.WaitGroup
-	seq         uint64
-	entries     map[string]*Workspace
-	inflight    map[string]*buildFlight
-	revs        map[string]uint64
-}
-
-func NewPool(maxCount int, budgetBytes int64) *Pool {
-	if maxCount <= 0 {
-		maxCount = DefaultMaxWorkspaces
-	}
-	if budgetBytes <= 0 {
-		budgetBytes = DefaultBudgetFromEnv()
-	}
-	return &Pool{
-		maxCount:    maxCount,
-		budgetBytes: budgetBytes,
-		entries:     make(map[string]*Workspace),
-		inflight:    make(map[string]*buildFlight),
-		revs:        make(map[string]uint64),
-	}
-}
-
-func (p *Pool) Revision(root pathutil.Abs) uint64 {
-	if p == nil {
-		return 0
-	}
-	key := NormalizeRoot(root)
-	p.mu.Lock()
-	rev := p.revs[key]
-	p.mu.Unlock()
-	return rev
-}
-
-func (p *Pool) Get(root pathutil.Abs) *Workspace {
-	key := NormalizeRoot(root)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	ws := p.entries[key]
-	if ws != nil {
-		p.seq++
-		ws.lastSeq = p.seq
-	}
-	return ws
-}
-
-func (p *Pool) Put(ws *Workspace) {
-	key := NormalizeRoot(ws.root)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.putLocked(key, ws)
-}
-
-func (p *Pool) SetSnapshotDir(dir string) {
-	if p == nil {
-		return
-	}
-	p.mu.Lock()
-	p.snapshotDir = strings.TrimSpace(dir)
-	p.mu.Unlock()
-}
-
-func (p *Pool) Close() {
-	if p == nil {
-		return
-	}
-	p.mu.Lock()
-	p.closed = true
-	for k := range p.entries {
-		delete(p.entries, k)
-	}
-	p.mu.Unlock()
-	p.snapWG.Wait()
-}
-
-func snapshotPathForKey(dir, key string) string {
-	sum := sha256.Sum256([]byte(key))
-	return filepath.Join(dir, hex.EncodeToString(sum[:8])+".agyfst")
-}
-
-func (ws *Workspace) hasSnapChangeTime() bool {
-	ws.mu.RLock()
-	defer ws.mu.RUnlock()
-	return ws.snapHasChangeTime
-}
-
-func (ws *Workspace) hasIgnoredIndexedFile() bool {
-	ws.mu.RLock()
-	defer ws.mu.RUnlock()
-	if ws.matcher == nil {
-		return false
-	}
-	for i := range ws.files {
-		rec := &ws.files[i]
-		if rec.Size >= 0 && ws.matcher.Ignored(rec.RelPosix, false) {
-			return true
-		}
-	}
-	return false
-}
-
-func (p *Pool) saveSnapshotAsync(ws *Workspace, snapDir, snapPath string) {
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return
-	}
-	p.snapWG.Add(1)
-	p.mu.Unlock()
-	go func() {
-		defer p.snapWG.Done()
-		_ = ws.SaveSnapshot(snapPath)
-		PruneSnapshots(snapDir, snapPath, defaultMaxSnapshotDirBytes, defaultMaxSnapshotFiles, defaultMaxSnapshotAge)
-	}()
-}
-
-func (p *Pool) startFlightLocked(key string, root pathutil.Abs) (*buildFlight, bool) {
-	if fl, ok := p.inflight[key]; ok {
-		return fl, false
-	}
-	fl := &buildFlight{done: make(chan struct{})}
-	p.inflight[key] = fl
-	budget := p.budgetBytes
-	snapDir := p.snapshotDir
-	go func() {
-		var (
-			ws       *Workspace
-			err      error
-			fromSnap bool
-			snapPath string
-		)
-		if snapDir != "" {
-			snapPath = snapshotPathForKey(snapDir, key)
-			if loaded, loadErr := LoadSnapshot(snapPath, root, budget); loadErr == nil && loaded != nil && loaded.hasSnapChangeTime() {
-				ws = loaded
-				fromSnap = true
-				now := time.Now()
-				_ = os.Chtimes(snapPath, now, now)
-				if ws.hasIgnoredIndexedFile() {
-					err = ws.Invalidate(nil)
-				} else {
-					_ = ws.syncFullWalk()
-				}
-				if err == nil && ws.Generation() > 1 {
-					p.saveSnapshotAsync(ws, snapDir, snapPath)
-				}
-			}
-		}
-		if ws == nil {
-			ws, err = BuildWorkspace(root, budget)
-		}
-		if err == nil && ws != nil && snapPath != "" && !fromSnap {
-			p.saveSnapshotAsync(ws, snapDir, snapPath)
-		}
-		for err == nil && ws != nil {
-			p.mu.Lock()
-			if p.closed {
-				delete(p.inflight, key)
-				fl.ws = nil
-				fl.err = errors.New("index pool closed")
-				p.mu.Unlock()
-				close(fl.done)
-				return
-			}
-			full := fl.pendingFullRebuild
-			paths := fl.pendingInvalidates
-			fl.pendingFullRebuild = false
-			fl.pendingInvalidates = nil
-			if !full && len(paths) == 0 {
-				p.putLocked(key, ws)
-				delete(p.inflight, key)
-				fl.ws = ws
-				p.mu.Unlock()
-				close(fl.done)
-				return
-			}
-			p.mu.Unlock()
-			if full {
-				err = ws.Invalidate(nil)
-			} else {
-				err = ws.Invalidate(paths)
-			}
-		}
-		p.mu.Lock()
-		fl.ws = ws
-		fl.err = err
-		delete(p.inflight, key)
-		p.mu.Unlock()
-		close(fl.done)
-	}()
-	return fl, true
-}
-
-func (p *Pool) putLocked(key string, ws *Workspace) {
-	if _, exists := p.entries[key]; !exists && len(p.entries) >= p.maxCount {
-		var oldestKey string
-		var oldestSeq uint64
-		for k, v := range p.entries {
-			if oldestKey == "" || v.lastSeq < oldestSeq {
-				oldestKey = k
-				oldestSeq = v.lastSeq
-			}
-		}
-		if oldestKey != "" {
-			delete(p.entries, oldestKey)
-			if p.revs == nil {
-				p.revs = make(map[string]uint64)
-			}
-			p.revs[oldestKey]++
-		}
-	}
-	p.seq++
-	ws.lastSeq = p.seq
-	if p.revs == nil {
-		p.revs = make(map[string]uint64)
-	}
-	p.revs[key]++
-	p.entries[key] = ws
-}
-
-func (p *Pool) Invalidate(root pathutil.Abs, paths []pathutil.Abs) error {
-	key := NormalizeRoot(root)
-	p.mu.Lock()
-	if fl, ok := p.inflight[key]; ok {
-		if len(paths) == 0 || pathsContainIgnoreFile(paths) {
-			fl.pendingFullRebuild = true
-			fl.pendingInvalidates = nil
-		} else if !fl.pendingFullRebuild {
-			fl.pendingInvalidates = append(fl.pendingInvalidates, paths...)
-		}
-		p.mu.Unlock()
-		return nil
-	}
-	ws := p.entries[key]
-	p.mu.Unlock()
-	if ws != nil {
-		return ws.Invalidate(paths)
-	}
-	return nil
-}
-
-func (p *Pool) Warm(root pathutil.Abs) {
-	p.EnsureAsync(root)
-}
-
-func (p *Pool) EnsureAsync(root pathutil.Abs) {
-	key := NormalizeRoot(root)
-	p.mu.Lock()
-	if p.entries[key] != nil {
-		p.mu.Unlock()
-		return
-	}
-	p.startFlightLocked(key, root)
-	p.mu.Unlock()
-}
-
-func (p *Pool) GetOrBuild(root pathutil.Abs) (*Workspace, error) {
-	key := NormalizeRoot(root)
-	p.mu.Lock()
-	if ws := p.entries[key]; ws != nil {
-		p.seq++
-		ws.lastSeq = p.seq
-		p.mu.Unlock()
-		return ws, nil
-	}
-	fl, _ := p.startFlightLocked(key, root)
-	p.mu.Unlock()
-	<-fl.done
-	return fl.ws, fl.err
-}
-
-// WaitBrief returns the loaded workspace immediately if warm. Otherwise it only waits up to
-// maxWait when a persisted snapshot file exists on disk so cold builds never block callers.
-func (p *Pool) WaitBrief(root pathutil.ConfirmedRoot, maxWait time.Duration) *Workspace {
-	if p == nil {
-		return nil
-	}
-	realRoot := root.Real()
-	if realRoot == "" {
-		return nil
-	}
-	key := NormalizeRoot(realRoot)
-	p.mu.Lock()
-	if ws := p.entries[key]; ws != nil {
-		p.seq++
-		ws.lastSeq = p.seq
-		p.mu.Unlock()
-		return ws
-	}
-	snapDir := p.snapshotDir
-	p.mu.Unlock()
-
-	if snapDir == "" || maxWait <= 0 {
-		return nil
-	}
-	snapPath := snapshotPathForKey(snapDir, key)
-	if st, err := os.Stat(snapPath); err != nil || st.IsDir() {
-		return nil
-	}
-
-	p.mu.Lock()
-	if ws := p.entries[key]; ws != nil {
-		p.seq++
-		ws.lastSeq = p.seq
-		p.mu.Unlock()
-		return ws
-	}
-	fl, _ := p.startFlightLocked(key, realRoot)
-	p.mu.Unlock()
-
-	timer := time.NewTimer(maxWait)
-	defer timer.Stop()
-	select {
-	case <-fl.done:
-		if fl.err != nil {
-			return nil
-		}
-		p.mu.Lock()
-		if ws := p.entries[key]; ws != nil {
-			p.seq++
-			ws.lastSeq = p.seq
-			p.mu.Unlock()
-			return ws
-		}
-		p.mu.Unlock()
-		return fl.ws
-	case <-timer.C:
-		return nil
 	}
 }

@@ -77,8 +77,6 @@ describe('Go <-> TS handoff-prompt golden parity', () => {
     expect(out).toContain('执行规则：');
     expect(out).toContain('- 检查点 Session：`sess-123`');
     expect(out).toContain('- 索引句柄：`src-9` (build log)');
-    expect(out).not.toContain('agy-dart resume');
-    expect(out).toContain("ctx_resume(sessionId='sess-123')");
   });
 
   it('buildCompactCommand formats zh and en single-line commands', () => {

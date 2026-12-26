@@ -15,6 +15,21 @@ interface TopbarProps {
   store: DashboardStore;
 }
 
+function safeReleaseUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.href;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 const SECTION_ITEMS: ReadonlyArray<{ id: SectionId; fullKey: I18nKey; shortKey: I18nKey }> = [
   { id: 'kv-cache-card', fullKey: 'navCtxOverview', shortKey: 'navCtxShort' },
   { id: 'safety-audit-card', fullKey: 'navSafetyMonitor', shortKey: 'navSafetyShort' },
@@ -52,19 +67,6 @@ function quotaFillClass(pct: number): string {
   if (pct <= 15) return 'quota-mini-fill is-danger';
   if (pct <= 35) return 'quota-mini-fill is-warn';
   return 'quota-mini-fill';
-}
-
-function safeReleaseUrl(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith('https://')) return '';
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return '';
-    return parsed.toString();
-  } catch {
-    return '';
-  }
 }
 
 export function Topbar({ state, store }: TopbarProps): JSX.Element {
@@ -110,11 +112,10 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
   const updateAvailable =
     verIsStatus &&
     verInfo &&
-    verInfo.status === 'update' &&
+    'status' in verInfo &&
+    (verInfo.status === 'update' || verInfo.status === 'update_available') &&
     'latestVersion' in verInfo &&
     Boolean(verInfo.latestVersion);
-  const safeVerReleaseUrl =
-    verInfo && verInfo.ok && 'releaseUrl' in verInfo ? safeReleaseUrl(verInfo.releaseUrl) : '';
   const verError = verInfo && 'error' in verInfo ? verInfo.error : '';
 
   const showBanner =
@@ -411,7 +412,6 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
             rel="noopener noreferrer"
             title={t(locale, 'starHeaderTip')}
             data-popout-hide="true"
-            onClick={() => void store.handleStarBannerAction('clicked')}
           >
             <StarIcon />
             <span>{t(locale, 'starHeaderLabel')}</span>
@@ -534,10 +534,10 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
                 {t(locale, state.versionInstalling ? 'versionUpdatingBtn' : 'versionUpdateBtn')}
               </button>
             )}
-            {safeVerReleaseUrl && (
+            {verInfo && verInfo.ok && 'releaseUrl' in verInfo && safeReleaseUrl(verInfo.releaseUrl) && (
               <a
                 class="btn btn-sm"
-                href={safeVerReleaseUrl}
+                href={safeReleaseUrl(verInfo.releaseUrl)!}
                 target="_blank"
                 rel="noopener noreferrer"
               >
@@ -621,6 +621,11 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
             <span id="last-updated-text" class="tabular">
               {freshnessText}
             </span>
+            {!state.disconnected && state.lastError && (
+              <span id="refresh-error-text" class="refresh-error-text" role="status" title={state.lastError}>
+                {state.lastError}
+              </span>
+            )}
             <button
               id="refresh-now-btn"
               type="button"

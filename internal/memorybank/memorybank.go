@@ -1,6 +1,7 @@
 package memorybank
 
 import (
+	"agy-dart/internal/lazyre"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -19,7 +20,6 @@ import (
 	"time"
 
 	"agy-dart/internal/identity"
-	"agy-dart/internal/lazyre"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/proc"
 	"agy-dart/internal/security"
@@ -599,21 +599,38 @@ func tryAcquireReclaimGuard(guardPath string, now time.Time, token string) bool 
 		if !errors.Is(err, os.ErrExist) {
 			return false
 		}
-		st, serr := os.Lstat(guardPath)
+		snap, serr := readLockSnapshot(guardPath)
 		if serr != nil {
 			if errors.Is(serr, os.ErrNotExist) {
 				continue
 			}
 			return false
 		}
-		if st.Mode()&os.ModeSymlink != 0 {
+		if snap.isSymlink {
 			return false
 		}
-		if now.Sub(st.ModTime()) >= DefaultReclaimLockAge {
-			_ = os.Remove(guardPath)
-			continue
+		if now.Sub(time.UnixMilli(snap.payload.AcquiredAt)) < DefaultReclaimLockAge {
+			return false
 		}
-		return false
+		reclaimPath := guardPath + ".stale." + token + "." + randomHex(4)
+		if err := os.Rename(guardPath, reclaimPath); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return false
+		}
+		moved, merr := readLockSnapshot(reclaimPath)
+		sameIdentity := merr == nil && !moved.isSymlink &&
+			((snap.payload.Token != "" && moved.payload.Token == snap.payload.Token) ||
+				(snap.payload.Token == "" && moved.payload.Token == "" && moved.modTime.Equal(snap.modTime)))
+		if !sameIdentity {
+			if merr == nil && !moved.isSymlink {
+				_ = os.Link(reclaimPath, guardPath)
+			}
+			removeWithWinRetry(reclaimPath, 3)
+			return false
+		}
+		removeWithWinRetry(reclaimPath, 3)
 	}
 	return false
 }
@@ -928,18 +945,45 @@ func deduplicateEntryBlocks(body string) (string, int) {
 	var out []string
 	seen := make(map[string]bool)
 	removed := 0
+	var fence *fenceState
 
 	i := 0
 	for i < len(lines) {
-		m := entryMetaRE.FindStringSubmatch(lines[i])
+		if fence != nil {
+			out = append(out, lines[i])
+			fence = updateFenceState(lines[i], fence)
+			i++
+			continue
+		}
+		var m []string
+		end := i + 1
+		if strings.HasPrefix(lines[i], "### ") && i+1 < len(lines) {
+			if hm := entryMetaRE.FindStringSubmatch(lines[i+1]); hm != nil {
+				m = hm
+				end = i + 2
+			}
+		}
+		if m == nil {
+			m = entryMetaRE.FindStringSubmatch(lines[i])
+		}
 		if m == nil {
 			out = append(out, lines[i])
+			fence = updateFenceState(lines[i], fence)
 			i++
 			continue
 		}
 		fp := m[1]
-		end := i + 1
-		for end < len(lines) && !entryMetaRE.MatchString(lines[end]) && !strings.HasPrefix(lines[end], "## ") {
+		var bodyFence *fenceState
+		for end < len(lines) {
+			if bodyFence == nil {
+				if strings.HasPrefix(lines[end], "# ") || strings.HasPrefix(lines[end], "## ") || strings.HasPrefix(lines[end], "### ") {
+					break
+				}
+				if entryMetaRE.MatchString(lines[end]) {
+					break
+				}
+			}
+			bodyFence = updateFenceState(lines[end], bodyFence)
 			end++
 		}
 		if seen[fp] {
@@ -949,6 +993,7 @@ func deduplicateEntryBlocks(body string) (string, int) {
 		}
 		seen[fp] = true
 		out = append(out, lines[i:end]...)
+		fence = bodyFence
 		i = end
 	}
 	joined := strings.TrimRight(strings.Join(out, "\n"), "\n")

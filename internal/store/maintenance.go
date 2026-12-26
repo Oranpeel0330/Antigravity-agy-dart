@@ -2,11 +2,16 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -70,6 +75,7 @@ type PurgeSpec struct {
 	SessionID     identity.SessionID
 	Worktree      string
 	OlderThanDays int
+	NowMs         int64
 }
 
 type PurgeResult struct {
@@ -83,6 +89,8 @@ type Maintenance struct {
 	FullOptimize  bool
 	Vacuum        bool
 	WALCheckpoint bool
+	PruneDeleted  bool
+	MaxDBBytes    int64
 }
 
 type MaintenanceResult struct {
@@ -90,6 +98,8 @@ type MaintenanceResult struct {
 	FTSOptimized     bool          `json:"ftsOptimized"`
 	Vacuumed         bool          `json:"vacuumed"`
 	CheckpointStatus string        `json:"checkpointStatus"`
+	PrunedDeleted    int64         `json:"prunedDeleted,omitempty"`
+	EvictedSources   int64         `json:"evictedSources,omitempty"`
 	Health           StorageHealth `json:"storageHealth"`
 }
 
@@ -112,71 +122,168 @@ type DoctorInfo struct {
 	Health        StorageHealth `json:"health"`
 }
 
+var (
+	effectiveRawBytesSQL = fmt.Sprintf(
+		"CASE WHEN tool IN ('read_file', 'view_file') AND kind IN ('interception', 'dedup') THEN MIN(%d, MAX(sandbox_bytes, bytes, returned_bytes)) ELSE MAX(sandbox_bytes, bytes, returned_bytes) END",
+		DefaultCutoffBytes,
+	)
+	effectiveSavedBytesSQL = fmt.Sprintf("MAX(0, (%s) - returned_bytes)", effectiveRawBytesSQL)
+)
+
 func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
 	sid := normSessionID(sess)
 	isAll := sid == "all" || sid == "lifetime"
 	isApp := sid == "app" && sinceTs > 0
-	sinceIso := ""
-	if isApp {
-		sinceIso = time.UnixMilli(sinceTs).UTC().Format(time.RFC3339Nano)
+	var calls, rawBytes, retBytes, keptBytes int64
+	var sourcesCount, chunksCount, unrecordedBytes int64
+	var bd StatsBreakdown
+	var err error
+	addBreakdown := func(kind string, cnt, saved int64) {
+		switch kind {
+		case "interception":
+			bd.Interceptions += cnt
+		case "cli_filter":
+			bd.CLIFilters += cnt
+			bd.CLIFilterSavedBytes += saved
+		case "dedup":
+			bd.Dedups += cnt
+			bd.DedupSavedBytes += saved
+		case "execution", "batch":
+			bd.Executions += cnt
+		case "index":
+			bd.Indexes += cnt
+		case "fast_slice", "fast_read", "fast_check", "fast_search", "fast_edit":
+			bd.FastTools += cnt
+			bd.FastToolSavedBytes += saved
+		}
 	}
 
-	var calls, rawBytes, retBytes, keptBytes int64
-	var err error
-	switch {
-	case isAll:
-		err = q.qe.QueryRow(`
-			SELECT COUNT(*),
-			       COALESCE(SUM(MAX(sandbox_bytes, bytes, returned_bytes)), 0),
-			       COALESCE(SUM(returned_bytes), 0),
-			       COALESCE(SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)), 0)
-			FROM events WHERE COALESCE(key, '') != 'dedup_bypass'
-		`).Scan(&calls, &rawBytes, &retBytes, &keptBytes)
-	case isApp:
-		err = q.qe.QueryRow(`
-			SELECT COUNT(*),
-			       COALESCE(SUM(MAX(sandbox_bytes, bytes, returned_bytes)), 0),
-			       COALESCE(SUM(returned_bytes), 0),
-			       COALESCE(SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)), 0)
-			FROM events WHERE created_at >= ? AND COALESCE(key, '') != 'dedup_bypass'
-		`, sinceIso).Scan(&calls, &rawBytes, &retBytes, &keptBytes)
-	default:
-		err = q.qe.QueryRow(`
-			SELECT COUNT(*),
-			       COALESCE(SUM(MAX(sandbox_bytes, bytes, returned_bytes)), 0),
-			       COALESCE(SUM(returned_bytes), 0),
-			       COALESCE(SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)), 0)
-			FROM events WHERE session_id = ? AND COALESCE(key, '') != 'dedup_bypass'
-		`, sid).Scan(&calls, &rawBytes, &retBytes, &keptBytes)
+	if isApp {
+		sinceFloor := sinceFloorISO(sinceTs)
+		evRows, qErr := q.qe.Query(fmt.Sprintf(`
+			SELECT kind, %s, returned_bytes, %s, created_at
+			FROM events
+			WHERE created_at >= ? AND COALESCE(key, '') != 'dedup_bypass'
+		`, effectiveRawBytesSQL, effectiveSavedBytesSQL), sinceFloor)
+		if qErr != nil {
+			return DBStats{}, qErr
+		}
+		for evRows.Next() {
+			var kind, createdAt string
+			var rowRaw, rowRet, rowSaved int64
+			if sErr := evRows.Scan(&kind, &rowRaw, &rowRet, &rowSaved, &createdAt); sErr != nil {
+				_ = evRows.Close()
+				return DBStats{}, sErr
+			}
+			if !createdAtOnOrAfter(createdAt, sinceTs) {
+				continue
+			}
+			calls++
+			rawBytes += rowRaw
+			retBytes += rowRet
+			keptBytes += rowSaved
+			addBreakdown(kind, 1, rowSaved)
+		}
+		if rErr := evRows.Err(); rErr != nil {
+			_ = evRows.Close()
+			return DBStats{}, rErr
+		}
+		_ = evRows.Close()
+
+		sRows, sErr := q.qe.Query(`
+			SELECT s.chunk_count, s.bytes_total, s.kind, s.created_at, s.created_ts,
+			       EXISTS (SELECT 1 FROM events e WHERE e.tool = 'ctx_index' AND (e.source_id = s.id OR (COALESCE(e.source_id, '') = '' AND e.sandbox_bytes = s.bytes_total)))
+			FROM sources s
+			WHERE s.created_at >= ? OR s.created_ts >= ?
+		`, sinceFloor, sinceTs)
+		if sErr != nil {
+			return DBStats{}, sErr
+		}
+		for sRows.Next() {
+			var chunkCnt, bytesTotal, createdTs int64
+			var kind, createdAt string
+			var hasEvent bool
+			if scanErr := sRows.Scan(&chunkCnt, &bytesTotal, &kind, &createdAt, &createdTs, &hasEvent); scanErr != nil {
+				_ = sRows.Close()
+				return DBStats{}, scanErr
+			}
+			if createdTs < sinceTs && !createdAtOnOrAfter(createdAt, sinceTs) {
+				continue
+			}
+			sourcesCount++
+			chunksCount += chunkCnt
+			switch kind {
+			case "execution", "batch", "tool_output", "exec", "memory", "execution-snapshot":
+			default:
+				if !hasEvent {
+					unrecordedBytes += bytesTotal
+				}
+			}
+		}
+		if rErr := sRows.Err(); rErr != nil {
+			_ = sRows.Close()
+			return DBStats{}, rErr
+		}
+		_ = sRows.Close()
+
+		totalRaw := rawBytes + unrecordedBytes
+		kept := keptBytes + unrecordedBytes
+		var pct float64
+		if totalRaw > 0 {
+			pct = math.Round((float64(kept)/float64(totalRaw))*1000) / 10
+		}
+		return DBStats{
+			SessionID:          sid,
+			Calls:              calls,
+			TotalRawBytes:      totalRaw,
+			TotalReturnedBytes: retBytes,
+			KeptOutBytes:       kept,
+			SavingsPercent:     pct,
+			TokensKeptOut:      int64(math.Round(float64(kept) / 4.0)),
+			SourcesCount:       sourcesCount,
+			ChunksCount:        chunksCount,
+			Breakdown:          bd,
+		}, nil
+	}
+
+	statsSelect := fmt.Sprintf(`
+		SELECT COUNT(*),
+		       COALESCE(SUM(%s), 0),
+		       COALESCE(SUM(returned_bytes), 0),
+		       COALESCE(SUM(%s), 0)
+		FROM events`, effectiveRawBytesSQL, effectiveSavedBytesSQL)
+	if isAll {
+		err = q.qe.QueryRow(statsSelect+` WHERE COALESCE(key, '') != 'dedup_bypass'`).Scan(&calls, &rawBytes, &retBytes, &keptBytes)
+	} else {
+		err = q.qe.QueryRow(statsSelect+` WHERE session_id = ? AND COALESCE(key, '') != 'dedup_bypass'`, sid).Scan(&calls, &rawBytes, &retBytes, &keptBytes)
 	}
 	if err != nil {
 		return DBStats{}, err
 	}
 
-	var sourcesCount, chunksCount, unrecordedBytes int64
 	switch {
 	case isAll:
-		_ = q.qe.QueryRow("SELECT COUNT(*), COALESCE(SUM(chunk_count), 0) FROM sources").Scan(&sourcesCount, &chunksCount)
-		_ = q.qe.QueryRow(`
+		if err = q.qe.QueryRow("SELECT COUNT(*), COALESCE(SUM(chunk_count), 0) FROM sources").Scan(&sourcesCount, &chunksCount); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return DBStats{}, err
+		}
+		if err = q.qe.QueryRow(`
 			SELECT COALESCE(SUM(bytes_total), 0) FROM sources s
-			WHERE s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec', 'memory')
-			  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.tool = 'ctx_index' AND (e.source_id = s.id OR e.sandbox_bytes = s.bytes_total))
-		`).Scan(&unrecordedBytes)
-	case isApp:
-		_ = q.qe.QueryRow("SELECT COUNT(*), COALESCE(SUM(chunk_count), 0) FROM sources WHERE created_at >= ? OR created_ts >= ?", sinceIso, sinceTs).Scan(&sourcesCount, &chunksCount)
-		_ = q.qe.QueryRow(`
-			SELECT COALESCE(SUM(bytes_total), 0) FROM sources s
-			WHERE (created_at >= ? OR created_ts >= ?)
-			  AND s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec', 'memory')
-			  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.tool = 'ctx_index' AND (e.source_id = s.id OR e.sandbox_bytes = s.bytes_total))
-		`, sinceIso, sinceTs).Scan(&unrecordedBytes)
+			WHERE s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec', 'memory', 'execution-snapshot')
+			  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.tool = 'ctx_index' AND (e.source_id = s.id OR (COALESCE(e.source_id, '') = '' AND e.sandbox_bytes = s.bytes_total)))
+		`).Scan(&unrecordedBytes); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return DBStats{}, err
+		}
 	default:
-		_ = q.qe.QueryRow("SELECT COUNT(*), COALESCE(SUM(chunk_count), 0) FROM sources WHERE session_id = ?", sid).Scan(&sourcesCount, &chunksCount)
-		_ = q.qe.QueryRow(`
+		if err = q.qe.QueryRow("SELECT COUNT(*), COALESCE(SUM(chunk_count), 0) FROM sources WHERE session_id = ?", sid).Scan(&sourcesCount, &chunksCount); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return DBStats{}, err
+		}
+		if err = q.qe.QueryRow(`
 			SELECT COALESCE(SUM(bytes_total), 0) FROM sources s
-			WHERE s.session_id = ? AND s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec')
-			  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = ? AND e.tool = 'ctx_index' AND (e.source_id = s.id OR e.sandbox_bytes = s.bytes_total))
-		`, sid, sid).Scan(&unrecordedBytes)
+			WHERE s.session_id = ? AND s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec', 'execution-snapshot')
+			  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = ? AND e.tool = 'ctx_index' AND (e.source_id = s.id OR (COALESCE(e.source_id, '') = '' AND e.sandbox_bytes = s.bytes_total)))
+		`, sid, sid).Scan(&unrecordedBytes); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return DBStats{}, err
+		}
 	}
 
 	totalRaw := rawBytes + unrecordedBytes
@@ -187,40 +294,26 @@ func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
 	}
 
 	var bRows *sql.Rows
-	switch {
-	case isAll:
-		bRows, err = q.qe.Query("SELECT kind, COUNT(*), COALESCE(SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)), 0) FROM events WHERE COALESCE(key, '') != 'dedup_bypass' GROUP BY kind")
-	case isApp:
-		bRows, err = q.qe.Query("SELECT kind, COUNT(*), COALESCE(SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)), 0) FROM events WHERE created_at >= ? AND COALESCE(key, '') != 'dedup_bypass' GROUP BY kind", sinceIso)
-	default:
-		bRows, err = q.qe.Query("SELECT kind, COUNT(*), COALESCE(SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)), 0) FROM events WHERE session_id = ? AND COALESCE(key, '') != 'dedup_bypass' GROUP BY kind", sid)
+	breakdownSelect := fmt.Sprintf("SELECT kind, COUNT(*), COALESCE(SUM(%s), 0) FROM events", effectiveSavedBytesSQL)
+	if isAll {
+		bRows, err = q.qe.Query(breakdownSelect + " WHERE COALESCE(key, '') != 'dedup_bypass' GROUP BY kind")
+	} else {
+		bRows, err = q.qe.Query(breakdownSelect+" WHERE session_id = ? AND COALESCE(key, '') != 'dedup_bypass' GROUP BY kind", sid)
 	}
-	var bd StatsBreakdown
-	if err == nil {
-		defer bRows.Close()
-		for bRows.Next() {
-			var kind string
-			var cnt, saved int64
-			if bRows.Scan(&kind, &cnt, &saved) == nil {
-				switch kind {
-				case "interception":
-					bd.Interceptions = cnt
-				case "cli_filter":
-					bd.CLIFilters = cnt
-					bd.CLIFilterSavedBytes = saved
-				case "dedup":
-					bd.Dedups = cnt
-					bd.DedupSavedBytes = saved
-				case "execution", "batch":
-					bd.Executions += cnt
-				case "index":
-					bd.Indexes = cnt
-				case "fast_slice", "fast_check", "fast_search":
-					bd.FastTools += cnt
-					bd.FastToolSavedBytes += saved
-				}
-			}
+	if err != nil {
+		return DBStats{}, err
+	}
+	defer bRows.Close()
+	for bRows.Next() {
+		var kind string
+		var cnt, saved int64
+		if scanErr := bRows.Scan(&kind, &cnt, &saved); scanErr != nil {
+			return DBStats{}, scanErr
 		}
+		addBreakdown(kind, cnt, saved)
+	}
+	if rErr := bRows.Err(); rErr != nil {
+		return DBStats{}, rErr
 	}
 
 	return DBStats{
@@ -239,28 +332,7 @@ func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
 
 func (q Q) FeatureROI(sess identity.SessionID, sinceTs int64) (ROIReport, error) {
 	sid := normSessionID(sess)
-	const baseSQL = `
-		SELECT kind, COALESCE(key, '') AS key, COUNT(*) AS cnt,
-		       COALESCE(SUM(MAX(sandbox_bytes, bytes, returned_bytes)), 0) AS raw_bytes,
-		       COALESCE(SUM(returned_bytes), 0) AS returned_bytes,
-		       COALESCE(SUM(MAX(0, MAX(sandbox_bytes, bytes, returned_bytes) - returned_bytes)), 0) AS saved_bytes
-		FROM events
-	`
-	var rows *sql.Rows
-	var err error
-	switch {
-	case sid == "all" || sid == "lifetime":
-		rows, err = q.qe.Query(baseSQL + " GROUP BY kind, COALESCE(key, '')")
-	case sid == "app" && sinceTs > 0:
-		rows, err = q.qe.Query(baseSQL+" WHERE created_at >= ? GROUP BY kind, COALESCE(key, '')", time.UnixMilli(sinceTs).UTC().Format(time.RFC3339Nano))
-	default:
-		rows, err = q.qe.Query(baseSQL+" WHERE session_id = ? GROUP BY kind, COALESCE(key, '')", sid)
-	}
-	if err != nil {
-		return ROIReport{}, err
-	}
-	defer rows.Close()
-
+	isApp := sid == "app" && sinceTs > 0
 	type bucket struct {
 		calls, raw, ret, saved int64
 	}
@@ -274,19 +346,14 @@ func (q Q) FeatureROI(sess identity.SessionID, sinceTs int64) (ROIReport, error)
 		"fast_tools":       {},
 	}
 	var dedupBypasses int64
-	for rows.Next() {
-		var kind, key string
-		var cnt, raw, ret, saved int64
-		if err := rows.Scan(&kind, &key, &cnt, &raw, &ret, &saved); err != nil {
-			return ROIReport{}, err
-		}
+	addMetric := func(kind, key string, cnt, raw, ret, saved int64) {
 		var target string
 		switch {
 		case kind == "cli_filter":
 			target = "cli_filter"
 		case kind == "dedup" && key == "dedup_bypass":
 			dedupBypasses += cnt
-		case kind == "dedup" && key == "modified_diff":
+		case kind == "dedup" && (key == "modified_diff" || key == "diff_read"):
 			target = "diff_read"
 		case kind == "dedup":
 			target = "read_dedup"
@@ -296,7 +363,7 @@ func (q Q) FeatureROI(sess identity.SessionID, sinceTs int64) (ROIReport, error)
 			target = "sandbox_execute"
 		case kind == "index":
 			target = "fts_index"
-		case kind == "fast_slice" || kind == "fast_check" || kind == "fast_search":
+		case kind == "fast_slice" || kind == "fast_read" || kind == "fast_check" || kind == "fast_search" || kind == "fast_edit":
 			target = "fast_tools"
 		}
 		if b, ok := buckets[target]; ok {
@@ -306,8 +373,61 @@ func (q Q) FeatureROI(sess identity.SessionID, sinceTs int64) (ROIReport, error)
 			b.saved += saved
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return ROIReport{}, err
+
+	if isApp {
+		rows, err := q.qe.Query(fmt.Sprintf(`
+			SELECT kind, COALESCE(key, ''), %s, returned_bytes, %s, created_at
+			FROM events
+			WHERE created_at >= ?
+		`, effectiveRawBytesSQL, effectiveSavedBytesSQL), sinceFloorISO(sinceTs))
+		if err != nil {
+			return ROIReport{}, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var kind, key, createdAt string
+			var raw, ret, saved int64
+			if err := rows.Scan(&kind, &key, &raw, &ret, &saved, &createdAt); err != nil {
+				return ROIReport{}, err
+			}
+			if !createdAtOnOrAfter(createdAt, sinceTs) {
+				continue
+			}
+			addMetric(kind, key, 1, raw, ret, saved)
+		}
+		if err := rows.Err(); err != nil {
+			return ROIReport{}, err
+		}
+	} else {
+		baseSQL := fmt.Sprintf(`
+			SELECT kind, COALESCE(key, '') AS key, COUNT(*) AS cnt,
+			       COALESCE(SUM(%s), 0) AS raw_bytes,
+			       COALESCE(SUM(returned_bytes), 0) AS returned_bytes,
+			       COALESCE(SUM(%s), 0) AS saved_bytes
+			FROM events
+		`, effectiveRawBytesSQL, effectiveSavedBytesSQL)
+		var rows *sql.Rows
+		var err error
+		if sid == "all" || sid == "lifetime" {
+			rows, err = q.qe.Query(baseSQL + " GROUP BY kind, COALESCE(key, '')")
+		} else {
+			rows, err = q.qe.Query(baseSQL+" WHERE session_id = ? GROUP BY kind, COALESCE(key, '')", sid)
+		}
+		if err != nil {
+			return ROIReport{}, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var kind, key string
+			var cnt, raw, ret, saved int64
+			if err := rows.Scan(&kind, &key, &cnt, &raw, &ret, &saved); err != nil {
+				return ROIReport{}, err
+			}
+			addMetric(kind, key, cnt, raw, ret, saved)
+		}
+		if err := rows.Err(); err != nil {
+			return ROIReport{}, err
+		}
 	}
 
 	ghost, err := q.GhostStats(sess, sinceTs)
@@ -377,6 +497,7 @@ func (q Q) Purge(p PurgeSpec) (PurgeResult, error) {
 			"INSERT INTO chunks(chunks) VALUES('rebuild')",
 			"DELETE FROM chunks_tri",
 			"INSERT INTO chunks_tri(chunks_tri) VALUES('rebuild')",
+			"DELETE FROM chunk_meta",
 			"DELETE FROM sources",
 			"DELETE FROM events",
 			"DELETE FROM file_reads",
@@ -385,20 +506,21 @@ func (q Q) Purge(p PurgeSpec) (PurgeResult, error) {
 			"DELETE FROM outline_cache",
 			"DELETE FROM ghost_interceptions",
 			"DELETE FROM session_checkpoints",
-			`DELETE FROM meta WHERE key LIKE 'large_read_confirm:%'
-			   OR key LIKE 'sensitive_read_confirm:%'
-			   OR key LIKE 'claude_read_pending:%'
-			   OR key LIKE 'cache_alert:%'
-			   OR key LIKE 'compact_invalidated:%'
-			   OR key LIKE 'compact_anchor_injected:%'
-			   OR key LIKE 'read_history:%'
-			   OR key LIKE 'conv_turn_seq:%'
-			   OR key LIKE 'conv_ctx_tokens:%'
-			   OR key LIKE 'ctx_tx_stat:%'
-			   OR key LIKE 'session_workspace:%'
-			   OR key LIKE 'watchdog_lease:%'
-			   OR key LIKE 'memory_distill_fp:%'
-			   OR key LIKE 'memory_archived:%'
+			`DELETE FROM meta WHERE key LIKE 'large\_read\_confirm:%' ESCAPE '\'
+			   OR key LIKE 'sensitive\_read\_confirm:%' ESCAPE '\'
+			   OR key LIKE 'claude\_read\_pending:%' ESCAPE '\'
+			   OR key LIKE 'cache\_alert:%' ESCAPE '\'
+			   OR key LIKE 'compact\_invalidated:%' ESCAPE '\'
+			   OR key LIKE 'compact\_anchor\_injected:%' ESCAPE '\'
+			   OR key LIKE 'read\_history:%' ESCAPE '\'
+			   OR key LIKE 'conv\_turn\_seq:%' ESCAPE '\'
+			   OR key LIKE 'conv\_ctx\_tokens:%' ESCAPE '\'
+			   OR key LIKE 'ctx\_tx\_stat:%' ESCAPE '\'
+			   OR key LIKE 'session\_workspace:%' ESCAPE '\'
+			   OR key LIKE 'watchdog\_lease:%' ESCAPE '\'
+			   OR key LIKE 'memory\_distill\_fp:%' ESCAPE '\'
+			   OR key LIKE 'memory\_archived:%' ESCAPE '\'
+			   OR key LIKE 'jit\_idx:%' ESCAPE '\'
 			   OR key GLOB 'idle_wakeup:*'
 			   OR key GLOB 'idle_wakeup_guard:*'`,
 		} {
@@ -413,10 +535,14 @@ func (q Q) Purge(p PurgeSpec) (PurgeResult, error) {
 		if normWt == "" {
 			return PurgeResult{}, errors.New("store: purge(worktree) requires non-empty worktree")
 		}
+		if err := purgeWorktreeReadHistoryMeta(q, p.Worktree, normWt); err != nil {
+			return PurgeResult{}, err
+		}
 		wtExpr := worktreeMatchSQL("worktree")
 		repoExpr := worktreeMatchSQL("workspace_dir")
 		for _, stmt := range []string{
 			fmt.Sprintf("DELETE FROM chunks_tri WHERE source_id IN (SELECT id FROM sources WHERE %s)", wtExpr),
+			fmt.Sprintf("DELETE FROM chunk_meta WHERE source_id IN (SELECT id FROM sources WHERE %s)", wtExpr),
 			fmt.Sprintf("DELETE FROM chunks WHERE %s", wtExpr),
 			fmt.Sprintf("DELETE FROM sources WHERE %s", wtExpr),
 			fmt.Sprintf("DELETE FROM events WHERE %s", wtExpr),
@@ -431,6 +557,9 @@ func (q Q) Purge(p PurgeSpec) (PurgeResult, error) {
 
 	case PurgeSession:
 		sid := normSessionID(p.SessionID)
+		if err := execCount("DELETE FROM chunk_meta WHERE source_id IN (SELECT id FROM sources WHERE session_id = ?)", sid); err != nil {
+			return PurgeResult{}, err
+		}
 		for _, tbl := range []string{"chunks", "chunks_tri", "sources", "events", "file_reads", "file_snapshots", "ghost_interceptions", "session_checkpoints"} {
 			if err := execCount(fmt.Sprintf("DELETE FROM %s WHERE session_id = ?", tbl), sid); err != nil {
 				return PurgeResult{}, err
@@ -461,24 +590,40 @@ func (q Q) Purge(p PurgeSpec) (PurgeResult, error) {
 		if days <= 0 {
 			days = 14
 		}
-		cutoffMs := time.Now().UnixMilli() - int64(days)*24*60*60*1000
-		cutoffIso := time.UnixMilli(cutoffMs).UTC().Format(time.RFC3339Nano)
+		nowMs := p.NowMs
+		if nowMs <= 0 {
+			nowMs = time.Now().UnixMilli()
+		}
+		cutoffMs := nowMs - int64(days)*24*60*60*1000
+		evDeleted, err := q.purgeStaleEvents(cutoffMs)
+		if err != nil {
+			return PurgeResult{}, err
+		}
+		deleted += evDeleted
 		for _, item := range []struct {
 			sql string
 			arg any
 		}{
 			{"DELETE FROM chunks WHERE source_id IN (SELECT id FROM sources WHERE accessed_ts < ?)", cutoffMs},
 			{"DELETE FROM chunks_tri WHERE source_id IN (SELECT id FROM sources WHERE accessed_ts < ?)", cutoffMs},
+			{"DELETE FROM chunk_meta WHERE source_id IN (SELECT id FROM sources WHERE accessed_ts < ?)", cutoffMs},
 			{"DELETE FROM sources WHERE accessed_ts < ?", cutoffMs},
-			{"DELETE FROM events WHERE created_at < ?", cutoffIso},
 			{"DELETE FROM file_reads WHERE read_ts < ?", cutoffMs},
 			{"DELETE FROM file_snapshots WHERE updated_ts < ?", cutoffMs},
 			{"DELETE FROM ghost_interceptions WHERE blocked_ts < ?", cutoffMs},
+			{"DELETE FROM session_checkpoints WHERE updated_ts < ?", cutoffMs},
+			{"DELETE FROM outline_cache WHERE updated_ts < ?", cutoffMs},
+			{"DELETE FROM repo_cache WHERE updated_ts < ?", cutoffMs},
 		} {
 			if err := execCount(item.sql, item.arg); err != nil {
 				return PurgeResult{}, err
 			}
 		}
+		metaDeleted, err := q.pruneStaleMeta(cutoffMs)
+		if err != nil {
+			return PurgeResult{}, err
+		}
+		deleted += metaDeleted
 		return PurgeResult{OK: true, Purged: PurgeStale, DeletedRows: deleted}, nil
 
 	default:
@@ -486,11 +631,530 @@ func (q Q) Purge(p PurgeSpec) (PurgeResult, error) {
 	}
 }
 
+func (q Q) purgeStaleEvents(cutoffMs int64) (int64, error) {
+	cutoffFloor := time.UnixMilli(cutoffMs).UTC().Add(-24 * time.Hour).Format("2006-01-02T15:04:05")
+	fastRes, err := q.qe.Exec(`
+		DELETE FROM events
+		WHERE created_at < ?
+		  AND (
+			created_at GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]Z'
+			OR (
+				length(created_at) >= 22
+				AND length(created_at) <= 30
+				AND created_at GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9].[0-9]*Z'
+				AND substr(created_at, 21, length(created_at) - 21) NOT GLOB '*[^0-9]*'
+			)
+		  )
+		  AND strftime('%Y-%m-%dT%H:%M:%S', substr(created_at, 1, 19)) = substr(created_at, 1, 19)
+	`, cutoffFloor)
+	if err != nil {
+		return 0, err
+	}
+	deleted, _ := fastRes.RowsAffected()
+
+	rows, err := q.qe.Query("SELECT seq, created_at FROM events WHERE created_at < ?", cutoffCeilISO(cutoffMs))
+	if err != nil {
+		return deleted, err
+	}
+	var staleSeqs []int64
+	for rows.Next() {
+		var seq int64
+		var createdAt string
+		if sErr := rows.Scan(&seq, &createdAt); sErr != nil {
+			_ = rows.Close()
+			return deleted, sErr
+		}
+		if createdAtBefore(createdAt, cutoffMs) {
+			staleSeqs = append(staleSeqs, seq)
+		}
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return deleted, rErr
+	}
+	_ = rows.Close()
+
+	const batchSize = 500
+	for start := 0; start < len(staleSeqs); start += batchSize {
+		end := start + batchSize
+		if end > len(staleSeqs) {
+			end = len(staleSeqs)
+		}
+		chunk := staleSeqs[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, seq := range chunk {
+			placeholders[i] = "?"
+			args[i] = seq
+		}
+		res, delErr := q.qe.Exec("DELETE FROM events WHERE seq IN ("+strings.Join(placeholders, ",")+")", args...)
+		if delErr != nil {
+			return deleted, delErr
+		}
+		n, _ := res.RowsAffected()
+		deleted += n
+	}
+	return deleted, nil
+}
+
+func (q Q) pruneStaleMeta(cutoffMs int64) (int64, error) {
+	activeConvs := make(map[string]struct{})
+	for _, tbl := range []string{"sources", "events", "file_reads", "file_snapshots", "ghost_interceptions", "session_checkpoints"} {
+		rows, err := q.qe.Query("SELECT DISTINCT session_id FROM " + tbl)
+		if err != nil {
+			return 0, err
+		}
+		for rows.Next() {
+			var sid string
+			if sErr := rows.Scan(&sid); sErr != nil {
+				_ = rows.Close()
+				return 0, sErr
+			}
+			if sid != "" {
+				activeConvs[sid] = struct{}{}
+			}
+		}
+		if rErr := rows.Err(); rErr != nil {
+			_ = rows.Close()
+			return 0, rErr
+		}
+		_ = rows.Close()
+	}
+	if lpt, ok, err := GetMeta(q, KeyLastPrimaryTurn()); err == nil && ok && lpt.ConversationID != "" {
+		activeConvs[lpt.ConversationID] = struct{}{}
+	}
+
+	liveSources := make(map[string]struct{})
+	sRows, err := q.qe.Query("SELECT id FROM sources")
+	if err != nil {
+		return 0, err
+	}
+	for sRows.Next() {
+		var id string
+		if sErr := sRows.Scan(&id); sErr != nil {
+			_ = sRows.Close()
+			return 0, sErr
+		}
+		if id != "" {
+			liveSources[id] = struct{}{}
+		}
+	}
+	if rErr := sRows.Err(); rErr != nil {
+		_ = sRows.Close()
+		return 0, rErr
+	}
+	_ = sRows.Close()
+
+	rows, err := q.qe.Query(`
+		SELECT key, value FROM meta
+		WHERE key LIKE 'conv\_turn\_seq:%' ESCAPE '\'
+		   OR key LIKE 'conv\_ctx\_tokens:%' ESCAPE '\'
+		   OR key LIKE 'watchdog\_lease:%' ESCAPE '\'
+		   OR key LIKE 'session\_workspace:%' ESCAPE '\'
+		   OR key LIKE 'compact\_invalidated:%' ESCAPE '\'
+		   OR key LIKE 'compact\_anchor\_injected:%' ESCAPE '\'
+		   OR key LIKE 'idle\_wakeup:%' ESCAPE '\'
+		   OR key LIKE 'idle\_wakeup\_guard:%' ESCAPE '\'
+		   OR key LIKE 'read\_history:%' ESCAPE '\'
+		   OR key LIKE 'ctx\_tx\_stat:%' ESCAPE '\'
+		   OR key LIKE 'cache\_alert:%' ESCAPE '\'
+		   OR key LIKE 'large\_read\_confirm:%' ESCAPE '\'
+		   OR key LIKE 'sensitive\_read\_confirm:%' ESCAPE '\'
+		   OR key LIKE 'claude\_read\_pending:%' ESCAPE '\'
+		   OR key LIKE 'cache:ttl\_keepalive\_state:%' ESCAPE '\'
+		   OR key LIKE 'cutoff:session:%' ESCAPE '\'
+		   OR key LIKE 'memory\_distill\_fp:%' ESCAPE '\'
+		   OR key LIKE 'memory\_archived:%' ESCAPE '\'
+		   OR key LIKE 'jit\_idx:%' ESCAPE '\'
+	`)
+	if err != nil {
+		return 0, err
+	}
+	type kv struct{ k, v string }
+	var candidates []kv
+	for rows.Next() {
+		var k, v string
+		if sErr := rows.Scan(&k, &v); sErr != nil {
+			_ = rows.Close()
+			return 0, sErr
+		}
+		candidates = append(candidates, kv{k: k, v: v})
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return 0, rErr
+	}
+	_ = rows.Close()
+
+	if len(candidates) == 0 {
+		return 0, nil
+	}
+
+	// Pass 1: evaluate timestamped keys and promote fresh conversations into activeConvs.
+	var toDelete []string
+	var deferred []kv
+	for _, c := range candidates {
+		switch {
+		case strings.HasPrefix(c.k, "jit_idx:"):
+			var jm JITSourceMeta
+			if err := json.Unmarshal([]byte(c.v), &jm); err != nil || jm.SourceID == "" {
+				toDelete = append(toDelete, c.k)
+			} else if _, alive := liveSources[jm.SourceID]; !alive {
+				toDelete = append(toDelete, c.k)
+			}
+		case strings.HasPrefix(c.k, "large_read_confirm:"),
+			strings.HasPrefix(c.k, "sensitive_read_confirm:"),
+			strings.HasPrefix(c.k, "claude_read_pending:"):
+			ts := extractMetaJSONTimestamp(c.v)
+			if ts <= 0 || ts < cutoffMs {
+				toDelete = append(toDelete, c.k)
+			}
+		case strings.HasPrefix(c.k, "conv_turn_seq:"),
+			strings.HasPrefix(c.k, "conv_ctx_tokens:"),
+			strings.HasPrefix(c.k, "watchdog_lease:"),
+			strings.HasPrefix(c.k, "session_workspace:"),
+			strings.HasPrefix(c.k, "cache:ttl_keepalive_state:"),
+			(strings.HasPrefix(c.k, "idle_wakeup_guard:") && strings.HasSuffix(c.k, ":last_block_ts")):
+			cid := extractConvIDFromMetaKey(c.k)
+			ts := extractMetaJSONTimestamp(c.v)
+			if ts >= cutoffMs {
+				if cid != "" {
+					activeConvs[cid] = struct{}{}
+				}
+			} else if ts > 0 {
+				toDelete = append(toDelete, c.k)
+			} else if _, alive := activeConvs[cid]; !alive {
+				toDelete = append(toDelete, c.k)
+			}
+		default:
+			deferred = append(deferred, c)
+		}
+	}
+
+	// Pass 2: prune non-timestamped per-conversation keys whose conversation is no longer active.
+	for _, c := range deferred {
+		cid := extractConvIDFromMetaKey(c.k)
+		if cid == "" {
+			continue
+		}
+		if _, alive := activeConvs[cid]; !alive {
+			toDelete = append(toDelete, c.k)
+		}
+	}
+
+	var deleted int64
+	for _, k := range toDelete {
+		res, err := q.qe.Exec("DELETE FROM meta WHERE key = ?", k)
+		if err != nil {
+			return deleted, err
+		}
+		n, _ := res.RowsAffected()
+		deleted += n
+	}
+	return deleted, nil
+}
+
+func extractMetaJSONTimestamp(raw string) int64 {
+	ts, ok := parseMetaTimestampMs(raw)
+	if !ok {
+		return 0
+	}
+	return ts
+}
+
+func extractConvIDFromMetaKey(k string) string {
+	for _, prefix := range []string{
+		"compact_invalidated:steps:",
+		"compact_invalidated:tx_stat:",
+		"compact_invalidated:cmd:",
+		"compact_invalidated:",
+		"compact_anchor_injected:",
+		"conv_turn_seq:",
+		"conv_ctx_tokens:",
+		"watchdog_lease:",
+		"session_workspace:",
+		"cache:ttl_keepalive_state:",
+		"idle_wakeup:session:",
+		"read_history:",
+		"ctx_tx_stat:",
+		"memory_distill_fp:",
+		"memory_archived:",
+		"cutoff:session:",
+	} {
+		if strings.HasPrefix(k, prefix) {
+			return strings.TrimPrefix(k, prefix)
+		}
+	}
+	if strings.HasPrefix(k, "idle_wakeup_guard:") {
+		rest := strings.TrimPrefix(k, "idle_wakeup_guard:")
+		if idx := strings.LastIndex(rest, ":"); idx > 0 {
+			return rest[:idx]
+		}
+		return rest
+	}
+	if strings.HasPrefix(k, "cache_alert:") {
+		rest := strings.TrimPrefix(k, "cache_alert:")
+		if idx := strings.Index(rest, ":"); idx > 0 {
+			return rest[:idx]
+		}
+		return rest
+	}
+	return ""
+}
+
+func (db *DB) PruneDeletedFiles(ctx context.Context) (int64, error) {
+	if db == nil || db.raw == nil {
+		return 0, errors.New("store: db is closed")
+	}
+	rows, err := db.raw.QueryContext(ctx, "SELECT id, label FROM sources WHERE kind = 'file'")
+	if err != nil {
+		return 0, err
+	}
+	var missingIDs []string
+	for rows.Next() {
+		var id, label string
+		if sErr := rows.Scan(&id, &label); sErr != nil {
+			_ = rows.Close()
+			return 0, sErr
+		}
+		trimmed := strings.TrimSpace(label)
+		if trimmed == "" || strings.Contains(trimmed, "://") || !isAbsoluteLocalPath(trimmed) {
+			continue
+		}
+		if _, stErr := os.Stat(trimmed); errors.Is(stErr, os.ErrNotExist) {
+			missingIDs = append(missingIDs, id)
+		}
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return 0, rErr
+	}
+	_ = rows.Close()
+
+	if len(missingIDs) == 0 {
+		return 0, nil
+	}
+
+	if err := db.Update(ctx, func(tx *Tx) error {
+		for _, id := range missingIDs {
+			if err := deleteSourceCascade(tx.Q, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+	return int64(len(missingIDs)), nil
+}
+
+func isAbsoluteLocalPath(p string) bool {
+	if strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) {
+		return true
+	}
+	if len(p) >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '\\' || p[2] == '/') {
+		return true
+	}
+	return false
+}
+
+func deleteSourceCascade(q Q, sourceID string) error {
+	for _, stmt := range []string{
+		"DELETE FROM chunks WHERE source_id = ?",
+		"DELETE FROM chunks_tri WHERE source_id = ?",
+		"DELETE FROM chunk_meta WHERE source_id = ?",
+		"DELETE FROM sources WHERE id = ?",
+	} {
+		if _, err := q.qe.Exec(stmt, sourceID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (db *DB) EnforceMaxSize(ctx context.Context, maxBytes int64) (int64, error) {
+	if db == nil || db.raw == nil {
+		return 0, errors.New("store: db is closed")
+	}
+	if maxBytes <= 0 {
+		return 0, nil
+	}
+
+	if db.path != "" && db.path != ":memory:" && !strings.HasPrefix(db.path, "file::memory:") {
+		if st, err := os.Stat(db.path); err == nil {
+			totalSize := st.Size()
+			if wst, wErr := os.Stat(db.path + "-wal"); wErr == nil {
+				totalSize += wst.Size()
+			}
+			if totalSize <= maxBytes {
+				return 0, nil
+			}
+		}
+	}
+
+	targetBytes := (maxBytes * 85) / 100
+	if targetBytes < 1 {
+		targetBytes = maxBytes
+	}
+
+	var totalEvicted int64
+	for pass := 0; pass < 5; pass++ {
+		if err := ctx.Err(); err != nil {
+			return totalEvicted, err
+		}
+		health, err := db.FragmentationInfo()
+		if err != nil {
+			return totalEvicted, err
+		}
+		totalSize := health.DBSizeBytes + health.WALSizeBytes
+		if totalSize <= maxBytes {
+			return totalEvicted, nil
+		}
+
+		// Checkpoint WAL first so uncheckpointed WAL pages do not inflate totalSize.
+		if health.WALSizeBytes > 0 {
+			if _, cpErr := db.raw.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); cpErr == nil {
+				if h2, hErr := db.FragmentationInfo(); hErr == nil {
+					health = h2
+					totalSize = health.DBSizeBytes + health.WALSizeBytes
+					if totalSize <= maxBytes {
+						return totalEvicted, nil
+					}
+				}
+			}
+		}
+
+		// Reclaim existing freelist/WAL bloat first if that alone brings us below target.
+		if health.ReclaimableBytes >= 32*1024 && (health.DBSizeBytes-health.ReclaimableBytes) <= targetBytes {
+			if err := db.checkpointAndVacuum(ctx); err != nil {
+				return totalEvicted, err
+			}
+			continue
+		}
+
+		needToFree := totalSize - targetBytes
+		var passEvicted int64
+		var hasMore bool
+		_, _ = db.PruneExecutionSnapshots(ctx, 32)
+		err = db.Update(ctx, func(tx *Tx) error {
+			rows, qErr := tx.qe.Query(`
+				SELECT id, bytes_total
+				FROM sources
+				WHERE session_id NOT LIKE 'memory:%' AND kind NOT IN ('memory', 'execution-snapshot')
+				ORDER BY accessed_ts ASC, created_ts ASC, rowid ASC
+			`)
+			if qErr != nil {
+				return qErr
+			}
+			type candidate struct {
+				id    string
+				bytes int64
+			}
+			var cands []candidate
+			var totalCandBytes int64
+			for rows.Next() {
+				var c candidate
+				if sErr := rows.Scan(&c.id, &c.bytes); sErr != nil {
+					_ = rows.Close()
+					return sErr
+				}
+				if c.bytes < 1 {
+					c.bytes = 1
+				}
+				cands = append(cands, c)
+				totalCandBytes += c.bytes
+			}
+			if rErr := rows.Err(); rErr != nil {
+				_ = rows.Close()
+				return rErr
+			}
+			_ = rows.Close()
+
+			if len(cands) == 0 || totalCandBytes <= 0 {
+				return nil
+			}
+
+			var estFreed int64
+			for i, c := range cands {
+				if dErr := deleteSourceCascade(tx.Q, c.id); dErr != nil {
+					return dErr
+				}
+				passEvicted++
+				estShare := (totalSize * c.bytes) / totalCandBytes
+				if estShare < 4096 {
+					estShare = 4096
+				}
+				estFreed += estShare
+				if estFreed >= needToFree {
+					hasMore = i+1 < len(cands)
+					break
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return totalEvicted, err
+		}
+		totalEvicted += passEvicted
+
+		if passEvicted == 0 {
+			// Nothing left to evict; checkpoint/vacuum if reclaimable space exists, then stop.
+			if health.WALSizeBytes > 0 || health.ReclaimableBytes >= 32*1024 {
+				_ = db.checkpointAndVacuum(ctx)
+			}
+			return totalEvicted, nil
+		}
+
+		after, _ := db.FragmentationInfo()
+		if after.ReclaimableBytes >= 32*1024 || after.ReclaimablePct >= 5.0 || (after.DBSizeBytes+after.WALSizeBytes) > maxBytes {
+			if err := db.checkpointAndVacuum(ctx); err != nil {
+				return totalEvicted, err
+			}
+		}
+		if !hasMore {
+			return totalEvicted, nil
+		}
+	}
+	return totalEvicted, nil
+}
+
+func (db *DB) checkpointAndVacuum(ctx context.Context) error {
+	_, _ = db.raw.ExecContext(ctx, "INSERT INTO chunks(chunks) VALUES('optimize')")
+	_, _ = db.raw.ExecContext(ctx, "INSERT INTO chunks_tri(chunks_tri) VALUES('optimize')")
+	if _, err := db.raw.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		return err
+	}
+	if _, err := db.raw.ExecContext(ctx, "VACUUM"); err != nil {
+		return err
+	}
+	_ = SetMeta(db.Q, KeyLastVacuumTs(), time.Now().UnixMilli())
+	_, err := db.raw.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+	return err
+}
+
 func (db *DB) Maintain(ctx context.Context, m Maintenance) (MaintenanceResult, error) {
 	if db == nil || db.raw == nil {
 		return MaintenanceResult{}, errors.New("store: db is closed")
 	}
 	res := MaintenanceResult{OK: true, CheckpointStatus: "skipped"}
+
+	if m.PruneDeleted {
+		pruned, err := db.PruneDeletedFiles(ctx)
+		if err != nil {
+			res.OK = false
+			return res, err
+		}
+		res.PrunedDeleted = pruned
+	}
+
+	if m.MaxDBBytes > 0 {
+		evicted, err := db.EnforceMaxSize(ctx, m.MaxDBBytes)
+		if err != nil {
+			res.OK = false
+			return res, err
+		}
+		res.EvictedSources = evicted
+	}
 
 	if m.OptimizeFTS {
 		for _, tbl := range []string{"chunks", "chunks_tri"} {
@@ -590,4 +1254,134 @@ func (db *DB) DoctorSummary() (DoctorInfo, error) {
 		Integrity:     integrity,
 		Health:        health,
 	}, nil
+}
+
+// PruneExecutionSnapshots keeps at most keep (default 32) most-recent
+// execution-snapshot sources so in-flight snapshots never displace durable sources.
+func (db *DB) PruneExecutionSnapshots(ctx context.Context, keep int) (int64, error) {
+	if db == nil || db.raw == nil {
+		return 0, nil
+	}
+	if keep <= 0 {
+		keep = 32
+	}
+	var pruned int64
+	err := db.Update(ctx, func(tx *Tx) error {
+		rows, err := tx.qe.Query(
+			"SELECT id FROM sources WHERE kind = 'execution-snapshot' ORDER BY created_ts DESC, rowid DESC LIMIT -1 OFFSET ?",
+			keep,
+		)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if sErr := rows.Scan(&id); sErr != nil {
+				_ = rows.Close()
+				return sErr
+			}
+			if id != "" {
+				ids = append(ids, id)
+			}
+		}
+		if rErr := rows.Err(); rErr != nil {
+			_ = rows.Close()
+			return rErr
+		}
+		_ = rows.Close()
+		for _, id := range ids {
+			if err := deleteSourceCascade(tx.Q, id); err != nil {
+				return err
+			}
+			pruned++
+		}
+		if pruned > 0 {
+			_, _ = tx.qe.Exec("INSERT OR REPLACE INTO meta(key, value) VALUES ('fts_dirty', '1')")
+		}
+		return nil
+	})
+	return pruned, err
+}
+
+// DeleteSourceByID removes a single source and its FTS chunks cleanly.
+func (db *DB) DeleteSourceByID(ctx context.Context, id string) error {
+	if db == nil || db.raw == nil || strings.TrimSpace(id) == "" {
+		return nil
+	}
+	return db.Update(ctx, func(tx *Tx) error {
+		if err := deleteSourceCascade(tx.Q, id); err != nil {
+			return err
+		}
+		_, _ = tx.qe.Exec("INSERT OR REPLACE INTO meta(key, value) VALUES ('fts_dirty', '1')")
+		return nil
+	})
+}
+
+func purgeWorktreeReadHistoryMeta(q Q, rawWorktree, normWt string) error {
+	candidates := map[string]bool{}
+	addHash := func(s string) {
+		if s == "" {
+			return
+		}
+		sum := sha256.Sum256([]byte(s))
+		candidates[hex.EncodeToString(sum[:])] = true
+	}
+	addHash(normWt)
+	if resolved, err := filepath.Abs(rawWorktree); err == nil {
+		if realP, err := filepath.EvalSymlinks(resolved); err == nil {
+			resolved = realP
+		}
+		slash := filepath.ToSlash(filepath.Clean(resolved))
+		if runtime.GOOS == "windows" {
+			slash = strings.ToLower(slash)
+		}
+		addHash(slash)
+	}
+	rows, err := q.qe.Query(`SELECT key, value FROM meta WHERE key LIKE 'read\_history:%' ESCAPE '\'`)
+	if err != nil {
+		return err
+	}
+	var toDelete []string
+	for rows.Next() {
+		var k, v string
+		if scanErr := rows.Scan(&k, &v); scanErr != nil {
+			continue
+		}
+		ws := extractReadHistoryWs(v)
+		if ws != "" && candidates[ws] {
+			toDelete = append(toDelete, k)
+		}
+	}
+	_ = rows.Close()
+	for _, k := range toDelete {
+		if _, delErr := q.qe.Exec("DELETE FROM meta WHERE key = ?", k); delErr != nil {
+			return delErr
+		}
+	}
+	return nil
+}
+
+func extractReadHistoryWs(raw string) string {
+	var env struct {
+		V json.RawMessage `json:"v"`
+	}
+	if json.Unmarshal([]byte(raw), &env) == nil && len(env.V) > 0 && env.V[0] == '"' {
+		var inner string
+		if json.Unmarshal(env.V, &inner) == nil {
+			var doc struct {
+				Ws string `json:"ws"`
+			}
+			if json.Unmarshal([]byte(inner), &doc) == nil {
+				return doc.Ws
+			}
+		}
+	}
+	var doc struct {
+		Ws string `json:"ws"`
+	}
+	if json.Unmarshal([]byte(raw), &doc) == nil {
+		return doc.Ws
+	}
+	return ""
 }

@@ -284,8 +284,25 @@ type PendingRange struct {
 }
 
 type SessionWorkspace struct {
-	Workspace string `json:"workspace"`
-	UpdatedTs int64  `json:"updatedTs"`
+	Workspace     string          `json:"workspace,omitempty"`
+	Cwd           string          `json:"cwd,omitempty"`
+	Active        *bool           `json:"active,omitempty"`
+	UpdatedTs     int64           `json:"updatedTs"`
+	IsSubagent    bool            `json:"isSubagent,omitempty"`
+	RootSessionID identity.ConvID `json:"rootSessionId,omitempty"`
+}
+
+// Dir returns the workspace directory from either Node ("cwd") or Go ("workspace") JSON shapes.
+func (s SessionWorkspace) Dir() string {
+	if strings.TrimSpace(s.Cwd) != "" {
+		return s.Cwd
+	}
+	return s.Workspace
+}
+
+// IsActive reports whether the session workspace record is explicitly marked active.
+func (s SessionWorkspace) IsActive() bool {
+	return s.Active != nil && *s.Active
 }
 
 type LastPrimaryTurn struct {
@@ -340,8 +357,20 @@ type PendingJump struct {
 	Source         string `json:"source,omitempty"`
 }
 
+type JITSourceMeta struct {
+	SourceID    string `json:"sourceId"`
+	MtimeNs     int64  `json:"mtimeNs"`
+	Size        int64  `json:"size"`
+	ContentHash string `json:"contentHash,omitempty"`
+	Redacted    bool   `json:"redacted"`
+}
+
 func KeySchemaVersion() MetaKey[string] {
 	return raw("schema_version")
+}
+
+func KeyAppStartTs() MetaKey[int64] {
+	return int64Str("app_start_ts")
 }
 
 func KeyWatchdogLease(c identity.ConvID) MetaKey[lease.Lease] {
@@ -464,6 +493,14 @@ func KeyLastVacuumTs() MetaKey[int64] {
 
 func KeyQuotaCache() MetaKey[string] {
 	return raw("quota_cache_v1")
+}
+
+func KeyJITSource(keyHash string) MetaKey[JITSourceMeta] {
+	return jsonOf[JITSourceMeta]("jit_idx:" + keyHash)
+}
+
+func KeyMemoryDistillFP(c identity.ConvID) MetaKey[Timed[string]] {
+	return timed[string]("memory_distill_fp:" + string(c))
 }
 
 var convScopedExact = []func(identity.ConvID) string{

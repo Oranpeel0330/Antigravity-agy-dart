@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,10 +13,13 @@ import (
 	"strings"
 
 	"agy-dart/internal/buildinfo"
+	"agy-dart/internal/coexist"
 	"agy-dart/internal/config"
+	"agy-dart/internal/filters"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/proc"
 	"agy-dart/internal/store"
+	"agy-dart/internal/utf8cap"
 )
 
 type Action string
@@ -39,6 +43,8 @@ type Options struct {
 	Project      pathutil.Abs
 	JSON         bool
 	Purge        bool
+	BinShim      bool
+	BinShimDir   string
 	SourceBinary string
 	ProbePID     func(int) bool
 }
@@ -56,6 +62,15 @@ type Target interface {
 	Detect(l Layout) bool
 	Precondition(l Layout, o Options, readFile func(pathutil.Abs) ([]byte, error)) error
 	Desired(l Layout, o Options) []Artifact
+}
+
+func targetDesired(t Target, l Layout, o Options) ([]Artifact, error) {
+	if dc, ok := t.(interface {
+		desiredChecked(Layout, Options) ([]Artifact, error)
+	}); ok {
+		return dc.desiredChecked(l, o)
+	}
+	return t.Desired(l, o), nil
 }
 
 type Result struct {
@@ -77,14 +92,19 @@ type TargetReport struct {
 	Error    string     `json:"error,omitempty"`
 }
 
+type CoexistenceWarning = coexist.Warning
+
 type DoctorReport struct {
-	OK          bool           `json:"ok"`
-	Version     string         `json:"version"`
-	Mode        ReadMode       `json:"mode,omitempty"`
-	ToolLoading ToolLoading    `json:"toolLoading,omitempty"`
-	CutoffBytes int            `json:"cutoffBytes,omitempty"`
-	DBIntegrity string         `json:"dbIntegrity,omitempty"`
-	Targets     []TargetReport `json:"targets"`
+	OK                  bool                           `json:"ok"`
+	Version             string                         `json:"version"`
+	Mode                ReadMode                       `json:"mode,omitempty"`
+	ToolLoading         ToolLoading                    `json:"toolLoading,omitempty"`
+	CutoffBytes         int                            `json:"cutoffBytes,omitempty"`
+	DBIntegrity         string                         `json:"dbIntegrity,omitempty"`
+	ProjectFilters      *filters.FilterFileDiagnostics `json:"projectFilters,omitempty"`
+	GlobalFilters       *filters.FilterFileDiagnostics `json:"globalFilters,omitempty"`
+	CoexistenceWarnings []CoexistenceWarning           `json:"coexistenceWarnings,omitempty"`
+	Targets             []TargetReport                 `json:"targets"`
 }
 
 type StatusReport struct {
@@ -281,6 +301,18 @@ func Install(ctx context.Context, env config.Env, opts Options) (Result, error) 
 		}
 	}
 
+	var shimDir pathutil.Abs
+	if opts.BinShim {
+		var serr error
+		shimDir, serr = resolveBinShimDir(l, env, opts)
+		if serr != nil {
+			return Result{}, serr
+		}
+		if err := checkBinShimPreconditions(shimDir); err != nil {
+			return Result{}, err
+		}
+	}
+
 	totalChanged := 0
 	var appliedNames []TargetName
 	for _, t := range targets {
@@ -289,7 +321,10 @@ func Install(ctx context.Context, env config.Env, opts Options) (Result, error) 
 		if err != nil {
 			return Result{}, err
 		}
-		desired := t.Desired(l, opts)
+		desired, err := targetDesired(t, l, opts)
+		if err != nil {
+			return Result{}, err
+		}
 		changes, err := Diff(desired, j, readFileSafe)
 		if err != nil {
 			return Result{}, err
@@ -305,6 +340,14 @@ func Install(ctx context.Context, env config.Env, opts Options) (Result, error) 
 		if err := persistGlobalModeCutoff(env, opts.Mode); err != nil {
 			return Result{}, err
 		}
+	}
+
+	if opts.BinShim {
+		shimChanged, serr := installBinShims(shimDir, shimTargetBinary(l, targets))
+		if serr != nil {
+			return Result{}, serr
+		}
+		totalChanged += shimChanged
 	}
 
 	return Result{
@@ -349,6 +392,18 @@ func Uninstall(ctx context.Context, env config.Env, opts Options) (Result, error
 
 	cleanupSharedRuntimeIfUnused(l)
 
+	if opts.BinShim {
+		shimDir, serr := resolveBinShimDir(l, env, opts)
+		if serr != nil {
+			return Result{}, serr
+		}
+		shimChanged, uerr := uninstallBinShims(shimDir)
+		if uerr != nil {
+			return Result{}, uerr
+		}
+		totalChanged += shimChanged
+	}
+
 	return Result{
 		OK:         true,
 		Action:     ActionUninstall,
@@ -366,7 +421,10 @@ func uninstallTarget(ctx context.Context, l Layout, t Target, opts Options) (int
 		return 0, err
 	}
 
-	desired := t.Desired(l, opts)
+	desired, err := targetDesired(t, l, opts)
+	if err != nil {
+		return 0, err
+	}
 	_, _, jsonByPath, blocks, jsonOrder, err := flattenArtifacts(desired)
 	if err != nil {
 		return 0, err
@@ -502,10 +560,11 @@ func persistGlobalModeCutoff(env config.Env, mode ReadMode) error {
 		return fmt.Errorf("unknown mode %q", mode)
 	}
 	cfg := config.Load(env)
-	if cfg.DBPath == "" {
+	rawDB := cfg.EffectiveDBPath(env)
+	if rawDB == "" {
 		return nil
 	}
-	dbPath, err := pathutil.Resolve("", cfg.DBPath)
+	dbPath, err := pathutil.Resolve("", rawDB)
 	if err != nil {
 		return err
 	}
@@ -660,7 +719,12 @@ func inspectTarget(l Layout, t Target, opts Options) TargetReport {
 		rep.Error = err.Error()
 		return rep
 	}
-	desired := t.Desired(l, opts)
+	desired, err := targetDesired(t, l, opts)
+	if err != nil {
+		rep.State = "conflict"
+		rep.Error = err.Error()
+		return rep
+	}
 	changes, err := Diff(desired, j, readFileSafe)
 	if err != nil {
 		rep.State = "conflict"
@@ -687,6 +751,9 @@ func inspectTarget(l Layout, t Target, opts Options) TargetReport {
 }
 
 func Doctor(_ context.Context, env config.Env, opts Options) (DoctorReport, error) {
+	if env == nil {
+		env = config.OSEnv()
+	}
 	if err := validateOptions(&opts); err != nil {
 		return DoctorReport{}, err
 	}
@@ -718,8 +785,8 @@ func Doctor(_ context.Context, env config.Env, opts Options) (DoctorReport, erro
 	}
 
 	cfg := config.Load(env)
-	if cfg.DBPath != "" {
-		if dbPath, perr := pathutil.Resolve("", cfg.DBPath); perr == nil {
+	if rawDB := cfg.EffectiveDBPath(env); rawDB != "" {
+		if dbPath, perr := pathutil.Resolve("", rawDB); perr == nil {
 			if db, derr := store.Open(dbPath, store.MustExist, store.ServerProfile); derr == nil {
 				defer db.Close()
 				if integ, ierr := db.IntegrityCheck(); ierr == nil {
@@ -745,6 +812,40 @@ func Doctor(_ context.Context, env config.Env, opts Options) (DoctorReport, erro
 		}
 		rep.Targets = append(rep.Targets, tr)
 	}
+
+	projDir := string(opts.Project)
+	if projDir == "" {
+		projDir = env.Cwd()
+	}
+	if projDir != "" {
+		if absProj, perr := pathutil.Resolve(env.Cwd(), projDir); perr == nil {
+			pDiag := filters.InspectProject(absProj)
+			if pDiag.Exists {
+				rep.ProjectFilters = &pDiag
+			}
+		}
+	}
+	gDiag := filters.InspectGlobal(env, "")
+	if gDiag.Exists {
+		rep.GlobalFilters = &gDiag
+	}
+	pluginsParent := filepath.Dir(string(l.PluginRoot))
+	cfgDir := ""
+	if strings.EqualFold(filepath.Base(pluginsParent), "plugins") {
+		cfgDir = filepath.Dir(pluginsParent)
+	}
+	execPath, _ := os.Executable()
+	discovered := coexist.DiscoverPluginDirs(coexist.DiscoverOptions{
+		HomeDir:      string(l.Home),
+		ConfigDir:    cfgDir,
+		WorkspaceDir: projDir,
+		ExecPath:     execPath,
+	})
+	pluginDirs := append([]string{pluginsParent}, discovered...)
+	if warnings := coexist.ScanDirs(pluginDirs...); len(warnings) > 0 {
+		rep.CoexistenceWarnings = warnings
+	}
+
 	return rep, nil
 }
 
@@ -806,6 +907,26 @@ func Main(io proc.Stdio, env config.Env, opts Options) int {
 			for _, t := range r.Targets {
 				_, _ = fmt.Fprintf(io.Out, "  %s: %s\n", t.Target, t.State)
 			}
+			if r.ProjectFilters != nil && r.ProjectFilters.Exists {
+				printDoctorFilterDiagSection(io.Out, "Project filters", r.ProjectFilters)
+			}
+			if r.GlobalFilters != nil && r.GlobalFilters.Exists &&
+				(r.ProjectFilters == nil || !r.ProjectFilters.Exists ||
+					filters.NormalizeFilterPathKey(r.GlobalFilters.Path) != filters.NormalizeFilterPathKey(r.ProjectFilters.Path)) {
+				printDoctorFilterDiagSection(io.Out, "Global filters ", r.GlobalFilters)
+			}
+			if len(r.CoexistenceWarnings) > 0 {
+				_, _ = fmt.Fprintf(io.Out, "  Coexistence warnings (%d):\n", len(r.CoexistenceWarnings))
+				for _, w := range r.CoexistenceWarnings {
+					_, _ = fmt.Fprintf(io.Out, "    ! [%s] %s (%s): %s\n",
+						sanitizeDoctorTerminalText(w.Severity, 16),
+						sanitizeDoctorTerminalText(w.Plugin, 64),
+						sanitizeDoctorTerminalText(w.Kind, 48),
+						sanitizeDoctorTerminalText(w.Reason, 200),
+					)
+					_, _ = fmt.Fprintf(io.Out, "      -> %s\n", sanitizeDoctorTerminalText(w.Recommendation, 160))
+				}
+			}
 			if !r.OK {
 				return 1
 			}
@@ -843,4 +964,59 @@ func Main(io proc.Stdio, env config.Env, opts Options) int {
 		return 1
 	}
 	return writeOut(out)
+}
+
+const maxDoctorPrintRejected = 5
+
+func sanitizeDoctorTerminalText(raw string, maxBytes int) string {
+	clean := filters.StripANSIAndProgress(raw)
+	var b strings.Builder
+	b.Grow(len(clean))
+	prevSpace := false
+	for _, r := range clean {
+		if r < 0x20 || r == 0x7f {
+			if !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		if r == ' ' || r == '\t' {
+			if !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		prevSpace = false
+	}
+	out := strings.TrimSpace(b.String())
+	if maxBytes > 0 && len(out) > maxBytes {
+		out = utf8cap.Truncate(out, maxBytes)
+	}
+	return out
+}
+
+func printDoctorFilterDiagSection(out io.Writer, label string, diag *filters.FilterFileDiagnostics) {
+	safePath := sanitizeDoctorTerminalText(diag.Path, 240)
+	if diag.Error != "" {
+		_, _ = fmt.Fprintf(out, "  - %s : ERROR (%s) at %s\n", label, sanitizeDoctorTerminalText(diag.Error, 80), safePath)
+		return
+	}
+	_, _ = fmt.Fprintf(out, "  - %s : %d loaded, %d rejected (%s)\n", label, diag.LoadedCount, diag.RejectedCount, safePath)
+	shown := diag.Rejected
+	if len(shown) > maxDoctorPrintRejected {
+		shown = shown[:maxDoctorPrintRejected]
+	}
+	for _, rej := range shown {
+		_, _ = fmt.Fprintf(out, "      ! rejected [%s] (%s: %s)\n",
+			sanitizeDoctorTerminalText(rej.ID, 48),
+			sanitizeDoctorTerminalText(rej.Field, 24),
+			sanitizeDoctorTerminalText(rej.Reason, 48),
+		)
+	}
+	if extra := len(diag.Rejected) - len(shown); extra > 0 {
+		_, _ = fmt.Fprintf(out, "      ... (+%d more rejected; pass --json for full list)\n", extra)
+	}
 }
