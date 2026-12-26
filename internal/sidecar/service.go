@@ -299,6 +299,8 @@ func resolveSessionScope(data map[string]any) (scope string, sess identity.Sessi
 		return "lifetime", identity.SessionID("all")
 	case "app", "session":
 		return "app", identity.SessionID("app")
+	case "global":
+		return "global", identity.SessionID("all")
 	case "":
 		if sessID == "all" {
 			return "lifetime", identity.SessionID("all")

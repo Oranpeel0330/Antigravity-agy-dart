@@ -1314,4 +1314,18 @@ func TestHandoffUnconfirmedConversationZeroLeak(t *testing.T) {
 	if !strings.Contains(unconfirmedBody, `"confirmedConversation":false`) {
 		t.Fatalf("unconfirmed handoff missing confirmedConversation=false: %s", unconfirmedBody)
 	}
+
+	for _, payload := range []string{
+		`{"scope":"global","conversationId":"conv-secret-1","mode":"agent","includeHandoffPrompt":true}`,
+		`{"scope":"global","conversationId":"conv-secret-1","mode":"agent","conversationConfirmed":true,"includeHandoffPrompt":true}`,
+		`{"scope":"global","sessionId":"conv-secret-1","mode":"agent","includeHandoffPrompt":true}`,
+	} {
+		globalBody := postHandoff(payload)
+		if strings.Contains(globalBody, "SECRET_MARKER_XYZ") {
+			t.Fatalf("global scope handoff leaked conversation marker for %s: %s", payload, globalBody)
+		}
+		if !strings.Contains(globalBody, `"scope":"global"`) || !strings.Contains(globalBody, `"confirmedConversation":false`) {
+			t.Fatalf("global scope handoff expected scope=global and confirmedConversation=false for %s: %s", payload, globalBody)
+		}
+	}
 }
