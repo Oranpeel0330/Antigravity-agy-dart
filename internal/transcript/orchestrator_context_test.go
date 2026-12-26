@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -600,5 +601,53 @@ func TestSwarmWorkerIsolationAndCheckOwnership(t *testing.T) {
 	otherCheck := AnalyzeCheckStatusWithOptions(sampled, CheckStatusOptions{IsTailSlice: true, ConversationID: "job-b"})
 	if otherCheck.LatestCheck != nil {
 		t.Fatalf("non-matching sampled worker must not leak check status, got %+v", otherCheck.LatestCheck)
+	}
+}
+
+func TestSwarmWorkerCannotRewindOrTriggerCompactionSignal(t *testing.T) {
+	markers := []string{
+		`"isSwarmWorker":true`,
+		`"is_swarm_worker":true`,
+		`"metadata":{"isSwarmWorker":true}`,
+		`"common":{"isSwarmWorker":true}`,
+		`"swarm":{"isWorker":true}`,
+		`"swarmRole":"worker"`,
+		`"swarm_role":"worker"`,
+		`"agentName":"worker"`,
+	}
+	dir := t.TempDir()
+	for i, marker := range markers {
+		t.Run(fmt.Sprintf("marker_%d", i), func(t *testing.T) {
+			txPath := filepath.Join(dir, fmt.Sprintf("tx-%d.jsonl", i))
+			content := strings.Join([]string{
+				`{"type":"CHECKPOINT","step_index":10}`,
+				`{"type":"PLANNER_RESPONSE","step_index":11,"input_tokens":50000}`,
+				`{"type":"USER_INPUT","step_index":1,"content":"/compact",` + marker + `}`,
+				`{"type":"CHECKPOINT","step_index":1,` + marker + `}`,
+			}, "\n") + "\n"
+			if err := os.WriteFile(txPath, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			absPath, err := pathutil.Resolve("", txPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep, err := ScanActiveSegment(absPath, SegmentScanOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !rep.HasCompaction || rep.LatestCompactionStep != 10 {
+				t.Fatalf("worker marker %s corrupted primary compaction recovery: %+v", marker, rep)
+			}
+
+			steps := []json.RawMessage{
+				json.RawMessage(`{"type":"PLANNER_RESPONSE","step_index":1,"input_tokens":50000}`),
+				json.RawMessage(`{"type":"USER_INPUT","step_index":2,"content":"/compact",` + marker + `}`),
+				json.RawMessage(`{"type":"CHECKPOINT","step_index":3,` + marker + `}`),
+			}
+			if sig, ok := ExtractCompactionSignal(steps); ok {
+				t.Fatalf("worker marker %s triggered false primary compaction signal: %+v", marker, sig)
+			}
+		})
 	}
 }

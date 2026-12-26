@@ -574,6 +574,9 @@ func ExtractCompactionSignal(steps []json.RawMessage) (CompactionSignal, bool) {
 		if json.Unmarshal(raw, &step) != nil || step == nil {
 			continue
 		}
+		if IsContextWorker(step) {
+			continue
+		}
 		typeUpper := normalizeStepType(strField(step, "type"))
 		if typeUpper == "USER_INPUT" || strField(step, "role") == "user" {
 			txt := extractStepText(step["content"])

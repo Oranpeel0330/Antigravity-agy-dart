@@ -127,9 +127,17 @@ type rawStepLine struct {
 	IsSide      bool            `json:"isSidechain"`
 	SubID       string          `json:"subagent_id"`
 	SubIDC      string          `json:"subagentId"`
-	Agent       string          `json:"agent"`
-	AgentName   string          `json:"agent_name"`
-	Metadata    json.RawMessage `json:"metadata"`
+	Agent         string          `json:"agent"`
+	AgentName     string          `json:"agent_name"`
+	AgentNameC    string          `json:"agentName"`
+	IsSwarmWorker bool            `json:"isSwarmWorker"`
+	IsSwarmWorkS  bool            `json:"is_swarm_worker"`
+	SwarmWorker   bool            `json:"swarmWorker"`
+	Swarm         json.RawMessage `json:"swarm"`
+	SwarmRole     string          `json:"swarmRole"`
+	SwarmRoleS    string          `json:"swarm_role"`
+	Common        json.RawMessage `json:"common"`
+	Metadata      json.RawMessage `json:"metadata"`
 }
 
 type rawToolCall struct {
@@ -237,7 +245,7 @@ func ScanActiveSegment(txPath pathutil.Abs, opts SegmentScanOptions) (SegmentRep
 			if len(trimmed) > 0 && trimmed[0] == '{' {
 				var raw rawStepLine
 				if json.Unmarshal(trimmed, &raw) == nil {
-					if !raw.isSubagent() {
+					if !raw.isContextWorker() {
 						stepIdx, hasIdx := raw.explicitStepIndex()
 						if hasIdx {
 							if stepIdx <= lastStep {
@@ -857,6 +865,36 @@ func (r *rawStepLine) isSubagent() bool {
 	for _, nm := range []string{r.AgentName, r.Agent} {
 		n := strings.ToLower(strings.TrimSpace(nm))
 		if n != "" && n != "primary" && n != "main" && n != "antigravity" && n != "default" && !(planner && n == "orchestrator") {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *rawStepLine) isContextWorker() bool {
+	if r.isSubagent() {
+		return true
+	}
+	if r.IsSwarmWorker || r.IsSwarmWorkS || r.SwarmWorker {
+		return true
+	}
+	for _, val := range []string{r.SwarmRole, r.SwarmRoleS, r.Role, r.AgentNameC} {
+		if val != "" && reSwarmWorkerRole.MatchString(val) {
+			return true
+		}
+	}
+	if len(r.Swarm) > 0 {
+		var swarm map[string]any
+		if json.Unmarshal(r.Swarm, &swarm) == nil && hasSwarmWorkerMarker(map[string]any{"swarm": swarm}) {
+			return true
+		}
+	}
+	for _, raw := range []json.RawMessage{r.Common, r.Metadata} {
+		if len(raw) == 0 {
+			continue
+		}
+		var bag map[string]any
+		if json.Unmarshal(raw, &bag) == nil && hasSwarmWorkerMarker(bag) {
 			return true
 		}
 	}

@@ -406,3 +406,74 @@ func TestB1LockTOCTOUAndSymlinkEscapeSafety(t *testing.T) {
 		}
 	}
 }
+
+func TestTryReclaimStaleLockChecksOwnershipAndGuard(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Unix(1_700_000_000, 0)
+	bank, err := New(dir, WithClock(func() time.Time { return now }), WithStaleLockAge(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(dir, LockFilename)
+	guardPath := filepath.Join(dir, reclaimLockFile)
+
+	// Guard replaced by another owner must not be deleted by guardOwned check.
+	info, ok := tryAcquireReclaimGuardWithInfo(guardPath, now, "owner-a")
+	if !ok {
+		t.Fatal("failed to acquire guard")
+	}
+	if !guardOwned(guardPath, info, "owner-a") {
+		t.Fatal("expected guardOwned=true for own guard")
+	}
+	if err := os.Remove(guardPath); err != nil {
+		t.Fatal(err)
+	}
+	otherGuard, _ := json.Marshal(lockPayload{PID: os.Getpid(), Token: "owner-b", AcquiredAt: now.UnixMilli()})
+	if err := os.WriteFile(guardPath, otherGuard, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if guardOwned(guardPath, info, "owner-a") {
+		t.Fatal("replaced guard must not be reported owned by owner-a")
+	}
+
+	// Lock replaced by newer owner before reclaim must not be reclaimed, and owner-b's guard must remain.
+	staleSnap := lockSnapshot{payload: lockPayload{PID: os.Getpid(), Token: "stale-0", AcquiredAt: now.Add(-10 * time.Second).UnixMilli()}}
+	newLock, _ := json.Marshal(lockPayload{PID: os.Getpid(), Token: "fresh-1", AcquiredAt: now.UnixMilli()})
+	if err := os.WriteFile(lockPath, newLock, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if bank.tryReclaimStaleLock(lockPath, guardPath, staleSnap, "owner-a") {
+		t.Fatal("expected reclaim failure when guard is held by owner-b")
+	}
+	if _, err := os.Stat(guardPath); err != nil {
+		t.Fatalf("owner-b guard must remain intact: %v", err)
+	}
+	_ = os.Remove(guardPath)
+	if bank.tryReclaimStaleLock(lockPath, guardPath, staleSnap, "owner-a") {
+		t.Fatal("expected reclaim failure when lock identity changed")
+	}
+	gotSnap, err := readLockSnapshot(lockPath)
+	if err != nil || gotSnap.payload.Token != "fresh-1" {
+		t.Fatalf("newer lock must survive failed reclaim: %+v err=%v", gotSnap, err)
+	}
+
+	// Matching stale lock is reclaimed and its own guard is removed.
+	staleRaw, _ := json.Marshal(staleSnap.payload)
+	if err := os.WriteFile(lockPath, staleRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !bank.tryReclaimStaleLock(lockPath, guardPath, staleSnap, "owner-a") {
+		t.Fatal("expected matching stale lock to be reclaimed")
+	}
+	if _, err := os.Stat(lockPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected reclaimed lock removed, got err=%v", err)
+	}
+	if _, err := os.Stat(guardPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected own guard removed after reclaim, got err=%v", err)
+	}
+
+	// Post-rename identity mismatch helper check.
+	if sameLockIdentity(staleSnap, gotSnap, nil) {
+		t.Fatal("sameLockIdentity must reject mismatched tokens")
+	}
+}
