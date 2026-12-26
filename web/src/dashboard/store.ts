@@ -262,11 +262,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
   let searchRequestSeq = 0;
   let handoffRequestSeq = 0;
   let handoffBriefSessionId = '';
-  let handoffInFlight: {
-    seq: number;
-    sessionId: string;
-    promise: Promise<HandoffBriefDTO | null>;
-  } | null = null;
+  let handoffBriefPinnedRescue = false;
   let globalKeepaliveActionSeq = 0;
   let inFlightGlobalKeepaliveCount = 0;
 
@@ -289,7 +285,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     if (sessionChanged) {
       handoffRequestSeq++;
       handoffBriefSessionId = '';
-      handoffInFlight = null;
+      handoffBriefPinnedRescue = false;
       if (state.handoffBrief !== null || state.handoffLoading || state.handoffError) {
         state = {
           ...state,
@@ -319,6 +315,13 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       return false;
     }
     return true;
+  }
+
+  function isPinnedRescueBriefForSession(
+    brief: HandoffBriefDTO | null,
+    expectedSessionId: string
+  ): brief is HandoffBriefDTO {
+    return handoffBriefPinnedRescue && isHandoffBriefForSession(brief, expectedSessionId);
   }
 
   function getCurrentHandoffBrief(): HandoffBriefDTO | null {
@@ -645,10 +648,12 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
   }
 
   function loadHandoffInternal(
-    mode: 'brief' | 'agent' = 'brief'
+    mode: 'brief' | 'agent' = 'brief',
+    opts: { forCopy?: boolean; pinRescue?: boolean } = {}
   ): Promise<HandoffBriefDTO | null> {
     const reqSessionId = currentSessionId();
     const reqSeq = ++handoffRequestSeq;
+    const pinRescue = Boolean(opts.pinRescue);
     patch({ handoffLoading: true, handoffError: '' });
 
     const promise = (async (): Promise<HandoffBriefDTO | null> => {
@@ -656,6 +661,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
         const res = await api.request('/api/handoff', {
           ...(reqSessionId ? { sessionId: reqSessionId } : {}),
           mode,
+          ...(opts.forCopy ? { forCopy: true } : {}),
         });
         if (reqSeq !== handoffRequestSeq || currentSessionId() !== reqSessionId) {
           return null;
@@ -669,6 +675,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
         );
         const validBrief = mismatched ? null : rawBrief;
         handoffBriefSessionId = validBrief ? reqSessionId : '';
+        handoffBriefPinnedRescue = Boolean(validBrief && pinRescue);
         patch({
           handoffLoading: false,
           handoffBrief: validBrief,
@@ -680,48 +687,44 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
           return null;
         }
         handoffBriefSessionId = '';
+        handoffBriefPinnedRescue = false;
         patch({
           handoffLoading: false,
           handoffBrief: null,
           handoffError: err instanceof Error ? err.message : String(err),
         });
         return null;
-      } finally {
-        if (handoffInFlight?.seq === reqSeq) {
-          handoffInFlight = null;
-        }
       }
     })();
 
-    handoffInFlight = { seq: reqSeq, sessionId: reqSessionId, promise };
     return promise;
   }
 
-  async function ensureCurrentHandoffBrief(
-    mode: 'brief' | 'agent' = 'brief'
+  async function resolveHandoffForCopy(
+    mode: 'brief' | 'agent' = 'brief',
+    opts: { allowPinnedRescue?: boolean; pinRescue?: boolean } = {}
   ): Promise<HandoffBriefDTO | null> {
-    const current = getCurrentHandoffBrief();
-    if (current) return current;
-
     const targetSessionId = currentSessionId();
-    if (
-      handoffInFlight &&
-      handoffInFlight.sessionId === targetSessionId &&
-      handoffInFlight.seq === handoffRequestSeq
-    ) {
-      await handoffInFlight.promise;
-      return getCurrentHandoffBrief();
+    if (opts.allowPinnedRescue && isPinnedRescueBriefForSession(state.handoffBrief, targetSessionId)) {
+      return state.handoffBrief;
     }
 
-    await loadHandoffInternal(mode);
-    return getCurrentHandoffBrief();
+    const loaded = await loadHandoffInternal(mode, {
+      forCopy: true,
+      pinRescue: opts.pinRescue,
+    });
+    if (!loaded || currentSessionId() !== targetSessionId || getCurrentHandoffBrief() !== loaded) {
+      return null;
+    }
+    return loaded;
   }
 
   async function copyCurrentHandoff(
     mode: 'brief' | 'agent',
-    format: (brief: HandoffBriefDTO) => string
+    format: (brief: HandoffBriefDTO) => string,
+    opts: { allowPinnedRescue?: boolean; pinRescue?: boolean } = {}
   ): Promise<boolean> {
-    const brief = await ensureCurrentHandoffBrief(mode);
+    const brief = await resolveHandoffForCopy(mode, opts);
     if (!brief || getCurrentHandoffBrief() !== brief) {
       return false;
     }
@@ -793,7 +796,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       started = false;
       handoffRequestSeq++;
       handoffBriefSessionId = '';
-      handoffInFlight = null;
+      handoffBriefPinnedRescue = false;
       stopThemeSync();
       unbindFramelessListeners();
       stopPopoutWorker();
@@ -1103,19 +1106,20 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     },
     toggleHandoffDrawer: async () => {
       if (state.handoffOpen) {
+        handoffBriefPinnedRescue = false;
         patch({ handoffOpen: false });
         return;
       }
+      handoffBriefPinnedRescue = false;
       patch({ handoffOpen: true });
-      if (!getCurrentHandoffBrief()) {
-        await loadHandoffInternal();
-      }
+      await loadHandoffInternal('brief', { pinRescue: false });
     },
     closeHandoffDrawer: () => {
+      handoffBriefPinnedRescue = false;
       patch({ handoffOpen: false });
     },
     loadHandoffBrief: async () => {
-      await loadHandoffInternal();
+      await loadHandoffInternal('brief', { pinRescue: false });
     },
     setHandoffGreetingMode: (mode) => {
       const saved = persistHandoffGreetingPref(
@@ -1133,18 +1137,24 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       patch({ handoffGreeting: saved });
     },
     copyHandoffBrief: async () => {
-      const ok = await copyCurrentHandoff('brief', (brief) => brief.markdown || '');
+      const ok = await copyCurrentHandoff('brief', (brief) => brief.markdown || '', {
+        allowPinnedRescue: true,
+      });
       setCopyBadge(ok ? 'brief' : 'error');
     },
     copyHandoffPrompt: async () => {
-      const ok = await copyCurrentHandoff('brief', (brief) =>
-        buildSemanticHandoffPrompt(brief, state.locale, state.handoffGreeting)
+      const ok = await copyCurrentHandoff(
+        'brief',
+        (brief) => buildSemanticHandoffPrompt(brief, state.locale, state.handoffGreeting),
+        { allowPinnedRescue: true }
       );
       setCopyBadge(ok ? 'prompt' : 'error');
     },
     copyCompactCommand: async () => {
-      const ok = await copyCurrentHandoff('brief', (brief) =>
-        buildCompactCommand(brief, state.locale)
+      const ok = await copyCurrentHandoff(
+        'brief',
+        (brief) => buildCompactCommand(brief, state.locale),
+        { allowPinnedRescue: true }
       );
       setCopyBadge(ok ? 'compact' : 'error');
     },
@@ -1247,13 +1257,16 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       await refreshAll(false);
     },
     copyWatchdogRescueBrief: async () => {
-      const ok = await copyCurrentHandoff('agent', (brief) => brief.markdown || '');
+      const ok = await copyCurrentHandoff('agent', (brief) => brief.markdown || '', {
+        allowPinnedRescue: false,
+        pinRescue: true,
+      });
       patch({ watchdogCopyStatus: ok ? 'copied' : 'error' });
       setTimeout(() => patch({ watchdogCopyStatus: null }), 2000);
     },
     openWatchdogRescueDrawer: async () => {
       patch({ handoffOpen: true });
-      await loadHandoffInternal();
+      await loadHandoffInternal('brief', { pinRescue: true });
       const drawer = doc?.getElementById('kv-handoff-drawer');
       if (drawer && typeof drawer.scrollIntoView === 'function') {
         drawer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -1403,12 +1416,15 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       if (state.popoutQuickBusyKind) return;
       patch({ popoutQuickBusyKind: kind });
       try {
-        const copied = await copyCurrentHandoff('brief', (brief) =>
-          kind === 'prompt'
-            ? buildSemanticHandoffPrompt(brief, state.locale, state.handoffGreeting)
-            : kind === 'compact'
-              ? buildCompactCommand(brief, state.locale)
-              : brief.markdown
+        const copied = await copyCurrentHandoff(
+          'brief',
+          (brief) =>
+            kind === 'prompt'
+              ? buildSemanticHandoffPrompt(brief, state.locale, state.handoffGreeting)
+              : kind === 'compact'
+                ? buildCompactCommand(brief, state.locale)
+                : brief.markdown,
+          { allowPinnedRescue: false, pinRescue: false }
         );
         patch({
           popoutQuickBusyKind: '',

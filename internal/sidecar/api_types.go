@@ -204,6 +204,7 @@ type HandoffRequest struct {
 	IncludeHandoffPrompt  *bool       `json:"includeHandoffPrompt,omitempty"`
 	FromSidecarHost       *bool       `json:"fromSidecarHost,omitempty"`
 	IncludeSafety         *bool       `json:"includeSafety,omitempty"`
+	ForCopy               *bool       `json:"forCopy,omitempty"`
 }
 
 type SafetyAuditRequest struct {
@@ -378,7 +379,7 @@ type DoctorResponse struct {
 type ResumeResponse struct {
 	OK                bool                     `json:"ok"`
 	SessionID         string                   `json:"sessionId"`
-	SessionCheckpoint *store.SessionCheckpoint `json:"sessionCheckpoint,omitempty"`
+	SessionCheckpoint *store.SessionCheckpoint `json:"sessionCheckpoint"`
 	RecentSources     []store.SourceSummary    `json:"recentSources"`
 	RecentEvents      []store.EventRow         `json:"recentEvents"`
 }

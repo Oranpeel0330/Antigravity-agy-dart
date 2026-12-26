@@ -1544,4 +1544,371 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
       });
     }
   });
+
+  it('refreshes same-session live handoff on every copy and drawer reopen, preserves pinned rescue snapshots, and never writes stale text on failure or switch', async () => {
+    const copied: string[] = [];
+    const origClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          copied.push(text);
+        },
+      },
+    });
+
+    try {
+      const baseFetch = createMockBackend([]);
+      let activeConv = 'conv-A';
+      let failNextHandoff: 'none' | 'http503' | 'network' | 'empty' | 'mismatch' = 'none';
+      let holdNextHandoff = false;
+      let releaseHeldHandoff: (() => void) | null = null;
+      const handoffCalls: Array<{ sessionId?: string; mode?: string; forCopy?: boolean }> = [];
+
+      interface RevisionFixture {
+        label: string;
+        testCmd: string;
+        testOk: boolean;
+        exitCode: number;
+        excerpt: string;
+      }
+
+      let currentRev: RevisionFixture = {
+        label: 'PASS_0',
+        testCmd: 'node ok.cjs',
+        testOk: true,
+        exitCode: 0,
+        excerpt: '',
+      };
+
+      const makeHandoffResp = (sid: string, rev: RevisionFixture) => ({
+        ok: true,
+        sessionId: sid,
+        mode: 'brief',
+        brief: {
+          sessionId: sid,
+          workspace: `D:/work/${sid}`,
+          branch: 'feat/live-refresh',
+          markdown: `# Handoff ${sid} (${rev.label})\n- Test: \`${rev.testCmd}\` (${rev.testOk ? 'PASS' : `FAIL exit ${rev.exitCode}`})`,
+          summary: `${rev.label}: ${rev.testCmd}`,
+          truncated: false,
+          openTasks: [`Task ${rev.label}`],
+          recentSources: [],
+          checkpoint: {
+            worktree: `D:/work/${sid}`,
+            modifiedFiles: ['src/app.ts'],
+            modifiedFileCount: 1,
+            lastTest: {
+              command: rev.testCmd,
+              ok: rev.testOk,
+              outcome: rev.testOk ? 'pass' : 'fail',
+              exitCode: rev.exitCode,
+              summary: rev.testOk ? 'passed' : `failed (exit ${rev.exitCode})`,
+              failureExcerpt: rev.excerpt,
+              at: '2026-12-26T10:00:00Z',
+            },
+            lastBuild: null,
+            updatedAt: '2026-12-26T10:00:00Z',
+          },
+        },
+      });
+
+      const customFetch: FetchLike = async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        const u = new URL(url, 'http://127.0.0.1');
+        let bodyObj: Record<string, unknown> = {};
+        if (init?.body && typeof init.body === 'string') {
+          try {
+            bodyObj = JSON.parse(init.body) as Record<string, unknown>;
+          } catch {
+            // ignore
+          }
+        }
+        if (u.pathname === '/api/stats') {
+          return jsonResp({ ok: true, sessionId: activeConv, stats: {} });
+        }
+        if (u.pathname === '/api/cache-diag') {
+          return jsonResp({ ok: true, sessionId: activeConv, cacheTtlSec: 300, estimatedTtlSec: 200, watermark: 'ok', modelProfile: { windowTokens: 200_000 } });
+        }
+        if (u.pathname === '/api/island-state' || u.pathname === '/api/island-stream') {
+          const snap = {
+            ok: true,
+            status: { enabled: true, hostOnly: false, alwaysOnTop: false, theme: 'auto', palette: 'macaron', lang: 'en', showQuota: true, autoLaunch: false },
+            autoFollow: true,
+            activeConversationId: activeConv,
+            activePhase: 'IDLE',
+            isBusy: false,
+            hasUsage: true,
+            contextTokens: 40_000,
+            windowTokens: 200_000,
+            contextPct: 20,
+            watermark: 'ok',
+            ttlRemainingSec: 240,
+            ttlMaxSec: 300,
+            keepalive: { enabled: false, usedCount: 0, maxCount: 0 },
+            sessions: [],
+          };
+          if (u.pathname === '/api/island-stream') {
+            return new Response(`event: snapshot\ndata: ${JSON.stringify(snap)}\n\n`, {
+              status: 200,
+              headers: { 'Content-Type': 'text/event-stream' },
+            });
+          }
+          return jsonResp(snap);
+        }
+        if (u.pathname === '/api/handoff') {
+          handoffCalls.push({
+            sessionId: typeof bodyObj.sessionId === 'string' ? bodyObj.sessionId : undefined,
+            mode: typeof bodyObj.mode === 'string' ? bodyObj.mode : undefined,
+            forCopy: typeof bodyObj.forCopy === 'boolean' ? bodyObj.forCopy : undefined,
+          });
+          if (holdNextHandoff) {
+            holdNextHandoff = false;
+            await new Promise<void>((resolve) => {
+              releaseHeldHandoff = resolve;
+            });
+          }
+          const mode = failNextHandoff;
+          failNextHandoff = 'none';
+          if (mode === 'http503') {
+            return new Response(JSON.stringify({ ok: false, error: 'service unavailable' }), {
+              status: 503,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          if (mode === 'network') {
+            throw new Error('network down');
+          }
+          if (mode === 'empty') {
+            return jsonResp({ ok: true, sessionId: activeConv, mode: 'brief', brief: null });
+          }
+          if (mode === 'mismatch') {
+            return jsonResp(makeHandoffResp('conv-OTHER', currentRev));
+          }
+          return jsonResp(makeHandoffResp(activeConv, currentRev));
+        }
+        return baseFetch(input, init);
+      };
+
+      const client = new ApiClient({ fetchImpl: customFetch, doc: document });
+      const store = createDashboardStore({
+        api: client,
+        doc: document,
+        storage: localStorage,
+        pollIntervalMs: 60_000,
+      });
+      activeStore = store;
+      await store.refreshAll(false);
+
+      // 1. Open A's handoff drawer with passing check and copy brief.
+      await store.toggleHandoffDrawer();
+      expect(store.getState().handoffBrief?.markdown).toContain('PASS_0');
+      copied.length = 0;
+      await store.copyHandoffBrief();
+      expect(copied).toHaveLength(1);
+      expect(copied[0]).toContain('PASS_0');
+      expect(handoffCalls[handoffCalls.length - 1]?.forCopy).toBe(true);
+
+      // 2. Keep A selected; next /api/handoff reports a new failure (node bad.cjs, exit 7).
+      currentRev = {
+        label: 'FAIL_1',
+        testCmd: 'node bad.cjs',
+        testOk: false,
+        exitCode: 7,
+        excerpt: 'ReferenceError: boom (exit 7)',
+      };
+      copied.length = 0;
+      await store.copyHandoffBrief();
+      await store.copyHandoffPrompt();
+      await store.copyCompactCommand();
+      expect(copied).toHaveLength(3);
+      expect(copied[0]).toContain('FAIL_1');
+      expect(copied[0]).toContain('node bad.cjs');
+      expect(copied[1]).toContain('node bad.cjs');
+      expect(copied[1]).toContain('ReferenceError: boom (exit 7)');
+      expect(copied[2]).toContain('node bad.cjs');
+
+      // 3. Subsequent successful retry on same session A refreshes all 3 drawer copy actions.
+      currentRev = {
+        label: 'RETRY_PASS_2',
+        testCmd: 'node bad.cjs',
+        testOk: true,
+        exitCode: 0,
+        excerpt: '',
+      };
+      copied.length = 0;
+      await store.copyHandoffBrief();
+      await store.copyHandoffPrompt();
+      await store.copyCompactCommand();
+      expect(copied).toHaveLength(3);
+      expect(copied[0]).toContain('RETRY_PASS_2');
+      expect(copied[0]).toContain('PASS');
+      expect(copied[1]).toContain('Task RETRY_PASS_2');
+      expect(copied[1]).not.toContain('ReferenceError: boom');
+      expect(copied[2]).not.toContain('node bad.cjs');
+
+      // 4. Close and reopen the drawer on same session A -> refreshes live state (does not reuse stale snapshot).
+      await store.toggleHandoffDrawer();
+      expect(store.getState().handoffOpen).toBe(false);
+      currentRev = {
+        label: 'REOPEN_FAIL_3',
+        testCmd: 'node bad.cjs',
+        testOk: false,
+        exitCode: 7,
+        excerpt: 'reopen failure exit 7',
+      };
+      await store.toggleHandoffDrawer();
+      expect(store.getState().handoffOpen).toBe(true);
+      expect(store.getState().handoffBrief?.markdown).toContain('REOPEN_FAIL_3');
+      copied.length = 0;
+      await store.copyHandoffBrief();
+      await store.copyHandoffPrompt();
+      await store.copyCompactCommand();
+      expect(copied).toHaveLength(3);
+      expect(copied[0]).toContain('REOPEN_FAIL_3');
+      expect(copied[1]).toContain('reopen failure exit 7');
+      expect(copied[2]).toContain('node bad.cjs');
+
+      // 5. Popout quick-copy refreshes every time across transitions.
+      for (const [kind, rev] of [
+        ['brief', { label: 'POP_FAIL', testCmd: 'node bad.cjs', testOk: false, exitCode: 7, excerpt: 'popout fail' }],
+        ['prompt', { label: 'POP_RETRY', testCmd: 'node good.cjs', testOk: true, exitCode: 0, excerpt: '' }],
+        ['compact', { label: 'POP_FAIL2', testCmd: 'node bad.cjs', testOk: false, exitCode: 7, excerpt: 'popout fail 2' }],
+      ] as const) {
+        currentRev = rev;
+        copied.length = 0;
+        await store.quickCopyPopoutHandoff(kind);
+        expect(copied).toHaveLength(1);
+        expect(store.getState().popoutQuickCopyStatus).toBe(kind);
+        if (kind === 'brief') expect(copied[0]).toContain('POP_FAIL');
+        if (kind === 'prompt') expect(copied[0]).toContain('Task POP_RETRY');
+        if (kind === 'compact') expect(copied[0]).toContain('node bad.cjs');
+      }
+
+      // 6. Refresh failures (HTTP 503 / network / empty / mismatch) leave clipboard untouched and set error badge.
+      for (const failMode of ['http503', 'network', 'empty', 'mismatch'] as const) {
+        currentRev = { label: 'CACHED_BEFORE_ERR', testCmd: 'node ok.cjs', testOk: true, exitCode: 0, excerpt: '' };
+        await store.loadHandoffBrief();
+        expect(store.getState().handoffBrief?.markdown).toContain('CACHED_BEFORE_ERR');
+
+        copied.length = 0;
+        failNextHandoff = failMode;
+        await store.copyHandoffBrief();
+        expect(copied).toEqual([]);
+        expect(store.getState().handoffCopyStatus).toBe('error');
+        expect(store.getState().handoffBrief).toBeNull();
+      }
+      // Also verify popout quick-copy leaves clipboard untouched on refresh failure.
+      currentRev = { label: 'CACHED_POP', testCmd: 'node ok.cjs', testOk: true, exitCode: 0, excerpt: '' };
+      await store.loadHandoffBrief();
+      copied.length = 0;
+      failNextHandoff = 'http503';
+      await store.quickCopyPopoutHandoff('prompt');
+      expect(copied).toEqual([]);
+      expect(store.getState().popoutQuickCopyStatus).toBe('error');
+
+      // 7. Mid-flight target session change aborts copy with zero clipboard write.
+      currentRev = { label: 'MIDFLIGHT_A', testCmd: 'node ok.cjs', testOk: true, exitCode: 0, excerpt: '' };
+      holdNextHandoff = true;
+      copied.length = 0;
+      const pendingCopy = store.copyHandoffBrief();
+      await flushUi(1);
+      expect(releaseHeldHandoff).not.toBeNull();
+      activeConv = 'conv-B';
+      await store.selectWatchdogSession('conv-B');
+      releaseHeldHandoff!();
+      releaseHeldHandoff = null;
+      await pendingCopy;
+      expect(copied).toEqual([]);
+      expect(store.getState().handoffCopyStatus).toBe('error');
+
+      // 8. Pinned rescue snapshot stays tied to original incident across drawer copies,
+      //    and clears on manual loadHandoffBrief(), normal drawer reopen, or session switch.
+      activeConv = 'conv-A';
+      await store.selectWatchdogSession('conv-A');
+      currentRev = {
+        label: 'RESCUE_INCIDENT_1',
+        testCmd: 'node stalled.cjs',
+        testOk: false,
+        exitCode: 7,
+        excerpt: 'stalled rescue evidence',
+      };
+      await store.openWatchdogRescueDrawer();
+      expect(store.getState().handoffOpen).toBe(true);
+      expect(store.getState().handoffBrief?.markdown).toContain('RESCUE_INCIDENT_1');
+
+      const callsAfterRescueOpen = handoffCalls.length;
+      currentRev = {
+        label: 'UNRELATED_LATER_LIVE',
+        testCmd: 'node later.cjs',
+        testOk: true,
+        exitCode: 0,
+        excerpt: '',
+      };
+      copied.length = 0;
+      await store.copyHandoffBrief();
+      await store.copyHandoffPrompt();
+      await store.copyCompactCommand();
+      expect(handoffCalls.length).toBe(callsAfterRescueOpen);
+      expect(copied).toHaveLength(3);
+      expect(copied[0]).toContain('RESCUE_INCIDENT_1');
+      expect(copied[0]).not.toContain('UNRELATED_LATER_LIVE');
+      expect(copied[1]).toContain('stalled rescue evidence');
+      expect(copied[2]).toContain('node stalled.cjs');
+
+      // Manual loadHandoffBrief() clears rescue pin and resumes live refreshes.
+      await store.loadHandoffBrief();
+      expect(store.getState().handoffBrief?.markdown).toContain('UNRELATED_LATER_LIVE');
+      currentRev = { label: 'LIVE_AFTER_UNPIN', testCmd: 'node bad.cjs', testOk: false, exitCode: 7, excerpt: 'live after unpin' };
+      copied.length = 0;
+      await store.copyHandoffBrief();
+      expect(copied).toHaveLength(1);
+      expect(copied[0]).toContain('LIVE_AFTER_UNPIN');
+
+      // copyWatchdogRescueBrief() pins rescue snapshot; closing and reopening normal drawer clears pin.
+      currentRev = { label: 'RESCUE_INCIDENT_2', testCmd: 'node rescue2.cjs', testOk: false, exitCode: 7, excerpt: 'rescue 2 err' };
+      copied.length = 0;
+      await store.copyWatchdogRescueBrief();
+      expect(copied).toHaveLength(1);
+      expect(copied[0]).toContain('RESCUE_INCIDENT_2');
+      currentRev = { label: 'LIVE_AFTER_RESCUE_2', testCmd: 'node ok2.cjs', testOk: true, exitCode: 0, excerpt: '' };
+      copied.length = 0;
+      await store.copyHandoffBrief();
+      expect(copied).toHaveLength(1);
+      expect(copied[0]).toContain('RESCUE_INCIDENT_2');
+      // Close and reopen normal drawer -> clears pin and loads live state.
+      store.closeHandoffDrawer();
+      await store.toggleHandoffDrawer();
+      expect(store.getState().handoffBrief?.markdown).toContain('LIVE_AFTER_RESCUE_2');
+
+      // Popout quick-copy always refreshes live state even after rescue pin.
+      currentRev = { label: 'RESCUE_INCIDENT_3', testCmd: 'node rescue3.cjs', testOk: false, exitCode: 7, excerpt: 'rescue 3 err' };
+      await store.openWatchdogRescueDrawer();
+      currentRev = { label: 'LIVE_POPOUT_FRESH', testCmd: 'node fresh.cjs', testOk: true, exitCode: 0, excerpt: '' };
+      copied.length = 0;
+      await store.quickCopyPopoutHandoff('brief');
+      expect(copied).toHaveLength(1);
+      expect(copied[0]).toContain('LIVE_POPOUT_FRESH');
+
+      // 9. Concurrent refreshAll() on same session does not clobber live copy.
+      currentRev = { label: 'CONCURRENT_COPY_OK', testCmd: 'node bad.cjs', testOk: false, exitCode: 7, excerpt: 'concurrent err' };
+      copied.length = 0;
+      const [copyRes] = await Promise.all([store.copyHandoffBrief(), store.refreshAll(false)]);
+      void copyRes;
+      expect(copied).toHaveLength(1);
+      expect(copied[0]).toContain('CONCURRENT_COPY_OK');
+
+      store.stop();
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: origClipboard,
+      });
+    }
+  });
 });

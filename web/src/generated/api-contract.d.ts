@@ -192,6 +192,7 @@ export interface HandoffRequest {
   includeHandoffPrompt?: boolean | null;
   fromSidecarHost?: boolean | null;
   includeSafety?: boolean | null;
+  forCopy?: boolean | null;
 }
 
 export interface HandoffResponse {
@@ -510,7 +511,7 @@ export interface RemoteNotifyResponse {
 export interface ResumeResponse {
   ok: boolean;
   sessionId: string;
-  sessionCheckpoint?: SessionCheckpoint | null;
+  sessionCheckpoint: SessionCheckpoint | null;
   recentSources: SourceSummary[];
   recentEvents: EventRow[];
 }

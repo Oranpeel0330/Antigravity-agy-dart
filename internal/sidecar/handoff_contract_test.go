@@ -170,11 +170,18 @@ func TestHandleHandoffContractAndSecurity(t *testing.T) {
 		`{"includeHandoffPrompt":{"bad":true}}`,
 		`{"fromSidecarHost":"nope"}`,
 		`{"includeSafety":42}`,
+		`{"forCopy":"maybe"}`,
+		`{"forCopy":123}`,
 	} {
 		code, _ := post(body)
 		if code != http.StatusBadRequest {
 			t.Fatalf("body=%s: got HTTP %d, want 400", body, code)
 		}
+	}
+
+	code, forCopyResp := post(`{"scope":"conversation","conversationId":"conv-handoff-contract-1","conversationConfirmed":true,"mode":"agent","forCopy":true}`)
+	if code != http.StatusOK || forCopyResp["ok"] != true {
+		t.Fatalf("forCopy=true HTTP %d: %v", code, forCopyResp)
 	}
 
 	sparse := handoff.Brief{SessionID: "s"}
@@ -363,4 +370,151 @@ func TestHandoffAnchorsAndCompactPreservePassWithUnresolvedFailures(t *testing.T
 			t.Fatalf("secret leaked into compact.zh: %q", zhCompact)
 		}
 	})
+}
+
+func TestOverviewResumeAndHandoffIsolateSingleSessionCheckpoints(t *testing.T) {
+	const tok = "0123456789abcdef0123456789abcdef0123456789abcdef"
+	h, _, _, db := newTestSetup(t, ModeStandalone, tok)
+
+	convA := identity.ConvID("conv-overview-alpha")
+	wsA := t.TempDir()
+	if err := store.SetMeta(db.Q, store.KeySessionWorkspace(convA), store.SessionWorkspace{
+		Cwd:       wsA,
+		UpdatedTs: 1000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Q.RecordModifiedFile(identity.SessionID(convA), []string{"alpha-secret-file.go"}, wsA, "edit"); err != nil {
+		t.Fatal(err)
+	}
+	exit1 := 1
+	passedFalse := false
+	if _, err := db.Q.RecordVerification(identity.SessionID(convA), store.Verification{
+		Kind:           "test",
+		Name:           "alpha-test",
+		Command:        "node alpha-fail.cjs",
+		ExitCode:       &exit1,
+		Passed:         &passedFalse,
+		Summary:        "ALPHA_FAIL_EXCERPT_991",
+		FailureExcerpt: "ALPHA_FAIL_EXCERPT_991",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.IndexContent(store.IndexInput{
+		SessionID: identity.SessionID(convA),
+		Kind:      "file",
+		Label:     "alpha-source.log",
+		Content:   "alpha source body",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Q.RecordModifiedFile(identity.SessionID("app"), []string{"explicit-app-file.go"}, "", "edit"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.IndexContent(store.IndexInput{
+		SessionID: identity.SessionID("app"),
+		Kind:      "file",
+		Label:     "explicit-app-source.log",
+		Content:   "app source body",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	post := func(path string, payload map[string]any) (int, map[string]any, string) {
+		t.Helper()
+		b, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(b)))
+		req.Host = "127.0.0.1:8765"
+		req.Header.Set("X-Agy-Dart-Token", tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode %s (%s): %v (%s)", path, string(b), err, rec.Body.String())
+		}
+		return rec.Code, out, rec.Body.String()
+	}
+
+	// Conversation /api/resume returns the session's own checkpoint.
+	code, convRes, _ := post("/api/resume", map[string]any{
+		"scope":          "conversation",
+		"conversationId": string(convA),
+	})
+	if code != http.StatusOK || convRes["sessionCheckpoint"] == nil {
+		t.Fatalf("conversation /api/resume should include sessionCheckpoint: code=%d resp=%v", code, convRes)
+	}
+
+	// Overview /api/resume (app & lifetime) returns explicit sessionCheckpoint: null while keeping history arrays.
+	for _, scope := range []string{"app", "lifetime"} {
+		code, res, raw := post("/api/resume", map[string]any{
+			"scope":          scope,
+			"conversationId": string(convA),
+			"cwd":            wsA,
+		})
+		if code != http.StatusOK {
+			t.Fatalf("overview(%s) /api/resume HTTP %d: %s", scope, code, raw)
+		}
+		cpVal, hasKey := res["sessionCheckpoint"]
+		if !hasKey || cpVal != nil {
+			t.Fatalf("overview(%s) /api/resume must return explicit sessionCheckpoint: null, got hasKey=%v val=%v", scope, hasKey, cpVal)
+		}
+		if _, ok := res["recentSources"].([]any); !ok {
+			t.Fatalf("overview(%s) /api/resume missing recentSources array: %v", scope, res)
+		}
+		if _, ok := res["recentEvents"].([]any); !ok {
+			t.Fatalf("overview(%s) /api/resume missing recentEvents array: %v", scope, res)
+		}
+		if strings.Contains(raw, "alpha-secret-file.go") || strings.Contains(raw, "ALPHA_FAIL_EXCERPT_991") {
+			t.Fatalf("overview(%s) /api/resume leaked single-session checkpoint: %s", scope, raw)
+		}
+	}
+
+	// Lifetime /api/handoff (agent & full) must not leak single-session checkpoint, files, or cwd.
+	for _, mode := range []string{"agent", "full"} {
+		code, res, raw := post("/api/handoff", map[string]any{
+			"scope":          "lifetime",
+			"conversationId": string(convA),
+			"cwd":            wsA,
+			"mode":           mode,
+		})
+		if code != http.StatusOK {
+			t.Fatalf("lifetime(%s) /api/handoff HTTP %d: %s", mode, code, raw)
+		}
+		for _, forbidden := range []string{"alpha-secret-file.go", "node alpha-fail.cjs", "ALPHA_FAIL_EXCERPT_991", "alpha-source.log", wsA} {
+			if strings.Contains(raw, forbidden) {
+				t.Fatalf("lifetime(%s) /api/handoff leaked %q: %s", mode, forbidden, raw)
+			}
+		}
+		briefMap := res["brief"].(map[string]any)
+		if briefMap["workspace"] != "" {
+			t.Fatalf("lifetime(%s) /api/handoff must skip workspace inference, got workspace=%q", mode, briefMap["workspace"])
+		}
+	}
+
+	// App /api/handoff skips workspace inference and leaks no conversation markers while preserving explicit app rows.
+	code, appRes, appRaw := post("/api/handoff", map[string]any{
+		"scope":          "app",
+		"conversationId": string(convA),
+		"cwd":            wsA,
+		"mode":           "agent",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("app /api/handoff HTTP %d: %s", code, appRaw)
+	}
+	for _, forbidden := range []string{"alpha-secret-file.go", "node alpha-fail.cjs", "ALPHA_FAIL_EXCERPT_991", wsA} {
+		if strings.Contains(appRaw, forbidden) {
+			t.Fatalf("app /api/handoff leaked %q: %s", forbidden, appRaw)
+		}
+	}
+	appBrief := appRes["brief"].(map[string]any)
+	if appBrief["workspace"] != "" {
+		t.Fatalf("app /api/handoff must skip workspace inference, got workspace=%q", appBrief["workspace"])
+	}
+	if !strings.Contains(appRaw, "explicit-app-file.go") || !strings.Contains(appRaw, "explicit-app-source.log") {
+		t.Fatalf("app /api/handoff must preserve explicit app rows: %s", appRaw)
+	}
 }

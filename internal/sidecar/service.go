@@ -373,7 +373,7 @@ func (s *Service) handleResume(_ context.Context, _ *http.Request, data map[stri
 	if err := validateStringFields(data, "scope", "conversationId", "sessionId", "cwd"); err != nil {
 		return nil, err
 	}
-	_, sess, err := resolveSessionScope(data)
+	scope, sess, err := resolveSessionScope(data)
 	if err != nil {
 		return nil, err
 	}
@@ -385,13 +385,17 @@ func (s *Service) handleResume(_ context.Context, _ *http.Request, data map[stri
 			RecentEvents:  []store.EventRow{},
 		}, nil
 	}
-	cp, err := s.deps.DB.Q.Checkpoint(sess)
-	if err != nil {
-		return nil, err
-	}
-	cp = store.RedactSessionCheckpoint(cp)
-	if cp.ModifiedFiles == nil {
-		cp.ModifiedFiles = []string{}
+	var cpPtr *store.SessionCheckpoint
+	if scope == "conversation" {
+		cp, err := s.deps.DB.Q.Checkpoint(sess)
+		if err != nil {
+			return nil, err
+		}
+		cp = store.RedactSessionCheckpoint(cp)
+		if cp.ModifiedFiles == nil {
+			cp.ModifiedFiles = []string{}
+		}
+		cpPtr = &cp
 	}
 	sources, err := s.deps.DB.Q.RecentSources(sess, 10)
 	if err != nil {
@@ -410,7 +414,7 @@ func (s *Service) handleResume(_ context.Context, _ *http.Request, data map[stri
 	return ResumeResponse{
 		OK:                true,
 		SessionID:         string(sess),
-		SessionCheckpoint: &cp,
+		SessionCheckpoint: cpPtr,
 		RecentSources:     sources,
 		RecentEvents:      events,
 	}, nil
@@ -551,6 +555,9 @@ func (s *Service) handleHandoff(ctx context.Context, r *http.Request, data map[s
 	if _, _, err := boolField(data, "includeSafety"); err != nil {
 		return nil, err
 	}
+	if _, _, err := boolField(data, "forCopy"); err != nil {
+		return nil, err
+	}
 
 	mode := strField(data, "mode")
 	if mode == "agent" && r.Method != http.MethodPost {
@@ -577,7 +584,8 @@ func (s *Service) handleHandoff(ctx context.Context, r *http.Request, data map[s
 	}
 
 	rawCwd := strField(data, "cwd")
-	skipWorkspaceInference := scope == "conversation" && !confirmedConv && mode == "agent"
+	aggregate := scope != "conversation"
+	skipWorkspaceInference := aggregate || (!confirmedConv && mode == "agent")
 	var sinceTs *int64
 	if scope == "app" {
 		if v, ok := parseOptionalInt64(data["sinceTs"]); ok {
@@ -619,6 +627,10 @@ func (s *Service) handleHandoff(ctx context.Context, r *http.Request, data map[s
 	if scope == "conversation" && !confirmedConv {
 		briefQ = store.Q{}
 		briefSess = ""
+	} else if scope == "lifetime" {
+		// Lifetime overview must not attribute the newest session's checkpoint to the entire app.
+		// Scope "app" stays isolated by WHERE session_id = 'app' and preserves explicit app rows.
+		briefQ = store.Q{}
 	}
 	brief := handoff.BuildBrief(ctx, briefQ, handoff.BriefOptions{
 		SessionID:             briefSess,
