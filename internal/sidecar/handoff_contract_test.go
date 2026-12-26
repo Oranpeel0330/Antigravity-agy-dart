@@ -189,3 +189,178 @@ func TestHandleHandoffContractAndSecurity(t *testing.T) {
 		t.Fatalf("compactCommand exceeded %d runes: got %d", compactCommandMaxRunes, len([]rune(gotBig)))
 	}
 }
+
+func TestHandoffAnchorsAndCompactPreservePassWithUnresolvedFailures(t *testing.T) {
+	exit0, exit7, exit2 := 0, 7, 2
+	secret := "sk-ant-api03-123456789012345678901234567890"
+
+	t.Run("passing latest test and build with explicit unresolved failures", func(t *testing.T) {
+		brief := handoff.Brief{
+			SessionID: "sess-item2",
+			Workspace: "/repo",
+			Branch:    "fix/b4",
+			Checkpoint: store.SessionCheckpoint{
+				LastTest: &store.VerificationSlot{
+					OK:              true,
+					Outcome:         "pass",
+					ExitCode:        &exit0,
+					Command:         "node good.cjs",
+					UnresolvedCount: 1,
+					UnresolvedFailures: []store.UnresolvedFailure{
+						{
+							Command:        "node bad.cjs",
+							FailureExcerpt: "ERR_731\nstack line",
+							ExitCode:       &exit7,
+							SourceID:       "src-bad-1",
+						},
+					},
+				},
+				LastBuild: &store.VerificationSlot{
+					OK:              true,
+					Outcome:         "pass",
+					ExitCode:        &exit0,
+					Command:         "go build ./ok",
+					UnresolvedCount: 2,
+					UnresolvedFailures: []store.UnresolvedFailure{
+						{
+							Kind:           "build",
+							Command:        "go build ./broken",
+							FailureExcerpt: "undefined: Widget",
+							ExitCode:       &exit2,
+						},
+					},
+				},
+			},
+		}
+
+		anchors := buildHandoffAnchors(brief, true, "conv-item2", identity.SessionID("sess-item2"), "2026-12-26T09:00:00Z")
+		if len(anchors.PassingChecks) != 2 {
+			t.Fatalf("expected 2 passing checks (test+build), got %+v", anchors.PassingChecks)
+		}
+		if anchors.PassingChecks[0].Command != "node good.cjs" || anchors.PassingChecks[1].Command != "go build ./ok" {
+			t.Fatalf("unexpected passing checks: %+v", anchors.PassingChecks)
+		}
+		if len(anchors.FailingChecks) != 2 {
+			t.Fatalf("expected 2 failing checks, got %+v", anchors.FailingChecks)
+		}
+		if anchors.FailingChecks[0].Command != "node bad.cjs" ||
+			anchors.FailingChecks[0].SourceID != "src-bad-1" ||
+			!strings.Contains(anchors.FailingChecks[0].FirstErrorLine, "ERR_731") ||
+			!strings.Contains(anchors.FailingChecks[0].FirstErrorLine, "1 unresolved") {
+			t.Fatalf("unexpected test failing check: %+v", anchors.FailingChecks[0])
+		}
+		if anchors.FailingChecks[1].Kind != "build" ||
+			anchors.FailingChecks[1].Command != "go build ./broken" ||
+			!strings.Contains(anchors.FailingChecks[1].FirstErrorLine, "2 unresolved") ||
+			!strings.Contains(anchors.FailingChecks[1].FirstErrorLine, "+1 more unresolved; recover via ctx_resume") {
+			t.Fatalf("unexpected build failing check: %+v", anchors.FailingChecks[1])
+		}
+
+		for _, lang := range []string{"en", "zh"} {
+			prompt := handoff.FormatSemanticPrompt(handoff.PromptInput{
+				ConfirmedConversation: true,
+				Lang:                  lang,
+				Anchors:               anchors,
+			})
+			if !strings.Contains(prompt, "`node good.cjs`") || !strings.Contains(prompt, "`node bad.cjs`") || !strings.Contains(prompt, "ERR_731") {
+				t.Fatalf("lang=%s prompt missing pass/fail details: %s", lang, prompt)
+			}
+			if strings.Contains(prompt, "Test FAIL — `node good.cjs`") || strings.Contains(prompt, "测试失败 — `node good.cjs`") {
+				t.Fatalf("lang=%s prompt mislabeled passing check as failing: %s", lang, prompt)
+			}
+		}
+
+		enCompact := buildCompactCommand(brief, true, "en")
+		if !strings.Contains(enCompact, "Latest pass: node good.cjs | go build ./ok") {
+			t.Fatalf("compact.en missing latest pass: %q", enCompact)
+		}
+		if !strings.Contains(enCompact, "Failing: 1 unresolved (node bad.cjs: ERR_731) | 2 unresolved (go build ./broken: undefined: Widget; +1 more)") {
+			t.Fatalf("compact.en missing unresolved details: %q", enCompact)
+		}
+		if strings.Contains(enCompact, "Failing: node good.cjs") {
+			t.Fatalf("compact.en mislabeled passing command as failing: %q", enCompact)
+		}
+
+		zhCompact := buildCompactCommand(brief, true, "zh")
+		if !strings.Contains(zhCompact, "最近通过：node good.cjs；go build ./ok") {
+			t.Fatalf("compact.zh missing latest pass: %q", zhCompact)
+		}
+		if !strings.Contains(zhCompact, "未通过检查：1 项未解决（node bad.cjs: ERR_731）；2 项未解决（go build ./broken: undefined: Widget；另 1 项）") {
+			t.Fatalf("compact.zh missing unresolved details: %q", zhCompact)
+		}
+		if len([]rune(enCompact)) > compactCommandMaxRunes || len([]rune(zhCompact)) > compactCommandMaxRunes {
+			t.Fatalf("compact command exceeded %d runes: en=%d zh=%d", compactCommandMaxRunes, len([]rune(enCompact)), len([]rune(zhCompact)))
+		}
+	})
+
+	t.Run("count-only omitted unresolved failures and secret redaction", func(t *testing.T) {
+		brief := handoff.Brief{
+			SessionID: "sess-omitted",
+			Workspace: "/repo",
+			Checkpoint: store.SessionCheckpoint{
+				LastTest: &store.VerificationSlot{
+					OK:              true,
+					Outcome:         "pass",
+					ExitCode:        &exit0,
+					Command:         "node good.cjs",
+					UnresolvedCount: 3,
+					PreviousFailure: &store.UnresolvedFailure{
+						Command:  "node hidden.cjs",
+						SourceID: "src-omit-9",
+					},
+				},
+				LastBuild: &store.VerificationSlot{
+					OK:              false,
+					Outcome:         "fail",
+					ExitCode:        &exit2,
+					Command:         "go build -key=" + secret,
+					FailureExcerpt:  "leak=" + secret,
+					UnresolvedCount: 2,
+					UnresolvedFailures: []store.UnresolvedFailure{
+						{
+							Kind:           "build",
+							Command:        "go build ./extra",
+							FailureExcerpt: "secret=" + secret,
+						},
+					},
+				},
+			},
+		}
+
+		anchors := buildHandoffAnchors(brief, true, "conv-omit", identity.SessionID("sess-omitted"), "2026-12-26T09:00:00Z")
+		if len(anchors.PassingChecks) != 1 || anchors.PassingChecks[0].Command != "node good.cjs" {
+			t.Fatalf("expected node good.cjs in passingChecks, got %+v", anchors.PassingChecks)
+		}
+		if len(anchors.FailingChecks) != 3 {
+			t.Fatalf("expected 1 omitted test + 2 build failing checks, got %+v", anchors.FailingChecks)
+		}
+		omittedTest := anchors.FailingChecks[0]
+		if omittedTest.Command != "" {
+			t.Fatalf("count-only omitted entry must never label node good.cjs as failing, got %+v", omittedTest)
+		}
+		if !strings.Contains(omittedTest.Summary, "3 unresolved") || !strings.Contains(omittedTest.Summary, "ctx_resume") || omittedTest.SourceID != "src-omit-9" {
+			t.Fatalf("unexpected count-only omitted failing check: %+v", omittedTest)
+		}
+		for _, fc := range anchors.FailingChecks {
+			if strings.Contains(fc.Command, secret) || strings.Contains(fc.FirstErrorLine, secret) || strings.Contains(fc.Summary, secret) {
+				t.Fatalf("secret leaked into failing check: %+v", fc)
+			}
+		}
+
+		enCompact := buildCompactCommand(brief, true, "en")
+		if !strings.Contains(enCompact, "3 unresolved") || !strings.Contains(enCompact, "Latest pass: node good.cjs") || !strings.Contains(enCompact, "ctx_resume({})") {
+			t.Fatalf("unexpected count-only compact.en: %q", enCompact)
+		}
+		if strings.Contains(enCompact, secret) {
+			t.Fatalf("secret leaked into compact.en: %q", enCompact)
+		}
+
+		zhCompact := buildCompactCommand(brief, true, "zh")
+		if !strings.Contains(zhCompact, "3 项未解决") || !strings.Contains(zhCompact, "最近通过：node good.cjs") || !strings.Contains(zhCompact, "ctx_resume({})") {
+			t.Fatalf("unexpected count-only compact.zh: %q", zhCompact)
+		}
+		if strings.Contains(zhCompact, secret) {
+			t.Fatalf("secret leaked into compact.zh: %q", zhCompact)
+		}
+	})
+}

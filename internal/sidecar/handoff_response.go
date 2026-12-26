@@ -48,38 +48,98 @@ func buildHandoffAnchors(
 		if slot == nil {
 			return
 		}
-		if slot.OK && slot.UnresolvedCount == 0 && len(slot.UnresolvedFailures) == 0 {
+		totalUnresolved := effectiveUnresolvedCount(slot)
+		if slot.OK {
 			a.PassingChecks = append(a.PassingChecks, handoff.PromptCheck{
 				Kind:     kind,
 				Command:  slot.Command,
 				Summary:  slot.Summary,
 				SourceID: slot.SourceID,
 			})
-			return
-		}
-		if len(slot.UnresolvedFailures) > 0 {
-			for _, f := range slot.UnresolvedFailures {
-				fk := f.Kind
-				if fk == "" {
-					fk = kind
-				}
-				a.FailingChecks = append(a.FailingChecks, handoff.PromptCheck{
-					Kind:           fk,
-					Command:        f.Command,
-					FirstErrorLine: firstNonEmptyLine(f.FailureExcerpt),
-					Summary:        f.Summary,
-					SourceID:       f.SourceID,
-				})
+			if totalUnresolved == 0 {
+				return
 			}
+			omitted := max(0, totalUnresolved-len(slot.UnresolvedFailures))
+			if len(slot.UnresolvedFailures) > 0 {
+				badge := formatUnresolvedAnchorBadge(totalUnresolved, omitted)
+				for i, f := range slot.UnresolvedFailures {
+					fk := f.Kind
+					if fk == "" {
+						fk = kind
+					}
+					firstErr := firstNonEmptyLine(f.FailureExcerpt)
+					summary := f.Summary
+					if i == 0 {
+						firstErr, summary = attachAnchorBadge(firstErr, summary, badge)
+					}
+					a.FailingChecks = append(a.FailingChecks, handoff.PromptCheck{
+						Kind:           fk,
+						Command:        f.Command,
+						FirstErrorLine: firstErr,
+						Summary:        summary,
+						SourceID:       f.SourceID,
+					})
+				}
+				return
+			}
+			srcID := slot.SourceID
+			if slot.PreviousFailure != nil && slot.PreviousFailure.SourceID != "" {
+				srcID = slot.PreviousFailure.SourceID
+			}
+			a.FailingChecks = append(a.FailingChecks, handoff.PromptCheck{
+				Kind:     kind,
+				Summary:  fmt.Sprintf("%d unresolved failure(s) omitted; recover via ctx_resume", totalUnresolved),
+				SourceID: srcID,
+			})
 			return
 		}
-		a.FailingChecks = append(a.FailingChecks, handoff.PromptCheck{
-			Kind:           kind,
-			Command:        slot.Command,
-			FirstErrorLine: firstNonEmptyLine(slot.FailureExcerpt),
-			Summary:        slot.Summary,
-			SourceID:       slot.SourceID,
-		})
+
+		slotInFailures := false
+		for _, f := range slot.UnresolvedFailures {
+			if slotMatchesFailure(slot, f) {
+				slotInFailures = true
+				break
+			}
+		}
+		shownCount := 1
+		if len(slot.UnresolvedFailures) > 0 {
+			shownCount = len(slot.UnresolvedFailures)
+			if !slotInFailures {
+				shownCount++
+			}
+		}
+		effectiveTotal := max(totalUnresolved, shownCount)
+		omitted := max(0, effectiveTotal-shownCount)
+		badge := ""
+		if effectiveTotal > 1 || omitted > 0 {
+			badge = formatUnresolvedAnchorBadge(effectiveTotal, omitted)
+		}
+		badged := false
+		pushFail := func(fk, cmd, excerpt, summary, srcID string) {
+			firstErr := firstNonEmptyLine(excerpt)
+			if !badged && badge != "" {
+				firstErr, summary = attachAnchorBadge(firstErr, summary, badge)
+				badged = true
+			}
+			a.FailingChecks = append(a.FailingChecks, handoff.PromptCheck{
+				Kind:           fk,
+				Command:        cmd,
+				FirstErrorLine: firstErr,
+				Summary:        summary,
+				SourceID:       srcID,
+			})
+		}
+
+		if len(slot.UnresolvedFailures) == 0 || !slotInFailures {
+			pushFail(kind, slot.Command, slot.FailureExcerpt, slot.Summary, slot.SourceID)
+		}
+		for _, f := range slot.UnresolvedFailures {
+			fk := f.Kind
+			if fk == "" {
+				fk = kind
+			}
+			pushFail(fk, f.Command, f.FailureExcerpt, f.Summary, f.SourceID)
+		}
 	}
 	appendSlot("test", cp.LastTest)
 	appendSlot("build", cp.LastBuild)
@@ -109,6 +169,79 @@ func buildHandoffAnchors(
 		a.StallSummary = strings.Join(parts, " · ")
 	}
 	return a
+}
+
+func effectiveUnresolvedCount(slot *store.VerificationSlot) int {
+	if slot == nil {
+		return 0
+	}
+	return max(slot.UnresolvedCount, len(slot.UnresolvedFailures)+max(0, slot.UnresolvedFailuresOmitted))
+}
+
+func slotMatchesFailure(slot *store.VerificationSlot, f store.UnresolvedFailure) bool {
+	if slot == nil {
+		return false
+	}
+	if slot.CheckKey != "" && f.CheckKey != "" {
+		return slot.CheckKey == f.CheckKey
+	}
+	if slot.Command != "" && f.Command != "" {
+		return strings.TrimSpace(slot.Command) == strings.TrimSpace(f.Command)
+	}
+	return false
+}
+
+func formatUnresolvedAnchorBadge(total, omitted int) string {
+	if omitted > 0 {
+		return fmt.Sprintf("%d unresolved; +%d more unresolved; recover via ctx_resume", total, omitted)
+	}
+	return fmt.Sprintf("%d unresolved", total)
+}
+
+func attachAnchorBadge(firstErr, summary, badge string) (string, string) {
+	if badge == "" {
+		return firstErr, summary
+	}
+	if firstErr != "" {
+		return fmt.Sprintf("%s (%s)", firstErr, badge), summary
+	}
+	if summary != "" {
+		return "", fmt.Sprintf("%s (%s)", summary, badge)
+	}
+	return "", badge
+}
+
+func formatCompactUnresolved(count int, failures []store.UnresolvedFailure, isEn bool) string {
+	if len(failures) > 0 {
+		f := failures[0]
+		cmd := flattenCompactRunes(f.Command, 48)
+		errLine := flattenCompactRunes(firstNonEmptyLine(f.FailureExcerpt), 72)
+		if errLine == "" {
+			errLine = flattenCompactRunes(f.Summary, 72)
+		}
+		detail := cmd
+		if cmd != "" && errLine != "" {
+			detail = cmd + ": " + errLine
+		} else if errLine != "" {
+			detail = errLine
+		}
+		if detail != "" {
+			if count > 1 {
+				if isEn {
+					return fmt.Sprintf("%d unresolved (%s; +%d more)", count, detail, count-1)
+				}
+				return fmt.Sprintf("%d 项未解决（%s；另 %d 项）", count, detail, count-1)
+			}
+			if isEn {
+				return fmt.Sprintf("%d unresolved (%s)", count, detail)
+			}
+			return fmt.Sprintf("%d 项未解决（%s）", count, detail)
+		}
+	}
+	if isEn {
+		return fmt.Sprintf("%d unresolved", count)
+	}
+	return fmt.Sprintf("%d 项未解决", count)
 }
 
 func firstNonEmptyLine(s string) string {
@@ -186,8 +319,20 @@ func buildCompactCommand(brief handoff.Brief, confirmedConv bool, lang string) s
 	}
 
 	var failing []string
-	collectFail := func(kind string, slot *store.VerificationSlot) {
-		if slot == nil || (slot.OK && slot.UnresolvedCount == 0 && len(slot.UnresolvedFailures) == 0) {
+	var passing []string
+	collectSlot := func(kind string, slot *store.VerificationSlot) {
+		if slot == nil {
+			return
+		}
+		totalUnresolved := effectiveUnresolvedCount(slot)
+		if slot.OK && totalUnresolved == 0 {
+			return
+		}
+		if slot.OK {
+			if passCmd := flattenCompactRunes(slot.Command, 48); passCmd != "" {
+				passing = append(passing, passCmd)
+			}
+			failing = append(failing, formatCompactUnresolved(totalUnresolved, slot.UnresolvedFailures, isEn))
 			return
 		}
 		cmd := flattenCompactRunes(slot.Command, 48)
@@ -198,20 +343,34 @@ func buildCompactCommand(brief handoff.Brief, confirmedConv bool, lang string) s
 		if errLine == "" {
 			errLine = flattenCompactRunes(slot.Summary, 72)
 		}
+		entry := cmd
 		if errLine != "" {
-			failing = append(failing, cmd+": "+errLine)
-		} else {
-			failing = append(failing, cmd)
+			entry = cmd + ": " + errLine
 		}
+		if totalUnresolved > 1 {
+			if isEn {
+				entry = fmt.Sprintf("%s (%d unresolved)", entry, totalUnresolved)
+			} else {
+				entry = fmt.Sprintf("%s（%d 项未解决）", entry, totalUnresolved)
+			}
+		}
+		failing = append(failing, entry)
 	}
-	collectFail("test", cp.LastTest)
-	collectFail("build", cp.LastBuild)
+	collectSlot("test", cp.LastTest)
+	collectSlot("build", cp.LastBuild)
 	if len(failing) > 0 {
 		label := "未通过检查："
 		if isEn {
 			label = "Failing: "
 		}
 		segments = append(segments, label+strings.Join(failing, itemSep))
+	}
+	if len(passing) > 0 {
+		label := "最近通过："
+		if isEn {
+			label = "Latest pass: "
+		}
+		segments = append(segments, label+strings.Join(passing, itemSep))
 	}
 
 	if len(brief.OpenTasks) > 0 {
