@@ -11,6 +11,13 @@ import (
 )
 
 var guards = map[string]string{
+	"FullDominates":          "FullRebuildDominatesPaths",
+	"KeepBuilding":           "TimedOutWaiterDoesNotCancelBuild",
+	"KeepMetadata":           "DecodedSnapshotEquivalent",
+	"CheckParent":            "InvalidParentNeverServed",
+	"InvalidateMigration":    "MaintenanceMirrorFresh",
+	"PreserveNull":           "NoLegacySavingsFabrication",
+	"ParseOffset":            "NoFreshEventPurged",
 	"StatSweep":              "NoStaleReadAfterBarrier",
 	"SyncInvalidate":         "NoStaleReadAfterBarrier",
 	"GenGuard":               "NoStaleReadAfterBarrier",
@@ -24,12 +31,19 @@ var guards = map[string]string{
 	"PreReadStat":            "SearchCacheCoherence",
 	"CacheEpochGuard":        "SearchCacheCoherence",
 	"RejectClosed":           "NoPublishAfterClose",
-	"DrainInvalidates":       "SnapshotCoherence",
+	"DrainInvalidates":       "PublishedFlightIsDrained",
 	"SweepSnapshot":          "SnapshotCoherence",
 	"ValidateSnapshot":       "SnapshotCoherence",
 }
 
 var guardOrder = []string{
+	"FullDominates",
+	"KeepBuilding",
+	"KeepMetadata",
+	"CheckParent",
+	"InvalidateMigration",
+	"PreserveNull",
+	"ParseOffset",
 	"StatSweep",
 	"SyncInvalidate",
 	"GenGuard",
@@ -49,6 +63,13 @@ var guardOrder = []string{
 }
 
 var guardCfg = map[string]string{
+	"FullDominates":          "SnapshotPool.cfg",
+	"KeepBuilding":           "SnapshotPool.cfg",
+	"KeepMetadata":           "SnapshotPool.cfg",
+	"CheckParent":            "SnapshotPool.cfg",
+	"InvalidateMigration":    "SnapshotPool.cfg",
+	"PreserveNull":           "SnapshotPool.cfg",
+	"ParseOffset":            "SnapshotPool.cfg",
 	"StatSweep":              "IndexCoherence.cfg",
 	"SyncInvalidate":         "IndexCoherence.cfg",
 	"GenGuard":               "IndexCoherence.cfg",

@@ -29,18 +29,24 @@ Run the models and the real checks together.
 
 ## Does your change touch it
 
-Run both checks when a diff touches any of these. Sync commit: `a4a7180`
+Run both checks when a diff touches any of these. Sync commit: `ad436dc`
 
 | Code | Model step or check |
 |---|---|
 | `internal/fasttools/batch_search.go`, `internal/fasttools/fasttools.go` (`SearchCache`), `internal/search/`, `internal/index/` (`Pool`, `Workspace.ID`, `Workspace.Generation`, `Pool.Revision`, `skippedBinary`, `Sync`, `Invalidate`) | `BarrierRead` with `StatSweep`; `CacheSpec` (`CacheSearchStart`, `CachePoolEvict`, `CachePoolBuild`, `SyncBeforeCacheGet`, `MonotonicWsID`, `PreReadStat`, `CacheEpochGuard`); checker |
 | `internal/fasttools/read_slices.go`, `internal/slice/` | `BarrierRead` with `StatSweep`; checker |
 | `internal/fasttools/apply_edits.go`, `internal/edit/` | `ApplyEditsWrite` then `ApplyEditsInvalidate`; `CacheApplyEdits` (`ClearCacheOnApplyEdits`); checker |
-| `internal/index/index.go` functions `SaveSnapshot`, `LoadSnapshot`, `Pool.WaitBrief`, `startFlightLocked`, `syncFullWalk`, `Invalidate`, `saveSnapshotAsync`, `Pool.Close` and `internal/index/snapshot_v4.go` functions `saveSnapshotV4WithLimit`, `loadSnapshotV4` | `SnapshotPool.cfg` and `checkSnapshots` test publication, persisted postings, CRC rejection, root binding, new workspace IDs and the close barrier. |
+| `internal/index/index.go` and `internal/index/index_part2.go` functions `SaveSnapshot`, `LoadSnapshot`, `Pool.WaitBrief`, `startFlightLocked`, `syncFullWalk`, `Invalidate`, `saveSnapshotAsync`, `Pool.Close` and `internal/index/snapshot_v4.go` functions `saveSnapshotV4WithLimit`, `loadSnapshotV4` | `SnapshotPool.cfg` and `checkSnapshots` test publication, persisted postings, CRC rejection, root binding, new workspace IDs and the close barrier. |
 | any new watcher use, dirty set, generation or epoch counter, persistent index in `internal/index/` or `internal/fasttools/` | `WatcherDeliver`, `WatcherOverflow`, `dirty`, `gen`, `epoch`, `BarrierCommitAndServe` |
 | any in-process copy of rows from `internal/store/` or `internal/contexttools/`, any use of `PRAGMA data_version` to skip a query | `MirrorCheck`, `MirrorRefreshAndServe`, `OwnCommit`, `ExternalCommit` |
 
-### Audit of `c7a35ef..a4a7180`
+### Batch 4 review through `ad436dc`
+
+The `97cd72d..ad436dc` diff leaves `internal/index` unchanged. `SnapshotPool` now distinguishes full invalidation from paths queued under the pool lock, construction from publication, and each invocation's verified and failed parent directories. The driver passes a resolved `pathutil.Abs` to `WaitBrief`. It runs the real V4 codec, corruption, queued invalidation and parent-resolution tests.
+
+`internal/store/schema.go` upgrades legacy events. A Go overlay drops `output_bytes` in a disposable database, inserts a row, verifies that `probeFastPath` rejects the schema and calls `ensureSchema`. The row must survive with NULL output. `internal/store/maintenance.go` deletes stale events by UTC and parsed timestamps. The driver also runs the existing accounting and offset timestamp tests. The DB partition models a potential mirror and one old and one fresh offset event.
+
+### Earlier audit of `c7a35ef..a4a7180`
 
 - `runBatchSearch` calls `WaitBrief(root, 150*time.Millisecond)`. Warm entries return immediately. A cold caller waits only with a snapshot and a positive budget. On nil it takes a revision, schedules `EnsureAsync` and uses cold search. A loaded entry gets another `Sync` before the cache lookup.
 - In `startFlightLocked`, successful loads run `syncFullWalk` before publication. Legacy files are scheduled for rewrite. Invalid files fall back to a build. The flight loops over queued invalidations or a full rebuild, checks `closed` and publishes under the lock. `Close` clears entries and waits for registered saves. It does not wait for every build goroutine. `checkSnapshots` verifies the file after close, reloads after edit/create/delete and binary-to-text changes, explicitly invalidates after publication, rejects a closed-pool flight and checks recovery after flipping a body byte.
@@ -48,7 +54,7 @@ Run both checks when a diff touches any of these. Sync commit: `a4a7180`
 
 ## Run the checks
 
-From the repo root. Needs Go 1.26+, Java 21, git, and `tla2tools.jar`
+From the repo root. Needs Go 1.27.1+, Java 21, git, and `tla2tools.jar`
 (TLC 2.19, TLA+ release v1.7.4 at https://github.com/tlaplus/tlaplus/releases; the first output line must read `TLC2 Version 2.19`). `run-tlc.go` checks `--jar`, then `TLA2TOOLS_JAR`, then `TLA2TOOLS`.
 
 ```powershell
@@ -61,9 +67,9 @@ go run .agents/skills/formal-index-coherence/scripts/check-coherence.go
 
 | Command | Pass condition |
 |---|---|
-| `run-tlc.go` | All four configurations complete. Distinct states are 565,892 (base), 4,486,549 (deep), 70,430 (cache) and 62 (snapshot). |
+| `run-tlc.go` | All four configurations complete. Distinct states are 565,892 (base), 4,486,549 (deep), 70,430 (cache) and 104,820 (snapshot). |
 | `run-tlc.go -coverage 1` | Each configuration reports zero entries with no generated successors. TLC counts revisits as hits. |
-| `run-tlc.go --mutants` | Sixteen `CAUGHT` lines with the expected invariants. |
+| `run-tlc.go --mutants` | Twenty-three `CAUGHT` lines with the expected invariants. |
 | `check-coherence.go` | The AGYFST04 check passes and the Git, plain and five-workspace eviction checks finish with zero mismatches and exit 0. |
 
 `check-coherence.go` prints its seed. Options: `--seed N` replays a run, `--steps N` (default 60 per workspace), `--bin <path>` uses a prebuilt `agy-dart` binary instead of building `./cmd/agy-dart`, `--workspace <repo>` sets the repo root, `--stealth` restores mtime after same-length direct writes, `--keep` preserves the temp sandbox.
@@ -90,6 +96,13 @@ Guards are constants in the model configurations, all `TRUE`. Each is a rule the
 | `ValidateSnapshot` | Reject damaged persisted input and rebuild. | Untrusted postings reach publication. |
 | `SweepSnapshot` | Compare disk with the restored index. | An offline edit is absent at publication. |
 | `DrainInvalidates` | Recheck the pending queue before publication. | An edit during loading disappears. |
+| `FullDominates` | Full rebuilds subsume pending paths. | A smaller pending update can shadow the full request. |
+| `KeepBuilding` | A timed-out waiter relinquishes only its own wait. | Other callers lose the flight. |
+| `KeepMetadata` | Preserve IDs, binary exclusions, fold IDs and postings. | Restored searches disagree with fresh scans. |
+| `CheckParent` | Reject paths under a failed parent for this invalidation. | A stale parent entry survives. |
+| `InvalidateMigration` | Invalidate the mirror after a local migration. | Queries reuse pre-migration values. |
+| `PreserveNull` | Preserve unknown legacy output. | A fabricated zero changes savings. |
+| `ParseOffset` | Compare timestamps as instants. | A fresh offset event is purged. |
 | `RejectClosed` | Discard late flights after close. | A new entry appears after shutdown. |
 
 ## Reading a result
@@ -101,7 +114,7 @@ Read every TLC result with `/statechart`: it turns a violation into the shortest
 When `run-tlc.go` fails after you edited the spec, decide which it is:
 
 - Real design bug: every step of the trace is something the code, the OS or another process can really do. Describe it in code words (`ExternalWrite` = another process writes the file; `WatcherDeliver` = the watcher callback runs; `BarrierRead` and `BarrierCommitAndServe` = the two halves of the pre-query sync, with awaits between). Fix the design, not the property.
-- Modelling error: a step cannot happen in the code, for example two steps the code performs with no yield between them appear split, or the reverse. Fix the model and say why in a comment. Then run `--mutants`: all sixteen must still be caught.
+- Modelling error: a step cannot happen in the code, for example two steps the code performs with no yield between them appear split, or the reverse. Fix the model and say why in a comment. Then run `--mutants`: all 23 must still be caught.
 
 When `check-coherence.go` prints `STALE OR WRONG ANSWER`, it names the step, the function, what is on disk and what was returned, and a `reproduce:` command. That is a bug in the server unless the server's output format changed; a format change shows up as exit code 2 with a parse message instead.
 
@@ -111,12 +124,12 @@ Never weaken a property, drop a mutant or add a wait between the write and the q
 
 - Renamed or moved functions: update the table in "Does your change touch it".
 - New mechanism (watcher, dirty set, mirror): model its steps in `IndexCoherence.tla` with the atomicity the code has (one model step = code with no yield or other process in between), add a guard constant and a line in `guards` in `run-tlc.go` so its removal is seen to fail.
-- To test detection, use a temporary `go run -overlay` mapping for `internal/index/index.go` with `_ = ws.syncFullWalk()` removed from `startFlightLocked`. Expect `SnapshotCoherence: missing` before MCP startup. Remove the overlay flag and repeat.
+- To test detection, use a temporary `go run -overlay` mapping for `internal/index/index_part2.go` with `_ = ws.syncFullWalk()` removed from `startFlightLocked`. Expect `SnapshotCoherence: missing` before MCP startup. Remove the overlay flag and repeat.
 - A weaker freshness promise (for example "eventually fresh after the watcher delivers") is a product decision for the user, not an edit to this spec.
 
 ## Scope and limits
 
-- `SnapshotPool` bounds one saved generation, one reload, one logical file, up to two offline changes and three total changes. It abstracts successful atomic replacement, one possible corruption and a single consumer. It assumes successful directory walks and invalidations. It omits short writes, timer scheduling, pruning, rename retries, compression internals, manual `Pool.Put`, and process crashes. A completed or discarded flight is terminal. The checker uses an isolated pool and a five-second test budget to observe reload without a second sync.
+- `SnapshotPool` bounds one saved generation, one reload, one abstract payload with two text IDs and one binary exclusion, up to two offline changes and three total changes. It abstracts successful atomic replacement, one possible corruption and a single consumer. A failed rebuild may return nil. Incremental reads distinguish ignored, missing, nonregular, oversized, invalid-parent, binary and text inputs. It omits short writes, timer scheduling, pruning, rename retries, compression internals, manual `Pool.Put`, and process crashes. A completed or discarded flight is terminal. The checker uses an isolated pool and a five-second test budget to observe reload without a second sync.
 - Bounds: 2 files, at most 2 writes (4 in the deep run), 1 overflow (2 in the deep run), 2 database commits, 1 `Pool` eviction (`IndexCoherenceCache.cfg`), one query and one `apply_edits` in flight. Passing covers these bounds, not every size.
 - A content version stands for any change: create, edit, delete. Path-level effects (renames, directory moves, ignore files, symlinks) are not modelled.
 - Assumed, not verified: the OS reports every dropped watcher event as an overflow or error that reaches the process; stat signatures are never reused for different content.

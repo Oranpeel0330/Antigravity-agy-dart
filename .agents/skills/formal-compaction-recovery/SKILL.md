@@ -12,6 +12,16 @@ After context compaction (or an explicit `ctx_resume`), agy-dart promises two th
 
 Concurrence, commit rollbacks, transcripts exceeding `ReadTail`'s 256 KiB window, and rewinds across compaction episodes break these promises silently. Unit tests rarely hit those orderings, so this skill checks the design exhaustively in a small TLA+ model and drives the real compiled `agy-dart` binary across deterministic edge cases and randomized traces.
 
+## Batch 4 assessment
+
+The sync commit remains at `97cd72d` pending D5. The review through `ad436dc` covers `internal/transcript/rehydrate.go` and `usage.go`, plus `internal/store/checkpoints.go`, `schema.go` and `maintenance.go`. The hook lifecycle is unchanged. Event migration and timestamp purge are exercised by `formal-index-coherence`. Session metadata pruning remains outside the episode proof. Single-shot guarantees apply inside retained history (64 entries in production, at most three episodes here).
+
+`Recovery.cfg` checks a separate bounded step and checkpoint transition in `CompactionRecovery.tla`. A normalized prefixed orchestrator planner is primary. A Swarm worker must preserve primary indices 10 and 11 and must not generate a primary compaction signal. `AnchorGate` distinguishes absent, negative, Turn 0, mid-turn and keepalive invocations. It treats a slash command as pending only outside continuation. The hook model projects these classes onto eligibility and a pending-slash flag.
+
+`ResolveOtherSlot` projects the affected test or build slot after a matching success in its peer. A promoted failure drops stale batch metadata. A timeout survives full resolution with no previous failure. Missing details preclude a false pass. The driver runs `TestCrossSlotClearingHeadGuard` including its timeout, missing-details and batch cases.
+
+**D5 is open.** The usage classifier recognizes worker markers added in `d2c5d9c`. The scanner and compaction signal path still accept them. The Go overlay seeds a primary slash checkpoint at 10 and a planner at 11. A worker planner at 1 removes the checkpoint in `ScanActiveSegment`. In separate calls to `ExtractCompactionSignal`, worker slash and explicit checkpoint steps each report compaction. The driver checks top-level, metadata and common markers with positive primary controls. Keep both strict properties until the product is fixed.
+
 ## What is checked
 
 | Property | Plain meaning | Harm if broken |
@@ -62,18 +72,18 @@ From the repo root. Needs Go 1.27.1+, Java 11+, and `tla2tools.jar`
 
 ```powershell
 $env:TLA2TOOLS_JAR = "<path to tla2tools.jar>"
-go run .agents/skills/formal-compaction-recovery/scripts/run-tlc.go
+go run .agents/skills/formal-compaction-recovery/scripts/run-tlc.go -coverage 1
 go run .agents/skills/formal-compaction-recovery/scripts/run-tlc.go --mutants
 go run .agents/skills/formal-compaction-recovery/scripts/run-tlc.go --current
-go run .agents/skills/formal-compaction-recovery/scripts/check-compaction.go
+go run .agents/skills/formal-compaction-recovery/scripts/check-compaction.go --seed 42
 ```
 
 | Command | Passes when | Time on the reference machine (8 cores) |
 |---|---|---|
-| `run-tlc.go` | last line is `PASS: TLC found no violation in any configuration`. `CompactionRecovery.cfg`: 20,931 distinct states (211,733 generated, depth 17); `CompactionRecoveryDeep.cfg`: 326,766 distinct states (3,429,691 generated, depth 22). | 3 s |
-| `run-tlc.go --mutants` | thirteen `CAUGHT` lines. Each sets one guard to `FALSE` and must violate the exact property that guards it. | 13 s |
-| `run-tlc.go --current` | runs `CompactionRecoveryCurrent.cfg` (aligned to `97cd72d`, all 13 guards `TRUE`). Last line is `PASS: TLC found no violation in CompactionRecoveryCurrent.cfg` (20,931 distinct states, exit 0). | 1 s |
-| `check-compaction.go` | last line starts with `PASS:` and exit code 0 (11/11 checks, including `rewind-no-stale-replay` and `stale-episode-and-ctx-resume-suppression`). | 4 s |
+| `run-tlc.go` | last line is `PASS: TLC found no violation in any configuration`. `CompactionRecovery.cfg`: 20,931 distinct states (211,733 generated, depth 17); `CompactionRecoveryDeep.cfg`: 326,766 distinct states (3,429,691 generated, depth 22). `Recovery.cfg` adds 6,882 distinct states. | 3 s |
+| `run-tlc.go --mutants` | twenty `CAUGHT` lines. Each sets one guard to `FALSE` and must violate the exact property that guards it. | 13 s |
+| `run-tlc.go --current` | The existing hook partition passes. `RecoveryCurrent.cfg` disables both missing worker filters. The runner isolates each property and requires `D5 CAUGHT` twice. Exit 0 confirms reproduction. | 3 s |
+| `check-compaction.go` | Require 13/13 after repair. At `ad436dc`, 12 pass and `worker-isolation` fails with D5, exit 1. | 8 s |
 
 The TLC state counts change only when `CompactionRecovery.tla` or a `.cfg` changes; a different count with unchanged files means a different TLC version.
 
@@ -104,7 +114,7 @@ Guards are constants in `CompactionRecovery.cfg`, all `TRUE` in the target desig
 
 All 6 pre-existing findings from baseline `a5323ea` (`ReadTail` missing seek, `ctx_resume` no-op `InvalidateReads(nil)`, scalar `KeyCompactAnchorInjected` rewind replay, `metadata.createdAt` + `ReadStep` rollback omission, `Gate` short-circuiting `ReadDedup`, and non-atomic invalidation / emit-before-`COMMIT`) were fixed in `30836b9`.
 
-Commit `b2f11c1` (upstream `v1.21.17`–`v1.21.23` parity, verified in `internal/hooks/v1_21_17_recovery_test.go`) deliberately replaced the Turn-0-only `Turn0Gate` (`NoMidTurnAnchorPollution`) contract with mid-turn cold-boundary single-shot injection guarded by `StaleEpisodeGate` (`CompactionEpisodeStale`), `ResumeSuppressesAnchor` (`CtxResumeDeliveredAfterCompact`), `SlashCompactDeferGate` (`isPendingSlashCompact`), and `PrimarySessionGate` (`isPrimaryConv && !isKeepaliveTurn`). `CompactionRecovery.tla`, `run-tlc.go`, and `check-compaction.go` (scenario 11 `stale-episode-and-ctx-resume-suppression`) were updated at sync commit `8e0e2ae`.
+Commit `b2f11c1` (upstream `v1.21.17`–`v1.21.23` parity, verified in `internal/hooks/v1_21_17_recovery_test.go`) deliberately replaced the Turn-0-only `Turn0Gate` (`NoMidTurnAnchorPollution`) contract with mid-turn cold-boundary single-shot injection guarded by `StaleEpisodeGate` (`CompactionEpisodeStale`), `ResumeSuppressesAnchor` (`CtxResumeDeliveredAfterCompact`), `SlashCompactDeferGate` (`isPendingSlashCompact`), and `PrimarySessionGate` (`isPrimaryConv && !isKeepaliveTurn`). `CompactionRecovery.tla`, `run-tlc.go`, and `check-compaction.go` (`stale-episode-and-ctx-resume-suppression`) were updated at sync commit `8e0e2ae`.
 
 Commit `75252ad` briefly regressed `MonotonicEpisodeHistory` by replacing `hist.encode()` on `KeyCompactAnchorInjected` with a scalar `{"v":string,"ts":int64}` envelope; commit `010c338` fixed it by keeping top-level `v` and `ts` for Node v156 `getTimedMeta` compatibility while carrying `seen`, `maxStep`, `hasMaxStep`, and `maxAt` in the same JSON object.
 
@@ -117,7 +127,7 @@ Read every TLC result with `/statechart`: it turns a violation into the shortest
 When `run-tlc.go` fails after you edited the spec, decide which it is:
 
 - Real design bug: every step in the trace is something the hooks, SQLite, or transcript writer can really do. Describe it in code words (`PreInvStart` / `PreInvDelayedInvalidate` = `pre_invocation.go`; `PreInvSealAndEmit` / `PreInvEmitThenCommitFails` = `runner.go:223-233` + `store.go`; `PreToolRead` = `pre_tool_use.go`; `CtxResume` = `resume_stats.go`). Fix the design, not the property.
-- Modelling error: a step cannot happen in the code (for example, two steps performed inside a single `BEGIN IMMEDIATE` transaction appear split, or vice versa). Fix the model, state why in a comment, and re-run `--mutants`: all thirteen guards must still print `CAUGHT`.
+- Modelling error: a step cannot happen in the code (for example, two steps performed inside a single `BEGIN IMMEDIATE` transaction appear split, or vice versa). Fix the model, state why in a comment, and re-run `--mutants`: all twenty guards must still print `CAUGHT`.
 
 When `check-compaction.go` prints `FAIL`, it names the scenario and violated invariant (with `--seed N` to replay the randomized trace). Exit code 1 means a real invariant violation in the compiled binary; exit code 2 means a build, setup, or JSON format error.
 

@@ -19,6 +19,13 @@ import (
 )
 
 var guards = map[string]string{
+	"FilterRewind":             "WorkerCannotRewindPrimary",
+	"FilterSignals":            "WorkerCannotTriggerPrimaryCompaction",
+	"GuardMissing":             "NoFalsePassOnMissingDetails",
+	"GuardTimeout":             "TimeoutSurvivesCrossSlotClear",
+	"DropOldBatch":             "PromotedFailureHasNoOldBatch",
+	"NormalizePlanner":         "PrefixedOrchestratorPlannerIsPrimary",
+	"ExcludeKeepalive":         "NoAnchorOnKeepalive",
 	"StaleEpisodeGate":         "NoStaleCompactionAnchor",
 	"ResumeSuppressesAnchor":   "NoAnchorAfterCtxResume",
 	"SlashCompactDeferGate":    "NoAnchorOnPendingSlashCompact",
@@ -35,6 +42,13 @@ var guards = map[string]string{
 }
 
 var guardOrder = []string{
+	"FilterRewind",
+	"FilterSignals",
+	"GuardMissing",
+	"GuardTimeout",
+	"DropOldBatch",
+	"NormalizePlanner",
+	"ExcludeKeepalive",
 	"StaleEpisodeGate",
 	"ResumeSuppressesAnchor",
 	"SlashCompactDeferGate",
@@ -63,17 +77,48 @@ type tlcResult struct {
 
 var violatedRe = regexp.MustCompile(`Error: Invariant (\w+) is violated`)
 
+var coverage = flag.Int("coverage", 0, "TLC action coverage interval in minutes (1 enables final coverage check)")
+
+// TLC prints distinct successors first and total successors last. A callback
+// that only reaches previously visited states is still exercised.
+var actionLine = regexp.MustCompile(`(?m)^<([^>]+)>:\s*([0-9,]+)(?::([0-9,]+))?\s*$`)
+
+func checkCoverage(out string) bool {
+	matches := actionLine.FindAllStringSubmatch(out, -1)
+	if len(matches) == 0 {
+		fmt.Println("FAIL: missing TLC action coverage")
+		return false
+	}
+	zero := 0
+	for _, m := range matches {
+		hits := m[3]
+		if hits == "" {
+			hits = m[2]
+		}
+		if hits == "0" {
+			zero++
+			fmt.Println("uncovered:", m[1])
+		}
+	}
+	fmt.Printf("coverage: %d entries, %d zero-hit\n", len(matches), zero)
+	return zero == 0
+}
+
 func runTLC(workDir, jarPath, cfgName, workers string) tlcResult {
 	metaDir := filepath.Join(workDir, "states-"+cfgName)
-	cmd := exec.Command("java",
+	args := []string{
 		"-XX:+UseParallelGC",
 		"-cp", jarPath,
 		"tlc2.TLC",
 		"-workers", workers,
 		"-metadir", metaDir,
 		"-config", cfgName,
-		"CompactionRecovery.tla",
-	)
+	}
+	if *coverage > 0 {
+		args = append(args, "-coverage", fmt.Sprint(*coverage))
+	}
+	args = append(args, "CompactionRecovery.tla")
+	cmd := exec.Command("java", args...)
 	cmd.Dir = workDir
 	outBytes, err := cmd.CombinedOutput()
 	if err != nil && cmd.ProcessState == nil {
@@ -86,13 +131,17 @@ func runTLC(workDir, jarPath, cfgName, workers string) tlcResult {
 	}
 	return tlcResult{
 		out:      out,
-		passed:   strings.Contains(out, "Model checking completed. No error has been found."),
+		passed:   err == nil && !strings.Contains(out, "Warning:") && strings.Contains(out, "Model checking completed. No error has been found."),
 		violated: violated,
 	}
 }
 
 func brokenCfg(workDir, name string) string {
 	baseCfg := "CompactionRecovery.cfg"
+	switch name {
+	case "FilterRewind", "FilterSignals", "GuardMissing", "GuardTimeout", "DropOldBatch", "NormalizePlanner", "ExcludeKeepalive":
+		baseCfg = "Recovery.cfg"
+	}
 	cfgPath := filepath.Join(workDir, baseCfg)
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
@@ -103,6 +152,9 @@ func brokenCfg(workDir, name string) string {
 		die(fmt.Sprintf("%s has no line %q", baseCfg, name+" = TRUE"))
 	}
 	replaced := re.ReplaceAllString(string(raw), "${1}FALSE")
+	if name == "AtomicInvalidateAndMark" || name == "CommitBeforeEmit" {
+		replaced = strings.Replace(replaced, "SPECIFICATION Spec", "SPECIFICATION BrokenSpec", 1)
+	}
 	outName := "Broken-" + name + ".cfg"
 	if err := os.WriteFile(filepath.Join(workDir, outName), []byte(replaced), 0o644); err != nil {
 		die(err.Error())
@@ -117,7 +169,8 @@ func defaultJarPath() string {
 	return strings.TrimSpace(os.Getenv("TLA2TOOLS"))
 }
 
-func main() {
+func main() { os.Exit(run()) }
+func run() int {
 	var (
 		jarPath    string
 		mutants    bool
@@ -128,7 +181,7 @@ func main() {
 	flag.StringVar(&jarPath, "jar", defaultJarPath(), "path to tla2tools.jar (or set TLA2TOOLS_JAR / TLA2TOOLS)")
 	flag.BoolVar(&mutants, "mutants", false, "check every broken variant; each must violate its property")
 	flag.StringVar(&breakGuard, "break", "", "check one broken variant (Guard = FALSE) and print its trace")
-	flag.BoolVar(&current, "current", false, "run CompactionRecoveryCurrent.cfg aligned to current sync commit 97cd72d")
+	flag.BoolVar(&current, "current", false, "run CompactionRecoveryCurrent.cfg and reproduce both ad436dc worker violations")
 	flag.StringVar(&specDir, "spec-dir", filepath.Join(".agents", "skills", "formal-compaction-recovery", "spec"), "directory containing CompactionRecovery.tla and .cfg files")
 	flag.Parse()
 
@@ -172,16 +225,34 @@ func main() {
 	code := 0
 	switch {
 	case current:
-		fmt.Println("=== CompactionRecoveryCurrent.cfg (aligned to sync commit 97cd72d)")
+		fmt.Println("=== CompactionRecoveryCurrent.cfg (ad436dc hook lifecycle)")
 		res := runTLC(workDir, absJar, "CompactionRecoveryCurrent.cfg", "1")
 		fmt.Println(strings.TrimRight(res.out, "\r\n"))
-		if !res.passed {
+		if !res.passed || (*coverage > 0 && !checkCoverage(res.out)) {
 			code = 1
 		}
 		if code == 0 {
 			fmt.Println("\nPASS: TLC found no violation in CompactionRecoveryCurrent.cfg")
 		} else {
 			fmt.Printf("\nFAIL: CompactionRecoveryCurrent.cfg violated %s\n", res.violated)
+		}
+		// Check the same production transitions twice so the first defect cannot mask the second.
+		raw, err := os.ReadFile(filepath.Join(workDir, "RecoveryCurrent.cfg"))
+		if err != nil {
+			die(err.Error())
+		}
+		for _, want := range []string{"WorkerCannotRewindPrimary", "WorkerCannotTriggerPrimaryCompaction"} {
+			cfg := strings.Split(string(raw), "INVARIANTS")[0] + "INVARIANT " + want + "\nCHECK_DEADLOCK FALSE\n"
+			if err := os.WriteFile(filepath.Join(workDir, want+".cfg"), []byte(cfg), 0644); err != nil {
+				die(err.Error())
+			}
+			r := runTLC(workDir, absJar, want+".cfg", "1")
+			fmt.Println(r.out)
+			if r.violated != want {
+				code = 1
+			} else {
+				fmt.Println("D5 CAUGHT", want)
+			}
 		}
 	case breakGuard != "":
 		fmt.Printf("=== broken variant: %s = FALSE (must violate %s)\n", breakGuard, guards[breakGuard])
@@ -219,11 +290,11 @@ func main() {
 			fmt.Println("\nFAIL: a broken variant slipped through; the spec no longer tests that guard")
 		}
 	default:
-		for _, cfg := range []string{"CompactionRecovery.cfg", "CompactionRecoveryDeep.cfg"} {
+		for _, cfg := range []string{"CompactionRecovery.cfg", "CompactionRecoveryDeep.cfg", "Recovery.cfg"} {
 			fmt.Println("=== " + cfg)
 			res := runTLC(workDir, absJar, cfg, "auto")
 			fmt.Println(strings.TrimRight(res.out, "\r\n"))
-			if !res.passed {
+			if !res.passed || (*coverage > 0 && !checkCoverage(res.out)) {
 				code = 1
 			}
 		}
@@ -234,5 +305,5 @@ func main() {
 		}
 	}
 
-	os.Exit(code)
+	return code
 }

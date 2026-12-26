@@ -42,6 +42,7 @@ CONSTANTS
     MonotonicEpisodeHistory,\* pre_invocation.go:233,261,288: remember seen episodes across rewinds
     ResumeClearsSessionReads\* contexttools/resume_stats.go: ctx_resume calls ClearSessionReads (not InvalidateReads(nil))
 
+VARIABLE recovery
 VARIABLES
     \* --- transcript & conversation state ---------------------------------
     compactions,        \* count of logical compaction events so far (0..MaxCompactions)
@@ -503,20 +504,26 @@ PreInvEmitThenCommitFails(p) ==
                    staleResumeDedup>>
 
 Next ==
-    \/ GrowPastTailWindow
-    \/ HotTurnTailShift
-    \/ MarkEpisodeStale
-    \/ Compact
-    \/ RewindToPrevEpisode
-    \/ PreToolRead
-    \/ CtxResume
-    \/ \E p \in Procs, isTurn0 \in BOOLEAN, isSlashCompact \in BOOLEAN, isPrimary \in BOOLEAN :
-         PreInvStart(p, isTurn0, isSlashCompact, isPrimary)
-    \/ \E p \in Procs : PreInvDelayedInvalidate(p)
-    \/ \E p \in Procs : PreInvSealAndEmit(p)
-    \/ \E p \in Procs : PreInvEmitThenCommitFails(p)
+    \/ GrowPastTailWindow /\ UNCHANGED recovery
+    \/ HotTurnTailShift /\ UNCHANGED recovery
+    \/ MarkEpisodeStale /\ UNCHANGED recovery
+    \/ Compact /\ UNCHANGED recovery
+    \/ RewindToPrevEpisode /\ UNCHANGED recovery
+    \/ PreToolRead /\ UNCHANGED recovery
+    \/ CtxResume /\ UNCHANGED recovery
+    \/ (\E p \in Procs, turn0, slash, primary \in BOOLEAN :
+          PreInvStart(p, turn0, slash, primary)) /\ UNCHANGED recovery
+    \/ (\E p \in Procs : PreInvSealAndEmit(p)) /\ UNCHANGED recovery
 
-Spec == Init /\ [][Next]_vars
+\* Only broken transaction variants can yield between check and write or emit
+\* before a failing commit. Keep these out of the atomic reference transition.
+BrokenNext ==
+    \/ Next
+    \/ (\E p \in Procs : PreInvDelayedInvalidate(p)) /\ UNCHANGED recovery
+    \/ (\E p \in Procs : PreInvEmitThenCommitFails(p)) /\ UNCHANGED recovery
+CoreInit == Init /\ recovery = "inactive"
+Spec == CoreInit /\ [][Next]_<<vars,recovery>>
+BrokenSpec == CoreInit /\ [][BrokenNext]_<<vars,recovery>>
 
 -----------------------------------------------------------------------------
 (* Safety invariants                                                       *)
@@ -553,4 +560,72 @@ NoStaleReadDedupAfterResume == ~staleResumeDedup
 
 Symm == Permutations(Procs)
 
+
+\* Independent partition. Project one incoming step against primary indices 10,11,
+\* then resolve one cross-slot success against the other slot's failure set.
+CONSTANTS FilterRewind, FilterSignals, GuardMissing, GuardTimeout, DropOldBatch,
+          NormalizePlanner, ExcludeKeepalive
+RecoveryInit ==
+    /\ Init
+    /\ recovery = [phase |-> "read", owner |-> "", kind |-> "", primary |-> {10,11},
+        worker |-> {}, signal |-> FALSE, accepted |-> FALSE, invocation |-> "",
+        anchored |-> FALSE, slash |-> FALSE, missing |-> FALSE, timed |-> FALSE,
+        outcome |-> "fail", unresolved |-> {}, batch |-> {1,2}, previous |-> TRUE]
+ClassifyStep ==
+    /\ recovery.phase = "read"
+    /\ \E owner \in {"Primary","SwarmWorker","Subagent","Orchestrator"},
+          kind \in {"Planner","PrefixedPlanner","User","Compact","Tool"}:
+       LET planner == kind = "Planner" \/ (NormalizePlanner /\ kind = "PrefixedPlanner")
+       IN recovery' = [recovery EXCEPT !.owner = owner, !.kind = kind, !.phase = "append",
+            !.accepted = owner = "Primary" \/ (owner = "Orchestrator" /\ planner)
+                         \/ (owner = "SwarmWorker" /\ ~FilterRewind)]
+AppendOrRewind ==
+    /\ recovery.phase = "append"
+    /\ LET worker == recovery.owner = "SwarmWorker"
+           idx == IF worker THEN 1 ELSE 12
+       IN recovery' = [recovery EXCEPT !.phase = "gate",
+            !.primary = IF recovery.accepted THEN {x \in @ : x < idx} \cup {idx} ELSE @,
+            !.worker = IF worker THEN {idx} ELSE @,
+            !.signal = recovery.kind = "Compact" /\ (~worker \/ ~FilterSignals)]
+AnchorGate ==
+    /\ recovery.phase = "gate"
+    /\ \E k \in {"Absent","Negative","Turn0","MidTurn","Keepalive"}, slash \in BOOLEAN:
+       LET pending == slash /\ k # "MidTurn"
+       IN recovery' = [recovery EXCEPT !.phase = "slot", !.invocation = k, !.slash = slash,
+            !.anchored = recovery.signal /\ k # "Negative" /\ (~ExcludeKeepalive \/ k # "Keepalive")
+                         /\ (~SlashCompactDeferGate \/ ~pending)]
+SeedOtherSlot ==
+    /\ recovery.phase = "slot"
+    /\ \E missing, timed, two \in BOOLEAN:
+        recovery' = [recovery EXCEPT !.phase = "resolve", !.missing = missing, !.timed = timed,
+                     !.unresolved = IF two THEN {1,2} ELSE {1},
+                     !.outcome = IF timed THEN "timeout" ELSE "fail"]
+ResolveOtherSlot ==
+    /\ recovery.phase = "resolve"
+    /\ LET left == recovery.unresolved \ {1}
+           promote == left # {} /\ ~recovery.timed /\ ~recovery.missing
+           pass == left = {} /\ ~(GuardTimeout /\ recovery.timed) /\ ~(GuardMissing /\ recovery.missing)
+       IN recovery' = [recovery EXCEPT !.phase = "done", !.unresolved = left,
+            !.batch = IF promote /\ DropOldBatch THEN {} ELSE @,
+            !.previous = IF left = {} /\ (pass \/ recovery.timed) THEN FALSE ELSE @,
+            !.outcome = IF pass THEN "pass" ELSE @]
+RecoveryNext ==
+    \/ ClassifyStep /\ UNCHANGED vars
+    \/ AppendOrRewind /\ UNCHANGED vars
+    \/ AnchorGate /\ UNCHANGED vars
+    \/ SeedOtherSlot /\ UNCHANGED vars
+    \/ ResolveOtherSlot /\ UNCHANGED vars
+RecoverySpec == RecoveryInit /\ [][RecoveryNext]_<<vars,recovery>>
+WorkerCannotRewindPrimary == recovery.owner = "SwarmWorker" => {10,11} \subseteq recovery.primary
+WorkerCannotTriggerPrimaryCompaction == recovery.owner = "SwarmWorker" => ~recovery.signal
+PrefixedOrchestratorPlannerIsPrimary ==
+    recovery.owner = "Orchestrator" /\ recovery.kind = "PrefixedPlanner" => recovery.accepted
+NoAnchorOnKeepalive == recovery.invocation = "Keepalive" => ~recovery.anchored
+NoFalsePassOnMissingDetails == recovery.missing => recovery.outcome # "pass"
+TimeoutSurvivesCrossSlotClear ==
+    recovery.phase = "done" /\ recovery.timed /\ recovery.unresolved = {} =>
+        recovery.outcome = "timeout" /\ ~recovery.previous
+PromotedFailureHasNoOldBatch ==
+    recovery.phase = "done" /\ recovery.unresolved # {} /\ ~recovery.timed /\ ~recovery.missing =>
+        recovery.batch = {}
 =============================================================================

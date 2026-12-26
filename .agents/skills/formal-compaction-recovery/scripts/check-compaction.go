@@ -1158,7 +1158,92 @@ func buildBinary(repoRoot, outDir string) (string, error) {
 	return bin, nil
 }
 
-func main() {
+// Exercise the scanner and signal extractor independently, with a known
+// primary checkpoint before a lower-index worker step.
+func checkWorker(root, tmp string) error {
+	const src = `
+package transcript
+
+import (
+	"agy-dart/internal/pathutil"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestFormalWorker(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "steps.jsonl")
+	scan := func(extra string) SegmentReport {
+		data := "{\"type\":\"USER_INPUT\",\"content\":\"/compact\",\"step_index\":10}\n{\"type\":\"PLANNER_RESPONSE\",\"step_index\":11}\n" + extra + "\n"
+		if err := os.WriteFile(p, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		r, err := ScanActiveSegment(pathutil.Abs(p), SegmentScanOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if base := scan(""); !base.HasCompaction || base.LatestCompactionStep != 10 {
+		t.Fatalf("bad primary control %+v", base)
+	}
+	for _, marker := range []string{"\"isSwarmWorker\":true", "\"metadata\":{\"isSwarmWorker\":true}", "\"common\":{\"isSwarmWorker\":true}"} {
+		worker := func(body string) string { return fmt.Sprintf("{\"step_index\":1,%s,%s}", marker, body) }
+		line := worker("\"type\":\"PLANNER_RESPONSE\"")
+		var step map[string]any
+		if err := json.Unmarshal([]byte(line), &step); err != nil || !IsContextWorker(step) {
+			t.Fatal("invalid worker control", line)
+		}
+		if r := scan(line); !r.HasCompaction || r.LatestCompactionStep != 10 {
+			t.Errorf("D5 WorkerCannotRewindPrimary %s checkpoint 10 became present=%v index=%d", marker, r.HasCompaction, r.LatestCompactionStep)
+		}
+		for _, body := range []string{"\"type\":\"USER_INPUT\",\"content\":\"/compact\"", "\"type\":\"CHECKPOINT\""} {
+			if _, ok := ExtractCompactionSignal([]json.RawMessage{json.RawMessage("{" + body + "}")}); !ok {
+				t.Fatal("invalid signal control", body)
+			}
+			if _, ok := ExtractCompactionSignal([]json.RawMessage{json.RawMessage(worker(body))}); ok {
+				t.Errorf("D5 WorkerCannotTriggerPrimaryCompaction %s %s", marker, body)
+			}
+		}
+	}
+}
+`
+	file := filepath.Join(tmp, "worker_test.go")
+	if err := os.WriteFile(file, []byte(src), 0600); err != nil {
+		return err
+	}
+	overlay := filepath.Join(tmp, "worker.json")
+	data, err := json.Marshal(map[string]any{"Replace": map[string]string{filepath.Join(root, "internal", "transcript", "formal_worker_test.go"): file}})
+	if err != nil {
+		return err
+	}
+	if err = os.WriteFile(overlay, data, 0600); err != nil {
+		return err
+	}
+	return runProductTests(root, overlay, "transcript", "TestFormalWorker")
+}
+func runProductTests(root, overlay, pkg, name string) error {
+	args := []string{"test", "-count=1", "-v", "-run", "^" + name + "$"}
+	if overlay != "" {
+		args = append(args, "-overlay", overlay)
+	}
+	cmd := exec.Command("go", append(args, "./internal/"+pkg)...)
+	cmd.Dir = root
+	out, err := cmd.CombinedOutput()
+	fmt.Print(string(out))
+	if err != nil {
+		return err
+	}
+	if !bytes.Contains(out, []byte("--- PASS: "+name+" (")) {
+		return fmt.Errorf("missing %s", name)
+	}
+	return nil
+}
+
+func main() { os.Exit(run()) }
+func run() int {
 	var (
 		seedFlag  int64
 		stepsFlag int
@@ -1184,12 +1269,12 @@ func main() {
 	repoRoot, err := filepath.Abs(wsFlag)
 	if err != nil {
 		fmt.Printf("check-compaction setup error: %v\n", err)
-		os.Exit(2)
+		return 2
 	}
 	tmp, err := os.MkdirTemp("", "agy-dart-check-compaction-*")
 	if err != nil {
 		fmt.Printf("check-compaction setup error: %v\n", err)
-		os.Exit(2)
+		return 2
 	}
 	if keepFlag {
 		fmt.Printf("sandbox: %s\n", tmp)
@@ -1202,13 +1287,13 @@ func main() {
 		bin, err = buildBinary(repoRoot, tmp)
 		if err != nil {
 			fmt.Printf("check-compaction setup error: %v\n", err)
-			os.Exit(2)
+			return 2
 		}
 	} else {
 		bin, err = filepath.Abs(bin)
 		if err != nil {
 			fmt.Printf("check-compaction setup error: %v\n", err)
-			os.Exit(2)
+			return 2
 		}
 	}
 
@@ -1219,6 +1304,8 @@ func main() {
 		fn   func() error
 	}
 	cases := []checkCase{
+		{"cross-slot-clear", func() error { return runProductTests(repoRoot, "", "store", "TestCrossSlotClearingHeadGuard") }},
+		{"worker-isolation", func() error { return checkWorker(repoRoot, tmp) }},
 		{"cold-boundary-single-shot", func() error { return checkColdBoundarySingleShot(bin, tmp) }},
 		{"concurrent-pre-invocation-race", func() error { return checkConcurrentPreInvocationRace(bin, tmp) }},
 		{"stop-hook-wire-invariant", func() error { return checkStopHookWireInvariant(bin, tmp) }},
@@ -1246,8 +1333,8 @@ func main() {
 
 	if failed == 0 {
 		fmt.Printf("\nPASS: %d/%d compaction recovery checks passed (seed=%d)\n", passed, len(cases), seed)
-		os.Exit(0)
+		return 0
 	}
 	fmt.Printf("\nFAIL: %d/%d checks failed (%d passed; reproduce with --seed %d)\n", failed, len(cases), passed, seed)
-	os.Exit(1)
+	return 1
 }

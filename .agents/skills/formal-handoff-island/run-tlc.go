@@ -18,10 +18,12 @@ var guards = map[string]string{
 	"CheckAnchors":      "NoUnconfirmedClipboardLeak",
 	"CheckSequence":     "NoStaleEpochOrOpSeqWrite",
 	"CheckEpoch":        "NoStaleEpochOrOpSeqWrite",
-	"FoldGlobal":        "NoGlobalScopeEscalation",
+	"BindApp":           "AppScopeIsAggregate",
+	"IsolateBrief":      "UnconfirmedBriefIsIsolated",
+	"RejectGlobal":      "NoGlobalScopeEscalation",
 	"ClearDeadline":     "NoDeadlock",
 }
-var guardOrder = []string{"CheckConfirmation", "CheckScope", "CheckOwner", "CheckAnchors", "CheckSequence", "CheckEpoch", "FoldGlobal", "ClearDeadline", "ArmDeadline"}
+var guardOrder = []string{"CheckConfirmation", "CheckScope", "CheckOwner", "CheckAnchors", "CheckSequence", "CheckEpoch", "BindApp", "IsolateBrief", "RejectGlobal", "ClearDeadline", "ArmDeadline"}
 
 func die(msg string) {
 	fmt.Printf("run-tlc could not run: %s\n", msg)
