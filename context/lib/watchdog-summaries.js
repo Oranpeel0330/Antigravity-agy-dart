@@ -947,23 +947,86 @@ function parseSummaryArchivedColumn(val) {
   return null;
 }
 
-function readConversationFtsArchived(db, conversationId, errorState = null) {
+const FTS_ARCHIVED_IDS_QUERY =
+  "SELECT DISTINCT conversation_id FROM conversations_fts WHERE archived = 1 OR archived = '1' OR lower(CAST(archived AS TEXT)) = 'true' OR (typeof(archived) IN ('integer', 'real') AND archived > 0)";
+const FTS_ARCHIVED_CACHE_MAX = 8;
+const FTS_ARCHIVED_CACHE_TTL_MS = 10_000;
+const _ftsArchivedSetCache = new Map();
+let _ftsArchivedQueryCount = 0;
+
+function touchFtsArchivedSetCache(key, entry) {
+  _ftsArchivedSetCache.delete(key);
+  _ftsArchivedSetCache.set(key, entry);
+}
+
+function rememberFtsArchivedSetCache(key, entry) {
+  if (_ftsArchivedSetCache.has(key)) {
+    _ftsArchivedSetCache.delete(key);
+  }
+  while (_ftsArchivedSetCache.size >= FTS_ARCHIVED_CACHE_MAX) {
+    const oldest = _ftsArchivedSetCache.keys().next().value;
+    if (oldest === undefined) break;
+    _ftsArchivedSetCache.delete(oldest);
+  }
+  _ftsArchivedSetCache.set(key, entry);
+}
+
+function readConversationFtsArchived(
+  db,
+  conversationId,
+  errorState = null,
+  { dbPath = "", dbStamp = null, nowMs = Date.now(), allowMemoryTtlMs = 0, useCache = true } = {}
+) {
   if (!db || !conversationId) return null;
+  const ftsKey = dbPath ? (process.platform === "win32" ? dbPath.toLowerCase() : dbPath) : "";
+  if (useCache && ftsKey) {
+    const cached = _ftsArchivedSetCache.get(ftsKey);
+    if (cached) {
+      if (
+        allowMemoryTtlMs > 0 &&
+        Number.isFinite(cached.cachedAt) &&
+        nowMs >= cached.cachedAt &&
+        nowMs - cached.cachedAt < allowMemoryTtlMs
+      ) {
+        touchFtsArchivedSetCache(ftsKey, cached);
+        return cached.ids ? cached.ids.has(conversationId) : null;
+      }
+      if (dbStamp !== null && cached.dbStamp !== null && nowMs < cached.expiresAt && cached.dbStamp === dbStamp) {
+        cached.cachedAt = nowMs;
+        touchFtsArchivedSetCache(ftsKey, cached);
+        return cached.ids ? cached.ids.has(conversationId) : null;
+      }
+    }
+  }
   try {
-    const archivedRow = db
-      .prepare(
-        "SELECT 1 AS archived FROM conversations_fts WHERE conversation_id = ? AND (archived = 1 OR archived = '1' OR lower(CAST(archived AS TEXT)) = 'true') LIMIT 1"
-      )
-      .get(conversationId);
-    if (archivedRow) return true;
-    const anyRow = db
-      .prepare("SELECT archived FROM conversations_fts WHERE conversation_id = ? LIMIT 1")
-      .get(conversationId);
-    if (!anyRow || anyRow.archived === null || anyRow.archived === undefined) return null;
-    return parseSummaryArchivedColumn(anyRow.archived);
+    _ftsArchivedQueryCount += 1;
+    const rows = db.prepare(FTS_ARCHIVED_IDS_QUERY).all();
+    const ids = new Set();
+    for (const row of rows || []) {
+      const id = typeof row?.conversation_id === "string" ? row.conversation_id.trim() : "";
+      if (id) ids.add(id);
+    }
+    if (useCache && ftsKey) {
+      rememberFtsArchivedSetCache(ftsKey, {
+        cachedAt: nowMs,
+        dbStamp,
+        expiresAt: nowMs + Math.max(FTS_ARCHIVED_CACHE_TTL_MS, allowMemoryTtlMs),
+        ids
+      });
+    }
+    return ids.has(conversationId);
   } catch (err) {
-    if (errorState && isSqliteBusyOrLockError(err)) {
-      errorState.hadError = true;
+    if (isSqliteBusyOrLockError(err)) {
+      if (errorState) errorState.hadError = true;
+      return null;
+    }
+    if (useCache && ftsKey) {
+      rememberFtsArchivedSetCache(ftsKey, {
+        cachedAt: nowMs,
+        dbStamp,
+        expiresAt: nowMs + Math.max(FTS_ARCHIVED_CACHE_TTL_MS, allowMemoryTtlMs),
+        ids: null
+      });
     }
     return null;
   }
@@ -975,6 +1038,8 @@ const _summaryLookupCache = new Map();
 
 export function clearConversationSummaryCache() {
   _summaryLookupCache.clear();
+  _ftsArchivedSetCache.clear();
+  _ftsArchivedQueryCount = 0;
 }
 
 export function getConversationSummaryCacheStats() {
@@ -983,7 +1048,8 @@ export function getConversationSummaryCacheStats() {
     maxEntries: SUMMARY_LOOKUP_CACHE_MAX,
     ttlMs: SUMMARY_LOOKUP_CACHE_TTL_MS,
     policy: "lru",
-    oldestKey: _summaryLookupCache.size > 0 ? _summaryLookupCache.keys().next().value : null
+    oldestKey: _summaryLookupCache.size > 0 ? _summaryLookupCache.keys().next().value : null,
+    ftsQueryCount: _ftsArchivedQueryCount
   };
 }
 
@@ -998,14 +1064,14 @@ function statSignatureSafe(filePath, statCounter = null) {
   }
 }
 
-function buildSummaryDiskStamp(dbCandidates, safeId, statCounter = null) {
+function buildSummaryDiskStamp(dbCandidates, safeId, statCounter = null, dbStampByPath = null) {
   const parts = [];
   for (const dbPath of dbCandidates) {
     const agRoot = path.dirname(dbPath);
     const annPath = path.resolve(agRoot, "annotations", `${safeId}.pbtxt`);
-    parts.push(
-      `${statSignatureSafe(dbPath, statCounter)}/${statSignatureSafe(`${dbPath}-wal`, statCounter)}/${statSignatureSafe(annPath, statCounter)}`
-    );
+    const dbOnlyStamp = `${statSignatureSafe(dbPath, statCounter)}/${statSignatureSafe(`${dbPath}-wal`, statCounter)}`;
+    if (dbStampByPath) dbStampByPath.set(dbPath, dbOnlyStamp);
+    parts.push(`${dbOnlyStamp}/${statSignatureSafe(annPath, statCounter)}`);
   }
   return parts.join("|");
 }
@@ -1087,6 +1153,7 @@ export function lookupConversationSummary(conversationId, options = {}) {
   });
   const allowUntitledCustomAgent = safeOpts.allowUntitledCustomAgent !== false;
   const useCache = safeOpts.bypassCache !== true;
+  const skipArchived = safeOpts.skipArchived === true && safeOpts.checkArchived !== true;
   const rawMemoryTtlMs = Number(safeOpts.allowMemoryTtlMs);
   const allowMemoryTtlMs =
     Number.isFinite(rawMemoryTtlMs) && rawMemoryTtlMs > 0 ? Math.min(300_000, Math.floor(rawMemoryTtlMs)) : 0;
@@ -1098,8 +1165,10 @@ export function lookupConversationSummary(conversationId, options = {}) {
       ? Math.floor(Number(safeOpts.nowMs))
       : Date.now();
   const cached = useCache ? _summaryLookupCache.get(cacheKey) : null;
+  const cacheSatisfiesArchived = Boolean(cached && (skipArchived || cached.archivedResolved !== false));
   if (
     cached &&
+    cacheSatisfiesArchived &&
     allowMemoryTtlMs > 0 &&
     Number.isFinite(cached.cachedAt) &&
     nowMs >= cached.cachedAt &&
@@ -1121,13 +1190,23 @@ export function lookupConversationSummary(conversationId, options = {}) {
     };
   }
   const statCounter = typeof safeOpts.onStatSync === "function" ? { statSyncs: 0 } : null;
-  const diskStamp = useCache && allowMemoryTtlMs === 0 ? buildSummaryDiskStamp(dbCandidates, safeId, statCounter) : null;
+  const dbStampByPath = useCache && allowMemoryTtlMs === 0 ? new Map() : null;
+  const diskStamp =
+    useCache && allowMemoryTtlMs === 0 ? buildSummaryDiskStamp(dbCandidates, safeId, statCounter, dbStampByPath) : null;
   if (statCounter && statCounter.statSyncs > 0) {
     try {
       safeOpts.onStatSync(statCounter.statSyncs);
     } catch {}
   }
-  if (useCache && cached && diskStamp !== null && cached.diskStamp !== null && nowMs < cached.expiresAt && cached.diskStamp === diskStamp) {
+  if (
+    useCache &&
+    cached &&
+    cacheSatisfiesArchived &&
+    diskStamp !== null &&
+    cached.diskStamp !== null &&
+    nowMs < cached.expiresAt &&
+    cached.diskStamp === diskStamp
+  ) {
     cached.cachedAt = nowMs;
     touchSummaryLookupCache(cacheKey, cached);
     const r = cached.record;
@@ -1162,8 +1241,15 @@ export function lookupConversationSummary(conversationId, options = {}) {
   let fallbackArchived = false;
   for (const dbPath of dbCandidates) {
     const agRoot = path.dirname(dbPath);
-    const annArchived = readConversationAnnotationArchived(agRoot, safeId);
+    const annArchived = skipArchived ? null : readConversationAnnotationArchived(agRoot, safeId);
     if (annArchived === true) fallbackArchived = true;
+    const ftsOpts = {
+      dbPath,
+      dbStamp: dbStampByPath ? dbStampByPath.get(dbPath) ?? null : null,
+      nowMs,
+      allowMemoryTtlMs,
+      useCache
+    };
     const remainingMs = lookupDeadlineMs - (Date.now() - lookupStartedAt);
     if (remainingMs <= 0) {
       hadDbError = true;
@@ -1219,12 +1305,13 @@ export function lookupConversationSummary(conversationId, options = {}) {
         const dbKilled = Boolean(row.killed === true || (Number.isFinite(Number(row.killed)) && Number(row.killed) > 0));
         const rowArchived = parseSummaryArchivedColumn(row.archived);
         const ftsErrState = { hadError: false };
-        const dbArchived =
-          annArchived !== null
+        const dbArchived = skipArchived
+          ? false
+          : annArchived !== null
             ? annArchived
             : rowArchived !== null
               ? rowArchived
-              : readConversationFtsArchived(db, safeId, ftsErrState) === true;
+              : readConversationFtsArchived(db, safeId, ftsErrState, ftsOpts) === true;
         if (ftsErrState.hadError) hadDbError = true;
         const dbSubagent = isSummaryMetadataSubagent({
           conversationId: safeId,
@@ -1252,6 +1339,7 @@ export function lookupConversationSummary(conversationId, options = {}) {
             cachedAt: nowMs,
             diskStamp,
             expiresAt: nowMs + Math.max(SUMMARY_LOOKUP_CACHE_TTL_MS, allowMemoryTtlMs),
+            archivedResolved: !skipArchived,
             record
           });
         }
@@ -1268,11 +1356,13 @@ export function lookupConversationSummary(conversationId, options = {}) {
           lastUserInputMs: dbLastUserInputMs
         };
       }
-      const ftsErrState = { hadError: false };
-      if (annArchived === null && readConversationFtsArchived(db, safeId, ftsErrState) === true) {
-        fallbackArchived = true;
+      if (!skipArchived && annArchived === null) {
+        const ftsErrState = { hadError: false };
+        if (readConversationFtsArchived(db, safeId, ftsErrState, ftsOpts) === true) {
+          fallbackArchived = true;
+        }
+        if (ftsErrState.hadError) hadDbError = true;
       }
-      if (ftsErrState.hadError) hadDbError = true;
     } catch {
       hadDbError = true;
     } finally {
@@ -1301,6 +1391,7 @@ export function lookupConversationSummary(conversationId, options = {}) {
       cachedAt: nowMs,
       diskStamp,
       expiresAt: nowMs + Math.max(SUMMARY_LOOKUP_CACHE_TTL_MS, allowMemoryTtlMs),
+      archivedResolved: !skipArchived,
       record: missRecord
     });
   }

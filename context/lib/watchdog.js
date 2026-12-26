@@ -294,6 +294,9 @@ export function resolveTrustedCheckpointSessionId(
 const REMOTE_ALERT_CLAIM_TTL_MS = 45_000;
 export const DEFAULT_ORPHAN_TURN0_MS = 15 * 60 * 1000; // 15 minutes
 const MAX_IDLE_LEASE_RETENTION_MS = 24 * 60 * 60 * 1000; // 24 hours
+const MAX_IDLE_LEASE_RETENTION_COUNT = 256;
+const IDLE_LEASE_OVERFLOW_MIN_AGE_MS = 30 * 60 * 1000; // 30 minutes
+const SUBAGENT_IDENTITY_CACHE_MAX = 2048;
 const CONV_API_TTL_ACTIVE_MS = 15_000;
 const CONV_API_TTL_STABLE_MS = 300_000; // 5 min (archived or confirmed non-Battle subagent)
 const CONV_API_TTL_STALE_IDLE_MS = 120_000; // 2 min (IDLE 5-60 min)
@@ -1328,6 +1331,7 @@ export class WatchdogMonitor {
     const leases = listWatchdogLeases(store);
     let cleaned = 0;
     let deleted = 0;
+    const retainedIdleCandidates = [];
 
     for (const lease of leases) {
       const ageMs = nowMs - (lease.updatedTs || 0);
@@ -1352,6 +1356,8 @@ export class WatchdogMonitor {
             });
             if (cas.written) cleaned += 1;
           } catch {}
+        } else if (lease.subphase !== "stopped_bg_pending") {
+          retainedIdleCandidates.push(lease);
         }
         continue;
       }
@@ -1377,6 +1383,18 @@ export class WatchdogMonitor {
             ackedUntilTs: 0
           });
           if (cas.written) cleaned += 1;
+        } catch {}
+      }
+    }
+
+    if (retainedIdleCandidates.length > MAX_IDLE_LEASE_RETENTION_COUNT) {
+      retainedIdleCandidates.sort((a, b) => (b.updatedTs || 0) - (a.updatedTs || 0));
+      for (let i = MAX_IDLE_LEASE_RETENTION_COUNT; i < retainedIdleCandidates.length; i += 1) {
+        const lease = retainedIdleCandidates[i];
+        if (nowMs - (lease.updatedTs || 0) < IDLE_LEASE_OVERFLOW_MIN_AGE_MS) continue;
+        try {
+          const cas = deleteWatchdogLeaseIfUnchanged(store, lease.conversationId, lease.updatedTs, lease.phase);
+          if (cas.deleted) deleted += 1;
         } catch {}
       }
     }
@@ -1742,9 +1760,13 @@ export class WatchdogMonitor {
     { definitive = true, nowMs = this.nowFn(), source = "", confirmedParent = false, leaseUpdatedTs = 0 } = {}
   ) {
     if (!conversationId) return;
-    if (this._subagentIdentityCache.size >= 512 && !this._subagentIdentityCache.has(conversationId)) {
+    if (this._subagentIdentityCache.has(conversationId)) {
+      this._subagentIdentityCache.delete(conversationId);
+    }
+    while (this._subagentIdentityCache.size >= SUBAGENT_IDENTITY_CACHE_MAX) {
       const oldest = this._subagentIdentityCache.keys().next().value;
-      if (oldest !== undefined) this._subagentIdentityCache.delete(oldest);
+      if (oldest === undefined) break;
+      this._subagentIdentityCache.delete(oldest);
     }
     const boolVal = Boolean(isSubagent);
     const isDefinitive = Boolean(definitive);
@@ -1975,6 +1997,7 @@ export class WatchdogMonitor {
     }
     this._lastIdleLeasePruneTs = nowWallMs;
     const kept = [];
+    const prunableIdle = [];
     for (const lease of leases) {
       if (
         lease &&
@@ -1993,9 +2016,43 @@ export class WatchdogMonitor {
           }
         } catch {}
       }
+      if (lease && lease.phase === WATCHDOG_PHASES.IDLE && lease.subphase !== "stopped_bg_pending") {
+        prunableIdle.push(lease);
+      }
       kept.push(lease);
     }
-    return kept;
+    if (prunableIdle.length <= MAX_IDLE_LEASE_RETENTION_COUNT) {
+      return kept;
+    }
+    prunableIdle.sort((a, b) => (b.updatedTs || 0) - (a.updatedTs || 0));
+    const overflowById = new Map();
+    for (let i = MAX_IDLE_LEASE_RETENTION_COUNT; i < prunableIdle.length; i += 1) {
+      const cand = prunableIdle[i];
+      if (nowWallMs - (cand.updatedTs || 0) >= IDLE_LEASE_OVERFLOW_MIN_AGE_MS) {
+        overflowById.set(cand.conversationId, cand);
+      }
+    }
+    if (overflowById.size === 0) {
+      return kept;
+    }
+    const finalKept = [];
+    for (const lease of kept) {
+      const overflowCand = lease ? overflowById.get(lease.conversationId) : null;
+      if (overflowCand && overflowCand === lease) {
+        try {
+          const cas = deleteWatchdogLeaseIfUnchanged(store, lease.conversationId, lease.updatedTs, lease.phase);
+          if (cas.deleted) {
+            continue;
+          }
+          if (cas.current) {
+            finalKept.push(cas.current);
+            continue;
+          }
+        } catch {}
+      }
+      finalKept.push(lease);
+    }
+    return finalKept;
   }
 
   _isConversationSubagent(store, conversationId, leaseInput = null, { requireDefinitive = false } = {}) {
@@ -2086,6 +2143,8 @@ export class WatchdogMonitor {
         !requireDefinitive ||
         (cached.definitive && nowMs < (cached.definitiveFreshUntilTs || 0)))
     ) {
+      this._subagentIdentityCache.delete(cleanId);
+      this._subagentIdentityCache.set(cleanId, cached);
       return Boolean(cached.isSubagent);
     }
 
@@ -2111,6 +2170,7 @@ export class WatchdogMonitor {
           transcriptPath: txPath,
           allowDefaultDb,
           checkSubagent: true,
+          skipArchived: true,
           ...(requireDefinitive ? {} : { allowMemoryTtlMs: 15_000 }),
           nowMs,
           ...(!requireDefinitive
@@ -2203,6 +2263,7 @@ export class WatchdogMonitor {
       const summary = this.lookupSummaryFn?.(cleanId, {
         transcriptPath: txPath,
         allowDefaultDb,
+        skipArchived: true,
         ...(allowMemoryTtlMs > 0
           ? {
               allowMemoryTtlMs,
@@ -4305,7 +4366,11 @@ export class WatchdogMonitor {
     };
 
     for (const lease of leases) {
-      if (!lease || this._isConversationSubagent(store, lease.conversationId, lease)) continue;
+      if (!lease) continue;
+      if (lease.watermark !== "ok" && ((!wantDesktop && !wantRemote) || sleepJumpMs !== 0 || lease.watermark !== "critical")) {
+        continue;
+      }
+      if (this._isConversationSubagent(store, lease.conversationId, lease)) continue;
       const wmKey = `cache_alert:${lease.conversationId}:wm_desktop`;
       const wmRemoteKey = `cache_alert:${lease.conversationId}:wm_remote`;
       const wmFlightKey = `wm:${lease.conversationId}:critical`;

@@ -271,21 +271,36 @@ function readStoreAnnotationArchived(agRoot, cid) {
   }
 }
 
-function readStoreFtsArchived(sdb, cid) {
+const STORE_FTS_ARCHIVED_IDS_QUERY =
+  "SELECT DISTINCT conversation_id FROM conversations_fts WHERE archived = 1 OR archived = '1' OR lower(CAST(archived AS TEXT)) = 'true' OR (typeof(archived) IN ('integer', 'real') AND archived > 0)";
+
+function readStoreFtsArchived(sdb, cid, schemaState = null) {
   if (!sdb || !cid) return null;
+  if (schemaState?.ftsArchivedLoaded) {
+    return schemaState.ftsArchivedIds ? schemaState.ftsArchivedIds.has(cid) : null;
+  }
   try {
-    const archivedRow = sdb
-      .prepare(
-        "SELECT 1 AS archived FROM conversations_fts WHERE conversation_id = ? AND (archived = 1 OR archived = '1' OR lower(CAST(archived AS TEXT)) = 'true') LIMIT 1"
-      )
-      .get(cid);
-    if (archivedRow) return true;
-    const anyRow = sdb
-      .prepare("SELECT archived FROM conversations_fts WHERE conversation_id = ? LIMIT 1")
-      .get(cid);
-    if (!anyRow || anyRow.archived === null || anyRow.archived === undefined) return null;
-    return parseStoreSummaryArchivedValue(anyRow.archived);
-  } catch {
+    const rows = sdb.prepare(STORE_FTS_ARCHIVED_IDS_QUERY).all();
+    const ids = new Set();
+    for (const row of rows || []) {
+      const id = typeof row?.conversation_id === "string" ? row.conversation_id.trim() : "";
+      if (id) ids.add(id);
+    }
+    if (schemaState) {
+      schemaState.ftsArchivedIds = ids;
+      schemaState.ftsArchivedLoaded = true;
+    }
+    return ids.has(cid);
+  } catch (err) {
+    const msg = String(err?.message || err || "");
+    const code = String(err?.code || err?.errstr || "");
+    if (/SQLITE_BUSY|SQLITE_LOCKED|database is locked|database table is locked/i.test(`${code} ${msg}`)) {
+      throw err;
+    }
+    if (schemaState) {
+      schemaState.ftsArchivedIds = null;
+      schemaState.ftsArchivedLoaded = true;
+    }
     return null;
   }
 }
@@ -312,7 +327,7 @@ function querySummaryDbRow(sdb, cid, schemaState = null, { agRoot = "" } = {}) {
   const { readConversationParentId } = getWatchdogSummariesSync();
   const parentId = readConversationParentId(sdb, cid, row?.parent_conversation_id);
   if (!row && !parentId) {
-    if (annArchived === true || (annArchived === null && readStoreFtsArchived(sdb, cid) === true)) {
+    if (annArchived === true || (annArchived === null && readStoreFtsArchived(sdb, cid, schemaState) === true)) {
       return { isSubagent: false, killed: false, archived: true, parentId: "", title: "" };
     }
     return null;
@@ -328,7 +343,7 @@ function querySummaryDbRow(sdb, cid, schemaState = null, { agRoot = "" } = {}) {
       ? annArchived
       : rowArchived !== null
         ? rowArchived
-        : readStoreFtsArchived(sdb, cid) === true;
+        : readStoreFtsArchived(sdb, cid, schemaState) === true;
   const isSubagent = Boolean(
     parentId ||
       (Number.isFinite(depth) && depth > 0) ||

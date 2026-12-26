@@ -1083,7 +1083,8 @@ function localConversationIdentity(conversationId, { store = null, transcriptPat
     summary = lookupConversationSummary(conversationId, {
       transcriptPath: txPath,
       allowDefaultDb: effectiveAllowDefaultDb,
-      checkSubagent: true
+      checkSubagent: true,
+      skipArchived: true
     });
     if (summary.isSubagent) return "subagent";
   }
@@ -1112,7 +1113,8 @@ function isSidecarConversationKilled(conversationId, { store = null, transcriptP
   if (!effectiveAllowDefaultDb && !txPath) return false;
   const summary = lookupConversationSummary(conversationId, {
     transcriptPath: txPath,
-    allowDefaultDb: effectiveAllowDefaultDb
+    allowDefaultDb: effectiveAllowDefaultDb,
+    skipArchived: true
   });
   return Boolean(summary.killed);
 }

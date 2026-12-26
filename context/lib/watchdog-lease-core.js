@@ -1035,7 +1035,8 @@ export function recordHookLeaseTransition(store, eventName, payload = {}, option
       transcriptPath: preTranscriptPath,
       summaryDbPath: safeOptions.summaryDbPath || "",
       allowDefaultDb: safeOptions.allowDefaultDb !== false,
-      checkSubagent: !isSubagent && !preExisting?.isSubagent
+      checkSubagent: !isSubagent && !preExisting?.isSubagent,
+      skipArchived: true
     });
     if (summaryResult?.isSubagent) isSubagent = true;
     if (!parentConversationId && summaryResult?.parentConversationId && summaryResult.parentConversationId !== directConvId) {
