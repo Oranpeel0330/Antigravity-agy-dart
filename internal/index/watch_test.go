@@ -207,3 +207,112 @@ func TestWorkspaceSyncImmediateStatSweepAfterDelete(t *testing.T) {
 		t.Fatalf("expected immediate Sync after delete to drop lib/g.txt without waiting for watcher")
 	}
 }
+
+func TestWorkspaceWatcherExternalIgnoreAndIdenticalStatWrite(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "watched-ignore")
+	if err := os.MkdirAll(filepath.Join(dir, ".git", "info"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Hidden dot-dir ignore file must not trigger rebuild loops.
+	if err := os.WriteFile(filepath.Join(dir, ".agents", ".gitignore"), []byte("ignored_in_agents.txt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	aPath := filepath.Join(dir, "alpha.txt")
+	bPath := filepath.Join(dir, "bravo.txt")
+	if err := os.WriteFile(aPath, []byte("firstword"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bPath, []byte("bravoword"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	origInfo, err := os.Stat(aPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ws, err := buildWorkspaceInternal(pathutil.Abs(dir), DefaultFullBudgetBytes, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	// Clean Sync with .agents/.gitignore present must not rebuild.
+	gen0 := ws.Generation()
+	if err := ws.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if ws.Generation() != gen0 {
+		t.Fatalf("expected .agents/.gitignore not to cause rebuild loop: gen=%d want=%d", ws.Generation(), gen0)
+	}
+
+	// Identical-stat overwrite while watcher is active.
+	time.Sleep(25 * time.Millisecond)
+	if err := os.WriteFile(aPath, []byte("otherword"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(aPath, origInfo.ModTime(), origInfo.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if cands, ok := ws.LookupCandidates("otherword", true); !ok || len(cands) != 1 {
+		t.Fatalf("watcher Sync missed identical-stat overwrite: ok=%v cands=%v", ok, cands)
+	}
+
+	// External .git/info/exclude creation and deletion while watcher is active.
+	excludePath := filepath.Join(dir, ".git", "info", "exclude")
+	if err := os.WriteFile(excludePath, []byte("bravo.txt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ws.LookupByRel("bravo.txt"); ok {
+		t.Fatal("expected bravo.txt excluded after .git/info/exclude creation under active watcher")
+	}
+	if err := os.Remove(excludePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ws.LookupByRel("bravo.txt"); !ok {
+		t.Fatal("expected bravo.txt restored after .git/info/exclude deletion under active watcher")
+	}
+
+	// External .gitignore creation and preserved-mtime edit while watcher is active.
+	giPath := filepath.Join(dir, ".gitignore")
+	if err := os.WriteFile(giPath, []byte("bravo.txt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	giOrig, err := os.Stat(giPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ws.LookupByRel("bravo.txt"); ok {
+		t.Fatal("expected bravo.txt excluded after .gitignore creation under active watcher")
+	}
+	time.Sleep(25 * time.Millisecond)
+	if err := os.WriteFile(giPath, []byte("alpha.txt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(giPath, giOrig.ModTime(), giOrig.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ws.LookupByRel("alpha.txt"); ok {
+		t.Fatal("expected alpha.txt excluded after preserved-mtime .gitignore edit under active watcher")
+	}
+	if _, ok := ws.LookupByRel("bravo.txt"); !ok {
+		t.Fatal("expected bravo.txt restored after preserved-mtime .gitignore edit under active watcher")
+	}
+}

@@ -180,6 +180,9 @@ func (w *dirWatcher) isPrunedRel(relPosix string) bool {
 	if relPosix == "" {
 		return false
 	}
+	if strings.EqualFold(relPosix, gitInfoExcludeRel) {
+		return false
+	}
 	parts := strings.Split(relPosix, "/")
 	for i, seg := range parts {
 		if seg == "" {

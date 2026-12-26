@@ -262,6 +262,7 @@ func LoadSnapshot(filePath string, expectedRoot pathutil.Abs, budgetBytes int64)
 	if budgetBytes <= 0 {
 		budgetBytes = DefaultBudgetFromEnv()
 	}
+	matcher := ignore.Load(string(root), ignore.ProfileWalk)
 	return &Workspace{
 		id:            nextWorkspaceID.Add(1),
 		root:          root,
@@ -270,12 +271,13 @@ func LoadSnapshot(filePath string, expectedRoot pathutil.Abs, budgetBytes int64)
 		files:         files,
 		byRel:         byRel,
 		skippedBinary: skippedBinary,
+		ignoreFiles:   collectIgnoreFiles(string(root), matcher),
 		postings:      postings,
 		nonASCIIFids:  nonASCIIFids,
 		asciiFoldFids: nonASCIIFids,
 		corpusBytes:   corpusBytes,
 		generation:    1,
-		matcher:       ignore.Load(string(root), ignore.ProfileWalk),
+		matcher:       matcher,
 	}, nil
 }
 
@@ -289,6 +291,7 @@ type buildFlight struct {
 
 type Pool struct {
 	mu           sync.Mutex
+	snapWG       sync.WaitGroup
 	maxCount     int
 	budgetBytes  int64
 	watchEnabled bool
@@ -380,6 +383,7 @@ func (p *Pool) Close() {
 	for _, ws := range toClose {
 		ws.Close()
 	}
+	p.snapWG.Wait()
 }
 
 func (p *Pool) SetSnapshotDir(dir string) {
@@ -394,6 +398,42 @@ func (p *Pool) SetSnapshotDir(dir string) {
 func snapshotPathForKey(dir, key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return filepath.Join(dir, hex.EncodeToString(sum[:8])+".agyfst")
+}
+
+func (ws *Workspace) hasSnapChangeTime() bool {
+	ws.mu.RLock()
+	defer ws.mu.RUnlock()
+	return ws.snapHasChangeTime
+}
+
+func (ws *Workspace) hasIgnoredIndexedFile() bool {
+	ws.mu.RLock()
+	defer ws.mu.RUnlock()
+	if ws.matcher == nil {
+		return false
+	}
+	for i := range ws.files {
+		rec := &ws.files[i]
+		if rec.Size >= 0 && ws.matcher.Ignored(rec.RelPosix, false) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Pool) saveSnapshotAsync(ws *Workspace, snapDir, snapPath string) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	p.snapWG.Add(1)
+	p.mu.Unlock()
+	go func() {
+		defer p.snapWG.Done()
+		_ = ws.SaveSnapshot(snapPath)
+		PruneSnapshots(snapDir, snapPath, defaultMaxSnapshotDirBytes, defaultMaxSnapshotFiles, defaultMaxSnapshotAge)
+	}()
 }
 
 func (p *Pool) startFlightLocked(key string, root pathutil.Abs) (*buildFlight, bool) {
@@ -414,22 +454,21 @@ func (p *Pool) startFlightLocked(key string, root pathutil.Abs) (*buildFlight, b
 		)
 		if snapDir != "" {
 			snapPath = snapshotPathForKey(snapDir, key)
-			if loaded, loadErr := LoadSnapshot(snapPath, root, budget); loadErr == nil && loaded != nil {
+			if loaded, loadErr := LoadSnapshot(snapPath, root, budget); loadErr == nil && loaded != nil && loaded.hasSnapChangeTime() {
 				ws = loaded
 				fromSnap = true
 				now := time.Now()
 				_ = os.Chtimes(snapPath, now, now)
-				if watch {
-					ws.StartWatch()
-				} else {
+				if ws.hasIgnoredIndexedFile() {
+					err = ws.Invalidate(nil)
+					if err == nil && watch {
+						ws.StartWatch()
+					}
+				} else if !watch || !ws.StartWatch() {
 					_ = ws.syncFullWalk()
 				}
-				// Upgrade legacy AGYFST02/AGYFST03 snapshots in the background to compact AGYFST04.
-				if isLegacySnapshotFile(snapPath) {
-					go func(w *Workspace, sd, sp string) {
-						_ = w.SaveSnapshot(sp)
-						PruneSnapshots(sd, sp, defaultMaxSnapshotDirBytes, defaultMaxSnapshotFiles, defaultMaxSnapshotAge)
-					}(ws, snapDir, snapPath)
+				if err == nil && ws.Generation() > 1 {
+					p.saveSnapshotAsync(ws, snapDir, snapPath)
 				}
 			}
 		}
@@ -437,10 +476,7 @@ func (p *Pool) startFlightLocked(key string, root pathutil.Abs) (*buildFlight, b
 			ws, err = buildWorkspaceInternal(root, budget, watch)
 		}
 		if err == nil && ws != nil && snapPath != "" && !fromSnap {
-			go func(w *Workspace, sd, sp string) {
-				_ = w.SaveSnapshot(sp)
-				PruneSnapshots(sd, sp, defaultMaxSnapshotDirBytes, defaultMaxSnapshotFiles, defaultMaxSnapshotAge)
-			}(ws, snapDir, snapPath)
+			p.saveSnapshotAsync(ws, snapDir, snapPath)
 		}
 		for err == nil && ws != nil {
 			p.mu.Lock()
