@@ -782,3 +782,157 @@ func TestPoolWaitBriefSnapshotGated(t *testing.T) {
 		}
 	})
 }
+
+func TestSnapshotV4DetectsIdenticalStatWriteAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	testFile := filepath.Join(dir, "test.txt")
+	const (
+		firstContent = "firstword"
+		otherContent = "otherword"
+	)
+	if len(firstContent) != len(otherContent) {
+		t.Fatalf("test contents must have equal length: %d vs %d", len(firstContent), len(otherContent))
+	}
+	if err := os.WriteFile(testFile, []byte(firstContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	origInfo, err := os.Stat(testFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root := absPath(t, dir)
+	snapDir := t.TempDir()
+
+	pool1 := NewPool(2, DefaultFullBudgetBytes)
+	pool1.SetSnapshotDir(snapDir)
+	ws1, err := pool1.GetOrBuild(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cands, ok := ws1.LookupCandidates(firstContent, true); !ok || len(cands) != 1 {
+		t.Fatalf("initial build missing %q: ok=%v cands=%v", firstContent, ok, cands)
+	}
+	pool1.Close()
+
+	time.Sleep(25 * time.Millisecond)
+	if err := os.WriteFile(testFile, []byte(otherContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(testFile, origInfo.ModTime(), origInfo.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	afterInfo, err := os.Stat(testFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterInfo.Size() != origInfo.Size() || !afterInfo.ModTime().Equal(origInfo.ModTime()) {
+		t.Fatalf("expected identical size/mtime: orig=(%d,%v) after=(%d,%v)",
+			origInfo.Size(), origInfo.ModTime(), afterInfo.Size(), afterInfo.ModTime())
+	}
+
+	pool2 := NewPool(2, DefaultFullBudgetBytes)
+	pool2.SetSnapshotDir(snapDir)
+	ws2, err := pool2.GetOrBuild(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cands2, ok2 := ws2.LookupCandidates(otherContent, true)
+	if !ok2 || len(cands2) != 1 {
+		pool2.Close()
+		t.Fatalf("1st restart missed identical-stat overwrite %q: ok=%v cands=%v gen=%d", otherContent, ok2, cands2, ws2.Generation())
+	}
+	rec2, data2, fresh2 := ws2.ReadFreshContent(int(cands2[0]))
+	if !fresh2 || rec2.RelPosix != "test.txt" || string(data2) != otherContent {
+		pool2.Close()
+		t.Fatalf("1st restart ReadFreshContent mismatch: fresh=%v rec=%+v data=%q", fresh2, rec2, string(data2))
+	}
+	if ws2.Generation() <= 1 {
+		pool2.Close()
+		t.Fatalf("expected 1st restart reconciliation to bump generation > 1, got %d", ws2.Generation())
+	}
+	pool2.Close()
+
+	pool3 := NewPool(2, DefaultFullBudgetBytes)
+	pool3.SetSnapshotDir(snapDir)
+	ws3, err := pool3.GetOrBuild(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool3.Close()
+	cands3, ok3 := ws3.LookupCandidates(otherContent, true)
+	if !ok3 || len(cands3) != 1 {
+		t.Fatalf("2nd restart missed %q: ok=%v cands=%v gen=%d", otherContent, ok3, cands3, ws3.Generation())
+	}
+	rec3, data3, fresh3 := ws3.ReadFreshContent(int(cands3[0]))
+	if !fresh3 || rec3.RelPosix != "test.txt" || string(data3) != otherContent {
+		t.Fatalf("2nd restart ReadFreshContent mismatch: fresh=%v rec=%+v data=%q", fresh3, rec3, string(data3))
+	}
+	if ws3.Generation() != 1 {
+		t.Fatalf("expected 2nd restart to load reconciled snapshot cleanly (gen=1), got %d", ws3.Generation())
+	}
+}
+
+func TestWarmSyncRebuildsMatcherOnExternalGitignore(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "test.txt"), []byte("secondword"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "nested.txt"), []byte("thirdword"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ws, err := BuildWorkspace(absPath(t, dir), DefaultFullBudgetBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ws.LookupByRel("test.txt"); !ok {
+		t.Fatal("expected test.txt indexed initially")
+	}
+	if _, ok := ws.LookupByRel("sub/nested.txt"); !ok {
+		t.Fatal("expected sub/nested.txt indexed initially")
+	}
+
+	gi := filepath.Join(dir, ".gitignore")
+	if err := os.WriteFile(gi, []byte("test.txt\nsub/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ws.LookupByRel("test.txt"); ok {
+		t.Fatal("expected test.txt removed after external .gitignore creation")
+	}
+	if _, ok := ws.LookupByRel("sub/nested.txt"); ok {
+		t.Fatal("expected sub/nested.txt removed after external .gitignore creation")
+	}
+	if cands, ok := ws.LookupCandidates("secondword", true); !ok || len(cands) != 0 {
+		t.Fatalf("expected no candidates for secondword after .gitignore creation, got ok=%v cands=%v", ok, cands)
+	}
+	if cands, ok := ws.LookupCandidates("thirdword", true); !ok || len(cands) != 0 {
+		t.Fatalf("expected no candidates for thirdword after .gitignore creation, got ok=%v cands=%v", ok, cands)
+	}
+
+	if err := os.Remove(gi); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ws.LookupByRel("test.txt"); !ok {
+		t.Fatal("expected test.txt re-indexed after external .gitignore deletion")
+	}
+	if _, ok := ws.LookupByRel("sub/nested.txt"); !ok {
+		t.Fatal("expected sub/nested.txt re-indexed after external .gitignore deletion")
+	}
+	if cands, ok := ws.LookupCandidates("secondword", true); !ok || len(cands) != 1 {
+		t.Fatalf("expected 1 candidate for secondword after .gitignore deletion, got ok=%v cands=%v", ok, cands)
+	}
+	if cands, ok := ws.LookupCandidates("thirdword", true); !ok || len(cands) != 1 {
+		t.Fatalf("expected 1 candidate for thirdword after .gitignore deletion, got ok=%v cands=%v", ok, cands)
+	}
+}
