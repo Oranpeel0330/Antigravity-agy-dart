@@ -12,7 +12,7 @@
   - `AGY_DART_DB_PATH=<TMP_DIR>/context.db`
   - `AGY_DART_CONFIG_PATH=<TMP_DIR>/config.json`
   - `AGY_DART_ISLAND_MUTEX_SUFFIX=<unique-suffix>` and `AGY_DART_ISLAND_LOG_PATH=<TMP_DIR>/island-crash.log` (for desktop E2E runs)
-- Seed `<TMP_DIR>/config.json` (`{"dbPath":"<TMP_DIR>/context.db"}`) and `<TMP_DIR>/fixture/` (`sample.js`, `sample.md`) so runs never share state or mutate repo files.
+- Seed `<TMP_DIR>/config.json` (`{"dbPath":"<TMP_DIR>/context.db"}`) and `<TMP_DIR>/fixture/` (`sample.js`, `sample.md`, `receivers.go`) so runs never share state or mutate repo files.
 - Call `ctx_doctor` on the spawned `agy-dart mcp context` instance and assert `dbPath` points inside `TMP_DIR`. If it points to `~/.agy-dart/context.db`, abort immediately.
 - For real-computer desktop E2E (`scripts/desktope2e`), ensure an interactive display/desktop session is present (Windows Session > 0 with accessible input desktop; Linux `DISPLAY` or `WAYLAND_DISPLAY`; macOS WindowServer GUI session). When absent, report desktop GUI steps as `verified-unreachable`.
 
@@ -23,6 +23,12 @@
 - Drive MCP servers exclusively over stdio JSON-RPC (NDJSON) and lifecycle hooks exclusively via stdin/stdout child-process invocation.
 - Drive real-computer desktop E2E through `playwright-cli` + `cua-driver` CLI (Tier 1) or the pure-Go zero-dependency built-in fallback (Tier 2). Never kill processes by image name; never leave `cua-driver serve` running if this run started it.
 - Clean up `TMP_DIR` and spawned child PIDs after each run; never delete `--evidence-dir`.
+
+### Model and scope controls
+
+- Treat Helium as a bounded Gemini 4 codename. Check `gemini-helium` at 512,000, `gemini-helium[1m]` at 1,000,000 and `gemini-heliumx` as a near miss. `gemini-flash-worker-agy` bypasses the generic Flash profile. Preserve the explicit primary window when a worker reports a larger limit.
+- Classify high reasoning independently. A bare Helium match alone does not select it. Exclude these Gemini families from OpenAI inference. Compare Carbon rates immediately before and at 2026-12-01 00:00 UTC (`internal/transcript/profiles.go:27–32,58–60,108–141,329–355`, `usage.go:27`).
+- Separate stdio balances, browser handoff controls, visible desktop steps and model properties in the report. D1–D6 in Cross-Surface Journey are independent diagnostics. A green smoke run cannot close them.
 
 ## Proof and Skip Reporting
 
@@ -45,12 +51,12 @@ Each feature file begins with an H1 and a short paragraph describing what the ca
 
 ## Features
 
-- [MCP Fast Server](./mcp-fast.md): `initialize`, `tools/list`, `batch_search`, `read_slices`, `apply_edits`, `run_checks`, 0-byte stderr, and `<= 8,800 B` wire cap.
-- [MCP Context Server](./mcp-context.md): `initialize`, `tools/list`, `ctx_doctor`, `ctx_index`, `ctx_search`, `ctx_execute`, `ctx_batch`, `ctx_resume`, `ctx_stats`, `ctx_purge`, `ui://agy-dart/diagnostics.html` resource read, DB isolation, 0-byte stderr, and `<= 8,800 B` wire cap.
-- [Lifecycle Hooks and CLI Filter](./lifecycle-hooks.md): `session-start`, `pre-tool-use`, `post-tool-use`, `pre-invocation`, `stop`, `cli-filter`, shell dump deny parity, `AGENTS.md` 0-SQLite allow, fail-open, and zero mid-turn prefix pollution.
-- [Invariants, Sidecar, and Installer](./invariants-and-packaging.md): `gofmt`, `go vet`, `go test`, `audit prefix-budget` (`configuredStartup`), `audit cache` (`coexistenceWarnings`, `toolLoading` auto-detect), `sidecar` HTTP/Host/Origin/token guards (`/api/stats` `netRoi`, `/api/handoff`), and fake-HOME `install`/`doctor`/`uninstall`.
-- [Sidecar Dashboard UI](./sidecar-dashboard-ui.md): real headless Chromium CDP verification of `sidecars/dashboard/` (Standalone + SidecarApp `?token=` mode, before/after screenshots & ARIA snapshots, interactive language/palette/theme/nav/gate/handoff/search checks, console & network telemetry).
-- [MCP App Diagnostics UI](./mcp-app-diagnostics-ui.md): `ui://agy-dart/diagnostics.html` MCP resource delivery (verified live) and external MCP App iframe UI (`verified-unreachable` without an external MCP App host).
-- [Cross-Platform Desktop E2E](./desktop-e2e.md): visible desktop browser dashboard verification (`playwright-cli` Tier 1 or pure-Go visible CDP Tier 2), isolated real `install`/`doctor`/`uninstall` execution of generated manifest commands, and multi-monitor/headless adaptation.
-- [Windows Dynamic Island Desktop E2E](./windows-dynamic-island.md): real Windows `agy-dart island` desktop verification via `cua-driver` CLI + Win32 neutral-backdrop capture, expand & SSE diff, `#32768` context menu, clipboard snapshot/restore guard, mutex exit `11`, orphan exit `10`, 16-theme Direct2D dump, and non-Windows exit `2` contract.
-- [Cross-Surface Journey](./cross-surface-journey.md): full end-to-end real-computer journey from stage-1 isolated `install`/`doctor`/`uninstall` through `sidecar` (`netRoi`), visible Dashboard, `hook pre-invocation`, real `POST /api/popout`, Dynamic Island, telemetry sync, orphan exit, and cleanup.
+- [MCP Fast Server](./mcp-fast.md) — Four tools, qualified symbol selection and deduplication, escaped-size overflow archives, partial captures and the 8,800 B wire budget.
+- [MCP Context Server](./mcp-context.md) — Eight tools, signed output balance, legacy calls, Swarm usage, cross-slot recovery, timestamp-aware purge and diagnostics resource delivery.
+- [Lifecycle Hooks and CLI Filter](./lifecycle-hooks.md) — Five hooks and CLI filter, downstream summary limits, strict named paths, missing PowerShell reads, Swarm identity, native forwarding and zero-SQLite paths.
+- [Invariants, Sidecar, and Installer](./invariants-and-packaging.md) — Build and audit checks, sidecar guards, manual-only quota, nullable output migration, Memory Bank lock reclaim and isolated installation.
+- [Sidecar Dashboard UI](./sidecar-dashboard-ui.md) — Headless Chromium, handoff isolation across conversation and app scopes, manual quota controls and diagnostic window fallback.
+- [MCP App Diagnostics UI](./mcp-app-diagnostics-ui.md) — Live MCP resource delivery, signed balance and host message validation. Interactive iframe rendering is `verified-unreachable` without an external MCP App host.
+- [Cross-Platform Desktop E2E](./desktop-e2e.md) — Installed commands including the optional native `hook pre-tool-use` probe, visible browser checks, screenshots and telemetry.
+- [Windows Dynamic Island Desktop E2E](./windows-dynamic-island.md) — Native launch, temporary focus expansion, streaming quota snapshots, reset behavior, SSE repaint, menu, clipboard, lifecycle and themes.
+- [Cross-Surface Journey](./cross-surface-journey.md) — Install, dashboard, hook telemetry, Windows island and cleanup, with separate API, unit and formal evidence for cross-surface claims.

@@ -39,7 +39,7 @@ Use this skill to verify `agy-dart` end-to-end against real compiled `agy-dart` 
 
 ### Sidecar Dashboard UI + Browser Launch
 
-1. Seed `<TMP_DIR>/fixture/sample.md` (containing `agyDartVerifyToken`) into `<TMP_DIR>/context.db` via `agy-dart mcp context` (`ctx_index`).
+1. Seed `<TMP_DIR>/VerifyPrivateWorkspace/sample.md` (containing `agyDartVerifyToken`) into `<TMP_DIR>/context.db` via `agy-dart mcp context` (`ctx_index`).
 2. Start `<TMP_DIR>/agy-dart sidecar` with isolated env plus `PORT=0`, `AGY_DART_DISABLE_LIVENESS_GUARD=1`, and `AGY_DART_DISABLE_POPOUT_SPAWN=1` (for SidecarApp mode, additionally set all four of `ANTIGRAVITY_LS_ADDRESS`, `ANTIGRAVITY_CSRF_TOKEN`, `ANTIGRAVITY_SIDECAR_WEB_PORT=0`, `ANTIGRAVITY_SIDECAR_UI_TOKEN=<token>`). Capture the printed `http://127.0.0.1:<port>` listen URL and track the server PID.
 3. Launch Chromium/Chrome/Edge with `--headless=new --disable-gpu --no-first-run --no-default-browser-check --remote-debugging-port=0 --user-data-dir=<TMP_DIR>/browser-profile --window-size=1280,800 about:blank` and track the browser PID.
 4. Read the actual CDP port from `<TMP_DIR>/browser-profile/DevToolsActivePort` (or `DevTools listening on ws://...` on stderr) and navigate via CDP `Page.navigate` to `http://127.0.0.1:<port>/` (or `/?token=<token>` in SidecarApp mode).
@@ -77,15 +77,17 @@ For ad-hoc interactive browser/desktop debugging, manual visual proof layouts, o
 
 Follow [features/index.md](./features/index.md) for baseline preconditions, conventions, and per-feature driving steps:
 
-- [MCP Fast Server (`agy-dart mcp fast`)](./features/mcp-fast.md): `initialize`, `tools/list` (4 sorted tools), `batch_search`, `read_slices`, `apply_edits`, `run_checks`, 0-byte `stderr`, and `<= 8,800 B` UTF-8 `tools/call` wire cap.
-- [MCP Context Server (`agy-dart mcp context`)](./features/mcp-context.md): `initialize`, `tools/list` (8 sorted tools), `ctx_doctor`, `ctx_index`, `ctx_search` (including `chunk_window`), `ctx_execute`, `ctx_batch`, `ctx_resume`, `ctx_stats`, `ctx_purge`, `ui://agy-dart/diagnostics.html` resource read, 0-byte `stderr`, and `<= 8,800 B` UTF-8 `tools/call` wire cap.
-- [Lifecycle Hooks and CLI Filter](./features/lifecycle-hooks.md): `session-start`, `pre-tool-use`, `post-tool-use`, `pre-invocation`, `stop`, `cli-filter`, shell dump deny parity (compound, nested, braced, comma, var, backtick), paged allow, `AGENTS.md` 0-SQLite allow, fail-open, and 0-byte `stderr`.
-- [Invariants, Sidecar, and Installer](./features/invariants-and-packaging.md): `gofmt`, `go vet`, `go test`, `audit prefix-budget` (`configuredStartup`), `audit cache` (`coexistenceWarnings`, `toolLoading` auto-detect), `sidecar` HTTP/Host/Origin/token guards (`/api/stats` `netRoi`, `/api/handoff`), and fake-HOME `install`/`doctor`/`uninstall`.
-- [Sidecar Dashboard UI](./features/sidecar-dashboard-ui.md): live headless Chromium CDP verification of `sidecars/dashboard/`.
-- [MCP App Diagnostics UI](./features/mcp-app-diagnostics-ui.md): `ui://agy-dart/diagnostics.html` resource delivery (live) and external MCP App host iframe UI (`verified-unreachable` without an external MCP App host).
-- [Cross-Platform Desktop E2E](./features/desktop-e2e.md): visible desktop browser dashboard verification (`playwright-cli` / builtin visible CDP) + isolated real `install`/`doctor`/`uninstall` command execution + multi-monitor/headless adaptation.
-- [Windows Dynamic Island Desktop E2E](./features/windows-dynamic-island.md): real `agy-dart island` spawn via `POST /api/popout`, `cua-driver` CLI + neutral-backdrop capture, expand/SSE diff, `#32768` context menu, clipboard snapshot/restore guard, mutex exit `11`, orphan exit `10`, 16-theme Direct2D dump, and non-Windows exit `2` contract.
-- [Cross-Surface Journey](./features/cross-surface-journey.md): full journey spanning stage-1 fake-HOME `install`/`doctor`/`uninstall` -> `sidecar` (`netRoi`) -> visible Dashboard -> `hook pre-invocation` -> real `POST /api/popout` -> Dynamic Island -> telemetry sync -> orphan exit & cleanup.
+- [MCP Fast Server (`agy-dart mcp fast`)](./features/mcp-fast.md) — Four tools, qualified symbol selection and deduplication, escaped-size overflow archives, partial captures and the 8,800 B wire budget.
+- [MCP Context Server (`agy-dart mcp context`)](./features/mcp-context.md) — Eight tools, signed output balance, legacy calls, Swarm usage, cross-slot recovery, timestamp-aware purge and diagnostics resource delivery.
+- [Lifecycle Hooks and CLI Filter](./features/lifecycle-hooks.md) — Five hooks and CLI filter, downstream summary limits, strict named paths, missing PowerShell reads, Swarm identity, native forwarding and zero-SQLite paths.
+- [Invariants, Sidecar, and Installer](./features/invariants-and-packaging.md) — Build and audit checks, sidecar guards, manual-only quota, nullable output migration, Memory Bank lock reclaim and isolated installation.
+- [Sidecar Dashboard UI](./features/sidecar-dashboard-ui.md) — Headless Chromium, handoff isolation across conversation and app scopes, manual quota controls and diagnostic window fallback.
+- [MCP App Diagnostics UI](./features/mcp-app-diagnostics-ui.md) — Live MCP resource delivery, signed balance and host message validation. Interactive iframe rendering is `verified-unreachable` without an external MCP App host.
+- [Cross-Platform Desktop E2E](./features/desktop-e2e.md) — Installed commands including the optional native `hook pre-tool-use` probe, visible browser checks, screenshots and telemetry.
+- [Windows Dynamic Island Desktop E2E](./features/windows-dynamic-island.md) — Native launch, temporary focus expansion, streaming quota snapshots, reset behavior, SSE repaint, menu, clipboard, lifecycle and themes.
+- [Cross-Surface Journey](./features/cross-surface-journey.md) — Install, dashboard, hook telemetry, Windows island and cleanup, with separate API, unit and formal evidence for cross-surface claims.
+
+Run the Go helpers from the repository root so both drivers resolve their local `scripts/fixture` package and the UI driver resolves `scripts/browser`. Keep the generated fixtures disposable. `drive-verify.go` seeds output events after verifying the database path. `drive-ui.go` seeds a private workspace, checkpoint and transcript before launching the sidecar.
 
 ### Driver Tier Order
 
@@ -111,6 +113,8 @@ Every verification run must produce concrete evidence in `--evidence-dir` (outsi
 - Real-Computer Desktop E2E (`scripts/desktope2e`): `<prefix>--desktop-e2e.json` (`ok`, `env`, `drivers`, `window_bounds`, `steps`, `screenshots`, `clipboard_guard`, `focus_guard`, `cleanup`), `<prefix>--browser-*.png`, `<prefix>--browser-*-aria.txt`, `<prefix>--island-*.png` (captured over a neutral solid-gray backdrop to prevent desktop wallpaper/window leakage), and `<prefix>--contact-sheet.png` (2-column contact sheet).
 - Confirm all evidence files remain in `--evidence-dir` after cleanup completes.
 - Always open and visually inspect captured PNGs (never rely solely on JSON metrics or ARIA snapshots), choosing task-matched proof layouts (before/after comparison, contact sheet, numbered sequence, or ROI zoom) per [DESKTOP-PLAYBOOK.md](./DESKTOP-PLAYBOOK.md).
+
+Use `calls.qualifiedSymbols`, `calls.outputBalances` and the hook decision pairs for backend evidence. Inspect `handoff_isolation` in the UI runtime report for the positive, isolated and aggregate controls. Record manual quota, model checks and external host availability separately. The Cross-Surface Journey lists known D1–D6 defects outside these smoke checks.
 
 ## Cleanup
 

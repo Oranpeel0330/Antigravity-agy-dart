@@ -12,11 +12,14 @@
 - `hook-stop-zero-sqlite`: Evaluates `stop` payloads with no existing DB and emits exact `{"decision":"allow"}` with no `reason` field, no DB created, and 0-byte `stderr`. When a DB and checkpoint exist, evaluates `warn`/`critical` watermark desktop/remote notifications, preserves `KeyIdleBlockedTurn` on `TERMINAL_CUSTOM_HOOK`, and runs `handoff.RestoreLegacyCheckpoint` + `memorybank.DistillSession` (pitfall distillation) using `KeyMemoryDistillFP`.
 - `hook-fail-open`: Malformed stdin JSON to `pre-tool-use` exits `0` with `{}` and `0`-byte `stderr`.
 - `cli-filter-generic`: Runs `agy-dart cli-filter --rule <rule> --b64 b:<raw-base64url>` (supporting built-in `generic`, `gradle`, `test-runner` with TAP `# SKIP`/`# TODO` preservation, and custom rules; redacts original command and captured streams before emission/truncation; on Windows, applies `500ms` inherited-pipe `DrainAfterExit` and emits incomplete-output warnings if grandchild processes hold pipes open) and returns bounded child output (`<= 8800` B) with child exit code preserved.
+- `hook-stage-limiters` (#47). A nested read inherits a summary limiter downstream of its pipeline stage. A limiter in a sibling statement cannot excuse that read (`internal/hooks/pre_tool_use.go:423–435`).
+- `hook-concrete-path`. Expand explicit shell, PowerShell and percent variables by the referenced name only. Unset names stay unresolved and fail closed. A standalone PowerShell read of a confirmed absent absolute file is allowed. Dynamic or wildcard paths remain guarded (`internal/hooks/pre_tool_use.go:543–557`, `v12215_guards_test.go:11–48`).
+- `hook-swarm-identity`. Boolean `isSwarmWorker`, `swarm.isWorker`, worker roles, non-primary worker names and environment markers can classify a subagent before battle-branch selection (`internal/identity/identity.go:130–147,181–217,234–247`).
 
 ## How to get to it (user POV)
 
 - Pipe a JSON hook payload (Antigravity `toolCall` or Claude Code `hook_event_name`/`tool_name` dialect) into `agy-dart hook <session-start|pre-tool-use|post-tool-use|pre-invocation|stop>` or invoke `agy-dart cli-filter --rule <rule> --b64 b:<raw-base64url>` with `HOME`, `USERPROFILE`, `AGY_DART_DB_PATH`, and `AGY_DART_CONFIG_PATH` set inside `TMP_DIR`.
-- Run `go run .agents/skills/verify-agy-dart/scripts/drive-verify.go --evidence-dir <dir>` to run all hook and `cli-filter` cases automatically.
+- Run `go run .agents/skills/verify-agy-dart/scripts/drive-verify.go --evidence-dir <dir>` for the isolated hook and `cli-filter` probes. Native forwarding requires a separate executable.
 
 ## Driving it with Go CLI stdio
 
@@ -34,6 +37,9 @@ Preconditions:
 - **Stop 0-SQLite allow.** Run `agy-dart hook stop` with `{"conversationId":"verify-stop","terminationReason":"COMPLETED"}` against a fresh `AGY_DART_DB_PATH`. Observable result: exit code `0`, `stderr` is `0` bytes, stdout equals `{"decision":"allow"}` with no `reason` property, and `AGY_DART_DB_PATH` is not created.
 - **CLI filter.** Run `agy-dart cli-filter --rule generic --b64 b:<raw-base64url("echo cli-filter-verify-ok")>` (i.e. `--b64 b:ZWNobyBjbGktZmlsdGVyLXZlcmlmeS1vaw`). Observable result: exit code `0`, stdout contains `cli-filter-verify-ok`, `<= 8800` B.
 - **Evidence.** Save inputs, outputs, `stderrByteLength: 0`, and `exitCode: 0` for all hook and `cli-filter` cases to `<evidence-dir>/<prefix>--lifecycle-hooks.json`.
+- **Stage controls.** Compare `Get-ChildItem | ForEach-Object { Get-Content $_.FullName } | Measure-Object` (allow) with the same loop followed by `; Write-Output ok | Measure-Object` (deny). Inspect `nested_summary_allow` and `sibling_summary_deny` in the driver evidence.
+- **Missing path controls.** With `APPDATA` removed from the child environment, send `Get-Content "$env:APPDATA\.env"` and `Get-Content "%APPDATA%\missing.log"` as hook inputs only. Expect deny for both. Confirm `<fixture>/missing.log` does not exist and send its quoted absolute path to `Get-Content` for allow. Run `go test -count=1 ./internal/hooks -run 'Test(MissingConcretePowerShellReadAllowedAndDynamicDenied|OuterSummaryLimiterScopedPerStatementAndStage)'` for wildcard and sibling cases.
+- **Worker and native checks.** Run `go test -count=1 ./internal/identity ./internal/hooks` and check marked workers receive no primary anchor. With the optional Windows frontend, use `agy-dart-hook.exe hook pre-tool-use`. Existing DB or DB environment-path overflow defers to Go. Overflow while quoting the forwarded command into 8,192 wide characters returns `{}` plus newline and exit 0 (`native/hook-fast-win/main.c:594–607,1019–1026`).
 
 ## Gotchas
 
@@ -43,3 +49,4 @@ Preconditions:
 - There is no `pre-compact` hook subcommand; compaction detection and `[agy-dart post-compact anchor]` injection live inside `agy-dart hook pre-invocation` (and in `dsh/plugin.mjs` for DSH hosts, though `dsh/recovery.mjs` is absent on pure-Go so the dynamic import fails open).
 - The `AGENTS.md` `0-SQLite` fast allow only runs when `SensitiveFileGuard` is empty or `"off"`.
 - `hook` subcommands intentionally silence `stderr` and fail open (`{}` or `{"decision":"allow"}`) on malformed input.
+- D5 concerns transcript replay. Correct worker classification on live hooks cannot establish isolation of historical worker rows during recovery.

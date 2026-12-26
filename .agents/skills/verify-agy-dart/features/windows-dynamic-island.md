@@ -11,6 +11,9 @@ On 64-bit Windows (`windows/amd64` and `windows/arm64`) with an interactive desk
 - `island-context-menu`: After a bounded `GetLastInputInfo` user-idle wait (unless `--no-foreground`), opens the native `#32768` right-click context menu asynchronously (confirming `escapeMenuAmpersands` in `buildPopupMenu` doubles `&` to `&&` so English `"Palette & Theme"` renders a literal `&` instead of a Win32 mnemonic underline), captures a screenshot, dismisses cleanly (`VK_ESCAPE` + `WM_CANCELMODE`), and restores the prior foreground HWND.
 - `island-lifecycle-and-themes`: Launches a second instance with the same isolated `AGY_DART_ISLAND_MUTEX_SUFFIX` (expects exit `11`), kills the isolated sidecar PID and waits on the island process handle (expects exit `10`, 0-byte crash log), and runs `AGY_DART_ISLAND_DEMO=1` offline dump expecting 32/32 non-blank, non-blurry PNGs (8 palettes × 2 themes × pill/expanded).
 - `island-non-windows-contract`: On Linux/macOS, asserts `agy-dart island` exits `2`, verifies `POST /api/popout {"action":"status"}` when a display is present, and reports native/TCC-gated OS capture steps as `verified-unreachable`.
+- `island-focus-expand`. Focus temporarily switches pill-only to dynamic. Collapse restores pill-only unless the user selected another mode (`internal/islandwin/state.go:25–51`).
+- `island-quota-snapshot`. The streaming JSON parser applies quota when present. Missing quota preserves state. Unavailable quota clears buckets, disabled or missing values use −1, and valid percentages round then clamp to 0–100 (`internal/islandwin/snapshot_json.go:315–320,1305–1306,1388–1414`, `state.go:417–443`).
+- `island-quota-reset`. Outside demo mode, a visible idle quota row with a positive fetch time before a crossed five-hour or weekly reset can trigger a refresh once per 180,000 ms (`internal/islandwin/state.go:455–468`, `host_windows.go:1225–1239,1322–1323`).
 
 ## How to get to it (user POV)
 
@@ -27,9 +30,11 @@ Preconditions:
 
 - **Seed & spawn.** Call `POST /api/popout {"action":"setHostOnly","enabled":false}`, run `agy-dart hook pre-invocation` (`contextTokens: 86400`), wait for `/api/island-stream` SSE frame containing `desktop-e2e-conv`, then call `POST /api/popout {"action":"open"}`. Observable result: new `AgyDartDynamicIslandHostWnd` appears with `WS_EX_NOACTIVATE`, 0 console flashes, unchanged foreground window, and clean argv.
 - **Capture & expand.** Capture `<prefix>--island-pill.png` over neutral slate backdrop (`RGB(48,52,60)`), double-click via `cua-driver double_click` (`delivery_mode: "background"`) or `WM_LBUTTONDBLCLK`, and capture `<prefix>--island-expanded-1.png`. Observable result: non-blank, non-blurry PNGs and expanded diff > 0.
-- **Telemetry update & diff.** Run second `agy-dart hook pre-invocation` (`contextTokens: 141200`), wait briefly for SSE repaint, capture `<prefix>--island-expanded-2.png`. Observable result: `pixelDiff > 0` between expanded-1 and expanded-2.
+- **Telemetry update & diff.** Run second `agy-dart hook pre-invocation` (`contextTokens: 141200`), wait for `141200` on SSE and the repaint, capture `<prefix>--island-expanded-2.png`. Observable result: `pixelDiff > 0` between expanded-1 and expanded-2.
 - **Clipboard & `#32768` menu.** Click `HitCopyPromptBtn`, verify clipboard changed and restore original contents (`clipboard_guard.restored: true`). Wait for input idle, right-click asynchronously via `cua-driver right_click` or `PostMessageW(WM_RBUTTONUP)`, capture `<prefix>--island-context-menu.png`, dismiss cleanly, and restore previous foreground HWND.
 - **Mutex, orphan & 16-theme dump.** Spawn duplicate `agy-dart island` with same `AGY_DART_ISLAND_MUTEX_SUFFIX` (`exit 11`), stop sidecar PID (`orphan_exit_code: 10`), verify crash log is 0 bytes, and run `AGY_DART_ISLAND_DEMO=1` dump (`32/32` valid PNGs).
+- **State and parser tests.** Run `go test -count=1 ./internal/islandwin -run 'Test(FocusExpand|ApplySnapshot)'`. Check pill-only restoration, direct parser parity, clamped values and unchanged state on malformed input. The desktop double-click and SSE pixel diff exercise different paths.
+- **Reset trace (diagnostic only).** With an isolated quota runner, set `fetchedAt < resetAtMs <= now` on a visible bucket. Inspect `POST /api/quota` for `{"refresh":true,"reason":"reset_crossed"}`. Compare the completion payload to the next snapshot and record whether the island stays busy. Repeat with `manualOnly:true` and check usage call counts.
 
 ## Gotchas
 
@@ -38,3 +43,5 @@ Preconditions:
 - Open a process handle (`OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE)`) to the island PID **before** terminating the sidecar so Windows preserves the exact exit code (`10`) for `GetExitCodeProcess`.
 - Never test against the default mutex name (`Local\AgyDartCompanionIsland`); always pass a unique `AGY_DART_ISLAND_MUTEX_SUFFIX` so a live user island is never blocked or touched.
 - On macOS/Linux hosts, native Direct2D island GUI steps are unreachable (`agy-dart island` exits `2`) and macOS TCC Accessibility/Screen Recording grants must be reported as `verified-unreachable`.
+- **D1, known bypass.** Neither the streaming snapshot nor the direct quota update retains `manualOnly`. The automatic reset sends `refresh:true`, and the sidecar forwards it as an explicit retry even when automatic probes are latched (`internal/sidecar/service.go:1284–1296`).
+- **D3, known stale busy flag.** The fetcher builds the result before clearing `inFlight`. A completed response can set `QuotaRefreshing` back to true until a later snapshot, inhibiting reset checks (`internal/quota/quota.go:451–464,690–696,744–748`). Keep both diagnostics outside release pass criteria.

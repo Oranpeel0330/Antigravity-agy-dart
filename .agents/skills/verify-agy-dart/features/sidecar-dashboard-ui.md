@@ -14,7 +14,9 @@
 - `ui-handoff-drawer`: Opens `#kv-handoff-btn`, populates `#kv-handoff-preview` via `POST /api/handoff` (with `workspace.InferWorkspaceFromStore` auto-inference fallback and `confirmed`/`sinceTs`/`skipWorkspaceInference` handling), and closes via `#kv-handoff-close-btn`.
 - `ui-local-search`: Enters a query into `#search-input` and clicks Search (`#search-submit-btn` / `[data-testid="search-submit"]`) to trigger `POST /api/search` and update `#search-results`.
 - `ui-source-chunks`: Switches to lifetime scope (`#scope-lifetime-btn`) and clicks a seeded source row (`#sources-list button.source-row.is-clickable[data-source-id]`) to trigger `POST /api/source-chunks` and render chunk previews in `#search-results`.
-- `ui-frameless-popout`: Navigates to `/?popout=1&frameless=1`, mounting `#island-capsule-bar` (computing `%` from `contextTokens / windowTokens` with `200000` default and `--%` fallback, resetting TTL when `curTok < 4000`) and `#island-frameless-strip` (`html[data-popout="1"][data-frameless="1"]`) with zero console/HTTP errors.
+- `ui-frameless-popout`: Navigates to `/?popout=1&frameless=1`, mounting `#island-capsule-bar` (computing `%` from `contextTokens` divided by the first positive finite window from the island, diagnostic model profile or 200,000 and `--%` fallback, resetting TTL when `curTok < 4000`) and `#island-frameless-strip` (`html[data-popout="1"][data-frameless="1"]`) with zero console/HTTP errors.
+- `ui-manual-quota`. An unavailable `manualOnly` snapshot selects `#quota-manual-refresh`. Otherwise the header offers `#quota-header-card`. These buttons and the visible popout `#popout-quota-strip` call `refreshQuota` (`web/src/dashboard/components/Topbar.tsx:242–270`, `KvCacheBand.tsx:553–560`).
+- `ui-handoff-isolation`. For unconfirmed `scope=conversation` in agent mode, skip workspace inference, detach the store and session, and omit the transcript. Return unconfirmed anchors, generic compact instructions and empty requested prompt strings. App scope retains aggregate inference (`internal/sidecar/service.go:580–627,648–665`, `handoff_response.go:21–30,155`).
 
 ## How to get to it (user POV)
 
@@ -27,7 +29,7 @@
 Preconditions:
 
 - `<TMP_DIR>/agy-dart(.exe)` is compiled from `./cmd/agy-dart` with `CGO_ENABLED=0` and isolated `HOME`, `USERPROFILE`, `AGY_DART_DB_PATH`, and `AGY_DART_CONFIG_PATH`.
-- `TMP_DIR/fixture/sample.md` containing `agyDartVerifyToken` is indexed into `<TMP_DIR>/context.db` via `agy-dart mcp context` (`ctx_index`).
+- `TMP_DIR/VerifyPrivateWorkspace/sample.md` containing `agyDartVerifyToken` is indexed into `<TMP_DIR>/context.db` via `agy-dart mcp context` (`ctx_index`).
 - A local Chromium/Chrome/Edge binary is launched with `--headless=new --disable-gpu --no-first-run --no-default-browser-check --remote-debugging-port=0 --user-data-dir=<TMP_DIR>/browser-profile --window-size=1280,800`.
 - Target selection uses positive markers (`http://127.0.0.1:<port>/`, `.shell`, `meta[name="agy-dart-token"]`, `html[data-theme]`, `#dashboard-version` starting with `v`, `typeof window.apiFetch === 'function'`) and negative markers (skip `devtools://`, `chrome-extension://`, `edge://`, `chrome://`, and unnavigated `about:blank`).
 
@@ -37,6 +39,9 @@ Preconditions:
 - **Section navigation & gate toggle.** Click `[data-nav-target="gates-health-accordion"]` (`aria-current="true"`, `#gates-health-accordion[open]`; collapse it first if verifying expansion because `<details open>` is default), then toggle `#toggle-cli-filter-btn` twice (`data-enabled` flips and restores).
 - **Handoff drawer, search & source chunks.** Click `#kv-handoff-btn`, verify `#kv-handoff-drawer` is visible and `#kv-handoff-preview` non-empty, close via `#kv-handoff-close-btn`; enter `agyDartVerifyToken` into `#search-input` and click Search (`#search-submit-btn[data-testid="search-submit"]`); switch to `#scope-lifetime-btn` and click a seeded source in `#sources-list` (`button.source-row.is-clickable[data-source-id]`) to verify `/api/source-chunks` rendering.
 - **After-action, frameless popout & SidecarApp capture.** Save `<prefix>--ui-after-action.png` and `<prefix>--ui-after-aria.txt`, navigate to `/?popout=1&frameless=1` to verify `#island-capsule-bar` and `#island-frameless-strip` and save `<prefix>--ui-popout.png`, drive `http://127.0.0.1:<port>/?token=<uiToken>` in SidecarApp mode (`POST /api/stats` -> `200`), and write `<prefix>--ui-runtime.json` with console errors, exceptions, failed requests, HTTP `>= 400` responses, and interaction assertions.
+- **Handoff controls (automated).** `drive-ui.go` posts `{"scope":"conversation","conversationId":"verify-handoff","conversationConfirmed":true,"mode":"agent","includeHandoffPrompt":true}` to `/api/handoff`. Verify the entire response contains `VerifyPrivateWorkspace`, `VerifyCheckpoint` and `VerifyTranscript`. Repeat with `conversationConfirmed:false` and require zero occurrences anywhere, false confirmation on both the response and anchors, and empty `en` and `zh` prompts. Repeat unconfirmed with `scope:"app"` and require the aggregate workspace. Inspect `handoff_isolation` in UI runtime evidence.
+- **Quota controls (separate fixture).** Use an isolated fake quota runner with an unchecked preflight. Observe background `/api/quota` requests without `refresh:true` and no new usage calls while latched. A general manual dashboard refresh skips the background request for an existing unavailable or latched snapshot. Click the quota button itself and verify `{"refresh":true}`, then inspect cooldown and stale state on failure (`web/src/dashboard/store.ts:351–379,867–879`).
+- **Frameless window (separate fixture).** With `hasUsage:true`, 128,000 current tokens and no explicit `contextPct`, omit the island window and set `cacheDiag.modelProfile.windowTokens` to 512,000. Expect 25% when deriving the percentage. Remove that fallback too and expect 64%. A positive island window takes priority (`web/src/dashboard/components/FramelessIsland.tsx:35–45,60`).
 
 ## Gotchas
 
@@ -45,3 +50,4 @@ Preconditions:
 - The Preact dashboard displays `"Searching SQLite FTS5..."` / `"正在检索 SQLite FTS5..."` while `POST /api/search` is in flight, and `"Loading chunks for source..."` / `"正在加载该来源的分块..."` while `POST /api/source-chunks` is in flight; wait until that placeholder disappears before reading `#search-results`.
 - `/api/island-stream` SSE is Standalone-only (`SidecarAppFront.Serves` disables `KindStream`); SidecarApp mode hydrates via `POST /api/*` polling and `/_sidecar/*` host RPCs.
 - `context/ui/diagnostics.html` is **not** served by `agy-dart sidecar` (any HTTP route for it returns `404`); it is an MCP App resource (`ui://agy-dart/diagnostics.html`).
+- The dashboard and Windows island initiate different requests. D1–D3 can still affect resets or busy state even when an explicit dashboard refresh succeeds.

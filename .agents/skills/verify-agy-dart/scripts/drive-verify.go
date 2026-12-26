@@ -18,6 +18,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"agy-dart/.agents/skills/verify-agy-dart/scripts/fixture"
 )
 
 type kv = map[string]any
@@ -386,6 +388,22 @@ func assertNetROIObj(v any, label string) error {
 }
 
 func driveFastServer(bin string, env []string, fixtureDir string) (kv, error) {
+	const methods = `package receivers
+
+type A struct{}
+type B struct{}
+
+func (a *A) Run() string {
+	return "selected-A"
+}
+
+func (b B) Run() string {
+	return "unrelated-B"
+}
+`
+	if err := os.WriteFile(filepath.Join(fixtureDir, "receivers.go"), []byte(methods), 0600); err != nil {
+		return nil, err
+	}
 	c, err := startMCP("agy-dart_fast", bin, env, fixtureDir, "mcp", "fast")
 	if err != nil {
 		return nil, err
@@ -427,6 +445,13 @@ func driveFastServer(bin string, env []string, fixtureDir string) (kv, error) {
 		}
 		calls[st.t] = callRec(ms, wb, txt)
 	}
+	// Repeated names and equivalent qualified spellings must yield one source span.
+	args := kv{"cwd": fixtureDir, "symbols": []string{"receivers.go::A.Run,A.Run,A::Run"}}
+	txt, _, isErr, wb, ms, err := c.callTool("read_slices", args)
+	if err != nil || isErr || strings.Count(txt, "selected-A") != 1 || strings.Contains(txt, "unrelated-B") || strings.Contains(txt, "[not found]") {
+		return nil, fmt.Errorf("qualified read_slices: err=%v isError=%v output=%s", err, isErr, txt)
+	}
+	calls["qualifiedSymbols"] = callRec(ms, wb, txt)
 	sl, mw, err := c.closeAndCheck()
 	if err != nil {
 		return nil, err
@@ -509,6 +534,34 @@ func driveContextServer(bin string, env []string, fixtureDir, tmpDir, wantDB str
 	resT, _, resW, resM, err := must("ctx_resume", kv{"cwd": fixtureDir}, "")
 	if err != nil || resT == "" {
 		return nil, fmt.Errorf("ctx_resume failed: %v", err)
+	}
+	if err := fixture.SeedStats(wantDB); err != nil {
+		return nil, fmt.Errorf("seed ctx_stats: %w", err)
+	}
+	balances := kv{}
+	for _, tc := range []struct {
+		session                                                 string
+		calls, raw, returned, net, kept, percent, legacy, hints float64
+	}{
+		{"verify-cost", 3, 8, 12, -4, 0, 0, 1, 7},
+		{"verify-cap", 1, 10000, 1, 9999, 9999, 99.9, 0, 0},
+	} {
+		txt, _, _, _, err := must("ctx_stats", kv{"cwd": fixtureDir, "sessionId": tc.session}, "")
+		if err != nil {
+			return nil, err
+		}
+		var report struct{ Stats kv }
+		if err := json.Unmarshal([]byte(txt), &report); err != nil {
+			return nil, fmt.Errorf("ctx_stats(%s): %w", tc.session, err)
+		}
+		stats := report.Stats
+		breakdown, _ := stats["breakdown"].(kv)
+		if stats["calls"] != tc.calls || stats["totalRawBytes"] != tc.raw || stats["totalReturnedBytes"] != tc.returned ||
+			stats["netBytes"] != tc.net || stats["keptOutBytes"] != tc.kept || stats["savingsPercent"] != tc.percent ||
+			breakdown["legacyCalls"] != tc.legacy || breakdown["hintBytes"] != tc.hints {
+			return nil, fmt.Errorf("ctx_stats(%s) unexpected output balance: %v", tc.session, stats)
+		}
+		balances[tc.session] = stats
 	}
 	stT, _, stW, stM, err := must("ctx_stats", kv{"cwd": fixtureDir}, "")
 	if err != nil || stT == "" {
@@ -594,7 +647,7 @@ func driveContextServer(bin string, env []string, fixtureDir, tmpDir, wantDB str
 			"initialize": kv{"elapsedMs": im, "wireBytes": iw, "serverInfo": srv}, "toolsList": kv{"elapsedMs": lm, "wireBytes": lw, "count": len(names)},
 			"ctx_doctor": callRec(docM, docW, docT), "ctx_index": callRec(idxM, idxW, idxT), "ctx_search": callRec(srchM, srchW, srchT),
 			"ctx_execute": callRec(execM, execW, execT), "ctx_batch": callRec(batM, batW, batT), "ctx_resume": callRec(resM, resW, resT),
-			"ctx_stats": callRec(stM, stW, stT), "ctx_stats_all": kv{"preview": pv(stAllT)}, "ctx_stats_app": kv{"preview": pv(stAppT)},
+			"outputBalances": balances, "ctx_stats": callRec(stM, stW, stT), "ctx_stats_all": kv{"preview": pv(stAllT)}, "ctx_stats_app": kv{"preview": pv(stAppT)},
 			"ctx_stats_all_reset_er": kv{"isError": rstErr, "preview": pv(stRstT)}, "ctx_purge": callRec(prgM, prgW, prgT),
 		},
 	}, nil
@@ -637,6 +690,10 @@ func driveLifecycleHooks(bin, tmpDir, fixtureDir string) (kv, error) {
 		return isolatedEnv(filepath.Join(tmpDir, "home"), db, filepath.Join(tmpDir, "hook-"+lbl+"-cfg.json"),
 			"AGY_DART_DISABLE_STALL_WATCHDOG=1", "AGY_DART_DISABLE_CLI_FILTER=1", "AGY_DART_DISABLE_TTL_DESKTOP_NOTIFY=1"), db
 	}
+	missing := filepath.Join(fixtureDir, "missing.log")
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		return nil, fmt.Errorf("expected missing fixture %s: %v", missing, err)
+	}
 	results := kv{}
 	for _, tc := range []struct {
 		n, tool, want string
@@ -649,12 +706,27 @@ func driveLifecycleHooks(bin, tmpDir, fixtureDir string) (kv, error) {
 		{"comma_list_cat_deny", "run_command", "deny", kv{"CommandLine": "Get-Content med.txt,med2.txt"}, false},
 		{"var_target_cat_deny", "run_command", "deny", kv{"CommandLine": "cat $f"}, false},
 		{"backtick_target_cat_deny", "run_command", "deny", kv{"CommandLine": "cat my` file.txt"}, false},
+		{"nested_summary_allow", "run_command", "allow", kv{"CommandLine": `Get-ChildItem | ForEach-Object { Get-Content $_.FullName } | Measure-Object`}, false},
+		{"sibling_summary_deny", "run_command", "deny", kv{"CommandLine": `Get-ChildItem | ForEach-Object { Get-Content $_.FullName }; Write-Output ok | Measure-Object`}, false},
+		{"unset_env_sensitive_deny", "run_command", "deny", kv{"CommandLine": `Get-Content "$env:APPDATA\.env"`}, false},
+		{"unset_env_missing_deny", "run_command", "deny", kv{"CommandLine": `Get-Content "%APPDATA%\missing.log"`}, false},
+		{"missing_absolute_allow", "run_command", "allow", kv{"CommandLine": `Get-Content "` + missing + `"`}, false},
 		{"paged_head_allow", "run_command", "allow", kv{"CommandLine": "echo hi && cat big.log | head -n 50"}, false},
 		{"agents_md_allow_zero_sqlite", "read_file", "allow", kv{"Path": agents}, true},
 		{"read_byte_offset_bypass_allow", "read_file", "allow", kv{"Path": longFile, "ByteOffset": 100}, false},
 		{"read_inverted_range_bypass_allow", "read_file", "allow", kv{"Path": longFile, "StartLine": 5, "EndLine": 2}, false},
 	} {
 		env, db := hookEnv(tc.n)
+		if strings.HasPrefix(tc.n, "unset_env_") {
+			clean := env[:0]
+			for _, entry := range env {
+				key, _, _ := strings.Cut(entry, "=")
+				if !strings.EqualFold(key, "APPDATA") {
+					clean = append(clean, entry)
+				}
+			}
+			env = clean
+		}
 		out, sl, err := runHook(bin, "pre-tool-use", env, fixtureDir, kv{"conversationId": "verify-" + tc.n, "cwd": fixtureDir, "toolCall": kv{"name": tc.tool, "args": tc.args}})
 		if err != nil || out["decision"] != tc.want {
 			return nil, fmt.Errorf("%s: err=%v got=%v want=%q", tc.n, err, out["decision"], tc.want)
@@ -664,7 +736,7 @@ func driveLifecycleHooks(bin, tmpDir, fixtureDir string) (kv, error) {
 				return nil, fmt.Errorf("%s created DB %s", tc.n, db)
 			}
 		}
-		results[tc.n] = kv{"exitCode": 0, "stderrByteLength": sl, "stdout": out}
+		results[tc.n] = kv{"exitCode": 0, "stderrByteLength": sl, "stdout": out, "args": tc.args}
 	}
 
 	ddEnv, _ := hookEnv("read_dedup_800")
