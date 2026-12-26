@@ -721,3 +721,69 @@ func inspectPendingIdleMessages(transcriptPath pathutil.Abs, convID identity.Con
 	}
 	return "idle"
 }
+
+type LatestTurnInfo struct {
+	HasPromptAfterLastPlanner     bool
+	HasCompactionAfterLastPlanner bool
+}
+
+// InspectLatestTurn scans the tail after the last PLANNER_RESPONSE (or from step 0 when
+// the tail contains no planner step) to detect standalone CHECKPOINT or /compact markers
+// that invalidate a pre-compaction IDLE lease.
+func InspectLatestTurn(steps []json.RawMessage) LatestTurnInfo {
+	if len(steps) == 0 {
+		return LatestTurnInfo{}
+	}
+	parsed := make([]map[string]any, len(steps))
+	lastPlannerIdx := -1
+	for i, raw := range steps {
+		var m map[string]any
+		if json.Unmarshal(raw, &m) != nil || m == nil {
+			continue
+		}
+		parsed[i] = m
+	}
+	for i := len(parsed) - 1; i >= 0; i-- {
+		m := parsed[i]
+		if m == nil {
+			continue
+		}
+		tUpper := normalizeStepType(strField(m, "type"))
+		rLower := strings.ToLower(strField(m, "role"))
+		if tUpper == "PLANNER_RESPONSE" || rLower == "assistant" || tUpper == "ASSISTANT" {
+			lastPlannerIdx = i
+			break
+		}
+	}
+
+	var info LatestTurnInfo
+	for i := lastPlannerIdx + 1; i < len(parsed); i++ {
+		m := parsed[i]
+		if m == nil {
+			continue
+		}
+		tUpper := normalizeStepType(strField(m, "type"))
+		rLower := strings.ToLower(strField(m, "role"))
+		isToolResult := tUpper == "TOOL_RESULT" || tUpper == "GENERIC" ||
+			m["tool_call_id"] != nil || m["toolCallId"] != nil || m["call_id"] != nil
+		if isToolResult {
+			continue
+		}
+		if detectExplicitCompactionStep(m) {
+			info.HasPromptAfterLastPlanner = true
+			info.HasCompactionAfterLastPlanner = true
+			break
+		}
+		if tUpper == "USER_INPUT" || rLower == "user" || tUpper == "SYSTEM_MESSAGE" {
+			txt := strings.TrimSpace(extractTrailingStepText(m))
+			if txt != "" {
+				info.HasPromptAfterLastPlanner = true
+				if IsSlashCompactText(txt) {
+					info.HasCompactionAfterLastPlanner = true
+					break
+				}
+			}
+		}
+	}
+	return info
+}

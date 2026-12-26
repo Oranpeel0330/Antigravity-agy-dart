@@ -313,10 +313,6 @@ func Decide(st State, in Inputs, nowMs int64) Decision {
 		}
 	}
 
-	if in.ShortCliffBlocked {
-		return Decision{Kind: PauseShortCliff, Reason: "short_cliff_churn", Timing: timing}
-	}
-
 	cooldownMs := AutoCooldownMs
 	if in.Manual {
 		cooldownMs = ManualCooldownMs
@@ -327,6 +323,10 @@ func Decide(st State, in Inputs, nowMs int64) Decision {
 	}
 	if lastCooldownTs > 0 && nowMs-lastCooldownTs < cooldownMs {
 		return Decision{Kind: Skip, Reason: "cooldown", Timing: timing}
+	}
+
+	if in.ShortCliffBlocked {
+		return Decision{Kind: PauseShortCliff, Reason: "short_cliff_churn", Timing: timing}
 	}
 
 	if !isFixed {

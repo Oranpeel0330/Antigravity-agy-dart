@@ -53,6 +53,7 @@ type Deps struct {
 	Distiller     Distiller
 	Log           *diag.Log
 	StatFn        func(path string) (os.FileInfo, error)
+	ReadTailFn    func(path pathutil.Abs, maxBytes int64) (transcript.Tail, error)
 	NowWallMs     func() int64
 	NowMono       func() time.Duration
 	StaleLeaseMs  int64
@@ -148,36 +149,59 @@ type ActionResult struct {
 	Error          string          `json:"error,omitempty"`
 }
 
+type shortCliffResult struct {
+	blocked     bool
+	postCompact bool
+}
+
+type shortCliffEntry struct {
+	blocked        bool
+	postCompact    bool
+	checkedAt      int64
+	alertCheckedAt int64
+	alertOnly      bool
+}
+
+const maxShortCliffCacheEntries = 256
+
 type Monitor struct {
 	deps          Deps
 	statFn        func(path string) (os.FileInfo, error)
+	readTailFn    func(path pathutil.Abs, maxBytes int64) (transcript.Tail, error)
 	nowWallMs     func() int64
 	nowMono       func() time.Duration
 	monoOrigin    time.Time
 	staleLeaseMs  int64
 	orphanTurn0Ms int64
 
-	tickMu         sync.Mutex
-	kaMu           sync.Mutex
-	kaPersistMu    sync.Mutex
-	mu             sync.RWMutex
-	clock          driftClock
-	convMem        map[identity.ConvID]*convMemState
-	kaOverrides    map[identity.ConvID]store.KeepaliveConvState
-	lastStatus     Status
-	statCalls      atomic.Int64
-	keepaliveBusy  atomic.Int32
-	hasPoller      atomic.Bool
-	desktopOver    *bool
-	globalKAMax    *int
-	globalKASet    bool
-	coldTripGlobal bool
+	tickMu          sync.Mutex
+	kaMu            sync.Mutex
+	kaPersistMu     sync.Mutex
+	mu              sync.RWMutex
+	clock           driftClock
+	convMem         map[identity.ConvID]*convMemState
+	kaOverrides     map[identity.ConvID]store.KeepaliveConvState
+	shortCliffCache map[string]shortCliffEntry
+	shortCliffOrder []string
+	lastStatus      Status
+	statCalls       atomic.Int64
+	tailReadCount   atomic.Int64
+	keepaliveBusy   atomic.Int32
+	hasPoller       atomic.Bool
+	desktopOver     *bool
+	globalKAMax     *int
+	globalKASet     bool
+	coldTripGlobal  bool
 }
 
 func New(deps Deps) *Monitor {
 	statFn := deps.StatFn
 	if statFn == nil {
 		statFn = os.Stat
+	}
+	readTailFn := deps.ReadTailFn
+	if readTailFn == nil {
+		readTailFn = transcript.ReadTail
 	}
 	nowWall := deps.NowWallMs
 	if nowWall == nil {
@@ -197,21 +221,27 @@ func New(deps Deps) *Monitor {
 		orphanMs = defaultOrphanTurn0Ms
 	}
 	m := &Monitor{
-		deps:          deps,
-		statFn:        statFn,
-		nowWallMs:     nowWall,
-		nowMono:       nowMono,
-		monoOrigin:    origin,
-		staleLeaseMs:  staleMs,
-		orphanTurn0Ms: orphanMs,
-		convMem:       make(map[identity.ConvID]*convMemState),
-		kaOverrides:   make(map[identity.ConvID]store.KeepaliveConvState),
+		deps:            deps,
+		statFn:          statFn,
+		readTailFn:      readTailFn,
+		nowWallMs:       nowWall,
+		nowMono:         nowMono,
+		monoOrigin:      origin,
+		staleLeaseMs:    staleMs,
+		orphanTurn0Ms:   orphanMs,
+		convMem:         make(map[identity.ConvID]*convMemState),
+		kaOverrides:     make(map[identity.ConvID]store.KeepaliveConvState),
+		shortCliffCache: make(map[string]shortCliffEntry),
 		lastStatus: Status{
 			Sessions: make(map[identity.ConvID]SessionStatus),
 		},
 	}
 	m.loadKeepaliveState()
 	return m
+}
+
+func (m *Monitor) TailReadCount() int64 {
+	return m.tailReadCount.Load()
 }
 
 func (m *Monitor) Run(ctx context.Context) {
@@ -694,9 +724,130 @@ func (m *Monitor) applyNotify(ctx context.Context, a sendNotify, nowWall int64) 
 	}
 }
 
+func shortCliffCacheKey(convID identity.ConvID, idleAnchorTs int64) string {
+	return fmt.Sprintf("%s:%d", convID, idleAnchorTs)
+}
+
+func (m *Monitor) deleteShortCliffCache(convID identity.ConvID, idleAnchorTs int64) {
+	key := shortCliffCacheKey(convID, idleAnchorTs)
+	m.mu.Lock()
+	delete(m.shortCliffCache, key)
+	m.mu.Unlock()
+}
+
+// /compact does not advance the idle anchor. Persist postCompact and full blocked verdicts
+// across ticks; negative results stay scoped to the current tick only, and an alertOnly
+// probe never overwrites a cached full analysis.
+func (m *Monitor) evaluateShortCliffGuard(convID identity.ConvID, transcriptPath string, idleAnchorTs, nowWall int64, alertOnly bool) shortCliffResult {
+	txRaw := strings.TrimSpace(transcriptPath)
+	if convID == "" || txRaw == "" {
+		return shortCliffResult{}
+	}
+	key := shortCliffCacheKey(convID, idleAnchorTs)
+
+	m.mu.RLock()
+	cached, hasCached := m.shortCliffCache[key]
+	m.mu.RUnlock()
+	if hasCached {
+		hit := cached.postCompact
+		if !hit {
+			if alertOnly {
+				hit = cached.alertCheckedAt == nowWall || cached.checkedAt == nowWall
+			} else {
+				hit = !cached.alertOnly && (cached.blocked || cached.checkedAt == nowWall)
+			}
+		}
+		if hit {
+			if alertOnly && !cached.postCompact {
+				return shortCliffResult{}
+			}
+			return shortCliffResult{blocked: cached.blocked, postCompact: cached.postCompact}
+		}
+	}
+
+	remember := func(res shortCliffResult) shortCliffResult {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if alertOnly && !res.postCompact {
+			if existing, ok := m.shortCliffCache[key]; ok && !existing.alertOnly {
+				existing.alertCheckedAt = nowWall
+				m.shortCliffCache[key] = existing
+				return res
+			}
+		}
+		if _, exists := m.shortCliffCache[key]; !exists && len(m.shortCliffCache) >= maxShortCliffCacheEntries {
+			for len(m.shortCliffOrder) > 0 && len(m.shortCliffCache) >= maxShortCliffCacheEntries {
+				oldest := m.shortCliffOrder[0]
+				m.shortCliffOrder = m.shortCliffOrder[1:]
+				delete(m.shortCliffCache, oldest)
+			}
+		}
+		if _, exists := m.shortCliffCache[key]; !exists {
+			m.shortCliffOrder = append(m.shortCliffOrder, key)
+		}
+		m.shortCliffCache[key] = shortCliffEntry{
+			blocked:        res.blocked,
+			postCompact:    res.postCompact,
+			checkedAt:      nowWall,
+			alertCheckedAt: nowWall,
+			alertOnly:      alertOnly,
+		}
+		return res
+	}
+
+	absPath, err := pathutil.Resolve("", txRaw)
+	if err != nil {
+		return shortCliffResult{}
+	}
+	m.tailReadCount.Add(1)
+	tail, err := m.readTailFn(absPath, 131072)
+	if err != nil || len(tail.Steps) == 0 {
+		return remember(shortCliffResult{})
+	}
+	postCompact := transcript.InspectLatestTurn(tail.Steps).HasCompactionAfterLastPlanner
+	return remember(shortCliffResult{postCompact: postCompact})
+}
+
+func (m *Monitor) clearCompactedContext(ctx context.Context, convID identity.ConvID, cur lease.Lease) {
+	if m.deps.DB == nil || cur.ContextTokens <= 0 {
+		return
+	}
+	_ = m.deps.DB.Update(ctx, func(tx *store.Tx) error {
+		return store.UpdateLease(tx, convID, func(old lease.Lease) (lease.Lease, bool) {
+			if old.UpdatedTs != cur.UpdatedTs || old.Phase != cur.Phase || old.ContextTokens <= 0 {
+				return old, false
+			}
+			old.ContextTokens = 0
+			return old, true
+		})
+	})
+}
+
+func (m *Monitor) skipCompactedAlert(ctx context.Context, l lease.Lease, idleAnchorTs, nowWall int64) bool {
+	guard := m.evaluateShortCliffGuard(l.ConversationID, l.TranscriptPath, idleAnchorTs, nowWall, true)
+	if !guard.postCompact {
+		return false
+	}
+	m.clearCompactedContext(ctx, l.ConversationID, l)
+	return true
+}
+
 func (m *Monitor) applyKeepalive(ctx context.Context, a fireKeepalive, nowWall int64) error {
 	if m.deps.Host == nil {
 		return errors.New("watchdog: hostapi not configured")
+	}
+
+	if !a.Manual && m.deps.DB != nil {
+		if cur, ok, err := store.GetMeta(m.deps.DB.Q, store.KeyWatchdogLease(a.Conv)); err == nil && ok {
+			guard := m.evaluateShortCliffGuard(a.Conv, cur.TranscriptPath, a.Anchor, nowWall, false)
+			if guard.postCompact {
+				m.clearCompactedContext(ctx, a.Conv, cur)
+				return nil
+			}
+			if guard.blocked {
+				return nil
+			}
+		}
 	}
 
 	m.mu.Lock()
@@ -722,6 +873,10 @@ func (m *Monitor) applyKeepalive(ctx context.Context, a fireKeepalive, nowWall i
 			st.Keepalive.LastIdleAnchorTs = prevAnchor
 		}
 		m.mu.Unlock()
+		if !suppress {
+			// A failed send can retry on this same idle anchor after the user compacts.
+			m.deleteShortCliffCache(a.Conv, a.Anchor)
+		}
 		if suppress {
 			m.saveKeepaliveState()
 		}

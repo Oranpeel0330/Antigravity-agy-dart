@@ -360,3 +360,50 @@ func TestCooldownKeyUTF8BoundaryAndCollisionSafety(t *testing.T) {
 		t.Fatalf("cooldown key contains invalid UTF-8: %q / %q", keyA, keyB)
 	}
 }
+
+func TestKeepaliveExhaustedCompactGuidance(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	highEn := BuildSanitizedPayload(Message{
+		Event:          EventKeepaliveExhausted,
+		WorkspaceLabel: "demo",
+		ConvTitle:      "Long session",
+		Metrics:        map[string]any{"usedCount": 4, "maxCount": 4, "remSec": 45, "contextTokens": 150_000},
+		Lang:           "en",
+	}, now, false)
+	if !strings.Contains(highEn.Summary, "Auto-keepalive exhausted (4/4), warm cache expires in ~45s (150k); /compact before expiry") {
+		t.Fatalf("unexpected high EN summary: %q", highEn.Summary)
+	}
+
+	highZh := BuildSanitizedPayload(Message{
+		Event:          EventKeepaliveExhausted,
+		WorkspaceLabel: "demo",
+		ConvTitle:      "Long session",
+		Metrics:        map[string]any{"usedCount": 4, "maxCount": 4, "remSec": 45, "contextTokens": 150_000},
+		Lang:           "zh",
+	}, now, false)
+	if !strings.Contains(highZh.Summary, "自动续温已达上限（4/4），热缓存约 45s 后过期（150k），建议过期前 /compact") {
+		t.Fatalf("unexpected high ZH summary: %q", highZh.Summary)
+	}
+
+	lowEn := BuildSanitizedPayload(Message{
+		Event:          EventKeepaliveExhausted,
+		WorkspaceLabel: "demo",
+		ConvTitle:      "Short session",
+		Metrics:        map[string]any{"usedCount": 4, "maxCount": 4, "remSec": 45, "contextTokens": 70_000},
+		Lang:           "en",
+	}, now, false)
+	if strings.Contains(lowEn.Summary, "/compact") {
+		t.Fatalf("did not expect /compact hint below 100k: %q", lowEn.Summary)
+	}
+
+	omittedEn := BuildSanitizedPayload(Message{
+		Event:          EventKeepaliveExhausted,
+		WorkspaceLabel: "demo",
+		ConvTitle:      "Legacy metrics",
+		Metrics:        map[string]any{"usedCount": 1, "maxCount": 1, "remSec": 30},
+		Lang:           "en",
+	}, now, false)
+	if strings.Contains(omittedEn.Summary, "/compact") {
+		t.Fatalf("did not expect /compact hint without contextTokens: %q", omittedEn.Summary)
+	}
+}
