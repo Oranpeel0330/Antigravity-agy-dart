@@ -304,12 +304,42 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 				testPasses = append(testPasses, pc)
 			}
 		}
+		fillItemCwd := func(items []BatchCheckItem, baseCwd string) []BatchCheckItem {
+			if len(items) == 0 || baseCwd == "" {
+				return items
+			}
+			out := make([]BatchCheckItem, len(items))
+			for i, it := range items {
+				if it.Cwd == "" {
+					it.Cwd = baseCwd
+				}
+				out[i] = it
+			}
+			return out
+		}
+		applySlotItem := func(dst *Verification, item BatchCheckItem, baseCwd string) {
+			cmd := strings.TrimSpace(item.Command)
+			name := strings.TrimSpace(item.Name)
+			if cmd == "" {
+				cmd = name
+			}
+			dst.Command = cmd
+			dst.Name = name
+			dst.CheckKey = ""
+			if item.Cwd != "" {
+				dst.Cwd = item.Cwd
+			} else {
+				dst.Cwd = baseCwd
+			}
+		}
+		baseCwd := v.Cwd
 		if len(buildFails) > 0 {
 			if len(testFails) > 0 || len(testPasses) > 0 || v.MissingDetails {
 				tv := v
 				tv.Kind = "test"
-				tv.FailedCommands = testFails
-				tv.PassedCommands = testPasses
+				tv.FailedCommands = fillItemCwd(testFails, baseCwd)
+				tv.PassedCommands = fillItemCwd(testPasses, baseCwd)
+				tv.BatchCommands = fillItemCwd(v.BatchCommands, baseCwd)
 				if len(testFails) == 0 && !v.MissingDetails {
 					okTrue := true
 					zero := 0
@@ -317,11 +347,19 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 					tv.Outcome = "pass"
 					tv.ExitCode = &zero
 					tv.FailureExcerpt = ""
+					if len(testPasses) > 0 {
+						applySlotItem(&tv, testPasses[0], baseCwd)
+					}
 				} else if len(testFails) > 0 {
-					tv.Command = testFails[0].Command
-					tv.Name = testFails[0].Name
+					applySlotItem(&tv, testFails[0], baseCwd)
 					tv.ExitCode = testFails[0].ExitCode
 					tv.FailureExcerpt = testFails[0].FailureExcerpt
+				} else {
+					tv.Command = "run_checks"
+					tv.Name = ""
+					tv.CheckKey = ""
+					tv.ExitCode = nil
+					tv.FailureExcerpt = ""
 				}
 				if _, err := q.recordVerificationSlot(sess, tv); err != nil {
 					return SessionCheckpoint{}, err
@@ -329,13 +367,40 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 			}
 			bv := v
 			bv.Kind = "build"
-			bv.FailedCommands = buildFails
-			bv.PassedCommands = buildPasses
+			bv.FailedCommands = fillItemCwd(buildFails, baseCwd)
+			bv.PassedCommands = fillItemCwd(buildPasses, baseCwd)
+			bv.BatchCommands = fillItemCwd(v.BatchCommands, baseCwd)
 			bv.MissingDetails = false
-			bv.Command = buildFails[0].Command
-			bv.Name = buildFails[0].Name
+			applySlotItem(&bv, buildFails[0], baseCwd)
 			bv.ExitCode = buildFails[0].ExitCode
 			bv.FailureExcerpt = buildFails[0].FailureExcerpt
+			return q.recordVerificationSlot(sess, bv)
+		}
+		if len(testFails) > 0 && len(buildPasses) > 0 && !v.TimedOut && v.Outcome != "timeout" {
+			tv := v
+			tv.Kind = "test"
+			tv.FailedCommands = fillItemCwd(testFails, baseCwd)
+			tv.PassedCommands = fillItemCwd(testPasses, baseCwd)
+			tv.BatchCommands = fillItemCwd(v.BatchCommands, baseCwd)
+			applySlotItem(&tv, testFails[0], baseCwd)
+			tv.ExitCode = testFails[0].ExitCode
+			tv.FailureExcerpt = testFails[0].FailureExcerpt
+			if _, err := q.recordVerificationSlot(sess, tv); err != nil {
+				return SessionCheckpoint{}, err
+			}
+			bv := v
+			bv.Kind = "build"
+			bv.FailedCommands = nil
+			bv.PassedCommands = fillItemCwd(buildPasses, baseCwd)
+			bv.BatchCommands = fillItemCwd(v.BatchCommands, baseCwd)
+			bv.MissingDetails = false
+			okTrue := true
+			zero := 0
+			bv.Passed = &okTrue
+			bv.Outcome = "pass"
+			bv.ExitCode = &zero
+			bv.FailureExcerpt = ""
+			applySlotItem(&bv, buildPasses[0], baseCwd)
 			return q.recordVerificationSlot(sess, bv)
 		}
 	}

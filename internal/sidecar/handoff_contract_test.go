@@ -642,3 +642,131 @@ func TestHandoffMalformedTranscriptRetainsRestrictionsAndWarns(t *testing.T) {
 		t.Fatalf("must not emit disagreement warning for malformed transcript:\n%s", resp.Markdown)
 	}
 }
+
+func TestHandoffCheckAttributionMixedBatchAndPriorFailure(t *testing.T) {
+	const tok = "0123456789abcdef0123456789abcdef0123456789abcdef"
+	h, _, _, db := newTestSetup(t, ModeStandalone, tok)
+	convID := identity.ConvID("conv-handoff-checks-2")
+	wsDir := t.TempDir()
+	if err := store.SetMeta(db.Q, store.KeySessionWorkspace(convID), store.SessionWorkspace{
+		Cwd:       wsDir,
+		UpdatedTs: 1000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	exit0 := 0
+	exit1 := 1
+	passedFalse := false
+	passedTrue := true
+	if _, err := db.Q.RecordVerification(identity.SessionID(convID), store.Verification{
+		Kind:           "test",
+		Command:        "node bad.cjs",
+		ExitCode:       &exit1,
+		Passed:         &passedFalse,
+		Outcome:        "fail",
+		FailureExcerpt: "ERR_BAD_2B",
+		SourceID:       "src-bad-2b",
+		Worktree:       wsDir,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Q.RecordVerification(identity.SessionID(convID), store.Verification{
+		Kind:     "test",
+		Command:  "node good.cjs",
+		ExitCode: &exit0,
+		Passed:   &passedTrue,
+		Outcome:  "pass",
+		SourceID: "src-good-2b",
+		Worktree: wsDir,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	payload, _ := json.Marshal(map[string]any{
+		"scope":                 "conversation",
+		"conversationId":        string(convID),
+		"conversationConfirmed": true,
+		"cwd":                   wsDir,
+		"mode":                  "agent",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/handoff", strings.NewReader(string(payload)))
+	req.Host = "127.0.0.1:8765"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Agy-Dart-Token", tok)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/api/handoff HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp HandoffResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v (%s)", err, rec.Body.String())
+	}
+	if strings.Contains(resp.Markdown, "FAIL (exit 0)") {
+		t.Fatalf("must not print FAIL (exit 0) for passing node good.cjs:\n%s", resp.Markdown)
+	}
+	if !strings.Contains(resp.Markdown, "**Last Test**: PASS (exit 0) `node good.cjs`") {
+		t.Fatalf("expected PASS (exit 0) for node good.cjs:\n%s", resp.Markdown)
+	}
+	if !strings.Contains(resp.Markdown, "`node bad.cjs`") || !strings.Contains(resp.Markdown, "(exit 1)") || !strings.Contains(resp.Markdown, "ERR_BAD_2B") || !strings.Contains(resp.Markdown, "src-bad-2b") {
+		t.Fatalf("expected separate prior unresolved failure details for node bad.cjs:\n%s", resp.Markdown)
+	}
+
+	// Mixed run_checks batch: test passes, lint fails; both slots preserve their own check identity.
+	convMixed := identity.ConvID("conv-handoff-mixed-2a")
+	wsMixed := t.TempDir()
+	if err := store.SetMeta(db.Q, store.KeySessionWorkspace(convMixed), store.SessionWorkspace{
+		Cwd:       wsMixed,
+		UpdatedTs: 1001,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	exit2 := 2
+	testItem := store.BatchCheckItem{Name: "test", Command: "npm test", Cwd: wsMixed}
+	lintItem := store.BatchCheckItem{Name: "lint", Command: "npm run lint", Cwd: wsMixed, ExitCode: &exit2, FailureExcerpt: "ERR_LINT"}
+	if _, err := db.Q.RecordVerification(identity.SessionID(convMixed), store.Verification{
+		Kind:            "test",
+		RuleID:          "run_checks",
+		Command:         "npm run lint",
+		ExitCode:        &exit2,
+		Passed:          &passedFalse,
+		Outcome:         "fail",
+		Summary:         "Checks: 1/2 passed, 1 failed",
+		FailureExcerpt:  "ERR_LINT",
+		Worktree:        wsMixed,
+		Cwd:             wsMixed,
+		BatchTotalCount: 2,
+		BatchCommands:   []store.BatchCheckItem{testItem, lintItem},
+		PassedCommands:  []store.BatchCheckItem{testItem},
+		FailedCommands:  []store.BatchCheckItem{lintItem},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mixedPayload, _ := json.Marshal(map[string]any{
+		"scope":                 "conversation",
+		"conversationId":        string(convMixed),
+		"conversationConfirmed": true,
+		"cwd":                   wsMixed,
+		"mode":                  "agent",
+	})
+	mReq := httptest.NewRequest(http.MethodPost, "/api/handoff", strings.NewReader(string(mixedPayload)))
+	mReq.Host = "127.0.0.1:8765"
+	mReq.Header.Set("Content-Type", "application/json")
+	mReq.Header.Set("X-Agy-Dart-Token", tok)
+	mRec := httptest.NewRecorder()
+	h.ServeHTTP(mRec, mReq)
+	if mRec.Code != http.StatusOK {
+		t.Fatalf("mixed /api/handoff HTTP %d: %s", mRec.Code, mRec.Body.String())
+	}
+	var mResp HandoffResponse
+	if err := json.Unmarshal(mRec.Body.Bytes(), &mResp); err != nil {
+		t.Fatalf("decode mixed response: %v (%s)", err, mRec.Body.String())
+	}
+	if !strings.Contains(mResp.Markdown, "**Last Test**: PASS (exit 0) `npm test`") {
+		t.Fatalf("expected Last Test PASS npm test in mixed /api/handoff markdown:\n%s", mResp.Markdown)
+	}
+	if !strings.Contains(mResp.Markdown, "**Last Build**: FAIL (exit 2) `npm run lint`") || !strings.Contains(mResp.Markdown, "ERR_LINT") {
+		t.Fatalf("expected Last Build FAIL npm run lint + ERR_LINT in mixed /api/handoff markdown:\n%s", mResp.Markdown)
+	}
+}

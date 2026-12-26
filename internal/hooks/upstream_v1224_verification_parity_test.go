@@ -12,9 +12,11 @@ import (
 	"strings"
 	"testing"
 
+	"agy-dart/internal/checkid"
 	"agy-dart/internal/config"
 	"agy-dart/internal/contexttools"
 	"agy-dart/internal/fasttools"
+	"agy-dart/internal/handoff"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/index"
 	"agy-dart/internal/mcp"
@@ -574,6 +576,94 @@ func TestUpstreamV1224VerificationRecovery(t *testing.T) {
 		anchor := buildAnchorForSession(db, Call{ID: identity.Identity{Session: "failure-replay", Direct: "failure-replay"}, CwdRaw: h.cwd}, "", 2000, 0, nil)
 		if !strings.Contains(anchor, "FAIL_B") {
 			t.Fatalf("expected anchor to mention FAIL_B, got %s", anchor)
+		}
+	})
+
+	t.Run("mixed_test_pass_and_lint_fail_keep_own_check_identity_across_restart_resume_and_brief", func(t *testing.T) {
+		h := newFailureReplay(t)
+		subTest := filepath.Join(h.cwd, "pkg-test")
+		subLint := filepath.Join(h.cwd, "pkg-lint")
+		unit := checkDef{Name: "test", Command: "npm test", Cwd: subTest}
+		lint := checkDef{Name: "lint", Command: "npm run lint", Cwd: subLint}
+		first := h.record([]checkDef{unit, lint}, [][2]string{okRes, {"FAIL (exit 2)", "ERR_LINT"}})
+		if first.LastTest == nil || !first.LastTest.OK || first.LastTest.Command != "npm test" || first.LastTest.Name != "test" || first.LastTest.ExitCode == nil || *first.LastTest.ExitCode != 0 || first.LastTest.FailureExcerpt != "" {
+			t.Fatalf("expected lastTest to reflect passing npm test, got %+v", first.LastTest)
+		}
+		if first.LastBuild == nil || first.LastBuild.OK || first.LastBuild.Command != "npm run lint" || first.LastBuild.Name != "lint" || first.LastBuild.ExitCode == nil || *first.LastBuild.ExitCode != 2 || first.LastBuild.FailureExcerpt != "ERR_LINT" {
+			t.Fatalf("expected lastBuild to reflect failing npm run lint, got %+v", first.LastBuild)
+		}
+		wantTestKey := store.ExtractCheckIdentityWithCwd("test", "run_checks", "npm test", checkid.CheckDirectoryKey(subTest, h.cwd)).CheckKey
+		wantBuildKey := store.ExtractCheckIdentityWithCwd("build", "run_checks", "npm run lint", checkid.CheckDirectoryKey(subLint, h.cwd)).CheckKey
+		if first.LastTest.CheckKey != wantTestKey || first.LastBuild.CheckKey != wantBuildKey {
+			t.Fatalf("expected exact cwd-scoped checkKeys test=%q build=%q, got test=%q build=%q", wantTestKey, wantBuildKey, first.LastTest.CheckKey, first.LastBuild.CheckKey)
+		}
+
+		cp := h.resume()
+		if cp.LastTest == nil || !cp.LastTest.OK || cp.LastTest.Command != "npm test" || cp.LastTest.Name != "test" || cp.LastTest.CheckKey != first.LastTest.CheckKey {
+			t.Fatalf("resume lastTest drifted: %+v", cp.LastTest)
+		}
+		if cp.LastBuild == nil || cp.LastBuild.OK || cp.LastBuild.Command != "npm run lint" || cp.LastBuild.Name != "lint" || cp.LastBuild.ExitCode == nil || *cp.LastBuild.ExitCode != 2 || cp.LastBuild.FailureExcerpt != "ERR_LINT" || cp.LastBuild.CheckKey != first.LastBuild.CheckKey {
+			t.Fatalf("resume lastBuild drifted: %+v", cp.LastBuild)
+		}
+
+		db, err := store.Open(pathutil.Abs(filepath.Join(h.cwd, "state.sqlite")), store.MustExist, store.HookProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		brief := handoff.BuildBrief(context.Background(), db.Q, handoff.BriefOptions{
+			SessionID: "failure-replay",
+			Workspace: h.cwd,
+		})
+		if !strings.Contains(brief.Markdown, "**Last Test**: PASS (exit 0) `npm test`") {
+			t.Fatalf("expected Last Test PASS npm test in brief markdown, got:\n%s", brief.Markdown)
+		}
+		if !strings.Contains(brief.Markdown, "**Last Build**: FAIL (exit 2) `npm run lint`") || !strings.Contains(brief.Markdown, "ERR_LINT") {
+			t.Fatalf("expected Last Build FAIL npm run lint + ERR_LINT in brief markdown, got:\n%s", brief.Markdown)
+		}
+	})
+
+	t.Run("mixed_test_fail_and_build_pass_keep_own_check_identity_across_restart_resume_and_brief", func(t *testing.T) {
+		h := newFailureReplay(t)
+		subTest := filepath.Join(h.cwd, "pkg-unit")
+		subBuild := filepath.Join(h.cwd, "pkg-build")
+		unit := checkDef{Name: "test", Command: "npm test", Cwd: subTest}
+		bld := checkDef{Name: "build", Command: "npm run build", Cwd: subBuild}
+		first := h.record([]checkDef{unit, bld}, [][2]string{{"FAIL (exit 1)", "ERR_TEST"}, okRes})
+		if first.LastTest == nil || first.LastTest.OK || first.LastTest.Command != "npm test" || first.LastTest.Name != "test" || first.LastTest.ExitCode == nil || *first.LastTest.ExitCode != 1 || first.LastTest.FailureExcerpt != "ERR_TEST" {
+			t.Fatalf("expected lastTest to reflect failing npm test, got %+v", first.LastTest)
+		}
+		if first.LastBuild == nil || !first.LastBuild.OK || first.LastBuild.Command != "npm run build" || first.LastBuild.Name != "build" || first.LastBuild.ExitCode == nil || *first.LastBuild.ExitCode != 0 || first.LastBuild.FailureExcerpt != "" {
+			t.Fatalf("expected lastBuild to reflect passing npm run build, got %+v", first.LastBuild)
+		}
+		wantTestKey := store.ExtractCheckIdentityWithCwd("test", "run_checks", "npm test", checkid.CheckDirectoryKey(subTest, h.cwd)).CheckKey
+		wantBuildKey := store.ExtractCheckIdentityWithCwd("build", "run_checks", "npm run build", checkid.CheckDirectoryKey(subBuild, h.cwd)).CheckKey
+		if first.LastTest.CheckKey != wantTestKey || first.LastBuild.CheckKey != wantBuildKey {
+			t.Fatalf("expected exact cwd-scoped checkKeys test=%q build=%q, got test=%q build=%q", wantTestKey, wantBuildKey, first.LastTest.CheckKey, first.LastBuild.CheckKey)
+		}
+
+		cp := h.resume()
+		if cp.LastTest == nil || cp.LastTest.OK || cp.LastTest.Command != "npm test" || cp.LastTest.CheckKey != first.LastTest.CheckKey {
+			t.Fatalf("resume lastTest drifted: %+v", cp.LastTest)
+		}
+		if cp.LastBuild == nil || !cp.LastBuild.OK || cp.LastBuild.Command != "npm run build" || cp.LastBuild.CheckKey != first.LastBuild.CheckKey {
+			t.Fatalf("resume lastBuild drifted: %+v", cp.LastBuild)
+		}
+
+		db, err := store.Open(pathutil.Abs(filepath.Join(h.cwd, "state.sqlite")), store.MustExist, store.HookProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		brief := handoff.BuildBrief(context.Background(), db.Q, handoff.BriefOptions{
+			SessionID: "failure-replay",
+			Workspace: h.cwd,
+		})
+		if !strings.Contains(brief.Markdown, "**Last Test**: FAIL (exit 1) `npm test`") || !strings.Contains(brief.Markdown, "ERR_TEST") {
+			t.Fatalf("expected Last Test FAIL npm test + ERR_TEST in brief markdown, got:\n%s", brief.Markdown)
+		}
+		if !strings.Contains(brief.Markdown, "**Last Build**: PASS (exit 0) `npm run build`") {
+			t.Fatalf("expected Last Build PASS npm run build in brief markdown, got:\n%s", brief.Markdown)
 		}
 	})
 

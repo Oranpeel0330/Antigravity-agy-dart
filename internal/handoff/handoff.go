@@ -559,8 +559,20 @@ func formatVerificationLineHits(label string, slot *store.VerificationSlot) (str
 		return "", 0
 	}
 	var hits int
+	firstNonEmpty := func(raw string) (string, int) {
+		redErr, eh := security.Redact(raw)
+		firstLine := redErr
+		for _, ln := range strings.Split(strings.ReplaceAll(redErr, "\r\n", "\n"), "\n") {
+			if tr := strings.TrimSpace(ln); tr != "" {
+				firstLine = tr
+				break
+			}
+		}
+		s, sh := sanitizeInline(firstLine, 180)
+		return s, eh + sh
+	}
 	status := "FAIL"
-	if slot.OK && unresolvedSlotCount(slot) == 0 {
+	if slot.OK {
 		status = "PASS"
 	}
 	exitPart := ""
@@ -575,7 +587,7 @@ func formatVerificationLineHits(label string, slot *store.VerificationSlot) (str
 	}
 	summaryPart := ""
 	errText := slot.Summary
-	if slot.CheckKey != "" {
+	if !slot.OK && slot.CheckKey != "" {
 		for _, detail := range slot.UnresolvedFailures {
 			if detail.CheckKey == slot.CheckKey && detail.FailureExcerpt != "" && detail.Summary == "" {
 				errText = detail.FailureExcerpt
@@ -583,31 +595,13 @@ func formatVerificationLineHits(label string, slot *store.VerificationSlot) (str
 			}
 		}
 	}
-	if strings.TrimSpace(errText) == "" && slot.FailureExcerpt != "" {
+	if !slot.OK && strings.TrimSpace(errText) == "" && slot.FailureExcerpt != "" {
 		errText = slot.FailureExcerpt
 	}
 	if strings.TrimSpace(errText) != "" {
-		redErr, eh := security.Redact(errText)
-		hits += eh
-		firstLine := redErr
-		for _, ln := range strings.Split(strings.ReplaceAll(redErr, "\r\n", "\n"), "\n") {
-			if tr := strings.TrimSpace(ln); tr != "" {
-				firstLine = tr
-				break
-			}
-		}
-		s, sh := sanitizeInline(firstLine, 180)
+		s, sh := firstNonEmpty(errText)
 		hits += sh
 		summaryPart = " — " + s
-	}
-	unresolvedPart := ""
-	if n := unresolvedSlotCount(slot); n > 0 {
-		if lbls, lh := unresolvedSlotLabels(slot, 3); lbls != "" {
-			hits += lh
-			unresolvedPart = fmt.Sprintf(" [%d unresolved: %s]", n, lbls)
-		} else {
-			unresolvedPart = fmt.Sprintf(" [%d unresolved]", n)
-		}
 	}
 	srcPart := ""
 	if slot.SourceID != "" {
@@ -615,7 +609,92 @@ func formatVerificationLineHits(label string, slot *store.VerificationSlot) (str
 		hits += sh
 		srcPart = fmt.Sprintf(" [sourceId: `%s`]", src)
 	}
-	return fmt.Sprintf("- **%s**: %s%s%s%s%s%s", label, status, exitPart, cmdPart, summaryPart, unresolvedPart, srcPart), hits
+
+	nUnresolved := unresolvedSlotCount(slot)
+	if !slot.OK {
+		unresolvedPart := ""
+		if nUnresolved > 0 {
+			if lbls, lh := unresolvedSlotLabels(slot, 3); lbls != "" {
+				hits += lh
+				unresolvedPart = fmt.Sprintf(" [%d unresolved: %s]", nUnresolved, lbls)
+			} else {
+				unresolvedPart = fmt.Sprintf(" [%d unresolved]", nUnresolved)
+			}
+		}
+		return fmt.Sprintf("- **%s**: %s%s%s%s%s%s", label, status, exitPart, cmdPart, summaryPart, unresolvedPart, srcPart), hits
+	}
+
+	head := fmt.Sprintf("- **%s**: %s%s%s%s%s", label, status, exitPart, cmdPart, summaryPart, srcPart)
+	if nUnresolved == 0 {
+		return head, hits
+	}
+
+	formatFailureDetail := func(f store.UnresolvedFailure) string {
+		fName := strings.TrimSpace(f.Name)
+		fCmd := strings.TrimSpace(f.Command)
+		var nameCmd string
+		switch {
+		case fName != "" && fCmd != "" && fName != fCmd:
+			nf, nh := sanitizeInline(fName, 80)
+			cf, ch := sanitizeInline(fCmd, 120)
+			hits += nh + ch
+			nameCmd = fmt.Sprintf("%s (`%s`)", nf, cf)
+		case fCmd != "":
+			cf, ch := sanitizeInline(fCmd, 120)
+			hits += ch
+			nameCmd = fmt.Sprintf("`%s`", cf)
+		case fName != "":
+			nf, nh := sanitizeInline(fName, 80)
+			hits += nh
+			nameCmd = nf
+		default:
+			nameCmd = "unknown check"
+		}
+		fExit := ""
+		if f.ExitCode != nil {
+			fExit = fmt.Sprintf(" (exit %d)", *f.ExitCode)
+		}
+		fReasonRaw := f.FailureExcerpt
+		if strings.TrimSpace(fReasonRaw) == "" {
+			fReasonRaw = f.Summary
+		}
+		fReason := ""
+		if strings.TrimSpace(fReasonRaw) != "" {
+			r, rh := firstNonEmpty(fReasonRaw)
+			hits += rh
+			fReason = " — " + r
+		}
+		fSrc := ""
+		if f.SourceID != "" {
+			src, sh := sanitizeInline(f.SourceID, 64)
+			hits += sh
+			fSrc = fmt.Sprintf(" [sourceId: `%s`]", src)
+		}
+		return nameCmd + fExit + fReason + fSrc
+	}
+
+	lines := []string{head}
+	if len(slot.UnresolvedFailures) == 0 {
+		noun := "failure"
+		if nUnresolved != 1 {
+			noun = "failures"
+		}
+		lines = append(lines, fmt.Sprintf("  - **Prior unresolved %s (%d)**: recover via `ctx_resume`", noun, nUnresolved))
+		return strings.Join(lines, "\n"), hits
+	}
+	if nUnresolved == 1 && len(slot.UnresolvedFailures) == 1 {
+		lines = append(lines, fmt.Sprintf("  - **Prior unresolved failure (1)**: %s", formatFailureDetail(slot.UnresolvedFailures[0])))
+		return strings.Join(lines, "\n"), hits
+	}
+	lines = append(lines, fmt.Sprintf("  - **Prior unresolved failures (%d)**:", nUnresolved))
+	limit := min(3, len(slot.UnresolvedFailures))
+	for _, f := range slot.UnresolvedFailures[:limit] {
+		lines = append(lines, "    - "+formatFailureDetail(f))
+	}
+	if omitted := nUnresolved - limit; omitted > 0 {
+		lines = append(lines, fmt.Sprintf("    - (+%d more unresolved)", omitted))
+	}
+	return strings.Join(lines, "\n"), hits
 }
 
 func formatBytesCompact(b int) string {

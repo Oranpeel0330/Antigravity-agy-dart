@@ -433,6 +433,100 @@ func TestFormatVerificationLineFallsBackToMatchingUnresolvedFailureExcerpt(t *te
 	}
 }
 
+func TestFormatVerificationLineKeepsPassingLatestSeparateFromUnresolved(t *testing.T) {
+	exit0 := 0
+	exit1 := 1
+	exit2 := 2
+	const secret = "sk-ant-api03-SECRETTOKEN1234567890"
+
+	t.Run("single_prior_unresolved_failure", func(t *testing.T) {
+		slot := &store.VerificationSlot{
+			Command:         "node good.cjs",
+			OK:              true,
+			Outcome:         "pass",
+			ExitCode:        &exit0,
+			SourceID:        "src-pass",
+			Summary:         "ok",
+			UnresolvedCount: 1,
+			UnresolvedFailures: []store.UnresolvedFailure{
+				{
+					Kind:           "test",
+					Command:        "node bad.cjs",
+					ExitCode:       &exit1,
+					FailureExcerpt: "ERR_BAD " + secret + "\nmore detail",
+					SourceID:       "src-bad",
+				},
+			},
+		}
+		line := formatVerificationLine("Last Test", slot)
+		if strings.Contains(line, "FAIL (exit 0)") {
+			t.Fatalf("must not attribute FAIL to passing command:\n%s", line)
+		}
+		if !strings.Contains(line, "- **Last Test**: PASS (exit 0) `node good.cjs`") || !strings.Contains(line, "src-pass") {
+			t.Fatalf("expected passing command line with exit 0 and sourceId:\n%s", line)
+		}
+		if !strings.Contains(line, "unresolved") || !strings.Contains(line, "`node bad.cjs`") || !strings.Contains(line, "(exit 1)") || !strings.Contains(line, "ERR_BAD") || !strings.Contains(line, "src-bad") {
+			t.Fatalf("expected separate unresolved failure details:\n%s", line)
+		}
+		if strings.Contains(line, "sk-ant-api03-") {
+			t.Fatalf("secret leaked in unresolved failure line:\n%s", line)
+		}
+	})
+
+	t.Run("multiple_and_omitted_unresolved_failures", func(t *testing.T) {
+		slot := &store.VerificationSlot{
+			Command:         "node good.cjs",
+			OK:              true,
+			Outcome:         "pass",
+			ExitCode:        &exit0,
+			UnresolvedCount: 3,
+			UnresolvedFailures: []store.UnresolvedFailure{
+				{
+					Kind:           "test",
+					Name:           "suite-b",
+					Command:        "node b.cjs",
+					ExitCode:       &exit1,
+					FailureExcerpt: "ERR_B",
+					SourceID:       "src-b",
+				},
+				{
+					Kind:           "test",
+					Command:        "node c.cjs",
+					ExitCode:       &exit2,
+					FailureExcerpt: "ERR_C",
+				},
+			},
+		}
+		line := formatVerificationLine("Last Test", slot)
+		if strings.Contains(line, "FAIL (exit 0)") || !strings.Contains(line, "PASS (exit 0) `node good.cjs`") {
+			t.Fatalf("expected PASS (exit 0) for node good.cjs:\n%s", line)
+		}
+		if !strings.Contains(line, "suite-b") || !strings.Contains(line, "node b.cjs") || !strings.Contains(line, "ERR_B") || !strings.Contains(line, "src-b") {
+			t.Fatalf("missing first unresolved failure:\n%s", line)
+		}
+		if !strings.Contains(line, "node c.cjs") || !strings.Contains(line, "ERR_C") || !strings.Contains(line, "+1 more unresolved") {
+			t.Fatalf("missing second or omitted count:\n%s", line)
+		}
+	})
+
+	t.Run("count_only_omitted_unresolved_failure", func(t *testing.T) {
+		slot := &store.VerificationSlot{
+			Command:         "node good.cjs",
+			OK:              true,
+			Outcome:         "pass",
+			ExitCode:        &exit0,
+			UnresolvedCount: 2,
+		}
+		line := formatVerificationLine("Last Test", slot)
+		if strings.Contains(line, "FAIL (exit 0)") || !strings.Contains(line, "PASS (exit 0) `node good.cjs`") {
+			t.Fatalf("expected PASS (exit 0) for node good.cjs:\n%s", line)
+		}
+		if !strings.Contains(line, "2") || !strings.Contains(line, "unresolved") || !strings.Contains(line, "ctx_resume") {
+			t.Fatalf("expected count-only unresolved note:\n%s", line)
+		}
+	})
+}
+
 func TestReview3SessionRecoveryRegressions(t *testing.T) {
 	t.Run("4mib_tool_result_does_not_abort_later_revocation", func(t *testing.T) {
 		tmp := t.TempDir()
