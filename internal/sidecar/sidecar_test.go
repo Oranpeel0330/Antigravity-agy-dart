@@ -1319,6 +1319,9 @@ func TestHandoffUnconfirmedConversationZeroLeak(t *testing.T) {
 		`{"scope":"global","conversationId":"conv-secret-1","mode":"agent","includeHandoffPrompt":true}`,
 		`{"scope":"global","conversationId":"conv-secret-1","mode":"agent","conversationConfirmed":true,"includeHandoffPrompt":true}`,
 		`{"scope":"global","sessionId":"conv-secret-1","mode":"agent","includeHandoffPrompt":true}`,
+		`{"scope":"GLOBAL","conversationId":"conv-secret-1","mode":"agent","includeHandoffPrompt":true}`,
+		`{"scope":"GLOBAL","conversationId":"conv-secret-1","mode":"agent","conversationConfirmed":true,"includeHandoffPrompt":true}`,
+		`{"scope":"Global","sessionId":"conv-secret-1","mode":"agent","includeHandoffPrompt":true}`,
 	} {
 		globalBody := postHandoff(payload)
 		if strings.Contains(globalBody, "SECRET_MARKER_XYZ") {

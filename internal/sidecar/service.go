@@ -291,7 +291,7 @@ func parseAutoFollowFlag(raw any) bool {
 }
 
 func resolveSessionScope(data map[string]any) (scope string, sess identity.SessionID) {
-	rawScope := strField(data, "scope")
+	rawScope := strings.ToLower(strField(data, "scope"))
 	convID := strField(data, "conversationId")
 	sessID := strField(data, "sessionId")
 	switch rawScope {
