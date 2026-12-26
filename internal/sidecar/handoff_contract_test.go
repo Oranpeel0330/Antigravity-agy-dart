@@ -4,9 +4,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	agydart "agy-dart"
+	"agy-dart/internal/config"
 	"agy-dart/internal/handoff"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/store"
@@ -538,5 +543,102 @@ func TestOverviewResumeAndHandoffIsolateSingleSessionCheckpoints(t *testing.T) {
 		if code != http.StatusBadRequest {
 			t.Fatalf("forCopy=%#v expected 400, got %d: %s", badVal, code, raw)
 		}
+	}
+}
+
+func newTestSetupWithEnv(t *testing.T, token string, env config.Env) (http.Handler, *store.DB) {
+	t.Helper()
+	db := newTestDB(t)
+	host := &fakeConversations{}
+	assets := agydart.Dashboard()
+	page, err := NewPageRenderer(assets, "9.9.9-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	appearanceFn := func() (store.UIAppearance, bool) {
+		app, ok, err := store.GetMeta(db.Q, store.KeyUIAppearance())
+		return app, err == nil && ok
+	}
+	var svc *Service
+	popMgr := NewPopoutManager(env, ModeStandalone, "", token, func(companionToken string) http.Handler {
+		return NewHandler(svc.Routes(), StandaloneFront(companionToken), assets, page, appearanceFn)
+	})
+	t.Cleanup(popMgr.Close)
+	svc = NewService(ServiceDeps{
+		DB:         db,
+		Host:       host,
+		Env:        env,
+		Popout:     popMgr,
+		StreamPing: 50 * time.Millisecond,
+		StreamPoll: 50 * time.Millisecond,
+	})
+	return NewHandler(svc.Routes(), StandaloneFront(token), assets, page, appearanceFn), db
+}
+
+func TestHandoffMalformedTranscriptRetainsRestrictionsAndWarns(t *testing.T) {
+	const tok = "0123456789abcdef0123456789abcdef0123456789abcdef"
+	geminiDir := t.TempDir()
+	homeDir := t.TempDir()
+	wsDir := t.TempDir()
+	convID := identity.ConvID("conv-handoff-malformed-1")
+	t.Setenv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS", "1")
+
+	logsDir := filepath.Join(geminiDir, "antigravity", "brain", string(convID), ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Join([]string{
+		`{"step_index":1,"type":"USER_INPUT","content":"禁止修改 a.ts。"}`,
+		`{"type":"GENERIC","content":"unfinished`,
+		`{"step_index":3,"type":"USER_INPUT","content":"禁止修改 b.ts。"}`,
+		`{"step_index":4,"type":"CHECKPOINT","compacted":true}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(logsDir, "transcript.jsonl"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"ANTIGRAVITY_GEMINI_DIR":        geminiDir,
+			"AGY_DART_DISABLE_POPOUT_SPAWN": "1",
+		},
+		HomeDir: homeDir,
+	}
+	h, db := newTestSetupWithEnv(t, tok, env)
+	if err := store.SetMeta(db.Q, store.KeySessionWorkspace(convID), store.SessionWorkspace{
+		Cwd:       wsDir,
+		UpdatedTs: 1000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	payload, _ := json.Marshal(map[string]any{
+		"scope":                 "conversation",
+		"conversationId":        string(convID),
+		"conversationConfirmed": true,
+		"cwd":                   wsDir,
+		"mode":                  "agent",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/handoff", strings.NewReader(string(payload)))
+	req.Host = "127.0.0.1:8765"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Agy-Dart-Token", tok)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/api/handoff HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp HandoffResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v (%s)", err, rec.Body.String())
+	}
+	if !strings.Contains(resp.Markdown, "禁止修改 a.ts") || !strings.Contains(resp.Markdown, "禁止修改 b.ts") {
+		t.Fatalf("expected both restrictions in /api/handoff markdown, got:\n%s", resp.Markdown)
+	}
+	if !strings.Contains(resp.Markdown, "Transcript evidence is incomplete.") {
+		t.Fatalf("expected incomplete-evidence warning in /api/handoff markdown, got:\n%s", resp.Markdown)
+	}
+	if strings.Contains(resp.Markdown, "Transcript records disagree.") {
+		t.Fatalf("must not emit disagreement warning for malformed transcript:\n%s", resp.Markdown)
 	}
 }

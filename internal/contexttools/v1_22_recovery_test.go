@@ -780,3 +780,105 @@ func TestDeliveredSubagentReportsRecoveryAndIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestMalformedTranscriptResumeAndSearchKeepIntactRestrictions(t *testing.T) {
+	base := t.TempDir()
+	wsDir := filepath.Join(base, "project")
+	brain := filepath.Join(base, "brain")
+	sid := identity.ConvID("conv-malformed-resume")
+	logsDir := filepath.Join(brain, string(sid), ".system_generated", "logs")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Join([]string{
+		`{"step_index":1,"type":"USER_INPUT","content":"禁止修改 a.ts。"}`,
+		`{"type":"GENERIC","content":"unfinished`,
+		`{"step_index":3,"type":"USER_INPUT","content":"禁止修改 b.ts。"}`,
+		`{"step_index":4,"type":"CHECKPOINT","compacted":true}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(logsDir, "transcript.jsonl"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := filepath.Join(base, "state.sqlite")
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	d := Deps{
+		Store:                    func() (*store.DB, error) { return db, nil },
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": dbPath}, HomeDir: base, CwdDir: wsDir},
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+		issuedInstructions:       newIssuedInstructionCache(),
+	}
+
+	resumeArgsJSON, _ := json.Marshal(map[string]any{"cwd": wsDir, "sessionId": string(sid)})
+	resPay := d.callResume(context.Background(), mcp.Call{
+		Args: resumeArgsJSON,
+		Meta: mcp.Meta{ConversationID: string(sid)},
+	}).Fit(utf8cap.Budget(8800))
+	if resPay.IsError {
+		t.Fatalf("ctx_resume error: %s", resPay.Text)
+	}
+	var resumeDoc struct {
+		UserConstraints        []string `json:"userConstraints"`
+		UserConstraintCount    int      `json:"userConstraintCount"`
+		UserConstraintsOmitted bool     `json:"userConstraintsOmitted"`
+		UserConstraintLookup   struct {
+			SourceID  string `json:"sourceId"`
+			Ord       int    `json:"ord"`
+			SessionID string `json:"sessionId"`
+			Hint      string `json:"hint"`
+		} `json:"userConstraintLookup"`
+	}
+	if err := json.Unmarshal([]byte(resPay.Text), &resumeDoc); err != nil {
+		t.Fatalf("unmarshal ctx_resume: %v (%s)", err, resPay.Text)
+	}
+	if resumeDoc.UserConstraintCount != 2 || !resumeDoc.UserConstraintsOmitted {
+		t.Fatalf("expected userConstraintCount=2 and userConstraintsOmitted=true, got %s", resPay.Text)
+	}
+	joined := strings.Join(resumeDoc.UserConstraints, "\n")
+	if !strings.Contains(joined, "禁止修改 a.ts") || !strings.Contains(joined, "禁止修改 b.ts") {
+		t.Fatalf("expected both restrictions in ctx_resume, got %+v", resumeDoc.UserConstraints)
+	}
+	if !strings.Contains(resumeDoc.UserConstraintLookup.Hint, "Evidence is incomplete") {
+		t.Fatalf("expected incomplete-evidence hint, got %q", resumeDoc.UserConstraintLookup.Hint)
+	}
+
+	searchArgsJSON, _ := json.Marshal(map[string]any{
+		"cwd":           wsDir,
+		"sessionId":     resumeDoc.UserConstraintLookup.SessionID,
+		"sourceId":      resumeDoc.UserConstraintLookup.SourceID,
+		"ord":           0,
+		"contextChunks": 2,
+	})
+	srchPay := d.callSearch(context.Background(), mcp.Call{
+		Args: searchArgsJSON,
+		Meta: mcp.Meta{ConversationID: string(sid)},
+	}).Fit(utf8cap.Budget(8800))
+	var srchDoc struct {
+		Found    bool          `json:"found"`
+		Returned int           `json:"returned"`
+		Chunks   []store.Chunk `json:"chunks"`
+	}
+	if err := json.Unmarshal([]byte(srchPay.Text), &srchDoc); err != nil {
+		t.Fatalf("unmarshal ctx_search: %v (%s)", err, srchPay.Text)
+	}
+	if !srchDoc.Found || srchDoc.Returned != 2 {
+		t.Fatalf("expected found=true and 2 chunks, got %s", srchPay.Text)
+	}
+	var chunkText strings.Builder
+	for _, ch := range srchDoc.Chunks {
+		chunkText.WriteString(ch.Body)
+		chunkText.WriteByte('\n')
+	}
+	if !strings.Contains(chunkText.String(), "禁止修改 a.ts") || !strings.Contains(chunkText.String(), "禁止修改 b.ts") {
+		t.Fatalf("expected both restrictions in ctx_search chunks, got %q", chunkText.String())
+	}
+}

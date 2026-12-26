@@ -760,4 +760,107 @@ func TestBuildBriefDisputedTranscriptWarning(t *testing.T) {
 	if strings.Contains(truncBrief.Markdown, warningLine) {
 		t.Fatalf("expected scanTruncated-only brief not to falsely emit transcript disagreement warning, got:\n%s", truncBrief.Markdown)
 	}
+	if !strings.Contains(truncBrief.Markdown, "incomplete") {
+		t.Fatalf("expected scanTruncated-only brief to warn about incomplete evidence, got:\n%s", truncBrief.Markdown)
+	}
+}
+
+func TestMalformedTranscriptPreservesIntactRestrictionsWithoutRestoringGrants(t *testing.T) {
+	const disagreementWarning = "- Transcript records disagree. Verify permissions with the user before acting."
+	const incompleteWarning = "- Transcript evidence is incomplete. Verify missing instructions and permissions with the user before acting."
+	confirmed := true
+	unconfirmed := false
+
+	writeRaw := func(t *testing.T, id string, body string) (pathutil.Abs, pathutil.Abs) {
+		t.Helper()
+		brainRoot := t.TempDir()
+		logsDir := filepath.Join(brainRoot, id, ".system_generated", "logs")
+		if err := os.MkdirAll(logsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		txPath := filepath.Join(logsDir, "transcript.jsonl")
+		if err := os.WriteFile(txPath, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return pathutil.Abs(brainRoot), pathutil.Abs(txPath)
+	}
+
+	t.Run("malformed_middle_line_keeps_both_restrictions_and_warns", func(t *testing.T) {
+		body := strings.Join([]string{
+			`{"step_index":1,"type":"USER_INPUT","content":"禁止修改 a.ts。"}`,
+			`{"type":"GENERIC","content":"unfinished`,
+			`{"step_index":3,"type":"USER_INPUT","content":"禁止修改 b.ts。"}`,
+			`{"step_index":4,"type":"CHECKPOINT","compacted":true}`,
+		}, "\n") + "\n"
+		brainRoot, txPath := writeRaw(t, "conv-malformed-mid", body)
+
+		rec := RecoverSession(RecoverSessionOptions{
+			ConvID:              "conv-malformed-mid",
+			TranscriptPath:      txPath,
+			BrainRoots:          []pathutil.Abs{brainRoot},
+			IncludeDefaultRoots: false,
+			ConstraintDetail:    true,
+		})
+		joined := strings.Join(rec.FullUserConstraints, "\n")
+		if !strings.Contains(joined, "禁止修改 a.ts") || !strings.Contains(joined, "禁止修改 b.ts") {
+			t.Fatalf("expected both intact restrictions preserved, got %+v", rec.FullUserConstraints)
+		}
+		if !rec.UserConstraintsIncomplete || !rec.UserConstraintsOmitted || !rec.AuthorityUnverified || rec.Disputed {
+			t.Fatalf("unexpected recovery flags: incomplete=%v omitted=%v unverified=%v disputed=%v",
+				rec.UserConstraintsIncomplete, rec.UserConstraintsOmitted, rec.AuthorityUnverified, rec.Disputed)
+		}
+
+		brief := BuildBrief(context.Background(), store.Q{}, BriefOptions{
+			SessionID:             "conv-malformed-mid",
+			TranscriptPath:        txPath,
+			ConversationConfirmed: &confirmed,
+		})
+		if !strings.Contains(brief.Markdown, "禁止修改 a.ts") || !strings.Contains(brief.Markdown, "禁止修改 b.ts") {
+			t.Fatalf("expected confirmed brief to retain both restrictions, got:\n%s", brief.Markdown)
+		}
+		if !strings.Contains(brief.Markdown, incompleteWarning) {
+			t.Fatalf("expected confirmed brief to contain incomplete-evidence warning, got:\n%s", brief.Markdown)
+		}
+		if strings.Contains(brief.Markdown, disagreementWarning) {
+			t.Fatalf("malformed transcript must not emit false disagreement warning, got:\n%s", brief.Markdown)
+		}
+
+		unconf := BuildBrief(context.Background(), store.Q{}, BriefOptions{
+			SessionID:             "conv-malformed-mid",
+			TranscriptPath:        txPath,
+			ConversationConfirmed: &unconfirmed,
+		})
+		if strings.Contains(unconf.Markdown, "禁止修改 a.ts") || strings.Contains(unconf.Markdown, incompleteWarning) {
+			t.Fatalf("unconfirmed brief must not leak restrictions or warning, got:\n%s", unconf.Markdown)
+		}
+	})
+
+	t.Run("truncated_final_line_keeps_restriction_and_blocks_relaxation", func(t *testing.T) {
+		body := strings.Join([]string{
+			`{"step_index":1,"type":"USER_INPUT","content":"禁止修改 a.ts。"}`,
+			`{"step_index":2,"type":"USER_INPUT","content":"允许修改 a.ts。"}`,
+			`{"step_index":3,"type":"USER_INPUT","content":"You may edit c.ts"}`,
+			`{"step_index":4,"type":"GENERIC","content":"truncated`,
+		}, "\n")
+		brainRoot, txPath := writeRaw(t, "conv-trunc-tail", body)
+
+		rec := RecoverSession(RecoverSessionOptions{
+			ConvID:              "conv-trunc-tail",
+			TranscriptPath:      txPath,
+			BrainRoots:          []pathutil.Abs{brainRoot},
+			IncludeDefaultRoots: false,
+			ConstraintDetail:    true,
+		})
+		joined := strings.Join(rec.FullUserConstraints, "\n")
+		if !strings.Contains(joined, "禁止修改 a.ts") {
+			t.Fatalf("expected intact restriction preserved, got %+v", rec.FullUserConstraints)
+		}
+		if strings.Contains(joined, "允许修改 a.ts") || strings.Contains(joined, "You may edit c.ts") {
+			t.Fatalf("incomplete transcript must not restore permission relaxation/grants, got %+v", rec.FullUserConstraints)
+		}
+		if !rec.UserConstraintsIncomplete || !rec.UserConstraintsOmitted || !rec.AuthorityUnverified || rec.Disputed {
+			t.Fatalf("unexpected recovery flags: incomplete=%v omitted=%v unverified=%v disputed=%v",
+				rec.UserConstraintsIncomplete, rec.UserConstraintsOmitted, rec.AuthorityUnverified, rec.Disputed)
+		}
+	})
 }

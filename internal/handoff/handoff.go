@@ -150,6 +150,7 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 
 	var constraints []string
 	var disputed bool
+	var incompleteConstraints bool
 	if confirmedConv && opts.TranscriptPath != "" {
 		rawCP := cp
 		if q != (store.Q{}) {
@@ -174,6 +175,7 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 		constraints = rec.UserConstraints
 		cp = rec.Checkpoint
 		disputed = rec.Disputed
+		incompleteConstraints = rec.UserConstraintsIncomplete || rec.AuthorityUnverified
 	}
 
 	openTasks := cleanStringList(opts.OpenTasks, 8)
@@ -346,10 +348,12 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 		summaryParts = append(summaryParts, fmt.Sprintf("%d FTS5 %s", len(sources), unit))
 	}
 
-	if disputed || len(constraints) > 0 {
+	if disputed || incompleteConstraints || len(constraints) > 0 {
 		cLines := make([]string, 0, len(constraints)+1)
 		if disputed {
 			cLines = append(cLines, "- Transcript records disagree. Verify permissions with the user before acting.")
+		} else if incompleteConstraints {
+			cLines = append(cLines, "- Transcript evidence is incomplete. Verify missing instructions and permissions with the user before acting.")
 		}
 		for _, c := range constraints {
 			cLines = append(cLines, "- "+cleanInline(c, 220))

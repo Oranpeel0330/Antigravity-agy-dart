@@ -1194,9 +1194,6 @@ func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 		reconciled = reconcileMirroredTranscripts(opts.TranscriptPath, "", string(safeID))
 	}
 
-	if reconciled.scanTruncated {
-		reconciled.texts = nil
-	}
 	cRes := extractUserConstraints(reconciled.texts, opts.ConstraintDetail, reconciled.disputed || reconciled.scanTruncated)
 	if !opts.ConstraintDetail {
 		cFull := extractUserConstraints(reconciled.texts, true, reconciled.disputed || reconciled.scanTruncated)
