@@ -146,6 +146,11 @@ func TestHandleHandoffContractAndSecurity(t *testing.T) {
 		if _, leaked := anc["failingChecks"]; leaked {
 			t.Fatalf("body=%s leaked failingChecks in unconfirmed anchors: %v", body, anc)
 		}
+		if strings.Contains(body, `"scope":"conversation"`) {
+			if md, _ := resp["markdown"].(string); strings.Contains(md, "FAIL TestHandleHandoff") {
+				t.Fatalf("body=%s leaked conversation verification failure into unconfirmed markdown: %q", body, md)
+			}
+		}
 		hp := resp["handoffPrompt"].(map[string]any)
 		if hp["zh"] != "" || hp["en"] != "" {
 			t.Fatalf("body=%s expected empty handoffPrompt, got %v", body, hp)

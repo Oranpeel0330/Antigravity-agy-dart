@@ -614,8 +614,14 @@ func (s *Service) handleHandoff(ctx context.Context, r *http.Request, data map[s
 		}
 	}
 
-	brief := handoff.BuildBrief(ctx, q, handoff.BriefOptions{
-		SessionID:             sess,
+	briefQ := q
+	briefSess := sess
+	if scope == "conversation" && !confirmedConv {
+		briefQ = store.Q{}
+		briefSess = ""
+	}
+	brief := handoff.BuildBrief(ctx, briefQ, handoff.BriefOptions{
+		SessionID:             briefSess,
 		Workspace:             effectiveCwd,
 		TranscriptPath:        txPath,
 		ConversationConfirmed: &briefConfirmed,
