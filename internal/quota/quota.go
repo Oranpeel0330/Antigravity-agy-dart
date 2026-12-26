@@ -315,6 +315,7 @@ type Fetcher struct {
 	gemini              *Pool
 	thirdParty          *Pool
 
+	resetGen uint64
 	inFlight *fetchCall
 }
 
@@ -375,6 +376,7 @@ func BuildQuotaEnv(baseEnv []string) []string {
 func (f *Fetcher) Reset() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.resetGen++
 	if f.authReset != nil {
 		f.authReset()
 	}
@@ -433,7 +435,7 @@ func (f *Fetcher) Fetch(ctx context.Context, refresh bool) (Snapshot, error) {
 			f.mu.Unlock()
 			return snap, nil
 		}
-		resetCrossed := hasResetBoundaryCrossed(f.gemini, f.fetchedAt, nowMs)
+		resetCrossed := hasResetBoundaryCrossed(f.gemini, f.fetchedAt, f.lastAttemptAt, nowMs)
 		if !resetCrossed {
 			gap := f.requiredGapLocked()
 			refTs := f.lastAttemptAt
@@ -450,15 +452,19 @@ func (f *Fetcher) Fetch(ctx context.Context, refresh bool) (Snapshot, error) {
 
 	call := &fetchCall{done: make(chan struct{})}
 	f.inFlight = call
+	gen := f.resetGen
 	f.mu.Unlock()
 
-	snap, err := f.executeOnce(ctx, refresh)
+	snap, err := f.executeOnce(ctx, refresh, gen)
 
 	f.mu.Lock()
+	if f.inFlight == call {
+		f.inFlight = nil
+	}
+	snap = f.buildSnapshotLocked()
 	call.snap = snap
 	call.err = err
 	close(call.done)
-	f.inFlight = nil
 	f.mu.Unlock()
 
 	return snap, err
@@ -505,8 +511,13 @@ func (f *Fetcher) requiredGapLocked() int64 {
 	}
 }
 
-func (f *Fetcher) executeOnce(ctx context.Context, isManual bool) (Snapshot, error) {
+func (f *Fetcher) executeOnce(ctx context.Context, isManual bool, gen uint64) (Snapshot, error) {
 	f.mu.Lock()
+	if f.resetGen != gen {
+		snap := f.buildSnapshotLocked()
+		f.mu.Unlock()
+		return snap, nil
+	}
 	f.lastAttemptAt = f.nowFn().UnixMilli()
 	binPath := f.binPath
 	if binPath == "" {
@@ -518,6 +529,11 @@ func (f *Fetcher) executeOnce(ctx context.Context, isManual bool) (Snapshot, err
 
 	if binPath == "" {
 		f.mu.Lock()
+		if f.resetGen != gen {
+			snap := f.buildSnapshotLocked()
+			f.mu.Unlock()
+			return snap, nil
+		}
 		f.manualOnly = false
 		f.status = "not_installed"
 		f.lastError = ""
@@ -539,6 +555,11 @@ func (f *Fetcher) executeOnce(ctx context.Context, isManual bool) (Snapshot, err
 		preflightCheckedFalse = pre.OK && !pre.Checked
 		if preflightCheckedFalse {
 			f.mu.Lock()
+			if f.resetGen != gen {
+				snap := f.buildSnapshotLocked()
+				f.mu.Unlock()
+				return snap, nil
+			}
 			f.manualOnly = true
 			if !isManual {
 				f.status = "unavailable"
@@ -556,6 +577,11 @@ func (f *Fetcher) executeOnce(ctx context.Context, isManual bool) (Snapshot, err
 			switch pre.Status {
 			case "not_installed":
 				f.mu.Lock()
+				if f.resetGen != gen {
+					snap := f.buildSnapshotLocked()
+					f.mu.Unlock()
+					return snap, nil
+				}
 				f.manualOnly = false
 				f.status = "not_installed"
 				f.lastError = ""
@@ -567,6 +593,11 @@ func (f *Fetcher) executeOnce(ctx context.Context, isManual bool) (Snapshot, err
 				return snap, nil
 			case "auth_required", "unavailable":
 				f.mu.Lock()
+				if f.resetGen != gen {
+					snap := f.buildSnapshotLocked()
+					f.mu.Unlock()
+					return snap, nil
+				}
 				f.manualOnly = false
 				f.status = "unavailable"
 				f.lastError = ""
@@ -584,6 +615,11 @@ func (f *Fetcher) executeOnce(ctx context.Context, isManual bool) (Snapshot, err
 				return snap, nil
 			default:
 				f.mu.Lock()
+				if f.resetGen != gen {
+					snap := f.buildSnapshotLocked()
+					f.mu.Unlock()
+					return snap, nil
+				}
 				f.status = "error"
 				f.consecutiveErrors++
 				if pre.IsTimeout {
@@ -614,6 +650,11 @@ func (f *Fetcher) executeOnce(ctx context.Context, isManual bool) (Snapshot, err
 
 	if parsed.OK {
 		f.mu.Lock()
+		if f.resetGen != gen {
+			snap := f.buildSnapshotLocked()
+			f.mu.Unlock()
+			return snap, nil
+		}
 		f.manualOnly = preflightCheckedFalse
 		f.status = "ok"
 		f.fetchedAt = parsed.FetchedAt
@@ -643,6 +684,11 @@ func (f *Fetcher) executeOnce(ctx context.Context, isManual bool) (Snapshot, err
 	isUnavailable := isAuthFailure || parsed.Status == "unavailable" || exitCode == 2 || IsUnavailableQuotaError(stdout) || IsUnavailableQuotaError(stderr)
 
 	f.mu.Lock()
+	if f.resetGen != gen {
+		snap := f.buildSnapshotLocked()
+		f.mu.Unlock()
+		return snap, nil
+	}
 	switch {
 	case isNotFound:
 		f.manualOnly = false
@@ -949,7 +995,7 @@ func hasActivePoolBucket(p *Pool) bool {
 	return (p.FiveHour != nil && !p.FiveHour.Disabled) || (p.Weekly != nil && !p.Weekly.Disabled)
 }
 
-func hasResetBoundaryCrossed(gemini *Pool, fetchedAt, nowMs int64) bool {
+func hasResetBoundaryCrossed(gemini *Pool, fetchedAt, lastAttemptAt, nowMs int64) bool {
 	if gemini == nil || fetchedAt <= 0 {
 		return false
 	}
@@ -957,7 +1003,7 @@ func hasResetBoundaryCrossed(gemini *Pool, fetchedAt, nowMs int64) bool {
 		if b == nil || b.Disabled {
 			continue
 		}
-		if b.ResetAtMs > 0 && nowMs >= b.ResetAtMs && fetchedAt < b.ResetAtMs {
+		if b.ResetAtMs > 0 && nowMs >= b.ResetAtMs && fetchedAt < b.ResetAtMs && lastAttemptAt < b.ResetAtMs {
 			return true
 		}
 	}

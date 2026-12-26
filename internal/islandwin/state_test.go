@@ -1017,3 +1017,44 @@ func TestApplySnapshotJSONNoMutationOnInvalid(t *testing.T) {
 		}
 	}
 }
+
+func TestQuotaManualOnlySuppressesResetCrossed(t *testing.T) {
+	rawLatched := `{"ok":true,"quota":{"available":true,"manualOnly":true,"refreshing":false,"fetchedAt":1790000000000,"gemini":{"fiveHour":{"remainingPct":50,"resetAtMs":1790000005000,"level":"ok"}}}}`
+	st := newTestState(defaultConfig(), testNowMs)
+	st.ShowQuota = true
+	if !st.ApplySnapshotJSON(rawLatched, 1790000000000).Applied {
+		t.Fatal("snapshot apply failed")
+	}
+	if !st.QuotaManualOnly || !st.ShouldShowQuotaRow() {
+		t.Fatalf("expected manualOnly quota row visible: %+v", st)
+	}
+	if st.CheckQuotaResetCrossed(1790000010000) {
+		t.Fatal("manualOnly=true from ApplySnapshotJSON must suppress reset-boundary refresh")
+	}
+
+	// ApplyQuotaJSON must preserve manualOnly on both available and unavailable objects.
+	st.ApplyQuotaJSON(map[string]any{"available": false, "manualOnly": true})
+	if !st.QuotaManualOnly {
+		t.Fatal("unavailable ApplyQuotaJSON dropped manualOnly=true")
+	}
+	st.ApplyQuotaJSON(map[string]any{
+		"available":  true,
+		"manualOnly": true,
+		"fetchedAt":  float64(1790000000000),
+		"gemini": map[string]any{
+			"fiveHour": map[string]any{"remainingPct": float64(50), "resetAtMs": float64(1790000005000), "level": "ok"},
+		},
+	})
+	if !st.QuotaManualOnly || st.CheckQuotaResetCrossed(1790000010000) {
+		t.Fatalf("manualOnly=true from ApplyQuotaJSON must suppress reset crossing: %+v", st)
+	}
+
+	// Clearing manualOnly restores normal reset-boundary triggering.
+	rawAuto := `{"ok":true,"quota":{"available":true,"manualOnly":false,"refreshing":false,"fetchedAt":1790000000000,"gemini":{"fiveHour":{"remainingPct":50,"resetAtMs":1790000005000,"level":"ok"}}}}`
+	if !st.ApplySnapshotJSON(rawAuto, 1790000000000).Applied {
+		t.Fatal("auto snapshot apply failed")
+	}
+	if st.QuotaManualOnly || !st.CheckQuotaResetCrossed(1790000010000) {
+		t.Fatalf("manualOnly=false should allow reset crossing: %+v", st)
+	}
+}

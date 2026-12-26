@@ -72,6 +72,7 @@ type parsedKeepalive struct {
 type parsedQuota struct {
 	isObj      bool
 	available  bool
+	manualOnly bool
 	refreshing bool
 	stale      bool
 	fetchedAt  float64
@@ -549,6 +550,12 @@ func (p *snapParser) parseQuota(q *parsedQuota) bool {
 				return false
 			}
 			q.available = isBool && b
+		case "manualOnly":
+			b, isBool, ok := p.readBoolOrSkip()
+			if !ok {
+				return false
+			}
+			q.manualOnly = isBool && b
 		case "refreshing":
 			b, isBool, ok := p.readBoolOrSkip()
 			if !ok {
@@ -1388,6 +1395,7 @@ func (s *IslandState) applyParsedStatusPrefs(st *parsedStatus, out *SnapshotAppl
 func (s *IslandState) applyParsedQuota(q *parsedQuota) {
 	if q.isObj && q.available && q.hasGemini {
 		s.QuotaAvailable = true
+		s.QuotaManualOnly = q.manualOnly
 		s.QuotaRefreshing = q.refreshing
 		s.QuotaStale = q.stale
 		s.QuotaFetchedAt = int64(q.fetchedAt)
@@ -1396,6 +1404,7 @@ func (s *IslandState) applyParsedQuota(q *parsedQuota) {
 		return
 	}
 	s.QuotaAvailable = false
+	s.QuotaManualOnly = q.isObj && q.manualOnly
 	s.QuotaRefreshing = q.isObj && q.refreshing
 	s.QuotaStale = false
 	s.QuotaFetchedAt = 0

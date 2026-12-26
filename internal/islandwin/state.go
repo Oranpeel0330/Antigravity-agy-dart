@@ -191,6 +191,7 @@ type IslandState struct {
 	TTLSyncedAtMs int64
 
 	QuotaAvailable   bool
+	QuotaManualOnly  bool
 	QuotaRefreshing  bool
 	QuotaStale       bool
 	QuotaFetchedAt   int64
@@ -399,6 +400,7 @@ func (s *IslandState) ApplyQuotaJSON(q map[string]any) {
 	gem, gemOK := jsonObject(q["gemini"])
 	if q != nil && jAsBool(q["available"], false) && gemOK {
 		s.QuotaAvailable = true
+		s.QuotaManualOnly = jAsBool(q["manualOnly"], false)
 		s.QuotaRefreshing = jAsBool(q["refreshing"], false)
 		s.QuotaStale = jAsBool(q["stale"], false)
 		s.QuotaFetchedAt = jAsInt64(q["fetchedAt"], 0)
@@ -407,6 +409,7 @@ func (s *IslandState) ApplyQuotaJSON(q map[string]any) {
 		return
 	}
 	s.QuotaAvailable = false
+	s.QuotaManualOnly = q != nil && jAsBool(q["manualOnly"], false)
 	s.QuotaRefreshing = jAsBool(q["refreshing"], false)
 	s.QuotaStale = false
 	s.QuotaFetchedAt = 0
@@ -453,7 +456,7 @@ func quotaBucket(v any) (pct int, resetAtMs int64, level string) {
 // CheckQuotaResetCrossed reports (at most once per 3 minutes) that a quota
 // reset time passed since the quota was fetched, so the host refreshes it.
 func (s *IslandState) CheckQuotaResetCrossed(nowMs int64) bool {
-	if s.IsDemoMode || !s.ShouldShowQuotaRow() || s.QuotaRefreshing {
+	if s.IsDemoMode || !s.ShouldShowQuotaRow() || s.QuotaRefreshing || s.QuotaManualOnly {
 		return false
 	}
 	crossed := (s.Quota5hResetAtMs > 0 && nowMs >= s.Quota5hResetAtMs && s.QuotaFetchedAt > 0 && s.QuotaFetchedAt < s.Quota5hResetAtMs) ||

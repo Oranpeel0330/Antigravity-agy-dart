@@ -696,3 +696,132 @@ func TestManualOnlyLatchPreservedAcrossTransientErrors(t *testing.T) {
 		t.Fatalf("expected manual recovery to clear manualOnly, got %+v", s4)
 	}
 }
+
+func TestCompletedFetchReportsNotRefreshing(t *testing.T) {
+	ctx := context.Background()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	f := NewFetcher(WithBinaryPath("/fake/agy"), WithRunner(func(context.Context, string, []string, []string) (string, string, int, error) {
+		close(started)
+		<-release
+		return sampleUsageJSON, "", 0, nil
+	}))
+	resCh := make(chan Snapshot, 2)
+	go func() {
+		s, err := f.Fetch(ctx, false)
+		if err != nil {
+			t.Errorf("initiator err: %v", err)
+		}
+		resCh <- s
+	}()
+	<-started
+	go func() {
+		s, err := f.Fetch(ctx, false)
+		if err != nil {
+			t.Errorf("waiter err: %v", err)
+		}
+		resCh <- s
+	}()
+	if !f.Snapshot(ctx).Refreshing {
+		t.Fatal("expected Snapshot().Refreshing=true while fetch in flight")
+	}
+	close(release)
+	for i := 0; i < 2; i++ {
+		got := <-resCh
+		if !got.Available || got.Refreshing {
+			t.Fatalf("completed Fetch snapshot must have Available=true Refreshing=false, got %+v", got)
+		}
+	}
+	if after := f.Snapshot(ctx); after.Refreshing {
+		t.Fatalf("Snapshot() after completion must have Refreshing=false, got %+v", after)
+	}
+}
+
+func TestResetBoundaryRespectsErrorBackoffAfterFailure(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 9, 11, 58, 0, 0, time.UTC)
+	calls := 0
+	f := NewFetcher(
+		WithBinaryPath("/fake/agy"),
+		WithClock(func() time.Time { return now }),
+		WithErrorBackoff(60*time.Second),
+		WithRunner(func(context.Context, string, []string, []string) (string, string, int, error) {
+			calls++
+			if calls == 1 {
+				return sampleUsageJSON, "", 0, nil
+			}
+			return "", "", -1, context.DeadlineExceeded
+		}),
+	)
+	first, err := f.Fetch(ctx, false)
+	if err != nil || !first.Available {
+		t.Fatalf("seed failed: %+v %v", first, err)
+	}
+	now = now.Add(121 * time.Second)
+	stale, err := f.Fetch(ctx, false)
+	if err != nil || calls != 2 || !stale.Stale || stale.Status != "stale" || stale.Error != "timeout" {
+		t.Fatalf("boundary attempt mismatch: calls=%d stale=%+v err=%v", calls, stale, err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := f.Fetch(ctx, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("immediate post-failure polls bypassed backoff: calls=%d want 2", calls)
+	}
+	now = now.Add(60 * time.Second)
+	if _, err := f.Fetch(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 3 {
+		t.Fatalf("expected retry after errorBackoff elapsed: calls=%d want 3", calls)
+	}
+}
+
+type memCacheStore struct {
+	saves int
+	clear int
+}
+
+func (m *memCacheStore) Load(context.Context) (*PersistedCache, error) { return nil, nil }
+func (m *memCacheStore) Save(context.Context, PersistedCache) error    { m.saves++; return nil }
+func (m *memCacheStore) Clear(context.Context) error                   { m.clear++; return nil }
+
+func TestResetDuringInFlightDoesNotRepopulateState(t *testing.T) {
+	ctx := context.Background()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	cs := &memCacheStore{}
+	f := NewFetcher(
+		WithBinaryPath("/fake/agy"),
+		WithCacheStore(cs),
+		WithRunner(func(context.Context, string, []string, []string) (string, string, int, error) {
+			close(started)
+			<-release
+			return sampleUsageJSON, "", 0, nil
+		}),
+	)
+	done := make(chan Snapshot, 1)
+	go func() {
+		s, err := f.Fetch(ctx, false)
+		if err != nil {
+			t.Errorf("fetch err: %v", err)
+		}
+		done <- s
+	}()
+	<-started
+	f.Reset()
+	close(release)
+	got := <-done
+	after := f.Snapshot(ctx)
+	if got.Available || got.Refreshing || got.Status != "idle" {
+		t.Fatalf("post-reset completed fetch leaked state: %+v", got)
+	}
+	if after.Available || after.Refreshing || after.Status != "idle" || after.FetchedAt != 0 {
+		t.Fatalf("Reset() state repopulated by late completion: %+v", after)
+	}
+	if cs.saves != 0 || cs.clear != 0 {
+		t.Fatalf("late completion mutated cacheStore after Reset(): saves=%d clear=%d", cs.saves, cs.clear)
+	}
+}

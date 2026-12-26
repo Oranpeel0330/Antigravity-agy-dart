@@ -1226,6 +1226,9 @@ func (h *IslandHost) requestQuotaRefresh(reason string) {
 	if h.state.IsDemoMode || h.net == nil || h.state.QuotaRefreshing {
 		return
 	}
+	if reason != "manual" && h.state.QuotaManualOnly {
+		return
+	}
 	h.state.QuotaRefreshing = true
 	h.renderAndPresent()
 	h.postAPI("/api/quota", map[string]any{"refresh": true, "reason": reason}, 18000, func(res map[string]any) {

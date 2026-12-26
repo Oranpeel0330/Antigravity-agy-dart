@@ -1289,6 +1289,9 @@ func (s *Service) handleQuota(ctx context.Context, _ *http.Request, data map[str
 	if err != nil {
 		return nil, err
 	}
+	if strField(data, "reason") == "reset_crossed" {
+		refresh = false
+	}
 	snap, err := s.deps.Quota.Fetch(ctx, refresh)
 	if err != nil {
 		return nil, err
