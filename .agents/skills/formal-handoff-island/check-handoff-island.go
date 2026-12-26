@@ -77,6 +77,7 @@ package sidecar
 import (
 	"agy-dart/internal/identity"
 	iw "agy-dart/internal/islandwin"
+	"agy-dart/internal/sqlite"
 	"agy-dart/internal/store"
 	"bytes"
 	"encoding/json"
@@ -102,6 +103,16 @@ func TestFormalHandoffIsland(t *testing.T) {
 		if _, err := db.IndexContent(store.IndexInput{SessionID: identity.SessionID(id), Kind: "file", Label: label, Content: label}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// An app-only fixture or a timestamp tie can hide cross-session fallback.
+	// Make the newest checkpoint belong to the attached conversation.
+	fixture, err := sqlite.Open(db.DBPath(), sqlite.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fixture.Close()
+	if _, err := fixture.Exec("UPDATE session_checkpoints SET updated_ts = CASE WHEN session_id = ? THEN 2 ELSE 1 END", a); err != nil {
+		t.Fatal(err)
 	}
 	type M = map[string]any
 	post := func(t *testing.T, p M) (M, string) {
@@ -147,8 +158,13 @@ func TestFormalHandoffIsland(t *testing.T) {
 	}
 	for _, scope := range []string{"app", " SESSION "} {
 		snap, raw := post(t, M{"scope": scope, "mode": "agent", "conversationId": a, "conversationConfirmed": true, "includeHandoffPrompt": true})
-		if !strings.Contains(raw, appMarker) || strings.Contains(raw, marker) || strings.Contains(raw, otherMarker) || snap["scope"] != "app" || snap["sessionId"] != "app" || snap["confirmedConversation"] != false || snap["anchors"].(M)["confirmed"] != false || snap["handoffPrompt"].(M)["en"] != "" || snap["handoffPrompt"].(M)["zh"] != "" {
-			t.Fatalf("app scope: %+v", snap)
+		appBrief := snap["brief"].(M)
+		checkpoint := appBrief["checkpoint"].(M)["modifiedFiles"]
+		sources := appBrief["recentSources"].([]any)
+		if !reflect.DeepEqual(checkpoint, []any{"CP_" + appMarker + ".go"}) ||
+			len(sources) != 1 || sources[0].(M)["label"] != appMarker ||
+			strings.Contains(raw, marker) || strings.Contains(raw, otherMarker) || snap["scope"] != "app" || snap["sessionId"] != "app" || snap["confirmedConversation"] != false || snap["anchors"].(M)["confirmed"] != false || snap["handoffPrompt"].(M)["en"] != "" || snap["handoffPrompt"].(M)["zh"] != "" {
+			t.Errorf("AppScopeIsAggregate scope=%q: %+v", scope, snap)
 		}
 	}
 	const prompt, brief, compact = iw.FlashButtonCopyPrompt, iw.FlashButtonCopyBrief, iw.FlashButtonCopyCompact

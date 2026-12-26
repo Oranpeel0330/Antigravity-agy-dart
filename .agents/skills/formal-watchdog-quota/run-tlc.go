@@ -14,6 +14,9 @@ import (
 type guard struct{ config, name, property, defect string }
 
 var guards = []guard{
+	{"Quota", "CheckGeneration", "LateResultCannotRepopulate", ""},
+	{"Integration", "CheckIslandLatch", "LatchedIslandSkipsReset", "D1"},
+	{"Cache", "BoundOrder", "OrderMatchesCache", ""},
 	{"Quota", "JoinFlight", "AtMostOneQuotaFlight", ""},
 	{"Quota", "HonorLatch", "LatchedAutoNeverExecutesUsage", ""},
 	{"Quota", "PreserveLatch", "TransientFailurePreservesLatch", ""},
@@ -75,30 +78,15 @@ func check(jar, tmp, cfg string, g guard, current bool) bool {
 	label := cfg
 	if g.name != "" {
 		label += "-" + g.name
-		// For current runs all known product deviations are enabled together.
-		// Check one obligation per run so an earlier violation cannot mask it.
-		for _, candidate := range guards {
-			if (current && candidate.defect != "") || (!current && candidate.name == g.name) {
-				config = strings.ReplaceAll(config, "    "+candidate.name+" = TRUE", "    "+candidate.name+" = FALSE")
-			}
-		}
-		if current {
-			label += "-current"
-			lines := []string{}
-			for _, line := range strings.Split(config, "\n") {
-				if (strings.HasPrefix(line, "INVARIANT ") || strings.HasPrefix(line, "PROPERTY ")) && !strings.HasSuffix(line, " "+g.property) {
-					continue
-				}
-				lines = append(lines, line)
-			}
-			config = strings.Join(lines, "\n")
-		}
+		config = strings.ReplaceAll(config, "    "+g.name+" = TRUE", "    "+g.name+" = FALSE")
+	} else if current {
+		label += "-current"
 	}
 	fmt.Println("===", label)
 	if err = os.WriteFile(filepath.Join(tmp, label+".cfg"), []byte(config), 0600); err != nil {
 		panic(err)
 	}
-	args := []string{"-XX:+UseParallelGC", "-cp", jar, "tlc2.TLC", "-workers", "1", "-metadir", "states-" + label, "-config", label + ".cfg"}
+	args := []string{"-XX:+UseParallelGC", "-Djava.io.tmpdir=" + tmp, "-cp", jar, "tlc2.TLC", "-workers", "1", "-metadir", "states-" + label, "-config", label + ".cfg"}
 	if *coverage > 0 {
 		args = append(args, "-coverage", fmt.Sprint(*coverage))
 	}
@@ -115,7 +103,7 @@ func check(jar, tmp, cfg string, g guard, current bool) bool {
 	if g.name == "RouteExhaustion" {
 		hit = strings.Contains(out, "Temporal properties were violated") && strings.Contains(out, "counter-example")
 	}
-	if current || !hit || !clean {
+	if !hit || !clean {
 		fmt.Print(out)
 	}
 	if err == nil || !hit || !clean {
@@ -128,7 +116,7 @@ func check(jar, tmp, cfg string, g guard, current bool) bool {
 
 func run() int {
 	jar := flag.String("jar", os.Getenv("TLA2TOOLS_JAR"), "path to tla2tools.jar")
-	current := flag.Bool("current", false, "require the five Batch 4 counterexamples")
+	current := flag.Bool("current", false, "check all properties against the current product guards")
 	mutants := flag.Bool("mutants", false, "require every broken guard to fail")
 	flag.Parse()
 	if *jar == "" {
@@ -157,18 +145,15 @@ func run() int {
 		}
 	}
 	ok := true
-	if *current || *mutants {
+	if *mutants {
 		for _, g := range guards {
-			if *current && g.defect == "" {
-				continue
-			}
-			if !check(abs, tmp, g.config, g, *current) {
+			if !check(abs, tmp, g.config, g, false) {
 				ok = false
 			}
 		}
 	} else {
 		for _, config := range []string{"Quota", "Integration", "Watchdog", "Cache"} {
-			if !check(abs, tmp, config, guard{}, false) {
+			if !check(abs, tmp, config, guard{}, *current) {
 				ok = false
 			}
 		}

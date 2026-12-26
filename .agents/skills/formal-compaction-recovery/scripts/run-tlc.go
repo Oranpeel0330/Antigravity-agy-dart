@@ -108,6 +108,7 @@ func runTLC(workDir, jarPath, cfgName, workers string) tlcResult {
 	metaDir := filepath.Join(workDir, "states-"+cfgName)
 	args := []string{
 		"-XX:+UseParallelGC",
+		"-Djava.io.tmpdir=" + workDir,
 		"-cp", jarPath,
 		"tlc2.TLC",
 		"-workers", workers,
@@ -125,13 +126,16 @@ func runTLC(workDir, jarPath, cfgName, workers string) tlcResult {
 		die(fmt.Sprintf("java did not start (%v); TLC needs Java 11 or newer on PATH", err))
 	}
 	out := string(outBytes)
+	if strings.Contains(out, "Warning:") || strings.Contains(out, "Warnings:") {
+		return tlcResult{out: out}
+	}
 	violated := ""
 	if m := violatedRe.FindStringSubmatch(out); len(m) >= 2 {
 		violated = m[1]
 	}
 	return tlcResult{
 		out:      out,
-		passed:   err == nil && !strings.Contains(out, "Warning:") && strings.Contains(out, "Model checking completed. No error has been found."),
+		passed:   err == nil && strings.Contains(out, "Model checking completed. No error has been found."),
 		violated: violated,
 	}
 }
@@ -181,9 +185,12 @@ func run() int {
 	flag.StringVar(&jarPath, "jar", defaultJarPath(), "path to tla2tools.jar (or set TLA2TOOLS_JAR / TLA2TOOLS)")
 	flag.BoolVar(&mutants, "mutants", false, "check every broken variant; each must violate its property")
 	flag.StringVar(&breakGuard, "break", "", "check one broken variant (Guard = FALSE) and print its trace")
-	flag.BoolVar(&current, "current", false, "run CompactionRecoveryCurrent.cfg and reproduce both ad436dc worker violations")
+	flag.BoolVar(&current, "current", false, "check current hook and recovery configurations")
 	flag.StringVar(&specDir, "spec-dir", filepath.Join(".agents", "skills", "formal-compaction-recovery", "spec"), "directory containing CompactionRecovery.tla and .cfg files")
 	flag.Parse()
+	if (current && (mutants || breakGuard != "")) || (mutants && breakGuard != "") {
+		die("choose only one of --current, --mutants, --break")
+	}
 
 	if strings.TrimSpace(jarPath) == "" {
 		die("give the TLC jar with --jar <path to tla2tools.jar>, TLA2TOOLS_JAR, or TLA2TOOLS")
@@ -224,36 +231,6 @@ func run() int {
 
 	code := 0
 	switch {
-	case current:
-		fmt.Println("=== CompactionRecoveryCurrent.cfg (ad436dc hook lifecycle)")
-		res := runTLC(workDir, absJar, "CompactionRecoveryCurrent.cfg", "1")
-		fmt.Println(strings.TrimRight(res.out, "\r\n"))
-		if !res.passed || (*coverage > 0 && !checkCoverage(res.out)) {
-			code = 1
-		}
-		if code == 0 {
-			fmt.Println("\nPASS: TLC found no violation in CompactionRecoveryCurrent.cfg")
-		} else {
-			fmt.Printf("\nFAIL: CompactionRecoveryCurrent.cfg violated %s\n", res.violated)
-		}
-		// Check the same production transitions twice so the first defect cannot mask the second.
-		raw, err := os.ReadFile(filepath.Join(workDir, "RecoveryCurrent.cfg"))
-		if err != nil {
-			die(err.Error())
-		}
-		for _, want := range []string{"WorkerCannotRewindPrimary", "WorkerCannotTriggerPrimaryCompaction"} {
-			cfg := strings.Split(string(raw), "INVARIANTS")[0] + "INVARIANT " + want + "\nCHECK_DEADLOCK FALSE\n"
-			if err := os.WriteFile(filepath.Join(workDir, want+".cfg"), []byte(cfg), 0644); err != nil {
-				die(err.Error())
-			}
-			r := runTLC(workDir, absJar, want+".cfg", "1")
-			fmt.Println(r.out)
-			if r.violated != want {
-				code = 1
-			} else {
-				fmt.Println("D5 CAUGHT", want)
-			}
-		}
 	case breakGuard != "":
 		fmt.Printf("=== broken variant: %s = FALSE (must violate %s)\n", breakGuard, guards[breakGuard])
 		res := runTLC(workDir, absJar, brokenCfg(workDir, breakGuard), "1")
@@ -290,7 +267,11 @@ func run() int {
 			fmt.Println("\nFAIL: a broken variant slipped through; the spec no longer tests that guard")
 		}
 	default:
-		for _, cfg := range []string{"CompactionRecovery.cfg", "CompactionRecoveryDeep.cfg", "Recovery.cfg"} {
+		configs := []string{"CompactionRecovery.cfg", "CompactionRecoveryDeep.cfg", "Recovery.cfg"}
+		if current {
+			configs = []string{"CompactionRecoveryCurrent.cfg", "RecoveryCurrent.cfg"}
+		}
+		for _, cfg := range configs {
 			fmt.Println("=== " + cfg)
 			res := runTLC(workDir, absJar, cfg, "auto")
 			fmt.Println(strings.TrimRight(res.out, "\r\n"))

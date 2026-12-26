@@ -1,6 +1,6 @@
 ----------------------------- MODULE Watchdog -----------------------------
 EXTENDS Naturals
-CONSTANTS Serialize, CompareLease, CheckSnooze, Revalidate, SkipCompact,
+CONSTANTS BoundOrder, Serialize, CompareLease, CheckSnooze, Revalidate, SkipCompact,
           PreserveBlocked, RouteExhaustion, MatchClear, ReuseTick, ExpireNegative, RequireFull, PersistPost
 VARIABLE w
 
@@ -15,7 +15,7 @@ Init ==
          reason |-> "", used |-> used, previous |-> used, claimed |-> FALSE,
          pending |-> FALSE, busy |-> FALSE, changedSend |-> FALSE,
          owed |-> FALSE, alerted |-> FALSE, tokens |-> TRUE, clearedFresh |-> FALSE,
-         cache |-> "empty", checkedAt |-> 0, alertCheckedAt |-> 0, now |-> 1,
+         cache |-> "empty", order |-> 0, checkedAt |-> 0, alertCheckedAt |-> 0, now |-> 1,
          compact |-> FALSE, guardGen |-> 0, erased |-> FALSE, probe |-> "", wrongHit |-> FALSE]
 BeginTick ==
     /\ w.pc = "ready"
@@ -62,7 +62,8 @@ Route ==
     /\ w' = [w EXCEPT !.alerted = RouteExhaustion, !.pc = "publish"]
 Lookup ==
     /\ w.pc = "lookup"
-    /\ w' = [w EXCEPT !.pc = "read", !.guardGen = w.generation]
+    /\ w' = [w EXCEPT !.pc = IF w.phase = "idle" /\ w.generation = w.observed
+                              THEN "read" ELSE "publish", !.guardGen = w.generation]
 ReadTail ==
     /\ w.pc = "read"
     /\ \E result \in {"resolveError","tailError","negative","postCompact"}:
@@ -79,13 +80,15 @@ ClearCompactedContext ==
 Claim ==
     /\ w.pc = "claim" /\ ~w.busy /\ ~w.claimed
     /\ w' = [w EXCEPT !.claimed = TRUE, !.busy = TRUE, !.pc = "send"]
+\* Transcript I/O and host Metadata can yield after Lookup. Revalidate
+\* represents the last check before Send, including rollback on mismatch.
 CompleteSend ==
     /\ w.pc = "send"
     /\ \E outcome \in {"suppressed","failed","sent"}:
        LET changed == w.phase # "idle" \/ w.generation # w.observed
            attempt == outcome # "suppressed" /\ ~(Revalidate /\ changed)
            success == attempt /\ outcome = "sent"
-           rollback == attempt /\ outcome = "failed"
+           rollback == (attempt /\ outcome = "failed") \/ (changed /\ Revalidate)
        IN w' = [w EXCEPT !.pc = "publish", !.busy = FALSE, !.claimed = ~rollback,
                 !.cache = IF rollback THEN "empty" ELSE @, !.changedSend = attempt /\ changed,
                 !.used = IF success THEN @+1 ELSE @, !.pending = success]
@@ -113,7 +116,7 @@ ExhaustedEligibleSessionEventuallyAlerts == w.owed ~> w.alerted
 CacheInit == Init /\ w.phase = "idle" /\ w.used = 0
 SeedBlocked ==
     /\ w.pc = "ready"
-    /\ w' = [w EXCEPT !.pc = "probe", !.cache = "blocked", !.checkedAt = 1, !.alertCheckedAt = 1]
+    /\ w' = [w EXCEPT !.pc = "probe", !.cache = "blocked", !.order = 1, !.checkedAt = 1, !.alertCheckedAt = 1]
 NextTick ==
     /\ w.pc = "probe" /\ w.now < 3
     /\ w' = [w EXCEPT !.now = @+1]
@@ -135,13 +138,20 @@ Remember ==
            keep == alert /\ PreserveBlocked /\ w.cache \in {"blocked","negative"}
            entry == IF keep THEN w.cache ELSE IF post THEN "post" ELSE
                     IF alert THEN "alertOnly" ELSE "negative"
-       IN w' = [w EXCEPT !.cache = entry, !.pc = "probe", !.alertCheckedAt = w.now,
+       IN w' = [w EXCEPT !.cache = entry, !.pc = "probe",
+                !.order = IF w.cache = "empty" THEN @+1 ELSE @, !.alertCheckedAt = w.now,
                 !.checkedAt = IF keep THEN @ ELSE w.now,
                 !.erased = alert /\ w.cache = "blocked" /\ entry # "blocked"]
 ColdCache ==
     /\ w.pc = "ready"
     /\ w' = [w EXCEPT !.pc = "probe"]
-CacheNext == SeedBlocked \/ NextTick \/ Probe \/ Remember \/ ColdCache
+\* A failed ping deletes its negative guard before a retry on this anchor.
+DeleteOnFailure ==
+    /\ w.pc = "probe" /\ w.cache = "negative"
+    /\ w' = [w EXCEPT !.cache = "empty", !.order = IF BoundOrder THEN 0 ELSE @,
+             !.checkedAt = 0, !.alertCheckedAt = 0]
+OrderMatchesCache == w.order = (IF w.cache = "empty" THEN 0 ELSE 1)
+CacheNext == DeleteOnFailure \/ SeedBlocked \/ NextTick \/ Probe \/ Remember \/ ColdCache
 CacheSpec == CacheInit /\ [][CacheNext]_w
 AlertOnlyCannotEraseFullBlocked == ~w.erased
 SameTickNegativeReused == w.cache = "negative" /\ w.checkedAt = w.now => w.pc # "io"

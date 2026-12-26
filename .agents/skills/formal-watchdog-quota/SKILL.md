@@ -5,9 +5,9 @@ description: "Check watchdog tick, lease retirement, keepalive, short-cliff cach
 
 # Watchdog and quota
 
-Sync commit: `ad436dc`
+Sync commit: `fca1bb8`
 
-This is the first audited production baseline. D1, D2, D3, D4 and D6 remain open. The reference configurations express the required behavior. The production run reproduces all five deviations. Use the Go driver as the product gate. It must return failure until the product satisfies the contracts.
+`e714d72` and `05e1a44` fixed D1–D3, D6, the pre-dispatch D4 case, quota reset generation and cache order cleanup. `fca1bb8` closes the later D4 window during host metadata lookup. The reference and `--current` runs check the same four configurations with all guards enabled.
 
 ## Run from the module root
 
@@ -21,14 +21,14 @@ go run .agents/skills/formal-watchdog-quota/check-watchdog-quota.go --break-latc
 go run .agents/skills/formal-watchdog-quota/check-watchdog-quota.go
 ```
 
-TLC uses temporary copies. Coverage counts all successors, including revisits. Require no warnings and no zero-hit entries in the reference run. The 19 mutants must each violate the named property. The only temporal property is the exhaustion obligation. The current run switches all five deviations on and checks each separately to avoid masking. Exit 0 in this mode means the five counterexamples were found. Read traces with `/statechart`.
+TLC uses temporary copies. Coverage counts all successors, including revisits. Require no warnings and no zero-hit entries in the reference run. The 22 mutants must each violate the named property. The only temporal property is the exhaustion obligation. Current mode requires a clean pass. Only `--mutants` disables a guard. Read traces with `/statechart`.
 
 | Configuration | Generated | Distinct | Coverage entries | Purpose |
 |---|---:|---:|---:|---|
-| Quota | 18,618 | 9,919 | 17 | Direct manual and automatic calls, joins, cache and reset |
-| Integration | 79 | 76 | 13 | Manual success followed by a background island reset |
-| Watchdog | 2,520 | 1,585 | 17 | Tick, conflicting lease generations, alert and send |
-| Cache | 191 | 82 | 6 | Synthetic blocked entry and negative cache reuse |
+| Quota | 14,809 | 7,755 | 18 | Direct manual and automatic calls, joins, cache and reset |
+| Integration | 90 | 78 | 13 | Manual success followed by a background island reset |
+| Watchdog | 2,336 | 1,457 | 17 | Tick, conflicting lease generations, alert and send |
+| Cache | 223 | 88 | 7 | Synthetic blocked entry and negative cache reuse |
 
 ## Product evidence
 
@@ -36,18 +36,18 @@ The standalone driver runs `go test -overlay` using temporary SQLite databases, 
 
 | Finding and property | Reproduction at the sync commit | Why it matters |
 |---|---|---|
-| D1 `NoBackgroundOriginBypassesLatch` | In `internal/islandwin/state.go`, apply a post-flight legacy CLI snapshot and call `CheckQuotaResetCrossed`. A direct poll leaves the usage count at one. Replay the Windows `refresh:true`, `reason:reset_crossed` payload through `internal/sidecar/service.go`'s `handleQuota`. The count rises to two. | A background reset performs a manual-only probe. |
-| D2 `ResetBoundaryDoesNotBypassFailureBackoffRepeatedly` | In `internal/quota/quota.go`, fetch before noon, cross the reset, time out and immediately poll twice. `hasResetBoundaryCrossed` still uses the previous successful timestamp. The runner executes four times in total, where two are allowed. | Repeated polls can defeat error backoff. |
-| D3 `CompletedSnapshotIsNotRefreshing` | `executeOnce` builds a snapshot before `Fetch` clears the flight. A completed fetch returns true for refreshing and immediate `Snapshot` returns false. | A completed callback can leave the row busy. |
-| D4 `NoAutomaticSendOnChangedLease` | Plan a stopped idle lease with `internal/watchdog/plan.go`'s `planKeepalive`, persist a newer LLMInflight lease, then call `applyKeepalive` in `monitor.go`. One automatic send reaches the fake host. | The ping can interrupt a new turn. |
-| D6 `ExhaustedEligibleSessionEventuallyAlerts` | Enable the remote event, set 150,000 tokens and two uses out of two, verify `internal/keepalive/keepalive.go` returns Exhausted, then tick three times. Zero exhaustion alerts arrive. `planKeepalive` discards non-Fire decisions. | The user misses pre-expiry advice. |
+| D1 `NoBackgroundOriginBypassesLatch`, `LatchedIslandSkipsReset` | Both island parsers retain `manualOnly`. A visible latched row skips reset. Replay a stale `refresh:true` request independently. `handleQuota` forces `reset_crossed` through automatic gating, keeping the usage count at one. | A background request must respect the latch. |
+| D2 `ResetBoundaryDoesNotBypassFailureBackoffRepeatedly` | Fetch before noon, cross reset, time out and immediately poll twice. `hasResetBoundaryCrossed` requires both the fetch and last attempt to precede reset. Expect two calls total. | Polling must respect error backoff. |
+| D3 `CompletedSnapshotIsNotRefreshing` | `Fetch` clears its flight before building the returned snapshot. Check both the reply and immediate snapshot. | The row must leave the busy state. |
+| D4 `NoAutomaticSendOnChangedLease` | `applyKeepalive` rejects a lease already changed to `LLMInflight`. In `changedDuringMetadata`, the fake host commits the same change during metadata lookup. The final persisted lease check before `Host.Send` must abort, roll back the claim and send zero pings. | A ping can interrupt a new turn. |
+| D6 `ExhaustedEligibleSessionEventuallyAlerts` | `plan` routes enabled exhaustion events to `applyKeepaliveExhausted`. With 150,000 tokens and two uses out of two, check notification delivery, deduplication by idle anchor and post-compact suppression. | Users need pre-expiry advice without repeated pings. |
 
-The Windows transport boundary is checked against the reset caller and payload in `internal/islandwin/host_windows.go`. The driver replays that payload after a real state transition. It does not run the native window or network loop. If that boundary changes, inspect the new mapping before interpreting D1. Three silent ticks are finite evidence. TLC checks the temporal obligation separately under fair dispatch for a stable eligible session with a healthy notifier.
+The Windows transport check inspects `host_windows.go` and exercises the real state and sidecar handler independently. It omits the native event loop. Three ticks give finite evidence. TLC checks the temporal obligation under fair dispatch for a stable eligible session with a healthy notifier.
 
 ## Bounds and maintenance
 
-- `Quota.tla` models one Fetcher, at most two starts, one racing joiner and one reset. Three time buckets represent the pre-reset interval, an immediate crossed boundary and elapsed cooldowns. It projects the usable Gemini pool onto presence and fetched time. It omits exact millisecond backoff arithmetic, third-party decoding and disk failures. Reset clears memory without cancelling an executing call. Check `Fetch`, `Reset`, `requiredGapLocked`, `executeOnce` and `buildSnapshotLocked` after changes. Direct controls cover `AtMostOneQuotaFlight`, `LatchedAutoNeverExecutesUsage`, `TransientFailurePreservesLatch` and `CheckedSuccessRestoresAuto`.
-- `Integration.tla` reuses quota gates and tracks origin separately from the manual flag. A periodic post-flight snapshot isolates the reset case from D3. Review `snapshot_json.go`, `ApplyQuotaJSON`, the Windows caller and the sidecar together.
-- `Watchdog.tla` projects one conversation and anchor, two generations, one tick with a concurrent waiter, and one retirement retry. It abstracts timer, policy, token, sleep, pending acknowledgement and cooldown thresholds into decision classes. Snooze is checked at planning. Host suppression retains the claim, failure rolls it back and success consumes budget. Lease freshness must hold at send and at token clearing. A detected compact must skip the claim. Compare `Tick`, `applyCASLease`, `applyKeepalive`, `clearCompactedContext`, `Resolve` and `Decide` on changes.
-- The cache partition checks one key over three timestamps. Only this partition seeds a full blocked entry, as in `internal/watchdog/compact_guard_test.go`. Production `evaluateShortCliffGuard` detects post-compaction. Full negatives expire across ticks, alert-only entries cannot answer full probes or erase a full block, and post-compaction persists. FIFO eviction and overlapping I/O for different keys are outside these bounds.
+- `Quota.tla` models one Fetcher, at most two starts, one racing joiner and one reset. Three time buckets represent the pre-reset interval, an immediate crossed boundary and elapsed cooldowns. It projects the usable Gemini pool onto presence and fetched time. It omits exact millisecond backoff arithmetic, third-party decoding and disk failures. `Reset` advances `resetGen` without cancelling a flight. `CheckGeneration` rejects late memory updates (`LateResultCannotRepopulate`). A cache save already authorized before reset can still finish. Check `Fetch`, `Reset`, `requiredGapLocked`, `executeOnce` and `buildSnapshotLocked` after changes. Direct controls cover `AtMostOneQuotaFlight`, `LatchedAutoNeverExecutesUsage`, `TransientFailurePreservesLatch` and `CheckedSuccessRestoresAuto`.
+- `Integration.tla` reuses quota gates and tracks origin separately from the manual flag. A periodic post-flight snapshot isolates the reset case from D3. A stale UI exercises the independent sidecar check. Review `snapshot_json.go`, `ApplyQuotaJSON`, the Windows caller and the sidecar together.
+- `Watchdog.tla` projects one conversation and anchor, two generations, one tick with a concurrent waiter, and one retirement retry. It abstracts timer, policy, token, sleep, pending acknowledgement and cooldown thresholds into decision classes. Snooze is checked at planning. Host suppression retains the claim, failure rolls it back and success consumes budget. Lease freshness must hold at send and at token clearing. `CompleteSend` models the final lease check and dispatch as one step. It does not model a storage update between that check and entry into the host API. A detected compact must skip the claim. Compare `Tick`, `applyCASLease`, `applyKeepalive`, `clearCompactedContext`, `Resolve` and `Decide` on changes.
+- The cache partition checks one key over three timestamps. Only this partition seeds a full blocked entry, as in `internal/watchdog/compact_guard_test.go`. Production `evaluateShortCliffGuard` detects post-compaction. Full negatives expire across ticks, alert-only entries cannot answer full probes or erase a full block, and post-compaction persists. `DeleteOnFailure` models removal of a negative entry before retry. `OrderMatchesCache` requires one order slot per live key and none for a deleted key. The Go driver runs the bounded order regression. Multi-key FIFO eviction and overlapping I/O remain outside TLC.
 - After a repair, confirm the corresponding Go failure disappears and the reference mutant still fails. Update the production guard mapping and copy the new counts only after checking source and traces. Preserve the strict property if the counterexample still replays.

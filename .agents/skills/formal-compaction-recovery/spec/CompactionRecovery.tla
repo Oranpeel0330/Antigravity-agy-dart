@@ -4,7 +4,7 @@
 (* post-compact anchor deduplication, read-cache invalidation, and         *)
 (* ctx_resume recovery path.                                               *)
 (*                                                                         *)
-(* Covered Go code (sync commit 97cd72d):                                  *)
+(* Covered Go code (sync commit fca1bb8):                                  *)
 (*   - internal/hooks/pre_invocation.go (Gate, Fast, Slow,                 *)
 (*     isValidAnchorInvocation, isPendingSlashCompact, isPrimaryConv,      *)
 (*     isKeepaliveTurn, KeyCompactInvalidated, KeyCompactAnchorInjected,   *)

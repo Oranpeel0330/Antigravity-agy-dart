@@ -124,11 +124,13 @@ func TestFormalIsland(t *testing.T) {
 	if _, err = f.Fetch(ctx, false); err != nil || calls != 1 {
 		t.Fatal("automatic gate failed", err, calls)
 	}
-	if st.CheckQuotaResetCrossed(now.UnixMilli()) {
-		service := Service{deps: ServiceDeps{Quota: f}}
-		if _, err = service.handleQuota(ctx, nil, map[string]any{"refresh": true, "reason": "reset_crossed"}); err != nil {
-			t.Fatal(err)
-		}
+	if !st.QuotaManualOnly || st.CheckQuotaResetCrossed(now.UnixMilli()) {
+		t.Error("D1 latched island must suppress automatic reset")
+	}
+	// Replay a stale caller independently, even when the island suppressed it.
+	service := Service{deps: ServiceDeps{Quota: f}}
+	if _, err = service.handleQuota(ctx, nil, map[string]any{"refresh": true, "reason": "reset_crossed"}); err != nil {
+		t.Fatal(err)
 	}
 	if calls != 1 {
 		t.Errorf("D1 NoBackgroundOriginBypassesLatch legacy manualOnly=true direct auto calls=1 after island reset calls=%d", calls)
@@ -140,6 +142,7 @@ const watchdogTest = `
 package watchdog
 
 import (
+	"agy-dart/internal/hostapi"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/keepalive"
 	"agy-dart/internal/lease"
@@ -150,8 +153,21 @@ import (
 	"time"
 )
 
+// Metadata is a host round trip between the initial lease check and Send.
+type formalHost struct {
+	*fakeHost
+	onMetadata func()
+}
+
+func (h *formalHost) Metadata(ctx context.Context, cid identity.ConvID) (hostapi.ConversationMeta, error) {
+	if h.onMetadata != nil {
+		h.onMetadata()
+	}
+	return h.fakeHost.Metadata(ctx, cid)
+}
+
 func TestFormalWatchdog(t *testing.T) {
-	for _, scenario := range []string{"stable", "changed", "exhausted"} {
+	for _, scenario := range []string{"stable", "changed", "changedDuringMetadata", "exhausted"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()
 			db := openTestDB(t)
@@ -168,7 +184,7 @@ func TestFormalWatchdog(t *testing.T) {
 			}
 			save()
 			cfg := newTestConfigProvider(t, map[string]string{"AGY_DART_TTL_KEEPALIVE": "1", "AGY_DART_TTL_KEEPALIVE_MAX_COUNT": "2", "AGY_DART_TTL_KEEPALIVE_INTERVAL_SEC": "240", "AGY_DART_REMOTE_NOTIFY": "1"})
-			host, remote := &fakeHost{}, &fakeRemote{}
+			host, remote := &formalHost{fakeHost: &fakeHost{}}, &fakeRemote{}
 			m := New(Deps{DB: db, Host: host, Config: cfg, Notifiers: Notifiers{Remote: remote}, NowWallMs: func() int64 { return now }, NowMono: func() time.Duration { return time.Duration(now) * time.Millisecond }})
 			in := planInput{Config: cfg.Current(), NowMs: now}
 			a, ok := planKeepalive(cid, l, convObservation{}, nil, in)
@@ -214,16 +230,22 @@ func TestFormalWatchdog(t *testing.T) {
 				t.Error("D6 ExhaustedEligibleSessionEventuallyAlerts decision=Exhausted ticks=3 remote alerts=0")
 				return
 			}
-			if scenario == "changed" {
+			changeLease := func() {
 				l.Phase = lease.LLMInflight
 				l.UpdatedTs = now
 				save()
+			}
+			switch scenario {
+			case "changed":
+				changeLease()
+			case "changedDuringMetadata":
+				host.onMetadata = changeLease
 			}
 			err := m.applyKeepalive(ctx, a, now)
 			if scenario == "stable" && (err != nil || len(host.sends) != 1) {
 				t.Fatal("stable lease control", err, host.sends)
 			}
-			if scenario == "changed" && len(host.sends) != 0 {
+			if scenario != "stable" && len(host.sends) != 0 {
 				t.Errorf("D4 NoAutomaticSendOnChangedLease Idle -> LLMInflight sends=%d", len(host.sends))
 			}
 		})
@@ -281,6 +303,12 @@ func run() int {
 		panic(err)
 	}
 	names := []string{
+		"TestResetDuringInFlightDoesNotRepopulateState",
+		"TestShortCliffOrderSliceRemainsBounded",
+		"TestApplyKeepaliveAbortsOnChangedOrMissingLease",
+		"TestApplyKeepaliveAbortsWhenLeaseChangesDuringMetadata",
+		"TestKeepaliveExhaustedDispatchesOnceAndSkipsCompacted",
+		"TestQuotaManualOnlySuppressesResetCrossed",
 		"TestFormalCompleted",
 		"TestFormalBackoff",
 		"TestFormalIsland",
@@ -299,7 +327,7 @@ func run() int {
 	if *breakLatch {
 		names = []string{"TestManualOnlyLatchPreservedAcrossTransientErrors"}
 	}
-	cmd := exec.Command("go", "test", "-overlay", overlay, "-count=1", "-v", "-run", "^("+strings.Join(names, "|")+")$", "./internal/quota", "./internal/sidecar", "./internal/watchdog")
+	cmd := exec.Command("go", "test", "-overlay", overlay, "-count=1", "-v", "-run", "^("+strings.Join(names, "|")+")$", "./internal/quota", "./internal/islandwin", "./internal/sidecar", "./internal/watchdog")
 	out, err := cmd.CombinedOutput()
 	fmt.Print(string(out))
 	for _, name := range names {

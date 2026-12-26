@@ -28,7 +28,7 @@
 
 - Treat Helium as a bounded Gemini 4 codename. Check `gemini-helium` at 512,000, `gemini-helium[1m]` at 1,000,000 and `gemini-heliumx` as a near miss. `gemini-flash-worker-agy` bypasses the generic Flash profile. Preserve the explicit primary window when a worker reports a larger limit.
 - Classify high reasoning independently. A bare Helium match alone does not select it. Exclude these Gemini families from OpenAI inference. Compare Carbon rates immediately before and at 2026-12-01 00:00 UTC (`internal/transcript/profiles.go:27–32,58–60,108–141,329–355`, `usage.go:27`).
-- Separate stdio balances, browser handoff controls, visible desktop steps and model properties in the report. D1–D6 in Cross-Surface Journey are independent diagnostics. A green smoke run cannot close them.
+- Separate stdio balances, browser handoff controls, visible desktop steps and model properties in the report. Report the Cross-Surface Journey D1–D6 regression checks independently of smoke results.
 
 ## Proof and Skip Reporting
 

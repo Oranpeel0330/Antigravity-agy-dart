@@ -1297,6 +1297,9 @@ func TestFormalLegacyEventMigration(t *testing.T) {
 		return 2
 	}
 	for _, test := range []struct{ pkg, pattern string }{
+		{"ignore", "Test(GitInfoExcludeAndPrecedence)"},
+		{"index", "Test(SnapshotV4DetectsIdenticalStatWriteAcrossRestart|PoolDiscardsPreCT01SnapshotWithIdenticalStatWrite|SnapshotV4RejectsTrailingPostingsBytesWithRecomputedCRC)"},
+		{"index", "Test(WarmSyncRebuildsMatcherOnExternalGitignore|WarmSyncDetectsPreservedStatGitignoreEdit|PoolRebuildsWhenGitignoreCreatedOfflineBeforeSnapshotLoad|WorkspaceWatcherExternalIgnoreAndIdenticalStatWrite)"},
 		{"index", "Test(SnapshotV4CodecRoundTripIntegrityAndCompressionRatio|PoolInvalidateQueuedDuringInflightBuild|InvalidateBlocksSymlinkParentEscapeAndTracksCorpusBytes|SnapshotCorruptAndTruncatedRejectedCleanly)"},
 		{"store", "Test(FormalLegacyEventMigration|PurgeStaleParsesEventTimestamps|SavingsAccountingComparableOutputAndLegacyIsolation)"},
 	} {

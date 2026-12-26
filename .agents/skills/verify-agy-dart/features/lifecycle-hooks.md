@@ -49,4 +49,4 @@ Preconditions:
 - There is no `pre-compact` hook subcommand; compaction detection and `[agy-dart post-compact anchor]` injection live inside `agy-dart hook pre-invocation` (and in `dsh/plugin.mjs` for DSH hosts, though `dsh/recovery.mjs` is absent on pure-Go so the dynamic import fails open).
 - The `AGENTS.md` `0-SQLite` fast allow only runs when `SensitiveFileGuard` is empty or `"off"`.
 - `hook` subcommands intentionally silence `stderr` and fail open (`{}` or `{"decision":"allow"}`) on malformed input.
-- D5 concerns transcript replay. Correct worker classification on live hooks cannot establish isolation of historical worker rows during recovery.
+- D5 was fixed in `1bbf036`. Verify historical worker isolation with `formal-compaction-recovery` separately from live hook classification.

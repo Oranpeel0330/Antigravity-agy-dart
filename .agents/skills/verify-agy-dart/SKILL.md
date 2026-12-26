@@ -114,7 +114,7 @@ Every verification run must produce concrete evidence in `--evidence-dir` (outsi
 - Confirm all evidence files remain in `--evidence-dir` after cleanup completes.
 - Always open and visually inspect captured PNGs (never rely solely on JSON metrics or ARIA snapshots), choosing task-matched proof layouts (before/after comparison, contact sheet, numbered sequence, or ROI zoom) per [DESKTOP-PLAYBOOK.md](./DESKTOP-PLAYBOOK.md).
 
-Use `calls.qualifiedSymbols`, `calls.outputBalances` and the hook decision pairs for backend evidence. Inspect `handoff_isolation` in the UI runtime report for the positive, isolated and aggregate controls. Record manual quota, model checks and external host availability separately. The Cross-Surface Journey lists known D1–D6 defects outside these smoke checks.
+Use `calls.qualifiedSymbols`, `calls.outputBalances` and the hook decision pairs for backend evidence. Inspect `handoff_isolation` in the UI runtime report for the positive, isolated and aggregate controls. Record manual quota, model checks and external host availability separately. The Cross-Surface Journey tracks the D1–D6 regression checks separately from smoke coverage.
 
 ## Cleanup
 

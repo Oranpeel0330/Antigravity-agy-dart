@@ -45,4 +45,4 @@ Preconditions:
 - `AGY_DART_MCP_APP_HTML` overrides the embedded `diagnostics.html` if it points to a regular `.html`/`.htm` file `<= 2 MiB`; unset or strip `AGY_DART_*` in isolated runs.
 - Any non-zero `stderr` byte count is a regression.
 - `ctx_index` with `url` enforces SSRF DNS pinning and blocks private/loopback IPs unless `allowPrivateUrls` is explicitly enabled; use local fixture files for baseline verification.
-- **Known defect D5.** Usage isolation does not cover cold recovery. A worker step with a lower index can prune primary instructions during rehydration. Worker slash commands or explicit compaction signals can also affect the primary episode (`internal/transcript/rehydrate.go:98–130,238–251`, `usage.go:572–600`). Keep these cases separate from passing usage tests.
+- **D5 recovery regression.** At `fca1bb8`, `ScanActiveSegment` excludes worker rows before checking for rewinds and `ExtractCompactionSignal` skips them before slash and explicit compaction detection. Verify the primary checkpoint survives a lower-index worker step with `formal-compaction-recovery`.

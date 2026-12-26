@@ -14,13 +14,13 @@ Concurrence, commit rollbacks, transcripts exceeding `ReadTail`'s 256 KiB window
 
 ## Batch 4 assessment
 
-The sync commit remains at `97cd72d` pending D5. The review through `ad436dc` covers `internal/transcript/rehydrate.go` and `usage.go`, plus `internal/store/checkpoints.go`, `schema.go` and `maintenance.go`. The hook lifecycle is unchanged. Event migration and timestamp purge are exercised by `formal-index-coherence`. Session metadata pruning remains outside the episode proof. Single-shot guarantees apply inside retained history (64 entries in production, at most three episodes here).
+The review through `fca1bb8` covers `internal/transcript/rehydrate.go` and `usage.go`, plus `internal/store/checkpoints.go`, `schema.go` and `maintenance.go`. The hook lifecycle is unchanged. Event migration and timestamp purge are exercised by `formal-index-coherence`. Session metadata pruning remains outside the episode proof. Single-shot guarantees apply inside retained history (64 entries in production, at most three episodes here).
 
 `Recovery.cfg` checks a separate bounded step and checkpoint transition in `CompactionRecovery.tla`. A normalized prefixed orchestrator planner is primary. A Swarm worker must preserve primary indices 10 and 11 and must not generate a primary compaction signal. `AnchorGate` distinguishes absent, negative, Turn 0, mid-turn and keepalive invocations. It treats a slash command as pending only outside continuation. The hook model projects these classes onto eligibility and a pending-slash flag.
 
 `ResolveOtherSlot` projects the affected test or build slot after a matching success in its peer. A promoted failure drops stale batch metadata. A timeout survives full resolution with no previous failure. Missing details preclude a false pass. The driver runs `TestCrossSlotClearingHeadGuard` including its timeout, missing-details and batch cases.
 
-**D5 is open.** The usage classifier recognizes worker markers added in `d2c5d9c`. The scanner and compaction signal path still accept them. The Go overlay seeds a primary slash checkpoint at 10 and a planner at 11. A worker planner at 1 removes the checkpoint in `ScanActiveSegment`. In separate calls to `ExtractCompactionSignal`, worker slash and explicit checkpoint steps each report compaction. The driver checks top-level, metadata and common markers with positive primary controls. Keep both strict properties until the product is fixed.
+**D5 fixed in `1bbf036`.** `ScanActiveSegment` checks `rawStepLine.isContextWorker` before comparing indices. `ExtractCompactionSignal` skips `IsContextWorker` rows before recognizing slash commands or explicit checkpoints. The overlay preserves the primary checkpoint at 10 and planner at 11 despite a worker at 1, and checks top-level, metadata and common markers against positive primary controls. `FilterRewind` and `FilterSignals` stay enabled in both recovery configurations and are disabled individually by `--mutants`.
 
 ## What is checked
 
@@ -51,7 +51,7 @@ Two checks, both needed:
 
 ## Does your change touch it
 
-Run both checks when a diff touches any of these. Sync commit: `97cd72d`
+Run both checks when a diff touches any of these. Sync commit: `fca1bb8`
 
 Only advance the sync commit after confirming `spec/CompactionRecovery.tla` and `scripts/check-compaction.go` still faithfully describe the new commit's code.
 
@@ -82,8 +82,8 @@ go run .agents/skills/formal-compaction-recovery/scripts/check-compaction.go --s
 |---|---|---|
 | `run-tlc.go` | last line is `PASS: TLC found no violation in any configuration`. `CompactionRecovery.cfg`: 20,931 distinct states (211,733 generated, depth 17); `CompactionRecoveryDeep.cfg`: 326,766 distinct states (3,429,691 generated, depth 22). `Recovery.cfg` adds 6,882 distinct states. | 3 s |
 | `run-tlc.go --mutants` | twenty `CAUGHT` lines. Each sets one guard to `FALSE` and must violate the exact property that guards it. | 13 s |
-| `run-tlc.go --current` | The existing hook partition passes. `RecoveryCurrent.cfg` disables both missing worker filters. The runner isolates each property and requires `D5 CAUGHT` twice. Exit 0 confirms reproduction. | 3 s |
-| `check-compaction.go` | Require 13/13 after repair. At `ad436dc`, 12 pass and `worker-isolation` fails with D5, exit 1. | 8 s |
+| `run-tlc.go --current` | Both `CompactionRecoveryCurrent.cfg` and `RecoveryCurrent.cfg` pass with every invariant enabled. | 3 s |
+| `check-compaction.go` | All 13 checks pass, including `worker-isolation`. | 8 s |
 
 The TLC state counts change only when `CompactionRecovery.tla` or a `.cfg` changes; a different count with unchanged files means a different TLC version.
 
@@ -94,7 +94,7 @@ It redirects `HOME`, `USERPROFILE`, `AGY_DART_DB_PATH`, and `AGY_DART_CONFIG_PAT
 
 Guards are constants in `CompactionRecovery.cfg`, all `TRUE` in the target design. Each is a rule the implementation must keep.
 
-| Guard | Rule for the code | What happens without it | Status at `97cd72d` |
+| Guard | Rule for the code | What happens without it | Status at `fca1bb8` |
 |---|---|---|---|
 | `StaleEpisodeGate` | When `sig.CompactionEpisodeStale` is `TRUE`, seal `KeyCompactAnchorInjected` and emit `NoOp` without injecting an anchor. | Hot post-compaction turns inject a stale anchor and bust KV-cache. | Enforced (`pre_invocation.go:265-277`, `usage.go:ExtractCompactionSignal`) |
 | `ResumeSuppressesAnchor` | When `sig.CtxResumeDeliveredAfterCompact` is `TRUE`, seal `KeyCompactAnchorInjected` and emit `NoOp` without emitting a duplicate anchor. | Both `ctx_resume` and `PreInvocation` deliver recovery for the same compaction. | Enforced (`pre_invocation.go:265-277`, `usage.go:isCtxResumeSuccessStep`) |
@@ -136,7 +136,7 @@ Never weaken a property, drop a mutant, or add sleeps to get a pass.
 ## When the change is deliberate
 
 - Renamed or moved functions: update the table in "Does your change touch it".
-- Fixing one of the `a5323ea` defects: flip the corresponding guard from `FALSE` to `TRUE` in `spec/CompactionRecoveryCurrent.cfg`, verify both `run-tlc.go --current` and `check-compaction.go` improve, and advance the sync commit once the model matches the new commit.
+- When recovery behavior changes, compare both current configurations with the reference guards, rerun `--current` and the driver, and retain every regression mutant.
 - Adding a new compaction signal, meta key, or hook phase: model its steps in `spec/CompactionRecovery.tla` with the exact atomicity of the code (one step = code with no yield or cross-process window in between), add a guard constant to all `.cfg` files and `guards`/`guardOrder` in `scripts/run-tlc.go`, and verify `--mutants` catches it.
 - Weakening a guarantee (for example, allowing duplicate anchors after rewind) is a product decision for the user, not an edit to this spec.
 

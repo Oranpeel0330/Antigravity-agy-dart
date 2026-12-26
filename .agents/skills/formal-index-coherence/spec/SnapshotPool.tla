@@ -1,10 +1,11 @@
 --------------------------- MODULE SnapshotPool ---------------------------
 EXTENDS Naturals
-CONSTANTS ValidateSnapshot, SweepSnapshot, DrainInvalidates, RejectClosed,
+CONSTANTS RequireCT01, CompareChangeTime, RejectTrailing, RefreshMatcher,
+          ValidateSnapshot, SweepSnapshot, DrainInvalidates, RejectClosed,
           FullDominates, KeepBuilding, KeepMetadata, CheckParent,
           InvalidateMigration, PreserveNull, ParseOffset
 
-\* One root, non-watching pool. A snapshot writer can finish after Close.
+\* One root, non-watching pool. Close marks closed before waiting for registered saves.
 VARIABLES f, db
 vars == <<f,db>>
 Payload == [ids |-> {1,2}, binary |-> {3}, fold |-> {2}, postings |-> {1}]
@@ -12,7 +13,7 @@ Init ==
     /\ f = [phase |-> "saving", disk |-> 0, saved |-> 0, damaged |-> FALSE,
             loadedBad |-> FALSE, indexed |-> 0, owed |-> 0, closed |-> FALSE,
             pendingFull |-> FALSE, paths |-> FALSE, waiter |-> "none",
-            legacy |-> FALSE, decoded |-> Payload, building |-> FALSE, built |-> 0,
+            legacy |-> FALSE, trailing |-> FALSE, change |-> "stat", decoded |-> Payload, building |-> FALSE, built |-> 0,
             badDirs |-> {}, verifiedDirs |-> {}, served |-> {}, binary |-> {}]
     /\ db = [column |-> FALSE, legacy |-> "NULL", events |-> {"oldUTC","oldOffset","freshOffset"},
              version |-> 0, mirror |-> 0, valid |-> TRUE]
@@ -22,10 +23,13 @@ SaveSnapshot ==
     /\ \E old \in BOOLEAN: f' = [f EXCEPT !.saved = f.disk, !.legacy = old, !.phase = "persisted"]
 OfflineChange ==
     /\ f.phase = "persisted" /\ f.disk < 2
-    /\ f' = [f EXCEPT !.disk = @+1]
+    /\ \E kind \in {"stat","ctime","ignore"}:
+          f' = [f EXCEPT !.disk = @+1, !.change = kind]
 Corrupt ==
     /\ f.phase = "persisted" /\ ~f.damaged
-    /\ f' = [f EXCEPT !.damaged = TRUE]
+    /\ ~f.trailing
+    /\ \E trailing \in BOOLEAN:
+          f' = [f EXCEPT !.damaged = ~trailing, !.trailing = trailing]
 
 \* WaitBrief miss starts a flight even for zero wait. A joiner shares it.
 WaitBrief ==
@@ -34,23 +38,36 @@ WaitBrief ==
 Timeout ==
     /\ f.phase \in {"flight","loaded","ready"} /\ f.waiter = "waiting"
     /\ f' = [f EXCEPT !.waiter = "timeout", !.phase = IF KeepBuilding THEN @ ELSE "cancelled"]
+\* LoadSnapshot can decode older files, but the Pool cannot trust their stats.
+Rebuild == (f.damaged /\ ValidateSnapshot) \/ (f.trailing /\ RejectTrailing)
+           \/ (f.legacy /\ RequireCT01) \/ (f.change = "ignore" /\ RefreshMatcher)
 BuildError ==
-    /\ f.phase = "flight" /\ f.damaged
+    /\ f.phase = "flight" /\ Rebuild
     /\ f' = [f EXCEPT !.phase = "failed", !.waiter = IF @ = "waiting" THEN "nil" ELSE @]
 LoadSnapshot ==
     /\ f.phase = "flight"
-    /\ LET rebuild == f.damaged /\ ValidateSnapshot
+    /\ LET rebuild == Rebuild
        IN f' = [f EXCEPT !.phase = IF rebuild THEN "ready" ELSE "loaded",
                  !.indexed = IF rebuild THEN f.disk ELSE f.saved,
-                 !.loadedBad = f.damaged /\ ~rebuild,
+                 !.loadedBad = (f.damaged \/ f.trailing) /\ ~rebuild,
+                 !.damaged = FALSE, !.trailing = FALSE,
                  !.decoded = IF rebuild \/ KeepMetadata THEN Payload ELSE
                     [Payload EXCEPT !.binary = {}, !.fold = {}]]
 SyncFullWalk ==
     /\ f.phase = "loaded"
-    /\ f' = [f EXCEPT !.indexed = IF SweepSnapshot THEN f.disk ELSE @, !.phase = "ready"]
-RewriteLegacy ==
-    /\ f.phase \in {"ready","published"} /\ f.legacy
-    /\ f' = [f EXCEPT !.legacy = FALSE, !.saved = f.indexed]
+    /\ LET visible == f.change = "stat" \/ (f.change = "ctime" /\ ~f.legacy /\ CompareChangeTime)
+       IN f' = [f EXCEPT !.indexed = IF SweepSnapshot /\ visible THEN f.disk ELSE @,
+                !.phase = "ready"]
+
+\* A later external rule change (including .git/info/exclude) forces
+\* Invalidate(nil) on the next warm Sync even without a watcher event.
+RuleChange ==
+    /\ f.phase = "published" /\ f.disk < 3
+    /\ f' = [f EXCEPT !.phase = "dirtyRules", !.disk = @+1]
+WarmSync ==
+    /\ f.phase = "dirtyRules"
+    /\ f' = [f EXCEPT !.phase = "published", !.owed = f.disk,
+             !.indexed = IF RefreshMatcher THEN f.disk ELSE @]
 
 Invalidate ==
     /\ f.phase \in {"flight","loaded","ready"} /\ ~f.closed /\ f.disk < 3
@@ -109,7 +126,8 @@ Next ==
     \/ BuildError /\ UNCHANGED db
     \/ LoadSnapshot /\ UNCHANGED db
     \/ SyncFullWalk /\ UNCHANGED db
-    \/ RewriteLegacy /\ UNCHANGED db
+    \/ RuleChange /\ UNCHANGED db
+    \/ WarmSync /\ UNCHANGED db
     \/ Invalidate /\ UNCHANGED db
     \/ DrainFull /\ UNCHANGED db
     \/ Swap /\ UNCHANGED db

@@ -2,7 +2,7 @@
 EXTENDS Naturals, Sequences
 
 CONSTANTS CheckConfirmation, CheckScope, CheckOwner, CheckAnchors,
-          CheckSequence, CheckEpoch, RejectGlobal, BindApp, IsolateBrief, ClearDeadline, ArmDeadline
+          CheckSequence, CheckEpoch, RejectGlobal, BindApp, IsolateAppCheckpoint, IsolateBrief, ClearDeadline, ArmDeadline
 
 VARIABLES target, epoch, sent, active, expired, unsafeCopy, staleEffect, api
 vars == <<target, epoch, sent, active, expired, unsafeCopy, staleEffect, api>>
@@ -19,7 +19,10 @@ Handoff(scope, confirmed) ==
     LET rejected == RejectGlobal /\ scope \in {"global","GLOBAL"}
         resolved == IF rejected THEN "" ELSE
                     IF BindApp /\ scope \in {"app","session"} THEN "app" ELSE "conversation"
-        exposed == resolved = "conversation" /\ (confirmed \/ ~IsolateBrief)
+        \* The newest checkpoint may belong to a conversation even when the
+        \* requested session and the indexed source both resolve to "app".
+        exposed == (resolved = "conversation" /\ (confirmed \/ ~IsolateBrief))
+                   \/ (resolved = "app" /\ ~IsolateAppCheckpoint)
     IN  /\ api.scope = ""
         /\ api' = [scope |-> scope, resolved |-> resolved, confirmed |-> confirmed,
                     exposed |-> exposed, status |-> IF rejected THEN 400 ELSE 200]
