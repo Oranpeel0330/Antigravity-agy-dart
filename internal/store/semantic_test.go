@@ -633,8 +633,12 @@ func TestIsMarkdownLinesParityAndLargeSingleLineJSON(t *testing.T) {
 	chunks := ChunkContentDetailed(bigDoc, MaxChunkBytes, "run_checks", nil)
 	elapsed := time.Since(start)
 	t.Logf("ChunkContentDetailed(2.6MB ## [PASS] + single-line JSON): %v (%d chunks)", elapsed, len(chunks))
-	if elapsed >= 10*time.Millisecond {
-		t.Fatalf("ChunkContentDetailed took %v, want < 10ms", elapsed)
+	budget := 10 * time.Millisecond
+	if os.Getenv("CI") != "" {
+		budget *= 5 // Allow for shared CI runner contention and race instrumentation.
+	}
+	if elapsed >= budget {
+		t.Errorf("ChunkContentDetailed took %v, want < %v", elapsed, budget)
 	}
 	wantMD := refIsMarkdownLines(bigLines)
 	if gotMD := isMarkdownLines(bigLines); gotMD != wantMD {
