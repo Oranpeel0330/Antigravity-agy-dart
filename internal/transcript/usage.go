@@ -24,7 +24,7 @@ type StepUsage struct {
 }
 
 var (
-	reNonOpenAIModel = lazyre.New(`(?i)(?:^|[-_/\s.(])(?:claude|anthropic|sonnet|opus|haiku|fable|gemini|neon|carbon|argon|hydrogen|helium|helix)(?:$|[-_/\s.\d[()])|claude[-_/\s]|gemini[-_/\s]`)
+	reNonOpenAIModel  = lazyre.New(`(?i)(?:^|[-_/\s.(])(?:claude|anthropic|sonnet|opus|haiku|fable|gemini|neon|carbon|argon|hydrogen|helium|helix)(?:$|[-_/\s.\d[()])|claude[-_/\s]|gemini[-_/\s]`)
 	reSwarmWorkerRole = lazyre.New(`(?i)^(?:swarm[-_ ]?)?worker$`)
 
 	reSystemMsgPreamble = lazyre.New(`(?i)The following is a <SYSTEM_MESSAGE> not actually sent by the user\.[^\n]*`)

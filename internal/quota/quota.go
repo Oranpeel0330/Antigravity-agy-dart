@@ -38,9 +38,9 @@ var (
 	defaultUsageArgs          = []string{"usage", "--json"}
 	legacyPrintUsageArgs      = []string{"-p", "/usage", "--output-format", "json"}
 	agyVersionRE              = lazyre.New(`\bv?(\d{1,4})\.(\d{1,4})\.(\d{1,4})\b`)
-	authRequiredErrRE     = lazyre.New(`(?i)authentication required|not logged in|not signed in|unauthenticated|invalid_grant|\boauth[^\r\n]{0,40}(?:login|sign[- ]?in|flow|code|token|error|failed|required|expired|revoked|callback|url|prompt|browser)|authorization code|paste[^\r\n]{0,40}code|please (?:sign|log) in|run [\x60'"]?agy login[\x60'"]?|re-?authenticat|token[^\r\n]{0,40}(?:expired|revoked|invalid)|accounts\.google\.com`)
-	loginStatusUnauthRE   = lazyre.New(`(?i)\b(?:not logged in|not signed in|authentication required|unauthenticated)\b`)
-	unavailableErrRE      = lazyre.New(`(?i)api[_ -]?key|enterprise|no account quota|authentication required|not logged in|not signed in|unauthenticated|invalid_grant|\boauth[^\r\n]{0,40}(?:login|sign[- ]?in|flow|code|token|error|failed|required|expired|revoked|callback|url|prompt|browser)|authorization code|paste[^\r\n]{0,40}code|please (?:sign|log) in|run [\x60'"]?agy login[\x60'"]?|re-?authenticat|token[^\r\n]{0,40}(?:expired|revoked|invalid)|accounts\.google\.com|eligibility check failed|not eligible|account ineligible|not currently available in your location`)
+	authRequiredErrRE         = lazyre.New(`(?i)authentication required|not logged in|not signed in|unauthenticated|invalid_grant|\boauth[^\r\n]{0,40}(?:login|sign[- ]?in|flow|code|token|error|failed|required|expired|revoked|callback|url|prompt|browser)|authorization code|paste[^\r\n]{0,40}code|please (?:sign|log) in|run [\x60'"]?agy login[\x60'"]?|re-?authenticat|token[^\r\n]{0,40}(?:expired|revoked|invalid)|accounts\.google\.com`)
+	loginStatusUnauthRE       = lazyre.New(`(?i)\b(?:not logged in|not signed in|authentication required|unauthenticated)\b`)
+	unavailableErrRE          = lazyre.New(`(?i)api[_ -]?key|enterprise|no account quota|authentication required|not logged in|not signed in|unauthenticated|invalid_grant|\boauth[^\r\n]{0,40}(?:login|sign[- ]?in|flow|code|token|error|failed|required|expired|revoked|callback|url|prompt|browser)|authorization code|paste[^\r\n]{0,40}code|please (?:sign|log) in|run [\x60'"]?agy login[\x60'"]?|re-?authenticat|token[^\r\n]{0,40}(?:expired|revoked|invalid)|accounts\.google\.com|eligibility check failed|not eligible|account ineligible|not currently available in your location`)
 )
 
 func IsAuthRequiredQuotaError(text string) bool {
@@ -301,19 +301,19 @@ type Fetcher struct {
 	unavailableBackoff time.Duration
 	persistedMaxAge    time.Duration
 
-	mu                   sync.Mutex
-	hydrated             bool
-	status               string
-	fetchedAt            int64
-	lastAttemptAt        int64
-	lastManualAttemptAt  int64
-	lastError            string
+	mu                  sync.Mutex
+	hydrated            bool
+	status              string
+	fetchedAt           int64
+	lastAttemptAt       int64
+	lastManualAttemptAt int64
+	lastError           string
 	stale               bool
 	manualOnly          bool
 	consecutiveErrors   int
 	consecutiveTimeouts int
-	gemini               *Pool
-	thirdParty           *Pool
+	gemini              *Pool
+	thirdParty          *Pool
 
 	inFlight *fetchCall
 }

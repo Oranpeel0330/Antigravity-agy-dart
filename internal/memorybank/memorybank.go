@@ -95,15 +95,15 @@ func WithWorkspace(slug, hash12 string) Option {
 }
 
 type Bank struct {
-	root          pathutil.Abs
-	lockTimeout   time.Duration
-	staleLockAge  time.Duration
-	stalePIDGrace time.Duration
-	nowFn         func() time.Time
-	aliveFn       func(int) bool
-	maxIndexLines int
-	maxIndexBytes int
-	maxTopicBytes int
+	root           pathutil.Abs
+	lockTimeout    time.Duration
+	staleLockAge   time.Duration
+	stalePIDGrace  time.Duration
+	nowFn          func() time.Time
+	aliveFn        func(int) bool
+	maxIndexLines  int
+	maxIndexBytes  int
+	maxTopicBytes  int
 	workspaceSlug  string
 	workspaceHash  string
 	evalSymlinksFn func(string) (string, error)
