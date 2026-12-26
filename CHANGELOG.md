@@ -2,6 +2,31 @@
 
 All notable changes to **agy-dart** are documented here. Signed release archives and SHA-256 checksums are published on [GitHub Releases](https://github.com/zou172866/Antigravity-agy-dart/releases).
 
+### v1.22.16
+
+#### 本次更新了什么
+
+- 修复批量自动化会话或长时多窗口运行后，agy-dart Context 侧边栏持续 100% 占满单核 CPU 并反复报「连接已断开」的问题。
+- 将宿主归档状态检查改为按数据库快照单次查询并在内存中复用，避免在历史会话较多时反复全表扫描归档索引；不涉及归档判断的日常检查与钩子调用不再触发归档查询。
+- 扩容侧边栏会话身份缓存并改用最近使用淘汰策略，消除数百条会话轮询时的缓存抖动。
+- 为已结束的闲置会话记录补充数量上限裁剪，仅清理超量且闲置超过 30 分钟的旧记录，完整保留活跃、后台待续与近期会话。
+
+#### 怎么更新
+
+在 agy-dart Context 面板点击「检查更新」，再点「立即更新」，完成后重启 Antigravity；也可以重新运行安装命令升级。更新保留现有设置和历史记录。
+
+#### English Summary
+
+- Fixed an issue where agy-dart Context sidecar could peg a CPU core at 100% and repeatedly show "Disconnected" after high-volume batch or multi-session runs.
+- Replaced per-conversation full FTS archive scans with a single cached archived-ID set per database snapshot, and skipped archive lookups on non-archive hot paths.
+- Raised the subagent identity cache capacity with true LRU eviction and added an atomic overflow cap for older finished idle leases while preserving active, background-pending, and recent sessions.
+
+<details>
+<summary>技术细节与验证 / Technical Details & Verification</summary>
+
+在 `context/lib/watchdog-summaries.js`、`context/lib/store/settings-maintenance.js`、`context/lib/watchdog.js`、`context/lib/watchdog-lease-core.js` 与 `sidecars/dashboard/server.mjs` 引入按 DB 快照缓存的 `conversations_fts` 单次归档 ID 集合（`_ftsArchivedSetCache`）与 `skipArchived: true` 快路径（缓存命中自动升级 `archivedResolved`），将 `_subagentIdentityCache` 上限提至 `2048` 改为真 LRU，并在 `_pruneExpiredIdleLeases` / `cleanupStaleLeasesOnStartup` 增加 `MAX_IDLE_LEASE_RETENTION_COUNT = 256`（仅 CAS 裁剪 `>= 30 min` 旧 `IDLE` 租约）。新增 `tests/v1.22.16-sidecar-fts-lease-thrash.test.mjs`，隔离环境全量 156 个测试套件（1,313 项实跑 / 1,247 项静态统计）与 5 项必检项通过。
+</details>
+
 ### v1.22.15
 
 #### 本次更新了什么
