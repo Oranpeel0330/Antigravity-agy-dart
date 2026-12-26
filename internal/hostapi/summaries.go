@@ -2,6 +2,7 @@ package hostapi
 
 import (
 	"agy-dart/internal/lazyre"
+	"container/list"
 	"database/sql"
 	"errors"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"agy-dart/internal/identity"
@@ -22,7 +24,129 @@ const (
 	defaultBurstWindowMs   = 250
 	minValidEpochMs        = 946684800000
 	maxAnnotationFileBytes = 64 * 1024
+	summaryCacheMaxEntries = 256
+	summaryCacheTTL        = 10 * time.Second
 )
+
+type summaryCacheEntry struct {
+	key          identity.ConvID
+	checkedPaths []string
+	diskStamp    string
+	expiresAt    time.Time
+	summary      Summary
+	ok           bool
+}
+
+type summaryLRU struct {
+	mu    sync.Mutex
+	cap   int
+	items map[identity.ConvID]*list.Element
+	order *list.List
+	opens atomic.Int64
+}
+
+func newSummaryLRU(capacity int) *summaryLRU {
+	if capacity <= 0 {
+		capacity = summaryCacheMaxEntries
+	}
+	return &summaryLRU{
+		cap:   capacity,
+		items: make(map[identity.ConvID]*list.Element, capacity),
+		order: list.New(),
+	}
+}
+
+func (l *summaryLRU) get(k identity.ConvID, now time.Time) (Summary, bool, bool) {
+	if l == nil {
+		return Summary{}, false, false
+	}
+	l.mu.Lock()
+	el, ok := l.items[k]
+	if !ok {
+		l.mu.Unlock()
+		return Summary{}, false, false
+	}
+	ent := el.Value.(summaryCacheEntry)
+	if !now.Before(ent.expiresAt) || len(ent.checkedPaths) == 0 || ent.diskStamp == "" {
+		l.mu.Unlock()
+		return Summary{}, false, false
+	}
+	checked := ent.checkedPaths
+	expectedStamp := ent.diskStamp
+	l.mu.Unlock()
+
+	if buildSummaryDiskStamp(checked, k) != expectedStamp {
+		return Summary{}, false, false
+	}
+
+	l.mu.Lock()
+	if curEl, exists := l.items[k]; exists && curEl == el {
+		l.order.MoveToFront(curEl)
+	}
+	l.mu.Unlock()
+	return ent.summary, ent.ok, true
+}
+
+func (l *summaryLRU) put(k identity.ConvID, checkedPaths []string, diskStamp string, now time.Time, sum Summary, found bool) {
+	if l == nil || len(checkedPaths) == 0 || diskStamp == "" {
+		return
+	}
+	copiedPaths := append([]string(nil), checkedPaths...)
+	ent := summaryCacheEntry{
+		key:          k,
+		checkedPaths: copiedPaths,
+		diskStamp:    diskStamp,
+		expiresAt:    now.Add(summaryCacheTTL),
+		summary:      sum,
+		ok:           found,
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if el, ok := l.items[k]; ok {
+		el.Value = ent
+		l.order.MoveToFront(el)
+		return
+	}
+	for l.order.Len() >= l.cap {
+		back := l.order.Back()
+		if back == nil {
+			break
+		}
+		evicted := l.order.Remove(back).(summaryCacheEntry)
+		delete(l.items, evicted.key)
+	}
+	l.items[k] = l.order.PushFront(ent)
+}
+
+func (l *summaryLRU) len() int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.order.Len()
+}
+
+func statSignature(p string) string {
+	info, err := os.Stat(p)
+	if err != nil {
+		return "-"
+	}
+	return strconv.FormatInt(info.Size(), 10) + ":" + strconv.FormatInt(info.ModTime().UnixNano(), 10)
+}
+
+func buildSummaryDiskStamp(dbPaths []string, safeID identity.ConvID) string {
+	if len(dbPaths) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(dbPaths))
+	for _, dbPath := range dbPaths {
+		agRoot := filepath.Dir(dbPath)
+		annPath := filepath.Join(agRoot, "annotations", string(safeID)+".pbtxt")
+		parts = append(parts, statSignature(dbPath)+"/"+statSignature(dbPath+"-wal")+"/"+statSignature(annPath))
+	}
+	return strings.Join(parts, "|")
+}
 
 var (
 	rePbtxtArchived = lazyre.New(`(?i)(?:^|[\s;,])archived\s*:\s*(true|false|1|0)(?:$|[\s;,])`)
@@ -37,8 +161,15 @@ func (c *client) Summary(convID identity.ConvID) (Summary, bool) {
 	}
 
 	dbPaths := c.candidateSummaryDBPaths()
+	now := time.Now()
+	if c.summaryLRU != nil {
+		if sum, ok, hit := c.summaryLRU.get(safeID, now); hit {
+			return sum, ok
+		}
+	}
+
 	var fallbackArchived bool
-	for _, dbPath := range dbPaths {
+	for idx, dbPath := range dbPaths {
 		agRoot := filepath.Dir(dbPath)
 		annArchived := readAnnotationArchived(agRoot, safeID)
 		if annArchived != nil && *annArchived {
@@ -47,6 +178,9 @@ func (c *client) Summary(convID identity.ConvID) (Summary, bool) {
 
 		if _, err := os.Stat(dbPath); err != nil {
 			continue
+		}
+		if c.summaryLRU != nil {
+			c.summaryLRU.opens.Add(1)
 		}
 		db, err := sqlite.Open(dbPath, sqlite.Options{
 			ReadOnly:    true,
@@ -61,11 +195,19 @@ func (c *client) Summary(convID identity.ConvID) (Summary, bool) {
 			return Summary{Archived: fallbackArchived}, false
 		}
 		if ok {
+			if c.summaryLRU != nil {
+				checked := dbPaths[:idx+1]
+				c.summaryLRU.put(safeID, checked, buildSummaryDiskStamp(checked, safeID), now, sum, true)
+			}
 			return sum, true
 		}
 	}
 
-	return Summary{Archived: fallbackArchived}, false
+	miss := Summary{Archived: fallbackArchived}
+	if c.summaryLRU != nil {
+		c.summaryLRU.put(safeID, dbPaths, buildSummaryDiskStamp(dbPaths, safeID), now, miss, false)
+	}
+	return miss, false
 }
 
 func (c *client) candidateSummaryDBPaths() []string {

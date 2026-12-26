@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -164,6 +165,13 @@ type shortCliffEntry struct {
 
 const maxShortCliffCacheEntries = 256
 
+const (
+	maxIdleLeaseRetentionMs    int64 = 24 * 60 * 60 * 1000
+	maxIdleLeaseRetentionCount       = 256
+	idleLeaseOverflowMinAgeMs  int64 = 30 * 60 * 1000
+	idleLeasePruneIntervalMs   int64 = 5 * 60 * 1000
+)
+
 type Monitor struct {
 	deps          Deps
 	statFn        func(path string) (os.FileInfo, error)
@@ -174,24 +182,25 @@ type Monitor struct {
 	staleLeaseMs  int64
 	orphanTurn0Ms int64
 
-	tickMu          sync.Mutex
-	kaMu            sync.Mutex
-	kaPersistMu     sync.Mutex
-	mu              sync.RWMutex
-	clock           driftClock
-	convMem         map[identity.ConvID]*convMemState
-	kaOverrides     map[identity.ConvID]store.KeepaliveConvState
-	shortCliffCache map[string]shortCliffEntry
-	shortCliffOrder []string
-	lastStatus      Status
-	statCalls       atomic.Int64
-	tailReadCount   atomic.Int64
-	keepaliveBusy   atomic.Int32
-	hasPoller       atomic.Bool
-	desktopOver     *bool
-	globalKAMax     *int
-	globalKASet     bool
-	coldTripGlobal  bool
+	tickMu               sync.Mutex
+	kaMu                 sync.Mutex
+	kaPersistMu          sync.Mutex
+	mu                   sync.RWMutex
+	clock                driftClock
+	lastIdleLeasePruneTs int64
+	convMem              map[identity.ConvID]*convMemState
+	kaOverrides          map[identity.ConvID]store.KeepaliveConvState
+	shortCliffCache      map[string]shortCliffEntry
+	shortCliffOrder      []string
+	lastStatus           Status
+	statCalls            atomic.Int64
+	tailReadCount        atomic.Int64
+	keepaliveBusy        atomic.Int32
+	hasPoller            atomic.Bool
+	desktopOver          *bool
+	globalKAMax          *int
+	globalKASet          bool
+	coldTripGlobal       bool
 }
 
 func New(deps Deps) *Monitor {
@@ -462,9 +471,11 @@ func (m *Monitor) Tick(ctx context.Context) Status {
 		if err != nil && m.deps.Log != nil {
 			m.deps.Log.Err("watchdog.AllLeases", err)
 		}
+		leases = m.pruneExpiredIdleLeases(ctx, leases, nowWall)
 	}
 
-	obs := m.observe(ctx, leases, nowWall)
+	resolvedGlobalMax, globalKASet := m.resolveGlobalKeepaliveMax(cfg)
+	obs := m.observe(ctx, leases, cfg, resolvedGlobalMax, globalKASet, nowWall)
 
 	m.mu.Lock()
 	memSnap := make(map[identity.ConvID]*convMemState, len(leases))
@@ -488,7 +499,6 @@ func (m *Monitor) Tick(ctx context.Context) Status {
 	lastSleepJumpMs := m.clock.lastSleepJumpMs
 	m.mu.Unlock()
 
-	resolvedGlobalMax, globalKASet := m.resolveGlobalKeepaliveMax(cfg)
 	var globalKAMax *int
 	if globalKASet {
 		v := resolvedGlobalMax
@@ -532,7 +542,124 @@ func (m *Monitor) Tick(ctx context.Context) Status {
 	return status
 }
 
-func (m *Monitor) observe(ctx context.Context, leases []store.LeaseRow, nowWall int64) map[identity.ConvID]convObservation {
+func (m *Monitor) deleteLeaseIfUnchanged(
+	ctx context.Context,
+	cid identity.ConvID,
+	expectUpdatedTs int64,
+	expectPhase lease.Phase,
+) (deleted bool, current *lease.Lease) {
+	if m.deps.DB == nil {
+		return false, nil
+	}
+	err := m.deps.DB.Update(ctx, func(tx *store.Tx) error {
+		var txErr error
+		deleted, current, txErr = store.DeleteLeaseIfUnchanged(tx, cid, expectUpdatedTs, expectPhase)
+		return txErr
+	})
+	if err != nil {
+		if m.deps.Log != nil {
+			m.deps.Log.Err("watchdog.deleteLeaseIfUnchanged", err)
+		}
+		return false, nil
+	}
+	if deleted {
+		m.mu.Lock()
+		if cm, ok := m.convMem[cid]; ok && !cm.Keepalive.InFlight {
+			delete(m.convMem, cid)
+		}
+		m.mu.Unlock()
+	}
+	return deleted, current
+}
+
+func (m *Monitor) pruneExpiredIdleLeases(ctx context.Context, leases []store.LeaseRow, nowWall int64) []store.LeaseRow {
+	if m.deps.DB == nil || len(leases) == 0 {
+		return leases
+	}
+	if m.lastIdleLeasePruneTs > 0 && nowWall-m.lastIdleLeasePruneTs < idleLeasePruneIntervalMs {
+		return leases
+	}
+	m.lastIdleLeasePruneTs = nowWall
+
+	kept := make([]store.LeaseRow, 0, len(leases))
+	var prunableIdle []store.LeaseRow
+	for _, row := range leases {
+		l := row.Lease
+		cid := row.ConvID
+		if cid == "" {
+			cid = l.ConversationID
+		}
+		isPrunableIdle := l.Phase == lease.Idle && l.Subphase != "stopped_bg_pending"
+		if isPrunableIdle && (l.UpdatedTs <= 0 || nowWall-l.UpdatedTs > maxIdleLeaseRetentionMs) {
+			deleted, cur := m.deleteLeaseIfUnchanged(ctx, cid, l.UpdatedTs, l.Phase)
+			if deleted {
+				continue
+			}
+			if cur != nil {
+				kept = append(kept, store.LeaseRow{ConvID: cid, Lease: *cur})
+				continue
+			}
+		}
+		if isPrunableIdle {
+			prunableIdle = append(prunableIdle, row)
+		}
+		kept = append(kept, row)
+	}
+
+	if len(prunableIdle) <= maxIdleLeaseRetentionCount {
+		return kept
+	}
+
+	sort.Slice(prunableIdle, func(i, j int) bool {
+		if prunableIdle[i].Lease.UpdatedTs != prunableIdle[j].Lease.UpdatedTs {
+			return prunableIdle[i].Lease.UpdatedTs > prunableIdle[j].Lease.UpdatedTs
+		}
+		return prunableIdle[i].ConvID < prunableIdle[j].ConvID
+	})
+
+	overflowByID := make(map[identity.ConvID]store.LeaseRow)
+	for i := maxIdleLeaseRetentionCount; i < len(prunableIdle); i++ {
+		cand := prunableIdle[i]
+		if nowWall-cand.Lease.UpdatedTs >= idleLeaseOverflowMinAgeMs {
+			overflowByID[cand.ConvID] = cand
+		}
+	}
+	if len(overflowByID) == 0 {
+		return kept
+	}
+
+	finalKept := make([]store.LeaseRow, 0, len(kept))
+	for _, row := range kept {
+		cid := row.ConvID
+		if cid == "" {
+			cid = row.Lease.ConversationID
+		}
+		if ov, ok := overflowByID[cid]; ok && ov.Lease.UpdatedTs == row.Lease.UpdatedTs && ov.Lease.Phase == row.Lease.Phase {
+			deleted, cur := m.deleteLeaseIfUnchanged(ctx, cid, row.Lease.UpdatedTs, row.Lease.Phase)
+			if deleted {
+				continue
+			}
+			if cur != nil {
+				finalKept = append(finalKept, store.LeaseRow{ConvID: cid, Lease: *cur})
+				continue
+			}
+		}
+		finalKept = append(finalKept, row)
+	}
+	return finalKept
+}
+
+func (m *Monitor) observe(
+	ctx context.Context,
+	leases []store.LeaseRow,
+	cfg config.Snapshot,
+	resolvedGlobalMax int,
+	globalKASet bool,
+	nowWall int64,
+) map[identity.ConvID]convObservation {
+	cfgExplicit := cfg.SourceOf("ttlKeepalive") != config.SourceDefault ||
+		cfg.SourceOf("ttlKeepaliveMaxCount") != config.SourceDefault
+
 	out := make(map[identity.ConvID]convObservation, len(leases))
 	for _, row := range leases {
 		l := row.Lease
@@ -555,16 +682,42 @@ func (m *Monitor) observe(ctx context.Context, leases []store.LeaseRow, nowWall 
 				}
 				m.mu.RUnlock()
 			}
-			if m.deps.Host != nil {
+			m.mu.RLock()
+			o.ColdMissTripped = m.coldTripGlobal
+			distilled := false
+			if cm, ok := m.convMem[cid]; ok {
+				distilled = cm.Distilled
+			}
+			m.mu.RUnlock()
+
+			needDistill := m.deps.Distiller != nil && !distilled
+			needKeepaliveSummary := false
+			if !l.IsSubagent && l.Subphase == "stopped" {
+				var convEnabled *bool
+				var convMax *int
+				if o.KeepaliveConv != nil {
+					convEnabled = o.KeepaliveConv.Enabled
+					convMax = o.KeepaliveConv.MaxCount
+				}
+				policy := keepalive.Resolve(keepalive.Sources{
+					IsSubagent:        l.IsSubagent,
+					ConvEnabled:       convEnabled,
+					ConvMax:           convMax,
+					GlobalMax:         resolvedGlobalMax,
+					GlobalMaxExplicit: globalKASet,
+					ConfigEnabled:     cfg.TTLKeepalive,
+					ConfigMaxCount:    cfg.TTLKeepaliveMaxCount,
+					ConfigExplicit:    cfgExplicit,
+				})
+				needKeepaliveSummary = policy.Enabled
+			}
+			if m.deps.Host != nil && (needDistill || needKeepaliveSummary) {
 				if sum, ok := m.deps.Host.Summary(cid); ok && sum.Found {
 					o.Killed = sum.Killed
 					o.Archived = sum.Archived
 					o.ArchiveSummary = sum.Title
 				}
 			}
-			m.mu.RLock()
-			o.ColdMissTripped = m.coldTripGlobal
-			m.mu.RUnlock()
 			out[cid] = o
 			continue
 		}

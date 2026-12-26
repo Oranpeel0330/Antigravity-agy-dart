@@ -3,6 +3,7 @@ package hostapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"agy-dart/internal/identity"
@@ -285,4 +287,91 @@ func TestHostapiNonLoopbackStartErrorUTF8AndBoundedPbtxt(t *testing.T) {
 			t.Fatalf("expected shared loopback http.Client/Transport, got %p vs %p", h1, h2)
 		}
 	})
+}
+
+func TestSummaryLRUCacheAndDiskStampInvalidation(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "conversation_summaries.db")
+	db, err := sqlite.Open(dbPath, sqlite.Options{})
+	if err != nil {
+		t.Fatalf("sqlite open: %v", err)
+	}
+	_, err = db.Exec(`CREATE TABLE conversation_summaries (
+		conversation_id TEXT PRIMARY KEY,
+		title TEXT,
+		workspace_uris TEXT,
+		parent_conversation_id TEXT,
+		nesting_depth INTEGER,
+		agent_name TEXT,
+		killed INTEGER,
+		archived INTEGER,
+		last_user_input_time TEXT
+	);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`INSERT INTO conversation_summaries VALUES ('conv-hot', 'Hot Conv', 'D:/repo', '', 0, '', 0, 0, '2026-12-09T01:00:00Z')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	dbAbs, _ := pathutil.Resolve("", dbPath)
+	c := New(Options{SummaryDBPath: dbAbs}).(*client)
+
+	// Repeated lookup on unchanged disk hits LRU cache without reopening SQLite.
+	s1, ok1 := c.Summary("conv-hot")
+	if !ok1 || !s1.Found || s1.Archived {
+		t.Fatalf("initial summary unexpected: %+v ok=%v", s1, ok1)
+	}
+	if opens := c.summaryLRU.opens.Load(); opens != 1 {
+		t.Fatalf("expected 1 SQLite open after first lookup, got %d", opens)
+	}
+	s2, ok2 := c.Summary("conv-hot")
+	if !ok2 || s2.Title != "Hot Conv" {
+		t.Fatalf("cached summary unexpected: %+v ok=%v", s2, ok2)
+	}
+	if opens := c.summaryLRU.opens.Load(); opens != 1 {
+		t.Fatalf("expected cached lookup to avoid reopening SQLite, got opens=%d", opens)
+	}
+
+	// Updating annotations/<id>.pbtxt changes the disk stamp and invalidates cache immediately.
+	annDir := filepath.Join(tmp, "annotations")
+	if err := os.MkdirAll(annDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	annFile := filepath.Join(annDir, "conv-hot.pbtxt")
+	if err := os.WriteFile(annFile, []byte("archived: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s3, ok3 := c.Summary("conv-hot")
+	if !ok3 || !s3.Archived {
+		t.Fatalf("expected disk stamp invalidation to pick up archived=true, got %+v ok=%v", s3, ok3)
+	}
+	if opens := c.summaryLRU.opens.Load(); opens != 2 {
+		t.Fatalf("expected 2nd SQLite open after annotation change, got %d", opens)
+	}
+
+	// Verify LRU capacity stays bounded at summaryCacheMaxEntries and preserves hot entries.
+	lru := newSummaryLRU(4)
+	now := time.Now()
+	paths := []string{dbPath}
+	for i := 0; i < 4; i++ {
+		cid := identity.ConvID(fmt.Sprintf("c-%d", i))
+		lru.put(cid, paths, buildSummaryDiskStamp(paths, cid), now, Summary{Found: true}, true)
+	}
+	// Touch c-0 so c-1 becomes the least recently used.
+	if _, _, hit := lru.get("c-0", now); !hit {
+		t.Fatal("expected c-0 hit")
+	}
+	lru.put("c-4", paths, buildSummaryDiskStamp(paths, "c-4"), now, Summary{Found: true}, true)
+	if lru.len() != 4 {
+		t.Fatalf("expected LRU len=4, got %d", lru.len())
+	}
+	if _, _, hit := lru.get("c-0", now); !hit {
+		t.Fatal("hot c-0 should survive eviction")
+	}
+	if _, _, hit := lru.get("c-1", now); hit {
+		t.Fatal("cold c-1 should have been evicted")
+	}
 }

@@ -3,6 +3,7 @@ package watchdog
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -753,5 +754,239 @@ func TestActionFocusSurfacesPendingJumpWriteError(t *testing.T) {
 	res, err := m.Act(context.Background(), UserAction{Kind: ActionFocus, ConversationID: cid})
 	if err == nil || res.OK || res.Focused {
 		t.Fatalf("expected ActionFocus to surface KeyPendingJump write error, got res=%+v err=%v", res, err)
+	}
+}
+
+func TestIdleLeaseOverflowCapAgeExpiryAndCASSafety(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	now := int64(1_798_000_000_000)
+
+	err := db.Update(ctx, func(tx *store.Tx) error {
+		// 3 active leases
+		for i := 0; i < 3; i++ {
+			cid := identity.ConvID(fmt.Sprintf("active-%d", i))
+			if err := store.SetMeta(tx.Q, store.KeyWatchdogLease(cid), lease.Lease{
+				V:              1,
+				ConversationID: cid,
+				Phase:          lease.LLMInflight,
+				Subphase:       "normal",
+				UpdatedTs:      now - 5_000,
+			}); err != nil {
+				return err
+			}
+		}
+		// 2 stopped_bg_pending idle leases (2h old — must survive)
+		for i := 0; i < 2; i++ {
+			cid := identity.ConvID(fmt.Sprintf("bg-pending-%d", i))
+			if err := store.SetMeta(tx.Q, store.KeyWatchdogLease(cid), lease.Lease{
+				V:              1,
+				ConversationID: cid,
+				Phase:          lease.Idle,
+				Subphase:       "stopped_bg_pending",
+				UpdatedTs:      now - 2*60*60*1000,
+			}); err != nil {
+				return err
+			}
+		}
+		// 3 expired idle leases (>24h old — must be pruned by age expiry)
+		for i := 0; i < 3; i++ {
+			cid := identity.ConvID(fmt.Sprintf("expired-idle-%d", i))
+			if err := store.SetMeta(tx.Q, store.KeyWatchdogLease(cid), lease.Lease{
+				V:              1,
+				ConversationID: cid,
+				Phase:          lease.Idle,
+				Subphase:       "stopped",
+				UpdatedTs:      now - (25*60*60*1000 + int64(i)*1000),
+			}); err != nil {
+				return err
+			}
+		}
+		// 20 recent idle leases (10m old — protected by 30m grace window)
+		for i := 0; i < 20; i++ {
+			cid := identity.ConvID(fmt.Sprintf("recent-idle-%02d", i))
+			if err := store.SetMeta(tx.Q, store.KeyWatchdogLease(cid), lease.Lease{
+				V:              1,
+				ConversationID: cid,
+				Phase:          lease.Idle,
+				Subphase:       "stopped",
+				UpdatedTs:      now - (10*60*1000 + int64(i)*1000),
+			}); err != nil {
+				return err
+			}
+		}
+		// 320 older idle leases (1h..6.3h old, <24h retention)
+		for i := 0; i < 320; i++ {
+			cid := identity.ConvID(fmt.Sprintf("old-idle-%03d", i))
+			if err := store.SetMeta(tx.Q, store.KeyWatchdogLease(cid), lease.Lease{
+				V:              1,
+				ConversationID: cid,
+				Phase:          lease.Idle,
+				Subphase:       "stopped",
+				UpdatedTs:      now - (60*60*1000 + int64(i)*60*1000),
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed leases: %v", err)
+	}
+
+	snapshot, err := store.AllLeases(db.Q)
+	if err != nil {
+		t.Fatalf("AllLeases: %v", err)
+	}
+
+	// Simulate concurrent resume of the very oldest IDLE lease before prune runs.
+	if err := db.Update(ctx, func(tx *store.Tx) error {
+		return store.SetMeta(tx.Q, store.KeyWatchdogLease("old-idle-319"), lease.Lease{
+			V:              1,
+			ConversationID: "old-idle-319",
+			Phase:          lease.ToolRunning,
+			Subphase:       "sync_cmd",
+			UpdatedTs:      now - 1_000,
+		})
+	}); err != nil {
+		t.Fatalf("concurrent resume write: %v", err)
+	}
+
+	m := New(Deps{
+		DB:        db,
+		Config:    newTestConfigProvider(t, nil),
+		NowWallMs: func() int64 { return now },
+		NowMono:   func() time.Duration { return time.Second },
+	})
+	m.mu.Lock()
+	m.getOrCreateMemLocked("old-idle-236")
+	m.mu.Unlock()
+
+	kept := m.pruneExpiredIdleLeases(ctx, snapshot, now)
+	keptMap := make(map[identity.ConvID]lease.Lease, len(kept))
+	for _, r := range kept {
+		keptMap[r.ConvID] = r.Lease
+	}
+
+	for i := 0; i < 3; i++ {
+		if _, ok := keptMap[identity.ConvID(fmt.Sprintf("active-%d", i))]; !ok {
+			t.Fatalf("active-%d must be kept", i)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if _, ok := keptMap[identity.ConvID(fmt.Sprintf("bg-pending-%d", i))]; !ok {
+			t.Fatalf("bg-pending-%d must be kept", i)
+		}
+	}
+	for i := 0; i < 3; i++ {
+		cid := identity.ConvID(fmt.Sprintf("expired-idle-%d", i))
+		if _, ok := keptMap[cid]; ok {
+			t.Fatalf("%s (>24h) must be pruned", cid)
+		}
+		if _, exists, _ := store.GetMeta(db.Q, store.KeyWatchdogLease(cid)); exists {
+			t.Fatalf("%s must be deleted from SQLite", cid)
+		}
+	}
+	for i := 0; i < 20; i++ {
+		if _, ok := keptMap[identity.ConvID(fmt.Sprintf("recent-idle-%02d", i))]; !ok {
+			t.Fatalf("recent-idle-%02d (<30m) must be kept", i)
+		}
+	}
+	if got, ok := keptMap["old-idle-319"]; !ok || got.Phase != lease.ToolRunning {
+		t.Fatalf("concurrently resumed old-idle-319 must survive CAS prune as ToolRunning, got ok=%v lease=%+v", ok, got)
+	}
+	if _, ok := keptMap["old-idle-000"]; !ok {
+		t.Fatal("newest old-idle-000 must be kept")
+	}
+	if _, ok := keptMap["old-idle-235"]; !ok {
+		t.Fatal("256th newest IDLE lease old-idle-235 must be kept")
+	}
+	if _, ok := keptMap["old-idle-236"]; ok {
+		t.Fatal("257th oldest (>30m) IDLE lease old-idle-236 must be pruned")
+	}
+	if _, exists, _ := store.GetMeta(db.Q, store.KeyWatchdogLease("old-idle-236")); exists {
+		t.Fatal("old-idle-236 must be deleted from SQLite")
+	}
+	if _, exists, _ := store.GetMeta(db.Q, store.KeyWatchdogLease("old-idle-318")); exists {
+		t.Fatal("old-idle-318 must be deleted from SQLite")
+	}
+	m.mu.RLock()
+	_, memStillPresent := m.convMem["old-idle-236"]
+	m.mu.RUnlock()
+	if memStillPresent {
+		t.Fatal("pruned idle lease convMem entry must be evicted")
+	}
+}
+
+type countingSummaryHost struct {
+	*fakeHost
+	mu    sync.Mutex
+	calls map[identity.ConvID]int
+}
+
+func (h *countingSummaryHost) Summary(c identity.ConvID) (hostapi.Summary, bool) {
+	h.mu.Lock()
+	if h.calls == nil {
+		h.calls = make(map[identity.ConvID]int)
+	}
+	h.calls[c]++
+	h.mu.Unlock()
+	return h.fakeHost.Summary(c)
+}
+
+func TestObserveSkipsSummaryForSubagentsAndIneligibleIdleLeases(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	now := int64(1_798_000_000_000)
+
+	cidPrimary := identity.ConvID("conv-primary-idle")
+	cidSub := identity.ConvID("conv-subagent-idle")
+	if err := db.Update(ctx, func(tx *store.Tx) error {
+		if err := store.SetMeta(tx.Q, store.KeyWatchdogLease(cidPrimary), lease.Lease{
+			V:              1,
+			ConversationID: cidPrimary,
+			Phase:          lease.Idle,
+			Subphase:       "stopped",
+			UpdatedTs:      now - 60_000,
+			IdleAnchorTs:   now - 60_000,
+		}); err != nil {
+			return err
+		}
+		return store.SetMeta(tx.Q, store.KeyWatchdogLease(cidSub), lease.Lease{
+			V:              1,
+			ConversationID: cidSub,
+			IsSubagent:     true,
+			Phase:          lease.Idle,
+			Subphase:       "stopped",
+			UpdatedTs:      now - 60_000,
+			IdleAnchorTs:   now - 60_000,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	host := &countingSummaryHost{fakeHost: &fakeHost{}}
+	m := New(Deps{
+		DB:        db,
+		Config:    newTestConfigProvider(t, nil),
+		Host:      host,
+		NowWallMs: func() int64 { return now },
+		NowMono:   func() time.Duration { return time.Second },
+	})
+
+	// With keepalive disabled and no distiller, neither idle lease needs Host.Summary.
+	m.Tick(ctx)
+	if host.calls[cidPrimary] != 0 || host.calls[cidSub] != 0 {
+		t.Fatalf("expected 0 Summary calls when keepalive disabled & distiller nil, got %+v", host.calls)
+	}
+
+	// Enable global keepalive: primary idle lease queries Summary, subagent stays skipped.
+	maxCount := 2
+	if _, err := m.Act(ctx, UserAction{Kind: ActionSetGlobalKA, MaxCount: &maxCount}); err != nil {
+		t.Fatal(err)
+	}
+	m.Tick(ctx)
+	if host.calls[cidPrimary] != 1 || host.calls[cidSub] != 0 {
+		t.Fatalf("expected Summary called for primary (1) and skipped for subagent (0), got %+v", host.calls)
 	}
 }

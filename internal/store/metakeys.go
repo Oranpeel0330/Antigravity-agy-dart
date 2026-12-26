@@ -639,6 +639,33 @@ func UpdateLease(tx *Tx, c identity.ConvID, fn func(lease.Lease) (lease.Lease, b
 	return SetMeta(tx.Q, key, next)
 }
 
+// DeleteLeaseIfUnchanged deletes watchdog_lease:<c> inside tx only if the stored row
+// still matches expectUpdatedTs and expectPhase. If another writer modified the row,
+// deleted is false and current returns the latest stored lease.
+func DeleteLeaseIfUnchanged(tx *Tx, c identity.ConvID, expectUpdatedTs int64, expectPhase lease.Phase) (deleted bool, current *lease.Lease, err error) {
+	if tx == nil {
+		return false, nil, errors.New("store: DeleteLeaseIfUnchanged requires non-nil Tx")
+	}
+	if c.IsDefaultOrEmpty() {
+		return false, nil, nil
+	}
+	key := KeyWatchdogLease(c)
+	cur, ok, err := GetMeta(tx.Q, key)
+	if err != nil {
+		return false, nil, err
+	}
+	if !ok {
+		return true, nil, nil
+	}
+	if cur.UpdatedTs != expectUpdatedTs || cur.Phase != expectPhase {
+		return false, &cur, nil
+	}
+	if err := DelMeta(tx.Q, key); err != nil {
+		return false, nil, err
+	}
+	return true, nil, nil
+}
+
 type LeaseRow struct {
 	ConvID identity.ConvID
 	Lease  lease.Lease

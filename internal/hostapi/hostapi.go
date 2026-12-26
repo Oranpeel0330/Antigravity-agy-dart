@@ -70,6 +70,7 @@ type Options struct {
 type client struct {
 	opts       Options
 	lru        *metaLRU
+	summaryLRU *summaryLRU
 	backoff    *endpointBackoff
 	httpOnce   sync.Once
 	httpClient *http.Client
@@ -107,8 +108,9 @@ func New(opts Options) Conversations {
 		opts.CommandTimeout = 15 * time.Second
 	}
 	return &client{
-		opts:    opts,
-		lru:     newMetaLRU(64),
-		backoff: newEndpointBackoff(),
+		opts:       opts,
+		lru:        newMetaLRU(64),
+		summaryLRU: newSummaryLRU(summaryCacheMaxEntries),
+		backoff:    newEndpointBackoff(),
 	}
 }
