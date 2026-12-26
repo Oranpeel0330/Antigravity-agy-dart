@@ -770,3 +770,131 @@ func TestHandoffCheckAttributionMixedBatchAndPriorFailure(t *testing.T) {
 		t.Fatalf("expected Last Build FAIL npm run lint + ERR_LINT in mixed /api/handoff markdown:\n%s", mResp.Markdown)
 	}
 }
+
+func TestHandoffOpenTasksTaskMdAndMirroredPlan(t *testing.T) {
+	const tok = "0123456789abcdef0123456789abcdef0123456789abcdef"
+	t.Setenv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS", "1")
+	geminiDir := t.TempDir()
+	homeDir := t.TempDir()
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"ANTIGRAVITY_GEMINI_DIR":        geminiDir,
+			"AGY_DART_DISABLE_POPOUT_SPAWN": "1",
+		},
+		HomeDir: homeDir,
+	}
+	h, db := newTestSetupWithEnv(t, tok, env)
+
+	writeConv := func(t *testing.T, id string, liveLines, fullLines []string, taskMD string) (identity.ConvID, string) {
+		t.Helper()
+		cid := identity.ConvID(id)
+		wsDir := t.TempDir()
+		convDir := filepath.Join(geminiDir, "antigravity", "brain", id)
+		logsDir := filepath.Join(convDir, ".system_generated", "logs")
+		if err := os.MkdirAll(logsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(logsDir, "transcript.jsonl"), []byte(strings.Join(liveLines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if fullLines != nil {
+			if err := os.WriteFile(filepath.Join(logsDir, "transcript_full.jsonl"), []byte(strings.Join(fullLines, "\n")+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if taskMD != "" {
+			if err := os.WriteFile(filepath.Join(convDir, "task.md"), []byte(taskMD), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.SetMeta(db.Q, store.KeySessionWorkspace(cid), store.SessionWorkspace{
+			Cwd:       wsDir,
+			UpdatedTs: 1000,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return cid, wsDir
+	}
+
+	callHandoff := func(t *testing.T, cid identity.ConvID, wsDir string, confirmed bool) HandoffResponse {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{
+			"scope":                 "conversation",
+			"conversationId":        string(cid),
+			"conversationConfirmed": confirmed,
+			"cwd":                   wsDir,
+			"mode":                  "agent",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/handoff", strings.NewReader(string(payload)))
+		req.Host = "127.0.0.1:8765"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Agy-Dart-Token", tok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("/api/handoff HTTP %d: %s", rec.Code, rec.Body.String())
+		}
+		var resp HandoffResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response: %v (%s)", err, rec.Body.String())
+		}
+		return resp
+	}
+
+	t.Run("task_md_pickup_visible_when_confirmed_and_hidden_when_unconfirmed", func(t *testing.T) {
+		cid, wsDir := writeConv(t, "conv-handoff-taskmd-3a",
+			[]string{
+				`{"type":"USER_INPUT","step_index":1,"content":"continue"}`,
+				`{"type":"CHECKPOINT","step_index":2,"compacted":true}`,
+			},
+			nil,
+			"- [ ] PICK_UP_A\n",
+		)
+		confResp := callHandoff(t, cid, wsDir, true)
+		if !strings.Contains(strings.Join(confResp.Brief.OpenTasks, "\n"), "PICK_UP_A") || !strings.Contains(confResp.Markdown, "PICK_UP_A") {
+			t.Fatalf("expected PICK_UP_A in confirmed /api/handoff, tasks=%+v md=\n%s", confResp.Brief.OpenTasks, confResp.Markdown)
+		}
+		unconfResp := callHandoff(t, cid, wsDir, false)
+		if strings.Contains(unconfResp.Markdown, "PICK_UP_A") || len(unconfResp.Brief.OpenTasks) != 0 {
+			t.Fatalf("unconfirmed /api/handoff leaked task.md: tasks=%+v md=\n%s", unconfResp.Brief.OpenTasks, unconfResp.Markdown)
+		}
+	})
+
+	t.Run("mirrored_update_steps_returns_new_plan", func(t *testing.T) {
+		cid, wsDir := writeConv(t, "conv-handoff-mirror-3b",
+			[]string{
+				`{"type":"PLANNER_RESPONSE","step_index":2,"tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"old-live","status":"pending"}]}}]}`,
+				`{"type":"CHECKPOINT","step_index":3,"compacted":true}`,
+			},
+			[]string{
+				`{"type":"PLANNER_RESPONSE","step_index":2,"tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"old-live","status":"pending"}]}}]}`,
+				`{"type":"CHECKPOINT","step_index":3,"compacted":true}`,
+				`{"type":"PLANNER_RESPONSE","step_index":4,"tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"new-plan","status":"pending"}]}}]}`,
+			},
+			"",
+		)
+		resp := callHandoff(t, cid, wsDir, true)
+		if !strings.Contains(strings.Join(resp.Brief.OpenTasks, "\n"), "new-plan") || strings.Contains(resp.Markdown, "old-live") {
+			t.Fatalf("expected new-plan without old-live in /api/handoff, tasks=%+v md=\n%s", resp.Brief.OpenTasks, resp.Markdown)
+		}
+	})
+
+	t.Run("explicit_empty_plan_stays_empty", func(t *testing.T) {
+		cid, wsDir := writeConv(t, "conv-handoff-empty-3c",
+			[]string{
+				`{"type":"PLANNER_RESPONSE","step_index":2,"tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"old-live","status":"pending"}]}}]}`,
+				`{"type":"CHECKPOINT","step_index":3,"compacted":true}`,
+			},
+			[]string{
+				`{"type":"PLANNER_RESPONSE","step_index":2,"tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"old-live","status":"pending"}]}}]}`,
+				`{"type":"CHECKPOINT","step_index":3,"compacted":true}`,
+				`{"type":"PLANNER_RESPONSE","step_index":4,"tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"old-live","status":"done"}]}}]}`,
+			},
+			"",
+		)
+		resp := callHandoff(t, cid, wsDir, true)
+		if len(resp.Brief.OpenTasks) != 0 || strings.Contains(resp.Markdown, "## Open Tasks") || strings.Contains(resp.Markdown, "old-live") {
+			t.Fatalf("expected empty openTasks for completed plan, tasks=%+v md=\n%s", resp.Brief.OpenTasks, resp.Markdown)
+		}
+	})
+}

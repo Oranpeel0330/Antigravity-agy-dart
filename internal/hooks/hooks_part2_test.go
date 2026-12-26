@@ -463,7 +463,7 @@ func TestPostCompactAnchorRehydrationAndZeroHotPollution(t *testing.T) {
 		"- Redlines: Never break wire caps",
 		"- Active skills (re-read if still in this workflow): .agents/skills/workflow/SKILL.md",
 		"internal/core.go:L1-L2 [edited, OK]",
-		"- Open tasks: Ship stage 2",
+		"- Open tasks: [/] Ship stage 2",
 		`Call ctx_resume({ sessionId: "conv-rehyd" })`,
 	} {
 		if !strings.Contains(txt, want) {

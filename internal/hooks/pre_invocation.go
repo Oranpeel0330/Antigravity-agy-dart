@@ -604,15 +604,7 @@ func buildAnchorForSessionWithEnv(db *store.DB, c Call, txPath pathutil.Abs, max
 	var openTasksOmittedLine string
 	rawOpenTasks := segReport.OpenTasks
 	rawOpenOmitted := segReport.OpenTasksOmitted
-	if dir, ok := handoff.ResolveConversationBrainDirWithEnv(c.ID.Direct, inferredRoots, includeDefaultRoots, lookupEnv); ok {
-		if _, statErr := os.Stat(filepath.Join(string(dir.RealConvDir), "task.md")); statErr == nil {
-			rawOpenTasks = rec.OpenTasks
-			rawOpenOmitted = rec.OpenTasksOmitted
-		} else if (rec.OpenTasksResolved && len(rec.OpenTasks) == 0) || (len(rawOpenTasks) == 0 && len(rec.OpenTasks) > 0) {
-			rawOpenTasks = rec.OpenTasks
-			rawOpenOmitted = rec.OpenTasksOmitted
-		}
-	} else if (rec.OpenTasksResolved && len(rec.OpenTasks) == 0) || (len(rawOpenTasks) == 0 && len(rec.OpenTasks) > 0) {
+	if rec.OpenTasksResolved {
 		rawOpenTasks = rec.OpenTasks
 		rawOpenOmitted = rec.OpenTasksOmitted
 	}

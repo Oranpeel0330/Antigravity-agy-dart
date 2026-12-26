@@ -958,3 +958,107 @@ func TestMalformedTranscriptPreservesIntactRestrictionsWithoutRestoringGrants(t 
 		}
 	})
 }
+
+func TestBuildBriefUsesReconciledOpenTasksAndPreservesExplicitEmptyPlan(t *testing.T) {
+	confirmed := true
+	unconfirmed := false
+	writeConv := func(t *testing.T, id string, liveLines, fullLines []string, taskMD string) pathutil.Abs {
+		t.Helper()
+		brainRoot := t.TempDir()
+		convDir := filepath.Join(brainRoot, id)
+		logsDir := filepath.Join(convDir, ".system_generated", "logs")
+		if err := os.MkdirAll(logsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		txPrimary := filepath.Join(logsDir, "transcript.jsonl")
+		if err := os.WriteFile(txPrimary, []byte(strings.Join(liveLines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if fullLines != nil {
+			if err := os.WriteFile(filepath.Join(logsDir, "transcript_full.jsonl"), []byte(strings.Join(fullLines, "\n")+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if taskMD != "" {
+			if err := os.WriteFile(filepath.Join(convDir, "task.md"), []byte(taskMD), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return pathutil.Abs(txPrimary)
+	}
+
+	t.Run("task_md_visible_only_when_confirmed", func(t *testing.T) {
+		tx := writeConv(t, "conv-brief-taskmd",
+			[]string{
+				`{"type":"USER_INPUT","step_index":1,"content":"continue"}`,
+				`{"type":"CHECKPOINT","step_index":2,"compacted":true}`,
+			},
+			nil,
+			"- [ ] PICK_UP_A\n",
+		)
+		confBrief := BuildBrief(context.Background(), store.Q{}, BriefOptions{
+			SessionID:             "conv-brief-taskmd",
+			TranscriptPath:        tx,
+			ConversationConfirmed: &confirmed,
+		})
+		if !strings.Contains(strings.Join(confBrief.OpenTasks, "\n"), "PICK_UP_A") || !strings.Contains(confBrief.Markdown, "PICK_UP_A") {
+			t.Fatalf("expected PICK_UP_A in confirmed brief, tasks=%+v md=\n%s", confBrief.OpenTasks, confBrief.Markdown)
+		}
+		unconfBrief := BuildBrief(context.Background(), store.Q{}, BriefOptions{
+			SessionID:             "conv-brief-taskmd",
+			TranscriptPath:        tx,
+			ConversationConfirmed: &unconfirmed,
+		})
+		if strings.Contains(unconfBrief.Markdown, "PICK_UP_A") || len(unconfBrief.OpenTasks) != 0 {
+			t.Fatalf("unconfirmed brief leaked task.md: tasks=%+v md=\n%s", unconfBrief.OpenTasks, unconfBrief.Markdown)
+		}
+	})
+
+	t.Run("mirrored_update_steps_overrides_stale_caller_tasks", func(t *testing.T) {
+		tx := writeConv(t, "conv-brief-mirror-plan",
+			[]string{
+				`{"type":"PLANNER_RESPONSE","step_index":2,"tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"old-live","status":"pending"}]}}]}`,
+				`{"type":"CHECKPOINT","step_index":3,"compacted":true}`,
+			},
+			[]string{
+				`{"type":"PLANNER_RESPONSE","step_index":2,"tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"old-live","status":"pending"}]}}]}`,
+				`{"type":"CHECKPOINT","step_index":3,"compacted":true}`,
+				`{"type":"PLANNER_RESPONSE","step_index":4,"tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"new-plan","status":"pending"}]}}]}`,
+			},
+			"",
+		)
+		b := BuildBrief(context.Background(), store.Q{}, BriefOptions{
+			SessionID:             "conv-brief-mirror-plan",
+			TranscriptPath:        tx,
+			ConversationConfirmed: &confirmed,
+			OpenTasks:             []string{"old-live"},
+		})
+		if !strings.Contains(strings.Join(b.OpenTasks, "\n"), "new-plan") || strings.Contains(b.Markdown, "old-live") {
+			t.Fatalf("expected new-plan without old-live, tasks=%+v md=\n%s", b.OpenTasks, b.Markdown)
+		}
+	})
+
+	t.Run("explicit_empty_plan_never_resurrects_caller_tasks", func(t *testing.T) {
+		tx := writeConv(t, "conv-brief-empty-plan",
+			[]string{
+				`{"type":"PLANNER_RESPONSE","step_index":2,"tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"old-live","status":"pending"}]}}]}`,
+				`{"type":"CHECKPOINT","step_index":3,"compacted":true}`,
+			},
+			[]string{
+				`{"type":"PLANNER_RESPONSE","step_index":2,"tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"old-live","status":"pending"}]}}]}`,
+				`{"type":"CHECKPOINT","step_index":3,"compacted":true}`,
+				`{"type":"PLANNER_RESPONSE","step_index":4,"tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"old-live","status":"done"}]}}]}`,
+			},
+			"",
+		)
+		b := BuildBrief(context.Background(), store.Q{}, BriefOptions{
+			SessionID:             "conv-brief-empty-plan",
+			TranscriptPath:        tx,
+			ConversationConfirmed: &confirmed,
+			OpenTasks:             []string{"stale-task"},
+		})
+		if len(b.OpenTasks) != 0 || strings.Contains(b.Markdown, "stale-task") || strings.Contains(b.Markdown, "## Open Tasks") {
+			t.Fatalf("explicitly completed plan resurrected tasks: tasks=%+v md=\n%s", b.OpenTasks, b.Markdown)
+		}
+	})
+}

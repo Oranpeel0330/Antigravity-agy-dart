@@ -151,6 +151,8 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 	var constraints []string
 	var disputed bool
 	var incompleteConstraints bool
+	var openTasks []string
+	openTasksResolved := false
 	if confirmedConv && opts.TranscriptPath != "" {
 		rawCP := cp
 		if q != (store.Q{}) {
@@ -176,9 +178,14 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 		cp = rec.Checkpoint
 		disputed = rec.Disputed
 		incompleteConstraints = rec.UserConstraintsIncomplete || rec.AuthorityUnverified
+		if rec.OpenTasksResolved {
+			openTasks = cleanStringList(rec.OpenTasks, 8)
+			openTasksResolved = true
+		}
 	}
-
-	openTasks := cleanStringList(opts.OpenTasks, 8)
+	if !openTasksResolved {
+		openTasks = cleanStringList(opts.OpenTasks, 8)
+	}
 
 	var inlineHits int
 	cleanInline := func(s string, maxBytes int) string {
