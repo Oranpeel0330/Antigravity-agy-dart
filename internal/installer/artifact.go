@@ -229,6 +229,17 @@ func normFileKey(p pathutil.Abs) string {
 	return k
 }
 
+func isWithinRoot(p, root pathutil.Abs) bool {
+	if p == "" || root == "" {
+		return false
+	}
+	rel, err := filepath.Rel(normFileKey(root), normFileKey(p))
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
 func readFileSafe(p pathutil.Abs) ([]byte, error) {
 	if err := guardNoSymlinkChain(string(p)); err != nil {
 		return nil, err
@@ -391,6 +402,10 @@ func flattenArtifacts(desired []Artifact) ([]File, []Binary, map[string][]JSONEn
 }
 
 func Diff(desired []Artifact, owned *Journal, readFile func(pathutil.Abs) ([]byte, error)) ([]Change, error) {
+	return diffWithScope(desired, owned, readFile, nil)
+}
+
+func diffWithScope(desired []Artifact, owned *Journal, readFile func(pathutil.Abs) ([]byte, error), inScope func(pathutil.Abs) bool) ([]Change, error) {
 	if readFile == nil {
 		readFile = readFileSafe
 	}
@@ -609,6 +624,9 @@ func Diff(desired []Artifact, owned *Journal, readFile func(pathutil.Abs) ([]byt
 	for _, k := range staleKeys {
 		entry := owned.Files[k]
 		p := pathutil.Abs(entry.Path)
+		if inScope != nil && !inScope(p) {
+			continue
+		}
 		before, rerr := readFile(p)
 		if rerr != nil {
 			if errors.Is(rerr, os.ErrNotExist) {
