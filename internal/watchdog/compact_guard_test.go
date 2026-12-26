@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"agy-dart/internal/identity"
 	"agy-dart/internal/lease"
+	"agy-dart/internal/notify"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/store"
 	"agy-dart/internal/transcript"
@@ -316,5 +318,169 @@ func TestShortCliffCacheAlertOnlyAndNegativeSameTick(t *testing.T) {
 	}
 	if g := m.evaluateShortCliffGuard(cid3, txPath, anchor, t0+1_000, false); reads != prevReads+1 || g.postCompact {
 		t.Fatalf("expected next-tick re-read for negative cache entry, got g=%+v reads=%d (was %d)", g, reads, prevReads)
+	}
+}
+
+func TestApplyKeepaliveAbortsOnChangedOrMissingLease(t *testing.T) {
+	ctx := context.Background()
+	now := int64(1797779000000)
+	anchor := now - 240_000
+
+	cases := []struct {
+		name      string
+		mutate    func(*lease.Lease) bool // return false to delete lease
+		wantSends int
+	}{
+		{"stable", func(*lease.Lease) bool { return true }, 1},
+		{"llm_inflight", func(l *lease.Lease) bool { l.Phase = lease.LLMInflight; l.UpdatedTs = now; return true }, 0},
+		{"subphase_changed", func(l *lease.Lease) bool { l.Subphase = "waiting"; return true }, 0},
+		{"anchor_changed", func(l *lease.Lease) bool { l.IdleAnchorTs = anchor + 5_000; l.UpdatedTs = anchor + 5_000; return true }, 0},
+		{"lease_missing", func(*lease.Lease) bool { return false }, 0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openTestDB(t)
+			cid := identity.ConvID("ka-guard-" + tc.name)
+			txPath := filepath.Join(t.TempDir(), "transcript.jsonl")
+			writeJSONLSteps(t, txPath, []string{`{"type":"PLANNER_RESPONSE","step_index":1,"input_tokens":150000}`})
+			l := lease.Lease{
+				V: 1, ConversationID: cid, Phase: lease.Idle, Subphase: "stopped", StopReason: "end_turn",
+				CacheTtlSec: 300, ContextTokens: 150_000, IdleAnchorTs: anchor, CacheOriginTs: anchor,
+				UpdatedTs: anchor, TranscriptPath: txPath,
+			}
+			if tc.mutate(&l) {
+				if err := db.Update(ctx, func(tx *store.Tx) error {
+					return store.SetMeta(tx.Q, store.KeyWatchdogLease(cid), l)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			host := &fakeHost{}
+			m := New(Deps{
+				DB:        db,
+				Host:      host,
+				Config:    newTestConfigProvider(t, map[string]string{"AGY_DART_TTL_KEEPALIVE": "1"}),
+				NowWallMs: func() int64 { return now },
+				NowMono:   func() time.Duration { return time.Duration(now) * time.Millisecond },
+			})
+			err := m.applyKeepalive(ctx, fireKeepalive{Conv: cid, Anchor: anchor, OriginTs: anchor, EffectiveTTLSec: 300}, now)
+			if tc.wantSends == 1 && err != nil {
+				t.Fatalf("expected send on stable lease, got err=%v", err)
+			}
+			if tc.wantSends == 0 && err == nil {
+				t.Fatalf("expected abort error for %s, got nil", tc.name)
+			}
+			if len(host.sends) != tc.wantSends {
+				t.Fatalf("sends=%d want=%d", len(host.sends), tc.wantSends)
+			}
+		})
+	}
+}
+
+func TestKeepaliveExhaustedDispatchesOnceAndSkipsCompacted(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	now := int64(1797779000000)
+	anchor := now - 240_000
+
+	cidAlert := identity.ConvID("ka-exhaust-alert")
+	cidCompact := identity.ConvID("ka-exhaust-compact")
+	txAlert := filepath.Join(t.TempDir(), "alert.jsonl")
+	txCompact := filepath.Join(t.TempDir(), "compact.jsonl")
+	writeJSONLSteps(t, txAlert, []string{`{"type":"PLANNER_RESPONSE","step_index":1,"input_tokens":150000}`})
+	writeJSONLSteps(t, txCompact, []string{
+		`{"type":"PLANNER_RESPONSE","step_index":1,"input_tokens":150000}`,
+		`{"type":"CHECKPOINT","step_index":2}`,
+	})
+
+	save := func(cid identity.ConvID, txPath string) {
+		l := lease.Lease{
+			V: 1, ConversationID: cid, Phase: lease.Idle, Subphase: "stopped", StopReason: "end_turn",
+			CacheTtlSec: 300, ContextTokens: 150_000, IdleAnchorTs: anchor, CacheOriginTs: anchor,
+			UpdatedTs: anchor, TranscriptPath: txPath,
+		}
+		if err := db.Update(ctx, func(tx *store.Tx) error {
+			return store.SetMeta(tx.Q, store.KeyWatchdogLease(cid), l)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(cidAlert, txAlert)
+	save(cidCompact, txCompact)
+
+	cfg := newTestConfigProvider(t, map[string]string{
+		"AGY_DART_TTL_KEEPALIVE":              "1",
+		"AGY_DART_TTL_KEEPALIVE_MAX_COUNT":    "2",
+		"AGY_DART_TTL_KEEPALIVE_INTERVAL_SEC": "240",
+		"AGY_DART_REMOTE_NOTIFY":              "1",
+	})
+	host, remote := &fakeHost{}, &fakeRemote{}
+	m := New(Deps{
+		DB:        db,
+		Host:      host,
+		Config:    cfg,
+		Notifiers: Notifiers{Remote: remote},
+		NowWallMs: func() int64 { return now },
+		NowMono:   func() time.Duration { return time.Duration(now) * time.Millisecond },
+	})
+	m.mu.Lock()
+	m.getOrCreateMemLocked(cidAlert).Keepalive.UsedCount = 2
+	m.getOrCreateMemLocked(cidCompact).Keepalive.UsedCount = 2
+	m.mu.Unlock()
+
+	for i := 0; i < 3; i++ {
+		m.Tick(ctx)
+		now += 5_000
+	}
+
+	remote.mu.Lock()
+	defer remote.mu.Unlock()
+	if len(host.sends) != 0 {
+		t.Fatalf("unexpected keepalive send on exhausted sessions: %v", host.sends)
+	}
+	if len(remote.msgs) != 1 || remote.msgs[0].Event != notify.EventKeepaliveExhausted || remote.msgs[0].Conv != cidAlert {
+		t.Fatalf("expected exactly one exhausted alert for %s, got %+v", cidAlert, remote.msgs)
+	}
+	if got := remote.msgs[0].Metrics["contextTokens"]; got != 150_000 {
+		t.Fatalf("expected contextTokens=150000 in exhausted metrics, got %v", got)
+	}
+	gotCompact, _, _ := store.GetMeta(db.Q, store.KeyWatchdogLease(cidCompact))
+	if gotCompact.ContextTokens != 0 {
+		t.Fatalf("expected compacted conversation ContextTokens cleared to 0, got %d", gotCompact.ContextTokens)
+	}
+}
+
+func TestShortCliffOrderSliceRemainsBounded(t *testing.T) {
+	txPath := filepath.Join(t.TempDir(), "transcript.jsonl")
+	m := New(Deps{
+		Config: newTestConfigProvider(t, nil),
+		ReadTailFn: func(pathutil.Abs, int64) (transcript.Tail, error) {
+			return transcript.Tail{Steps: []json.RawMessage{json.RawMessage(`{"type":"PLANNER_RESPONSE"}`)}}, nil
+		},
+	})
+	cid := identity.ConvID("retry-conv")
+	for i := 0; i < maxShortCliffCacheEntries+100; i++ {
+		ts := int64(1_000_000 + i)
+		m.evaluateShortCliffGuard(cid, txPath, 100, ts, false)
+		m.deleteShortCliffCache(cid, 100)
+	}
+	m.mu.RLock()
+	orderLen, mapLen := len(m.shortCliffOrder), len(m.shortCliffCache)
+	m.mu.RUnlock()
+	if orderLen != 0 || mapLen != 0 {
+		t.Fatalf("expected empty queue and map after repeated delete cycles, got order=%d map=%d", orderLen, mapLen)
+	}
+
+	for i := 0; i < maxShortCliffCacheEntries+50; i++ {
+		m.evaluateShortCliffGuard(identity.ConvID(fmt.Sprintf("conv-%d", i)), txPath, int64(i), 2_000_000, false)
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if len(m.shortCliffCache) > maxShortCliffCacheEntries || len(m.shortCliffOrder) > maxShortCliffCacheEntries {
+		t.Fatalf("shortCliff cache exceeded bound: map=%d order=%d max=%d", len(m.shortCliffCache), len(m.shortCliffOrder), maxShortCliffCacheEntries)
+	}
+	if len(m.shortCliffOrder) != len(m.shortCliffCache) {
+		t.Fatalf("shortCliffOrder drifted from map: order=%d map=%d", len(m.shortCliffOrder), len(m.shortCliffCache))
 	}
 }

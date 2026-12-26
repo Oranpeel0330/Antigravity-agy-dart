@@ -645,6 +645,8 @@ func (m *Monitor) apply(ctx context.Context, acts []action, nowWall int64) {
 			m.applyNotify(ctx, a, nowWall)
 		case fireKeepalive:
 			m.applyKeepalive(ctx, a, nowWall)
+		case notifyKeepaliveExhausted:
+			m.applyKeepaliveExhausted(ctx, a, nowWall)
 		case distillArchive:
 			m.applyDistill(ctx, a)
 		}
@@ -732,7 +734,20 @@ func (m *Monitor) deleteShortCliffCache(convID identity.ConvID, idleAnchorTs int
 	key := shortCliffCacheKey(convID, idleAnchorTs)
 	m.mu.Lock()
 	delete(m.shortCliffCache, key)
+	m.removeShortCliffOrderLocked(key)
 	m.mu.Unlock()
+}
+
+func (m *Monitor) removeShortCliffOrderLocked(key string) {
+	n := 0
+	for _, k := range m.shortCliffOrder {
+		if k != key {
+			m.shortCliffOrder[n] = k
+			n++
+		}
+	}
+	clear(m.shortCliffOrder[n:])
+	m.shortCliffOrder = m.shortCliffOrder[:n]
 }
 
 // /compact does not advance the idle anchor. Persist postCompact and full blocked verdicts
@@ -783,6 +798,7 @@ func (m *Monitor) evaluateShortCliffGuard(convID identity.ConvID, transcriptPath
 			}
 		}
 		if _, exists := m.shortCliffCache[key]; !exists {
+			m.removeShortCliffOrderLocked(key)
 			m.shortCliffOrder = append(m.shortCliffOrder, key)
 		}
 		m.shortCliffCache[key] = shortCliffEntry{
@@ -832,21 +848,58 @@ func (m *Monitor) skipCompactedAlert(ctx context.Context, l lease.Lease, idleAnc
 	return true
 }
 
+func (m *Monitor) applyKeepaliveExhausted(ctx context.Context, a notifyKeepaliveExhausted, nowWall int64) {
+	if m.deps.Notifiers.Remote == nil {
+		return
+	}
+	if m.deps.DB != nil {
+		cur, ok, err := store.GetMeta(m.deps.DB.Q, store.KeyWatchdogLease(a.Conv))
+		if err != nil || !ok {
+			return
+		}
+		if cur.Phase != lease.Idle || cur.Subphase != "stopped" || cur.IsSubagent ||
+			keepalive.ComputeTiming(cur, a.EffectiveTTLSec, nowWall).IdleAnchorTs != a.Anchor {
+			return
+		}
+		if m.skipCompactedAlert(ctx, cur, a.Anchor, nowWall) {
+			return
+		}
+	}
+	m.mu.Lock()
+	st := m.getOrCreateMemLocked(a.Conv)
+	if st.LastKeepaliveExhaustedAnchor == a.Anchor {
+		m.mu.Unlock()
+		return
+	}
+	st.LastKeepaliveExhaustedAnchor = a.Anchor
+	m.mu.Unlock()
+
+	if err := m.deps.Notifiers.Remote.Send(ctx, a.Msg); err != nil && m.deps.Log != nil {
+		m.deps.Log.Err("watchdog.keepaliveExhaustedNotify", err)
+	}
+}
+
 func (m *Monitor) applyKeepalive(ctx context.Context, a fireKeepalive, nowWall int64) error {
 	if m.deps.Host == nil {
 		return errors.New("watchdog: hostapi not configured")
 	}
 
 	if !a.Manual && m.deps.DB != nil {
-		if cur, ok, err := store.GetMeta(m.deps.DB.Q, store.KeyWatchdogLease(a.Conv)); err == nil && ok {
-			guard := m.evaluateShortCliffGuard(a.Conv, cur.TranscriptPath, a.Anchor, nowWall, false)
-			if guard.postCompact {
-				m.clearCompactedContext(ctx, a.Conv, cur)
-				return nil
-			}
-			if guard.blocked {
-				return nil
-			}
+		cur, ok, err := store.GetMeta(m.deps.DB.Q, store.KeyWatchdogLease(a.Conv))
+		if err != nil || !ok {
+			return errors.New("watchdog: keepalive aborted because lease could not be verified")
+		}
+		if cur.Phase != lease.Idle || cur.Subphase != "stopped" || cur.IsSubagent ||
+			keepalive.ComputeTiming(cur, a.EffectiveTTLSec, nowWall).IdleAnchorTs != a.Anchor {
+			return errors.New("watchdog: keepalive aborted because lease changed")
+		}
+		guard := m.evaluateShortCliffGuard(a.Conv, cur.TranscriptPath, a.Anchor, nowWall, false)
+		if guard.postCompact {
+			m.clearCompactedContext(ctx, a.Conv, cur)
+			return nil
+		}
+		if guard.blocked {
+			return nil
 		}
 	}
 

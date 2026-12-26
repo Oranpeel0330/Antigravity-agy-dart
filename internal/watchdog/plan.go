@@ -42,15 +42,23 @@ type fireKeepalive struct {
 	Manual          bool
 }
 
+type notifyKeepaliveExhausted struct {
+	Conv            identity.ConvID
+	Anchor          int64
+	EffectiveTTLSec int
+	Msg             notify.Message
+}
+
 type distillArchive struct {
 	Conv    identity.ConvID
 	Summary string
 }
 
-func (casLease) isAction()       {}
-func (sendNotify) isAction()     {}
-func (fireKeepalive) isAction()  {}
-func (distillArchive) isAction() {}
+func (casLease) isAction()                 {}
+func (sendNotify) isAction()               {}
+func (fireKeepalive) isAction()            {}
+func (notifyKeepaliveExhausted) isAction() {}
+func (distillArchive) isAction()           {}
 
 type convObservation struct {
 	LeaseObs          lease.Observation
@@ -79,9 +87,10 @@ type convMemState struct {
 	SleepGraceMs           int64
 	LastSleepJumpWallMs    int64
 	LastLeaseUpdatedTs     int64
-	LastNotifyKey          string
-	LastNotifyTs           int64
-	Keepalive              keepalive.State
+	LastNotifyKey                string
+	LastNotifyTs                 int64
+	LastKeepaliveExhaustedAnchor int64
+	Keepalive                    keepalive.State
 	ShortCliffBlocked      bool
 	Distilled              bool
 }
@@ -163,8 +172,38 @@ func plan(in planInput) planResult {
 				})
 			}
 
-			if kaAct, ok := planKeepalive(cid, l, obs, mem, in); ok {
-				res.Actions = append(res.Actions, kaAct)
+			if dec, policy, kaState := decideKeepalive(cid, l, obs, mem, in); dec.Kind == keepalive.Fire {
+				res.Actions = append(res.Actions, fireKeepalive{
+					Conv:            cid,
+					Anchor:          dec.Timing.IdleAnchorTs,
+					OriginTs:        dec.Timing.OriginTs,
+					EffectiveTTLSec: dec.Timing.EffectiveTTLSec,
+					Manual:          false,
+				})
+			} else if dec.Kind == keepalive.Exhausted &&
+				in.RemoteNotifyEnabled &&
+				hasNotifyEvent(in.Config.RemoteNotifyEvents, string(notify.EventKeepaliveExhausted)) &&
+				(mem == nil || mem.LastKeepaliveExhaustedAnchor != dec.Timing.IdleAnchorTs) {
+				res.Actions = append(res.Actions, notifyKeepaliveExhausted{
+					Conv:            cid,
+					Anchor:          dec.Timing.IdleAnchorTs,
+					EffectiveTTLSec: dec.Timing.EffectiveTTLSec,
+					Msg: notify.Message{
+						Event:          notify.EventKeepaliveExhausted,
+						Severity:       "warn",
+						Conv:           cid,
+						ConvTitle:      l.ConvTitle,
+						WorkspaceLabel: l.WorkspaceLabel,
+						Cwd:            l.Cwd,
+						Lang:           in.Config.UILang,
+						Metrics: map[string]any{
+							"usedCount":     kaState.UsedCount,
+							"maxCount":      policy.MaxCount,
+							"remSec":        dec.Timing.RemSec,
+							"contextTokens": l.ContextTokens,
+						},
+					},
+				})
 			}
 			continue
 		}
@@ -286,9 +325,18 @@ func plan(in planInput) planResult {
 	return res
 }
 
-func planKeepalive(cid identity.ConvID, l lease.Lease, obs convObservation, mem *convMemState, in planInput) (fireKeepalive, bool) {
+func hasNotifyEvent(events []string, target string) bool {
+	for _, ev := range events {
+		if ev == target {
+			return true
+		}
+	}
+	return false
+}
+
+func decideKeepalive(cid identity.ConvID, l lease.Lease, obs convObservation, mem *convMemState, in planInput) (keepalive.Decision, keepalive.Policy, keepalive.State) {
 	if l.IsSubagent {
-		return fireKeepalive{}, false
+		return keepalive.Decision{Kind: keepalive.Skip, Reason: "subagent"}, keepalive.Policy{}, keepalive.State{}
 	}
 
 	var convEnabled *bool
@@ -357,10 +405,14 @@ func planKeepalive(cid identity.ConvID, l lease.Lease, obs convObservation, mem 
 		Archived:          obs.Archived,
 	}, in.NowMs)
 
+	return dec, policy, kaState
+}
+
+func planKeepalive(cid identity.ConvID, l lease.Lease, obs convObservation, mem *convMemState, in planInput) (fireKeepalive, bool) {
+	dec, _, _ := decideKeepalive(cid, l, obs, mem, in)
 	if dec.Kind != keepalive.Fire {
 		return fireKeepalive{}, false
 	}
-
 	return fireKeepalive{
 		Conv:            cid,
 		Anchor:          dec.Timing.IdleAnchorTs,
