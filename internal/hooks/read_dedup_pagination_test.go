@@ -401,8 +401,9 @@ func TestReadDedupAntigravityExplicitRangeAndByteCap(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if st.TotalRawBytes != antigravityMaxReadBytes {
-			t.Fatalf("byte-truncated patch TotalRawBytes=%d, want %d", st.TotalRawBytes, antigravityMaxReadBytes)
+		// Upstream 0f41520: dedup requests report requestedBytes separately from comparable output TotalRawBytes.
+		if st.TotalRawBytes != 0 || st.Breakdown.RequestedBytes != antigravityMaxReadBytes {
+			t.Fatalf("byte-truncated patch TotalRawBytes=%d RequestedBytes=%d, want 0 / %d", st.TotalRawBytes, st.Breakdown.RequestedBytes, antigravityMaxReadBytes)
 		}
 		if m := callRead(t, dbPath, "conv-patch", p, map[string]any{"ByteOffset": 46080}); m["decision"] == "deny" {
 			t.Fatalf("ByteOffset=46080 continuation falsely denied: %v", m)
@@ -478,7 +479,8 @@ func TestReadDedupNativeRawBytesUsesDedupEndLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantRaw := sliceRangeBytes(data, 1, 800)
-	if st.TotalRawBytes != wantRaw {
-		t.Fatalf("TotalRawBytes=%d, want %d (lines 1..800 only)", st.TotalRawBytes, wantRaw)
+	// Upstream 0f41520: dedup requests report requestedBytes separately from comparable output TotalRawBytes.
+	if st.TotalRawBytes != 0 || st.Breakdown.RequestedBytes != wantRaw {
+		t.Fatalf("TotalRawBytes=%d RequestedBytes=%d, want 0 / %d (lines 1..800 only)", st.TotalRawBytes, st.Breakdown.RequestedBytes, wantRaw)
 	}
 }
