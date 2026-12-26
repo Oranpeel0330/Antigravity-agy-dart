@@ -76,23 +76,23 @@ type convObservation struct {
 }
 
 type convMemState struct {
-	TranscriptPath         string
-	LastStatMtimeMs        int64
-	LastStatSize           int64
-	LastTranscriptGrowthTs int64
-	LastInspectedMtimeMs   int64
-	LastInspectedSize      int64
-	LastTerminal           bool
-	LastHasAssistantSteps  bool
-	SleepGraceMs           int64
-	LastSleepJumpWallMs    int64
-	LastLeaseUpdatedTs     int64
+	TranscriptPath               string
+	LastStatMtimeMs              int64
+	LastStatSize                 int64
+	LastTranscriptGrowthTs       int64
+	LastInspectedMtimeMs         int64
+	LastInspectedSize            int64
+	LastTerminal                 bool
+	LastHasAssistantSteps        bool
+	SleepGraceMs                 int64
+	LastSleepJumpWallMs          int64
+	LastLeaseUpdatedTs           int64
 	LastNotifyKey                string
 	LastNotifyTs                 int64
 	LastKeepaliveExhaustedAnchor int64
 	Keepalive                    keepalive.State
-	ShortCliffBlocked      bool
-	Distilled              bool
+	ShortCliffBlocked            bool
+	Distilled                    bool
 }
 
 type planInput struct {
