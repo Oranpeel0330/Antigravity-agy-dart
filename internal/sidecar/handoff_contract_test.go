@@ -146,9 +146,15 @@ func TestHandleHandoffContractAndSecurity(t *testing.T) {
 		if _, leaked := anc["failingChecks"]; leaked {
 			t.Fatalf("body=%s leaked failingChecks in unconfirmed anchors: %v", body, anc)
 		}
-		if strings.Contains(body, `"scope":"conversation"`) {
-			if md, _ := resp["markdown"].(string); strings.Contains(md, "FAIL TestHandleHandoff") {
-				t.Fatalf("body=%s leaked conversation verification failure into unconfirmed markdown: %q", body, md)
+		if md, _ := resp["markdown"].(string); strings.Contains(md, "FAIL TestHandleHandoff") {
+			t.Fatalf("body=%s leaked conversation verification failure into unconfirmed/aggregate markdown: %q", body, md)
+		}
+		if cc, ok := resp["compactCommand"].(map[string]any); ok {
+			if zh, _ := cc["zh"].(string); strings.Contains(zh, "FAIL TestHandleHandoff") || strings.Contains(zh, "go test ./internal/sidecar") {
+				t.Fatalf("body=%s leaked conversation verification into compactCommand.zh: %q", body, zh)
+			}
+			if en, _ := cc["en"].(string); strings.Contains(en, "FAIL TestHandleHandoff") || strings.Contains(en, "go test ./internal/sidecar") {
+				t.Fatalf("body=%s leaked conversation verification into compactCommand.en: %q", body, en)
 			}
 		}
 		hp := resp["handoffPrompt"].(map[string]any)

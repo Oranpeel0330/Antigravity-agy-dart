@@ -948,6 +948,15 @@ func (m *Monitor) applyKeepalive(ctx context.Context, a fireKeepalive, nowWall i
 		}
 	}
 
+	if !a.Manual && m.deps.DB != nil {
+		cur, ok, err := store.GetMeta(m.deps.DB.Q, store.KeyWatchdogLease(a.Conv))
+		if err != nil || !ok || cur.Phase != lease.Idle || cur.Subphase != "stopped" || cur.IsSubagent ||
+			keepalive.ComputeTiming(cur, a.EffectiveTTLSec, nowWall).IdleAnchorTs != a.Anchor {
+			rollback(false)
+			return errors.New("watchdog: keepalive aborted because lease changed before send")
+		}
+	}
+
 	if err := m.deps.Host.Send(ctx, a.Conv, keepalivePingPrompt, hostapi.SendOptions{}); err != nil {
 		if m.deps.Log != nil {
 			m.deps.Log.Err("watchdog.keepaliveSend", err)

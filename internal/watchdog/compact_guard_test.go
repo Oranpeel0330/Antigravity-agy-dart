@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"agy-dart/internal/hostapi"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/lease"
 	"agy-dart/internal/notify"
@@ -375,6 +376,76 @@ func TestApplyKeepaliveAbortsOnChangedOrMissingLease(t *testing.T) {
 				t.Fatalf("sends=%d want=%d", len(host.sends), tc.wantSends)
 			}
 		})
+	}
+}
+
+type metadataMutatingHost struct {
+	*fakeHost
+	onMeta func()
+}
+
+func (h *metadataMutatingHost) Metadata(ctx context.Context, c identity.ConvID) (hostapi.ConversationMeta, error) {
+	if h.onMeta != nil {
+		h.onMeta()
+	}
+	return h.fakeHost.Metadata(ctx, c)
+}
+
+func TestApplyKeepaliveAbortsWhenLeaseChangesDuringMetadata(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	now := int64(1797779000000)
+	anchor := now - 240_000
+	cid := identity.ConvID("ka-guard-during-meta")
+	txPath := filepath.Join(t.TempDir(), "transcript.jsonl")
+	writeJSONLSteps(t, txPath, []string{`{"type":"PLANNER_RESPONSE","step_index":1,"input_tokens":150000}`})
+
+	l := lease.Lease{
+		V: 1, ConversationID: cid, Phase: lease.Idle, Subphase: "stopped", StopReason: "end_turn",
+		CacheTtlSec: 300, ContextTokens: 150_000, IdleAnchorTs: anchor, CacheOriginTs: anchor,
+		UpdatedTs: anchor, TranscriptPath: txPath,
+	}
+	if err := db.Update(ctx, func(tx *store.Tx) error {
+		return store.SetMeta(tx.Q, store.KeyWatchdogLease(cid), l)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	baseHost := &fakeHost{}
+	host := &metadataMutatingHost{
+		fakeHost: baseHost,
+		onMeta: func() {
+			changed := l
+			changed.Phase = lease.LLMInflight
+			changed.UpdatedTs = now
+			if err := db.Update(ctx, func(tx *store.Tx) error {
+				return store.SetMeta(tx.Q, store.KeyWatchdogLease(cid), changed)
+			}); err != nil {
+				t.Errorf("mutate lease during Metadata: %v", err)
+			}
+		},
+	}
+	m := New(Deps{
+		DB:        db,
+		Host:      host,
+		Config:    newTestConfigProvider(t, map[string]string{"AGY_DART_TTL_KEEPALIVE": "1"}),
+		NowWallMs: func() int64 { return now },
+		NowMono:   func() time.Duration { return time.Duration(now) * time.Millisecond },
+	})
+	err := m.applyKeepalive(ctx, fireKeepalive{Conv: cid, Anchor: anchor, OriginTs: anchor, EffectiveTTLSec: 300}, now)
+	if err == nil {
+		t.Fatal("expected keepalive abort when lease becomes LLMInflight during Host.Metadata")
+	}
+	if len(baseHost.sends) != 0 {
+		t.Fatalf("sends=%d want=0", len(baseHost.sends))
+	}
+	m.mu.Lock()
+	st := m.getOrCreateMemLocked(cid)
+	inFlight := st.Keepalive.InFlight
+	claimedAnchor := st.Keepalive.LastIdleAnchorTs
+	m.mu.Unlock()
+	if inFlight || claimedAnchor != 0 {
+		t.Fatalf("expected claim rolled back, got inFlight=%v lastIdleAnchorTs=%d", inFlight, claimedAnchor)
 	}
 }
 

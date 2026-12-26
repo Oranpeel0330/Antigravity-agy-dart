@@ -142,7 +142,7 @@ func (q Q) CheckpointRaw(sess identity.SessionID) (SessionCheckpoint, error) {
 func (q Q) checkpoint(sess identity.SessionID, stripPrivate bool) (SessionCheckpoint, error) {
 	sid := normSessionID(sess)
 	var row *sql.Row
-	if sid == "all" || sid == "lifetime" || sid == "app" {
+	if sid == "all" || sid == "lifetime" {
 		row = q.qe.QueryRow("SELECT worktree, modified_files_json, last_test_json, last_build_json, updated_at FROM session_checkpoints ORDER BY updated_ts DESC LIMIT 1")
 	} else {
 		row = q.qe.QueryRow("SELECT worktree, modified_files_json, last_test_json, last_build_json, updated_at FROM session_checkpoints WHERE session_id = ?", sid)
