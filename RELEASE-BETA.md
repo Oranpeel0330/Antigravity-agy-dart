@@ -1,10 +1,10 @@
-## agy-dart v2.0.0-beta.2
+## agy-dart v2.0.0-beta.3
 
 ### 本次更新了什么
 
-- 修复反重力桌面版打开 Dart 侧边栏时出现白屏、无法从面板启动灵动岛的问题。在右侧点「＋」→「插件」→「agy-dart Context」，再点面板上的弹窗按钮即可打开灵动岛。
-- 修复反重力桌面版的用户限制在日常交接和上下文压缩后消失的问题。比如“禁止修改这个文件”和“禁止推送”现在可以通过 `ctx_resume` 找回。
-- 预览省略部分限制时，可沿返回的引用用 `ctx_search` 逐页核对。涉及操作权限时，请同时核对原始要求，尤其是具体追加内容和保留首行等细节。
+- 修复反重力桌面版查询会话元数据时返回 HTTP 500 的问题。面板和桌面版 SDK 都能读到会话所属的项目。
+- 手动和自动保活都会重新核对会话状态。已知会话正在运行、取消中、已终止、已归档或属于子智能体时，Dart 不发送保活消息。查询临时失败且本机也无法确认主会话身份时，Dart 暂缓发送。
+- 交接简报仍只展示部分限制。需要核对更多限制时，请用 `ctx_resume` 返回的引用在 `ctx_search` 逐页查看。涉及写入权限和具体操作细节时，请核对原始指令。
 
 ### 怎么更新
 
@@ -17,31 +17,29 @@
 Windows PowerShell
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.2/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.3/install.ps1 | iex
 ```
 
 macOS / Linux
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.2/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.3/install.sh | sh
 ```
 
 ### English Summary
 
-- Fix a blank Dart sidebar in Antigravity Desktop and restore the button that opens the floating island.
-- Restore explicit Antigravity desktop restrictions in daily handoffs and after compaction. Follow the lookup from `ctx_resume` to review additional constraints with `ctx_search`.
+- Fix HTTP 500 errors when Antigravity Desktop looks up conversation metadata. The dashboard and desktop SDK can both read the project ID.
+- Recheck the conversation before manual and automatic keepalives. If the lookup fails and local records cannot confirm the primary conversation, Dart defers the message.
 - This is an opt-in preview. Stable users stay on v1.22.17. Back up the global plugin and settings before switching.
 
 <details>
 <summary>技术细节与验证 / Technical Details & Verification</summary>
 
-面板改用普通脚本加载，保留原有鉴权。Windows 反重力桌面版 2.43.1 实测中，面板主脚本请求从 HTTP 401 恢复为 200，侧边栏可以刷新，并能从面板打开灵动岛。
+桌面服务只监听 IPv4 时，Dart 现在会在同一超时内尝试经过校验的本机回环地址。Dart 同时识别桌面服务和 Agent API 的响应格式，并为原有面板客户端保留顶层字段。
 
-桌面版会把直接输入标记为 `USER_EXPLICIT`。本次修复只对用户输入步骤识别这一来源，继续过滤工具、子智能体和其他会话的消息。
+在 Windows 反重力桌面版 2.43.1 上，用包含此修复的候选版交替查询两个测试项目的会话，三次请求均从 HTTP 500 恢复到 200。SDK 返回的会话与项目对应正确，恢复记录和交接正文与升级前一致。
 
-使用包含同一修复的本机候选版，在反重力桌面版 2.43.1 的同一会话中用合成数据触发三轮自然压缩。逐轮核对了原有及新增禁令、待办、未解决的失败记录和长输出回执。限制列表只提供摘要及回查线索，不保证逐字保留每个操作细节。
-
-CI 覆盖 Windows、Linux 和 macOS 的测试及原生安装与卸载，另检查 Linux 和 macOS 的竞态、Windows Hook、灵动岛和前端。六个目标均使用 `CGO_ENABLED=0` 打包，ARM64 产物通过交叉编译生成。
+用已有的桌面版测试快照离线回放日常使用及三轮自然压缩后的恢复流程。`ctx_resume` 与 `ctx_search` 分别找回 10、16、17、18 条限制，逐条与 Beta.2 相同。保活测试使用模拟宿主。
 
 旧版 `compare`、`session`、`audit session` 和部分旧记忆命令会给出迁移提示并返回非零退出码。依赖 `ctx_doctor` 旧版 Node 指标的脚本需要核对字段。Windows 原生 C Hook 是可选组件，本次预编译包采用内置 Go Hook。
 
