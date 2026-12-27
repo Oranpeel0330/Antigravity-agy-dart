@@ -36,7 +36,7 @@ const INDEX_HTML = toLF(`<!DOCTYPE html>
 <body>
   <div id="app"></div>
   <script src="/preload.js"></script>
-  <script type="module" src="/ui/app.js"></script>
+  <script src="/ui/app.js"></script>
 </body>
 </html>
 `);
@@ -62,7 +62,8 @@ async function main() {
       cssCodeSplit: false,
       lib: {
         entry: path.join(webRoot, 'src', 'dashboard', 'main.tsx'),
-        formats: ['es'],
+        name: 'agyDashboard',
+        formats: ['iife'],
         fileName: () => 'app.js',
       },
       rollupOptions: {

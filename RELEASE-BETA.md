@@ -2,6 +2,7 @@
 
 ### 本次更新了什么
 
+- 修复反重力桌面版打开 Dart 侧边栏时出现白屏、无法从面板启动灵动岛的问题。在右侧点「＋」→「插件」→「agy-dart Context」，再点面板上的弹窗按钮即可打开灵动岛。
 - 修复反重力桌面版的用户限制在日常交接和上下文压缩后消失的问题。比如“禁止修改这个文件”和“禁止推送”现在可以通过 `ctx_resume` 找回。
 - 预览省略部分限制时，可沿返回的引用用 `ctx_search` 逐页核对。涉及操作权限时，请同时核对原始要求，尤其是具体追加内容和保留首行等细节。
 
@@ -27,11 +28,14 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0
 
 ### English Summary
 
+- Fix a blank Dart sidebar in Antigravity Desktop and restore the button that opens the floating island.
 - Restore explicit Antigravity desktop restrictions in daily handoffs and after compaction. Follow the lookup from `ctx_resume` to review additional constraints with `ctx_search`.
 - This is an opt-in preview. Stable users stay on v1.22.17. Back up the global plugin and settings before switching.
 
 <details>
 <summary>技术细节与验证 / Technical Details & Verification</summary>
+
+面板改用普通脚本加载，保留原有鉴权。Windows 反重力桌面版 2.43.1 实测中，面板主脚本请求从 HTTP 401 恢复为 200，侧边栏可以刷新，并能从面板打开灵动岛。
 
 桌面版会把直接输入标记为 `USER_EXPLICIT`。本次修复只对用户输入步骤识别这一来源，继续过滤工具、子智能体和其他会话的消息。
 

@@ -501,8 +501,12 @@ func TestPageRendererExactOnceMarkersAndAssets(t *testing.T) {
 			}
 		}
 		preloadIdx := strings.Index(body, `<script src="/preload.js"></script>`)
-		appIdx := strings.Index(body, `<script type="module" src="/ui/app.js"></script>`)
-		if preloadIdx < 0 || appIdx < 0 || preloadIdx >= appIdx {
+		// Antigravity's plugin:// frame rejects module requests for the dashboard.
+		appIdx := strings.Index(body, `<script src="/ui/app.js"></script>`)
+		if appIdx < 0 || strings.Count(body, `src="/ui/app.js"`) != 1 {
+			t.Fatalf("GET %s must load the dashboard once as a classic script", target)
+		}
+		if preloadIdx < 0 || preloadIdx >= appIdx {
 			t.Fatalf("GET %s must load /preload.js before /ui/app.js (preload=%d app=%d)", target, preloadIdx, appIdx)
 		}
 	}
