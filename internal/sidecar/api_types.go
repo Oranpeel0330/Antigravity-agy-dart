@@ -330,7 +330,33 @@ type HostNewConversationResponse struct {
 	ConversationID string `json:"conversationId"`
 }
 
+// The desktop preload expects the Agent API envelope. Keep the original
+// flat fields alongside it for clients of the Go dashboard.
+type HostMetadataResponse struct {
+	ConversationMetadata HostMetadataEvent `json:"conversationMetadata"`
+}
+
+type HostMetadataEvent struct {
+	ConversationID string              `json:"conversationId"`
+	Metadata       HostProjectMetadata `json:"metadata"`
+	Annotations    HostAnnotations     `json:"annotations"`
+	RunState       string              `json:"runState,omitempty"`
+}
+
+type HostProjectMetadata struct {
+	ProjectID            string `json:"projectId,omitempty"`
+	ParentConversationID string `json:"parentConversationId,omitempty"`
+	RootConversationID   string `json:"rootConversationId,omitempty"`
+}
+
+type HostAnnotations struct {
+	Title    string `json:"title"`
+	Archived bool   `json:"archived"`
+}
+
 type HostConversationMetaDTO struct {
+	Response HostMetadataResponse `json:"response"`
+
 	ID                   string `json:"id"`
 	Title                string `json:"title"`
 	ProjectID            string `json:"projectId"`
@@ -347,6 +373,16 @@ type HostConversationMetaDTO struct {
 
 func hostConversationMetaFromDomain(m hostapi.ConversationMeta) HostConversationMetaDTO {
 	return HostConversationMetaDTO{
+		Response: HostMetadataResponse{ConversationMetadata: HostMetadataEvent{
+			ConversationID: string(m.ID),
+			Metadata: HostProjectMetadata{
+				ProjectID:            m.ProjectID,
+				ParentConversationID: string(m.ParentConversationID),
+				RootConversationID:   string(m.RootConversationID),
+			},
+			Annotations: HostAnnotations{Title: m.Title, Archived: m.Archived},
+			RunState:    m.RunState,
+		}},
 		ID:                   string(m.ID),
 		Title:                m.Title,
 		ProjectID:            m.ProjectID,

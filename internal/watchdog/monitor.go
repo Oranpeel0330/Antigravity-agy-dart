@@ -1088,17 +1088,24 @@ func (m *Monitor) applyKeepalive(ctx context.Context, a fireKeepalive, nowWall i
 		}
 	}
 
-	if sum, ok := m.deps.Host.Summary(a.Conv); ok && sum.Found {
-		if sum.IsSubagent || sum.Killed || sum.Archived {
-			rollback(true)
-			return errors.New("watchdog: keepalive suppressed for subagent/killed/archived conversation")
-		}
+	sum, found := m.deps.Host.Summary(a.Conv)
+	if sum.IsSubagent || sum.Killed || sum.Archived {
+		rollback(true)
+		return errors.New("watchdog: keepalive suppressed for subagent/killed/archived conversation")
 	}
-	if meta, err := m.deps.Host.Metadata(ctx, a.Conv); err == nil {
-		if meta.IsSubagent || meta.Archived || meta.IsCancelling {
-			rollback(true)
-			return errors.New("watchdog: keepalive suppressed by host metadata")
-		}
+	meta, err := hostapi.FreshMetadata(ctx, m.deps.Host, a.Conv)
+	if errors.Is(err, hostapi.ErrNotFound) || meta.IsSubagent || meta.Killed || meta.Archived || meta.IsRunning || meta.IsCancelling {
+		rollback(true)
+		return errors.New("watchdog: keepalive suppressed by host metadata")
+	}
+	// A transient lookup failure may fall back only to a locally verified primary.
+	verified := meta.ID == a.Conv
+	if err != nil {
+		verified = found && sum.Found && sum.IdentityKnown
+	}
+	if !verified {
+		rollback(false)
+		return errors.New("watchdog: keepalive deferred because conversation identity is unavailable")
 	}
 
 	if !a.Manual && m.deps.DB != nil {
@@ -1110,7 +1117,7 @@ func (m *Monitor) applyKeepalive(ctx context.Context, a fireKeepalive, nowWall i
 		}
 	}
 
-	if err := m.deps.Host.Send(ctx, a.Conv, keepalivePingPrompt, hostapi.SendOptions{}); err != nil {
+	if err := m.deps.Host.Send(ctx, a.Conv, keepalivePingPrompt, hostapi.SendOptions{ProjectID: meta.ProjectID}); err != nil {
 		if m.deps.Log != nil {
 			m.deps.Log.Err("watchdog.keepaliveSend", err)
 		}
@@ -1236,6 +1243,10 @@ func (m *Monitor) Act(ctx context.Context, a UserAction) (ActionResult, error) {
 		var anchor int64
 		if m.deps.DB != nil {
 			if cur, ok, err := store.GetMeta(m.deps.DB.Q, store.KeyWatchdogLease(a.ConversationID)); err == nil && ok {
+				if cur.IsSubagent {
+					err := errors.New("watchdog: subagent keepalive suppressed")
+					return ActionResult{OK: false, ConversationID: a.ConversationID, Error: err.Error()}, err
+				}
 				anchor = cur.IdleAnchorTs
 			}
 		}

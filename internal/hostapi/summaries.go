@@ -300,6 +300,7 @@ func querySummaryRow(db *sql.DB, safeID identity.ConvID, annArchived *bool) (Sum
 
 		return Summary{
 			Found:                true,
+			IdentityKnown:        idx < len(queries)-1, // The legacy title/workspace query has no role columns.
 			Title:                strings.TrimSpace(title.String),
 			Cwd:                  strings.TrimSpace(wsURIs.String),
 			IsSubagent:           isSub,

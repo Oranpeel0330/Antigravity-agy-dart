@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -36,6 +37,62 @@ func TestParseLoopbackLSAddress(t *testing.T) {
 		_, _, ok := ParseLoopbackLSAddress(tc.raw)
 		if ok != tc.want {
 			t.Fatalf("ParseLoopbackLSAddress(%q) = %v, want %v", tc.raw, ok, tc.want)
+		}
+	}
+}
+
+func TestLocalhostMetadataIPv4Listener(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Host, "localhost:") || r.Header.Get("x-antigravity-csrf-token") != "fixture" {
+			t.Error("host or authentication header changed")
+		}
+		fmt.Fprint(w, `{"conversation":{"id":"conv-1","metadata":{"projectId":"project-1"}}}`)
+	}))
+	defer srv.Close()
+	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := New(Options{CSRFToken: "fixture"}).(*client)
+	meta, err := c.getViaHTTP(context.Background(), "localhost:"+port, "conv-1")
+	if err != nil || meta.ProjectID != "project-1" {
+		t.Fatalf("localhost metadata: %+v err=%v", meta, err)
+	}
+}
+
+func TestConversationMetadataFormats(t *testing.T) {
+	for _, tc := range []struct {
+		fields string
+		child  bool
+	}{
+		{`"rootConversationId":"parent"`, true},
+		{`"rootConversationId":"parent","isBattleModeFork":true`, false},
+		{`"subagentSpec":{"name":"self"}`, true},
+	} {
+		raw := `{"response":{"conversationMetadata":{"metadata":{` + tc.fields + `,"projectId":"p"}}}}`
+		m, err := parseConversationMetaJSON([]byte(raw), "a")
+		if err != nil || m.IsSubagent != tc.child || m.ProjectID != "p" {
+			t.Errorf("incorrect attribution for %s: %+v err=%v", raw, m, err)
+		}
+	}
+	for _, input := range []string{
+		`{"conversation":{"id":"a","metadata":{"projectId":"p","parentConversationId":"b"},"state":{"runState":"RUN_STATE_CANCELLING"}}}`,
+		`{"response":{"conversationMetadata":{"conversationId":"a","metadata":{"projectId":"p","parentConversationId":"b"},"runState":"RUN_STATE_CANCELLING"}}}`,
+		`{"response":{"conversation_metadata":{"metadata":{"project_id":"p","parent_conversation_id":"b"},"run_state":"RUN_STATE_CANCELLING"}}}`,
+	} {
+		m, err := parseConversationMetaJSON([]byte(input), "a")
+		if err != nil || m.ID != "a" || m.ProjectID != "p" || !m.IsSubagent || !m.IsCancelling {
+			t.Errorf("lost identity or status: %+v err=%v", m, err)
+		}
+	}
+	for _, input := range []string{
+		`{"response":{"conversationMetadata":{}}}`,
+		`{"error":"failed","response":{"conversationMetadata":{"metadata":{"projectId":"p"}}}}`,
+		`{"response":{"conversation_metadata":{"conversation_id":"other","metadata":{"project_id":"p"}}}}`,
+		`{"id":"a","conversationId":"other","metadata":{"projectId":"p"}}`,
+	} {
+		if m, err := parseConversationMetaJSON([]byte(input), "a"); err == nil {
+			t.Errorf("accepted invalid metadata: %+v", m)
 		}
 	}
 }
@@ -135,7 +192,7 @@ func TestReadOnlySummaryDBAndPbtxtBurst(t *testing.T) {
 	dbAbs, _ := pathutil.Resolve("", dbPath)
 	c := New(Options{SummaryDBPath: dbAbs})
 	sum, ok := c.Summary("conv-abc")
-	if !ok || !sum.Found || sum.Title != "Fix bug" || sum.Cwd != "D:/repo" || sum.Archived {
+	if !ok || !sum.Found || !sum.IdentityKnown || sum.Title != "Fix bug" || sum.Cwd != "D:/repo" || sum.Archived {
 		t.Fatalf("unexpected summary: %+v ok=%v", sum, ok)
 	}
 
@@ -261,7 +318,7 @@ func TestHostapiNonLoopbackStartErrorUTF8AndBoundedPbtxt(t *testing.T) {
 			t.Fatal(err)
 		}
 		sum, ok, qerr := querySummaryRow(db, "conv-min", nil)
-		if qerr != nil || !ok || sum.Title != "Min Title" {
+		if qerr != nil || !ok || sum.IdentityKnown || sum.Title != "Min Title" {
 			t.Fatalf("expected schema fallback to succeed, got sum=%+v ok=%v err=%v", sum, ok, qerr)
 		}
 	})

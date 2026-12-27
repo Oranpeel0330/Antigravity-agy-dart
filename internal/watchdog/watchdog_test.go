@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,6 +27,7 @@ type fakeHost struct {
 	mu       sync.Mutex
 	sends    []identity.ConvID
 	sendErr  error
+	metaErr  error
 	sendHook func()
 	summary  map[identity.ConvID]hostapi.Summary
 	meta     map[identity.ConvID]hostapi.ConversationMeta
@@ -37,7 +41,7 @@ func (f *fakeHost) Metadata(_ context.Context, c identity.ConvID) (hostapi.Conve
 			return m, nil
 		}
 	}
-	return hostapi.ConversationMeta{ID: c}, nil
+	return hostapi.ConversationMeta{ID: c}, f.metaErr
 }
 
 func (f *fakeHost) Summary(c identity.ConvID) (hostapi.Summary, bool) {
@@ -570,6 +574,77 @@ func TestUserActionsAndArchivedDistill(t *testing.T) {
 	m.Tick(context.Background())
 	if len(dist.calls) != 1 || dist.calls[0] != cid {
 		t.Fatalf("expected 1 distill call for archived conv, got %v", dist.calls)
+	}
+}
+
+func TestKeepaliveUnknownIdentityDoesNotSpendOrClaim(t *testing.T) {
+	const cid identity.ConvID = "ka-identity"
+	for _, manual := range []bool{false, true} {
+		host := &fakeHost{metaErr: errors.New("metadata unavailable")}
+		m := New(Deps{Host: host, Config: newTestConfigProvider(t, nil)})
+		send := func() error {
+			return m.applyKeepalive(context.Background(), fireKeepalive{Conv: cid, Anchor: 1234, Manual: manual}, 2000)
+		}
+		if err := send(); err == nil || len(host.sends) != 0 || m.KeepaliveInfo(cid).UsedCount != 0 {
+			t.Errorf("manual=%t unknown identity must defer: err=%v sends=%d", manual, err, len(host.sends))
+		}
+		host.metaErr = nil
+		if err := send(); err != nil || len(host.sends) != 1 {
+			t.Errorf("manual=%t verified retry: err=%v sends=%d", manual, err, len(host.sends))
+		}
+	}
+}
+
+func TestManualKeepaliveRejectsActiveRun(t *testing.T) {
+	const cid identity.ConvID = "active-run"
+	host := &fakeHost{meta: map[identity.ConvID]hostapi.ConversationMeta{cid: {ID: cid, IsRunning: true}}}
+	m := New(Deps{Host: host, Config: newTestConfigProvider(t, nil)})
+	_, err := m.Act(context.Background(), UserAction{Kind: ActionManualKeepalive, ConversationID: cid})
+	if err == nil || len(host.sends) != 0 {
+		t.Fatalf("manual keepalive during active run: err=%v sends=%d", err, len(host.sends))
+	}
+}
+
+func TestManualKeepaliveRechecksHostAfterPanelLookup(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"conversation":{"id":"conv-active","annotations":{"archived":%t}}}`, calls.Add(1) > 1)
+	}))
+	defer srv.Close()
+	host := hostapi.New(hostapi.Options{
+		LSAddress:   strings.TrimPrefix(srv.URL, "http://"),
+		CSRFToken:   "fixture",
+		AgentAPIExe: filepath.Join(t.TempDir(), "no-real-send"),
+	})
+	ctx := context.Background()
+	if meta, err := host.Metadata(ctx, "conv-active"); err != nil || meta.Archived {
+		t.Fatalf("initial lookup: %+v %v", meta, err)
+	}
+	m := New(Deps{Host: host, Config: newTestConfigProvider(t, nil)})
+	_, err := m.Act(ctx, UserAction{Kind: ActionManualKeepalive, ConversationID: "conv-active"})
+	if err == nil || !strings.Contains(err.Error(), "suppressed") || calls.Load() != 2 {
+		t.Fatalf("expected fresh archive check: calls=%d err=%v", calls.Load(), err)
+	}
+}
+
+func TestKeepaliveLocalIdentityFallback(t *testing.T) {
+	const cid identity.ConvID = "conv-local"
+	for _, tc := range []struct {
+		name    string
+		summary hostapi.Summary
+		want    int
+	}{
+		{"primary", hostapi.Summary{Found: true, IdentityKnown: true}, 1},
+		{"legacy title only", hostapi.Summary{Found: true}, 0},
+		{"child", hostapi.Summary{Found: true, IdentityKnown: true, IsSubagent: true}, 0},
+		{"archived", hostapi.Summary{Found: true, IdentityKnown: true, Archived: true}, 0},
+	} {
+		host := &fakeHost{metaErr: errors.New("offline"), summary: map[identity.ConvID]hostapi.Summary{cid: tc.summary}}
+		m := New(Deps{Host: host, Config: newTestConfigProvider(t, nil)})
+		_, err := m.Act(context.Background(), UserAction{Kind: ActionManualKeepalive, ConversationID: cid})
+		if len(host.sends) != tc.want || (err == nil) != (tc.want > 0) {
+			t.Errorf("%s: sends=%d err=%v", tc.name, len(host.sends), err)
+		}
 	}
 }
 

@@ -51,8 +51,9 @@ func (f *fakeConversations) Metadata(_ context.Context, c identity.ConvID) (host
 	f.lastMetaID = c
 	f.mu.Unlock()
 	return hostapi.ConversationMeta{
-		ID:    c,
-		Title: "Fake Conversation",
+		ID:        c,
+		Title:     "Fake Conversation",
+		ProjectID: "project-42",
 	}, nil
 }
 
@@ -317,6 +318,23 @@ func TestSidecarAppMatrixAndHostRPC(t *testing.T) {
 	}
 	if host.lastMetaID != "conv-42" {
 		t.Fatalf("expected host.Metadata called with conv-42, got %q", host.lastMetaID)
+	}
+	// The desktop preload reads the nested project ID. Existing Go clients read the flat one.
+	var meta struct {
+		ID, ProjectID string
+		Response      struct {
+			ConversationMetadata struct {
+				ConversationID string
+				Metadata       struct{ ProjectID string }
+			}
+		}
+	}
+	if err := json.Unmarshal(recMeta.Body.Bytes(), &meta); err != nil {
+		t.Fatal(err)
+	}
+	sdk := meta.Response.ConversationMetadata
+	if meta.ID != "conv-42" || meta.ProjectID != "project-42" || sdk.ConversationID != meta.ID || sdk.Metadata.ProjectID != meta.ProjectID {
+		t.Fatalf("inconsistent SDK and Go metadata: %s", recMeta.Body.String())
 	}
 
 	reqPop := httptest.NewRequest("POST", "/api/popout", strings.NewReader(`{"action":"open"}`))

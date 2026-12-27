@@ -175,7 +175,16 @@ func newLoopbackHTTPClient(timeout time.Duration) *http.Client {
 					return nil, ErrNonLoopback
 				}
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+			// The desktop may listen only on IPv4 even when localhost lists ::1 first.
+			// Dial only the addresses validated above, under the same request deadline.
+			for _, ip := range ips {
+				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+				err = dialErr
+			}
+			return nil, err
 		},
 	}
 	return &http.Client{
@@ -185,12 +194,26 @@ func newLoopbackHTTPClient(timeout time.Duration) *http.Client {
 }
 
 func (c *client) Metadata(ctx context.Context, convID identity.ConvID) (ConversationMeta, error) {
+	return c.metadata(ctx, convID, true)
+}
+
+// FreshMetadata bypasses the panel's cache before an action that depends on live status.
+func FreshMetadata(ctx context.Context, host Conversations, convID identity.ConvID) (ConversationMeta, error) {
+	if c, ok := host.(*client); ok {
+		return c.metadata(ctx, convID, false)
+	}
+	return host.Metadata(ctx, convID)
+}
+
+func (c *client) metadata(ctx context.Context, convID identity.ConvID, allowCached bool) (ConversationMeta, error) {
 	safeID := identity.SanitizeConvID(string(convID))
 	if safeID == "" {
 		return ConversationMeta{}, ErrInvalidConvID
 	}
-	if cached, ok := c.lru.get(safeID); ok {
-		return cached, nil
+	if allowCached {
+		if cached, ok := c.lru.get(safeID); ok {
+			return cached, nil
+		}
 	}
 
 	var httpErr error
@@ -286,44 +309,51 @@ func parseConversationMetaJSON(data []byte, requestedID identity.ConvID) (Conver
 	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
 		return ConversationMeta{}, errors.New("hostapi: invalid json response")
 	}
+	if raw["error"] != nil {
+		return ConversationMeta{}, errors.New("hostapi: conversation lookup failed")
+	}
+	// Connect returns conversation. Agent API wraps the event in response.
 	conv := raw
-	if inner, ok := raw["conversation"].(map[string]any); ok && inner != nil {
+	if response, ok := raw["response"].(map[string]any); ok {
+		conv, _ = response["conversationMetadata"].(map[string]any)
+		if conv == nil {
+			conv, _ = response["conversation_metadata"].(map[string]any)
+		}
+	} else if inner, ok := raw["conversation"].(map[string]any); ok {
 		conv = inner
 	}
-	explicitID := strFromMap(conv, "id")
-	if explicitID != "" && explicitID != string(requestedID) {
-		return ConversationMeta{}, errors.New("hostapi: conversation id mismatch")
+	for _, key := range []string{"id", "conversationId", "conversation_id"} {
+		if id := strFromMap(conv, key); id != "" && id != string(requestedID) {
+			return ConversationMeta{}, errors.New("hostapi: conversation id mismatch")
+		}
 	}
 	meta, _ := conv["metadata"].(map[string]any)
 	ann, _ := conv["annotations"].(map[string]any)
 	state, _ := conv["state"].(map[string]any)
-	if explicitID == "" && len(meta) == 0 && len(ann) == 0 && len(state) == 0 {
+	runState := firstNonEmpty(strFromMap(state, "runState"), strFromMap(state, "run_state"),
+		strFromMap(conv, "runState"), strFromMap(conv, "run_state"))
+	bags := []map[string]any{conv, meta, ann, state}
+	killed := anyBoolFlag(bags, "killed")
+	archived := anyBoolFlag(bags, "archived")
+	hasDetails := len(meta) > 0 || len(ann) > 0 || len(state) > 0 || runState != "" || killed || archived
+	if strFromMap(conv, "id") == "" && !hasDetails {
 		return ConversationMeta{}, errors.New("hostapi: incomplete conversation response")
 	}
 
-	id := requestedID
-	if explicitID != "" {
-		id = identity.ConvID(explicitID)
-	}
-	parentID := identity.ConvID(firstNonEmpty(strFromMap(meta, "parentConversationId"), strFromMap(meta, "parent_conversation_id")))
-	rootID := identity.ConvID(firstNonEmpty(strFromMap(meta, "rootConversationId"), strFromMap(meta, "root_conversation_id")))
-	runState := firstNonEmpty(strFromMap(state, "runState"), strFromMap(state, "run_state"))
-	archived, _ := ann["archived"].(bool)
-
-	bags := []map[string]any{conv, meta, ann, state}
-	isBattle := anyBoolFlag(bags, "isBattleMode", "is_battle_mode", "isBattleModeFork", "is_battle_mode_fork")
-	isSubagent := (parentID != "" && parentID != id) ||
-		anyBoolFlag(bags, "isSubagent", "is_subagent", "subagent") ||
-		anyPositiveNum(conv, meta, ann, state)
+	bag := identity.ExtractBag(conv)
+	bag.ConversationID = string(requestedID)
+	bag.IsBattleMode = bag.IsBattleMode || anyBoolFlag(bags, "isBattleMode", "is_battle_mode", "isBattleModeFork", "is_battle_mode_fork")
+	bag.Subagent = bag.Subagent || anyBoolFlag(bags, "isSubagent", "is_subagent", "subagent") || anyPositiveNum(ann, state)
 
 	return ConversationMeta{
-		ID:                   id,
+		ID:                   requestedID,
 		Title:                truncateStr(firstNonEmpty(strFromMap(ann, "title"), strFromMap(state, "summary")), 120),
 		ProjectID:            firstNonEmpty(strFromMap(meta, "projectId"), strFromMap(meta, "project_id")),
-		ParentConversationID: parentID,
-		RootConversationID:   rootID,
-		IsBattleMode:         isBattle,
-		IsSubagent:           isSubagent,
+		ParentConversationID: identity.ConvID(bag.ParentConversationID),
+		RootConversationID:   identity.ConvID(bag.RootConversationID),
+		IsBattleMode:         bag.IsBattleMode,
+		IsSubagent:           identity.Classify(bag).Role == identity.Subagent,
+		Killed:               killed,
 		Archived:             archived,
 		RunState:             runState,
 		IsRunning:            runState == "RUN_STATE_RUNNING",

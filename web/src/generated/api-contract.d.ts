@@ -245,7 +245,13 @@ export interface Hit {
   context?: string;
 }
 
+export interface HostAnnotations {
+  title: string;
+  archived: boolean;
+}
+
 export interface HostConversationMetaDTO {
+  response: HostMetadataResponse;
   id: string;
   title: string;
   projectId: string;
@@ -264,6 +270,17 @@ export interface HostGetMetadataRequest {
   conversationId: string;
 }
 
+export interface HostMetadataEvent {
+  conversationId: string;
+  metadata: HostProjectMetadata;
+  annotations: HostAnnotations;
+  runState?: string;
+}
+
+export interface HostMetadataResponse {
+  conversationMetadata: HostMetadataEvent;
+}
+
 export interface HostNewConversationRequest {
   message?: string;
   model?: string;
@@ -273,6 +290,12 @@ export interface HostNewConversationRequest {
 export interface HostNewConversationResponse {
   ok: boolean;
   conversationId: string;
+}
+
+export interface HostProjectMetadata {
+  projectId?: string;
+  parentConversationId?: string;
+  rootConversationId?: string;
 }
 
 export interface HostSendMessageRequest {

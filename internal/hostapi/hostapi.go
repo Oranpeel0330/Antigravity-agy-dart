@@ -20,6 +20,7 @@ type ConversationMeta struct {
 	RootConversationID   identity.ConvID
 	IsBattleMode         bool
 	IsSubagent           bool
+	Killed               bool
 	Archived             bool
 	RunState             string
 	IsRunning            bool
@@ -29,6 +30,7 @@ type ConversationMeta struct {
 
 type Summary struct {
 	Found                bool
+	IdentityKnown        bool
 	Title                string
 	Cwd                  string
 	IsSubagent           bool
