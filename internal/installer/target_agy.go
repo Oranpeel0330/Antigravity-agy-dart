@@ -252,12 +252,15 @@ func (agyTarget) Desired(l Layout, o Options) []Artifact {
 	}
 
 	bundle := agydart.Bundle()
-	if pluginJSON, err := fs.ReadFile(bundle, "plugin.json"); err == nil {
-		artifacts = append(artifacts, File{
-			Path:    pathutil.Abs(filepath.Join(string(l.PluginRoot), "plugin.json")),
-			Content: pluginJSON,
-			Mode:    0o644,
-		})
+	for _, name := range []string{"plugin.json", "assets/logo.svg"} {
+		data, err := fs.ReadFile(bundle, name)
+		if err == nil {
+			artifacts = append(artifacts, File{
+				Path:    pathutil.Abs(filepath.Join(string(l.PluginRoot), name)),
+				Content: data,
+				Mode:    0o644,
+			})
+		}
 	}
 
 	artifacts = append(artifacts, Tree{

@@ -2,7 +2,8 @@
 .github
 docs
 native
-assets
+assets/architecture*.svg
+assets/demo-*.svg
 *.db
 *.db-shm
 *.db-wal

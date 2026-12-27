@@ -2,7 +2,7 @@
 .SYNOPSIS
   One-command pure-Go Windows installer for agy-dart (supports both clone-free `irm ... | iex` and local repo runs).
 .EXAMPLE
-  irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/main/install.ps1 | iex
+  irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.1/install.ps1 | iex
   .\install.ps1 -ToolLoading fast-eager
   .\install.ps1 -Command doctor
 #>
@@ -17,102 +17,80 @@ param(
   [string]$Project = ""
 )
 
-$ErrorActionPreference = "Stop"
+# Run a local source build only when the installer file is part of a checkout.
 $ScriptPath = $MyInvocation.MyCommand.Path
-
-if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
-  $msg = "Go toolchain not found. Install Go (https://go.dev/dl/) or download a prebuilt agy-dart.exe from https://github.com/zou172866/Antigravity-agy-dart/releases"
-  if ($ScriptPath) { Write-Error $msg; exit 1 } else { throw $msg }
-}
-
-$projectDir = ""
-if ($PSBoundParameters.ContainsKey("Project") -and -not [string]::IsNullOrWhiteSpace($Project)) {
-  if (-not (Test-Path -LiteralPath $Project -PathType Container)) {
-    $msg = "Project directory not found: $Project"
-    if ($ScriptPath) { Write-Error $msg; exit 1 } else { throw $msg }
-  }
-  $projectDir = (Resolve-Path -LiteralPath $Project).Path
-}
-
-$ScriptDir = if ($ScriptPath) { Split-Path -Parent $ScriptPath } else { "" }
-$TempWorkDir = Join-Path ([System.IO.Path]::GetTempPath()) ("agy-dart-bootstrap-" + [guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Force -Path $TempWorkDir | Out-Null
-
-try {
-  $SrcDir = ""
-  if ($ScriptDir -and (Test-Path -LiteralPath (Join-Path $ScriptDir "go.mod"))) {
-    $SrcDir = $ScriptDir
-  } elseif ((Test-Path -LiteralPath "go.mod") -and (Test-Path -LiteralPath "cmd\agy-dart")) {
-    $SrcDir = (Get-Location).Path
-  } else {
-    $RepoDir = Join-Path $TempWorkDir "repo"
-    if (Get-Command git -ErrorAction SilentlyContinue) {
-      Write-Host "[agy-dart] Fetching source from GitHub (main)..."
-      & git clone --depth 1 --quiet "https://github.com/zou172866/Antigravity-agy-dart.git" $RepoDir
-      if ($LASTEXITCODE -ne 0) { throw "git clone failed with exit code $LASTEXITCODE" }
-    } else {
-      Write-Host "[agy-dart] Downloading source archive from GitHub (main)..."
-      $ZipFile = Join-Path $TempWorkDir "agy-dart.zip"
-      Invoke-WebRequest -Uri "https://github.com/zou172866/Antigravity-agy-dart/archive/refs/heads/main.zip" -OutFile $ZipFile -UseBasicParsing
-      Expand-Archive -Path $ZipFile -DestinationPath $TempWorkDir -Force
-      $Extracted = Get-ChildItem -Path $TempWorkDir -Directory -Filter "*agy-dart-*" | Select-Object -First 1
-      if (-not $Extracted) { throw "Failed to unpack agy-dart archive." }
-      $RepoDir = $Extracted.FullName
+$Options = $PSBoundParameters
+& {
+  $ErrorActionPreference = "Stop"
+  $projectDir = ""
+  if (-not [string]::IsNullOrWhiteSpace($Project)) {
+    if (-not (Test-Path -LiteralPath $Project -PathType Container)) {
+      throw "Project directory not found: $Project"
     }
-    $SrcDir = $RepoDir
+    $projectDir = (Resolve-Path -LiteralPath $Project).Path
   }
 
-  $BinPath = Join-Path $TempWorkDir "agy-dart.exe"
-  Write-Host "[agy-dart] Building pure Go binary..."
-  Push-Location $SrcDir
+  $TempWorkDir = Join-Path ([System.IO.Path]::GetTempPath()) ("agy-dart-bootstrap-" + [guid]::NewGuid().ToString("N"))
+  New-Item -ItemType Directory -Path $TempWorkDir | Out-Null
   try {
-    $prevCgo = $env:CGO_ENABLED
-    $env:CGO_ENABLED = "0"
-    & go build -ldflags="-s -w" -o $BinPath ./cmd/agy-dart
-    $buildCode = $LASTEXITCODE
-  } finally {
-    $env:CGO_ENABLED = $prevCgo
-    Pop-Location
-  }
-  if ($buildCode -ne 0) { throw "go build failed with exit code $buildCode" }
-
-  $cliArgs = @($Command)
-  if ($Command -eq "install") {
-    if ($PSBoundParameters.ContainsKey("Mode")) {
-      $cliArgs += @("--mode", $Mode)
+    $BinPath = Join-Path $TempWorkDir "agy-dart.exe"
+    $ScriptDir = if ($ScriptPath) { Split-Path -Parent $ScriptPath }
+    if ($ScriptDir -and (Test-Path -LiteralPath "$ScriptDir\go.mod") -and (Test-Path -LiteralPath "$ScriptDir\cmd\agy-dart\main.go")) {
+      if (-not (Get-Command go -ErrorAction SilentlyContinue)) { throw "Install Go to build from a local checkout." }
+      Write-Host "[agy-dart] Building pure Go binary..."
+      Push-Location -LiteralPath $ScriptDir
+      try {
+        $prevCgo = $env:CGO_ENABLED
+        $env:CGO_ENABLED = "0"
+        & go build -ldflags="-s -w" -o $BinPath ./cmd/agy-dart
+        if ($LASTEXITCODE -ne 0) { throw "go build failed with exit code $LASTEXITCODE" }
+      } finally {
+        $env:CGO_ENABLED = $prevCgo
+        Pop-Location
+      }
+    } else {
+      $Release = "https://github.com/zou172866/Antigravity-agy-dart/releases/download/v2.0.0-beta.1"
+      $Machine = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+      if ($Machine -notin @("AMD64", "ARM64")) { throw "This installer requires Windows amd64 or arm64." }
+      $Asset = "agy-dart-windows-$($Machine.ToLowerInvariant()).exe"
+      $Checksums = Join-Path $TempWorkDir "SHA256SUMS.txt"
+      Invoke-WebRequest -UseBasicParsing -Uri "$Release/SHA256SUMS.txt" -OutFile $Checksums
+      $Pattern = '^[0-9a-fA-F]{64}  ' + [regex]::Escape($Asset) + '$'
+      $Entry = @(Get-Content -LiteralPath $Checksums | Where-Object { $_ -cmatch $Pattern })
+      if ($Entry.Count -ne 1) { throw "Missing or invalid SHA-256 for $Asset." }
+      Invoke-WebRequest -UseBasicParsing -Uri "$Release/$Asset" -OutFile $BinPath
+      if ((Get-FileHash -Algorithm SHA256 -LiteralPath $BinPath).Hash -ne $Entry[0].Substring(0, 64)) {
+        throw "SHA-256 mismatch for $Asset."
+      }
     }
-    if ($PSBoundParameters.ContainsKey("ToolLoading")) {
-      $cliArgs += @("--tool-loading", $ToolLoading)
-    }
-  } elseif ($Command -eq "mode") {
-    $cliArgs += $Mode
-  } elseif ($Command -eq "tool-loading") {
-    $cliArgs += $ToolLoading
-  } elseif ($Command -eq "doctor" -or $Command -eq "status") {
-    if ($Json) { $cliArgs += "--json" }
-  }
-  if ($projectDir) {
-    $cliArgs += "--project"
-  }
 
-  $runCode = 0
-  if ($projectDir) {
-    Push-Location -LiteralPath $projectDir
+    $cliArgs = @($Command)
+    if ($Command -eq "install") {
+      if ($Options.ContainsKey("Mode")) { $cliArgs += @("--mode", $Mode) }
+      if ($Options.ContainsKey("ToolLoading")) { $cliArgs += @("--tool-loading", $ToolLoading) }
+    } elseif ($Command -eq "mode") {
+      $cliArgs += $Mode
+    } elseif ($Command -eq "tool-loading") {
+      $cliArgs += $ToolLoading
+    } elseif ($Json -and $Command -in @("doctor", "status")) {
+      $cliArgs += "--json"
+    }
+
+    if ($projectDir) {
+      $cliArgs += "--project"
+      Push-Location -LiteralPath $projectDir
+    }
     try {
       & $BinPath @cliArgs
       $runCode = $LASTEXITCODE
     } finally {
-      Pop-Location
+      if ($projectDir) { Pop-Location }
     }
-  } else {
-    & $BinPath @cliArgs
-    $runCode = $LASTEXITCODE
-  }
-  if ($runCode -ne 0) {
-    if ($ScriptPath) { exit $runCode } else { throw "agy-dart installer failed with exit code $runCode" }
-  }
-} finally {
-  if ($TempWorkDir -and (Test-Path -LiteralPath $TempWorkDir)) {
+    if ($runCode -ne 0) {
+      if ($ScriptPath) { exit $runCode }
+      throw "agy-dart installer failed with exit code $runCode"
+    }
+  } finally {
     Remove-Item -LiteralPath $TempWorkDir -Recurse -Force -ErrorAction SilentlyContinue
   }
 }

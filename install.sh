@@ -1,59 +1,68 @@
 #!/usr/bin/env sh
 set -eu
 
-if ! command -v go >/dev/null 2>&1; then
-  echo "Go toolchain not found. Install Go (https://go.dev/dl/) or download a prebuilt agy-dart binary from GitHub Releases:" >&2
-  echo "  https://github.com/zou172866/Antigravity-agy-dart/releases" >&2
+fail() {
+  echo "[agy-dart] $*" >&2
   exit 1
-fi
+}
 
+download() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --proto '=https' --proto-redir '=https' -o "$2" "$RELEASE/$1"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$2" "$RELEASE/$1"
+  else
+    fail "Install curl or wget to download agy-dart."
+  fi
+}
+
+# Only an installer file next to the Go sources opts into a local build.
 SCRIPT_DIR=""
-case "${0:-}" in
-  */*)
+case "$0" in
+  */*|install.sh)
     if [ -f "$0" ]; then
       SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
     fi
     ;;
 esac
 
-TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t 'agy-dart-install')"
-cleanup() {
-  rm -rf "$TMP_DIR"
-}
-trap cleanup EXIT INT TERM
-
-SRC_DIR=""
-if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/go.mod" ]; then
-  SRC_DIR="$SCRIPT_DIR"
-elif [ -f "./go.mod" ] && [ -d "./cmd/agy-dart" ]; then
-  SRC_DIR="$(pwd)"
-else
-  SRC_DIR="$TMP_DIR/repo"
-  if command -v git >/dev/null 2>&1; then
-    echo "[agy-dart] Fetching source from GitHub (main)..."
-    git clone --depth 1 --quiet "https://github.com/zou172866/Antigravity-agy-dart.git" "$SRC_DIR"
-  elif command -v curl >/dev/null 2>&1; then
-    echo "[agy-dart] Downloading source archive from GitHub (main)..."
-    mkdir -p "$SRC_DIR"
-    curl -fsSL "https://github.com/zou172866/Antigravity-agy-dart/archive/refs/heads/main.tar.gz" | tar -xz --strip-components=1 -C "$SRC_DIR"
-  elif command -v wget >/dev/null 2>&1; then
-    echo "[agy-dart] Downloading source archive from GitHub (main)..."
-    mkdir -p "$SRC_DIR"
-    wget -qO- "https://github.com/zou172866/Antigravity-agy-dart/archive/refs/heads/main.tar.gz" | tar -xz --strip-components=1 -C "$SRC_DIR"
-  else
-    echo "Error: git, curl, or wget is required for remote installation." >&2
-    exit 1
-  fi
-fi
-
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agy-dart-bootstrap.XXXXXXXXXX")"
+trap 'rm -rf "$TMP_DIR"' EXIT
+trap 'exit 1' HUP INT TERM
 BIN_PATH="$TMP_DIR/agy-dart"
-echo "[agy-dart] Building pure Go binary..."
-(cd "$SRC_DIR" && CGO_ENABLED=0 go build -ldflags="-s -w" -o "$BIN_PATH" ./cmd/agy-dart)
-
-rc=0
-if [ "$#" -eq 0 ]; then
-  "$BIN_PATH" install || rc=$?
+if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/go.mod" ] && [ -f "$SCRIPT_DIR/cmd/agy-dart/main.go" ]; then
+  command -v go >/dev/null 2>&1 || fail "Install Go to build from a local checkout."
+  echo "[agy-dart] Building pure Go binary..." >&2
+  (cd "$SCRIPT_DIR" && CGO_ENABLED=0 go build -ldflags="-s -w" -o "$BIN_PATH" ./cmd/agy-dart)
 else
-  "$BIN_PATH" "$@" || rc=$?
+  RELEASE="https://github.com/zou172866/Antigravity-agy-dart/releases/download/v2.0.0-beta.1"
+  case "$(uname -s)" in
+    Linux) os=linux ;;
+    Darwin) os=darwin ;;
+    *) fail "This installer supports Linux and macOS." ;;
+  esac
+  case "$(uname -m)" in
+    x86_64|amd64) arch=amd64 ;;
+    arm64|aarch64) arch=arm64 ;;
+    *) fail "This installer requires amd64 or arm64." ;;
+  esac
+  asset="agy-dart-$os-$arch"
+  download SHA256SUMS.txt "$TMP_DIR/checksums"
+  expected="$(awk -v name="$asset" '{sub(/\r$/, "")} NF == 2 && $2 == name {print tolower($1)}' "$TMP_DIR/checksums")"
+  [ "${#expected}" -eq 64 ] || fail "Missing or invalid SHA-256 for $asset."
+  download "$asset" "$BIN_PATH"
+  if command -v sha256sum >/dev/null 2>&1; then
+    digest="$(sha256sum < "$BIN_PATH")"
+  elif command -v shasum >/dev/null 2>&1; then
+    digest="$(shasum -a 256 < "$BIN_PATH")"
+  else
+    fail "Install sha256sum or shasum to verify agy-dart."
+  fi
+  [ "${digest%% *}" = "$expected" ] || fail "SHA-256 mismatch for $asset."
+  chmod 700 "$BIN_PATH"
 fi
-exit "$rc"
+
+if [ "$#" -eq 0 ]; then
+  set -- install
+fi
+"$BIN_PATH" "$@"

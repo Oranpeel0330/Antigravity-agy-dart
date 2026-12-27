@@ -66,7 +66,7 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 5. **死循环及时喊停**：AI 连续出现「改代码 → 报错 → 改回去 → 又报错」或原地打转时，在界面弹一条只给你看的提示（不占模型上下文）。
 6. **密钥打码与敏感文件防护**：日志和网页里的 API Key、口令自动打码；可挡住 AI 误读 `.env` 等敏感文件，并防止陌生仓库的 Git 配置偷偷执行外部命令。
 7. **把单次返回压在 8.8 KB 内**：Antigravity 单次工具返回超过约 10 KB 会转存临时文件、害 AI 多跑一轮去读；插件把返回稳在 8.8 KB 内，还会把简短命令省下的字数匀给真正报错的长堆栈。
-8. **面板看账本、聊天内联卡片与一键更新**：右侧面板可看上下文都花在读文件、终端还是子助手上，查看最近 15 轮缓存命中走势，调 `ctx_stats` / `ctx_doctor` 还能直接在聊天里看交互式诊断卡片（Antigravity `v2.35.1+` 支持一键点进右侧面板）；顶栏支持一键检查/自动更新，命令行还能拿历史记录测算缓存和续温成本。
+8. **面板看账本、聊天内联卡片**：右侧面板可看上下文都花在读文件、终端还是子助手上，查看最近 15 轮缓存命中走势，调 `ctx_stats` / `ctx_doctor` 还能直接在聊天里看交互式诊断卡片（Antigravity `v2.35.1+` 支持一键点进右侧面板）。
 9. **和各类 Skill 放心叠加，还能做缓存与额度体检**：你装的各类 Skill 照常管流程，插件在底层负责防盲读、压日志和保缓存，互不打架；跑 `agy-dart audit cache --no-live` 或 `agy-dart audit quota` 即可查缓存配置与额度状态。
 
 > Antigravity 官方更新很勤，点一下右上角 **Star** 方便随时跟进兼容更新。
@@ -77,20 +77,20 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 
 采用 **100% 纯 Go（`CGO_ENABLED=0`）单一可执行文件** 架构，内置纯 Go SQLite FTS5（Porter + Trigram）搜索引擎，零 Node.js 运行期依赖。从源码编译需要 **Go 1.27.1+**（也可直接从 GitHub Releases 下载预编译二进制）。
 
-> **Beta 说明**：`2.0.0-beta.1` 尚未打 tag。下方方式一至三在纯 Go 重写合并到 `main` 后直接拉取 `main` 源码安装；合并前请在你本地的纯 Go 分支检出目录中运行 `./install.sh`、`.\install.ps1` 或 `CGO_ENABLED=0 go build -ldflags="-s -w" -o agy-dart ./cmd/agy-dart` 进行编译安装。
+> **自愿试用**　[v2.0.0-beta.1 下载与回退说明](./RELEASE-BETA.md)适用于 Windows、macOS 和 Linux 的 x64 / ARM64。下方一键安装会替换本机全局同名插件，并可能同步到 GEMINI_HOME 和 T3。先退出宿主，备份插件目录及 `~/.agy-dart`。若只想试用，请下载二进制后在测试项目运行 `install --project`。正式版用户可继续使用 [v1.22.17](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v1.22.17)。
 
 ### 方法一：终端一行命令直装（免手动克隆）
 
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.1/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.1/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -98,13 +98,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/main
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 克隆到临时目录，运行 `CGO_ENABLED=0 go build ./cmd/agy-dart` 编译后执行 `agy-dart install` 完成全局安装并跑 `agy-dart doctor` 自检。
+请从 https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.0-beta.1 下载适配当前系统架构的预编译文件，按 SHA256SUMS.txt 校验后，仅在当前项目运行 install --project，核对安装清单版本并报告。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v2.0.0-beta.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell
@@ -139,7 +139,7 @@ go build -ldflags="-s -w" -o agy-dart ./cmd/agy-dart
 - **自动续温（默认关闭）**：需要时给当前对话打开「自动续温」，也可以随时点倒计时旁的 **「续温 1×」** 手动续一次；想统一设默认次数和间隔，点「全局续温」（支持 **动态估算**、**固定 4 / 9 / 15 分钟** 或 **自定义 1–60 分钟**）。关掉当前窗口的自动续温后，快过期和次数用完都不会再弹窗。
   > 说明：每次续温都会让模型回一个 `OK` 并消耗一点输入额度；如果缓存其实已经过期，会重新处理一遍整段历史。
 - **桌面弹窗提醒（默认关闭）**：缓存临期、任务卡死、后台偷烧额度（**偷烧弹窗提醒**）的桌面弹窗全默认关闭，按需在面板里单独打开。
-- **一键更新 / 自动更新（支持国内镜像与多源回退）**：顶栏可直接点「检查更新 / 立即更新」原地升级，或点「自动 / 官方直连 / 国内镜像」切换更新源（优先走短缓存国内镜像 / `jsDelivr` 兜底静态清单 `latest.json` 与 SHA-256 校验镜像下载，失败自动回退官方直连）；旁边的 **「自动更新：关/开」** 默认关闭，打开后同大版本新发布会在后台静默升级。
+- **更新渠道**　Beta 仅支持手动选择预发布版本。正式版的更新清单继续指向 v1.22.17。回退时先卸载 Beta，再按正式版说明重装。
 - **其他开关**：暂停保护、清理旧记录、调整文件读取大小上限，都可以在面板里直接改。
 - **高推理思考烧额提醒（`~/.agy-dart/config.json` / `AGY_DART_*`）**：开启可选内联横幅 `cacheWatchInlineAlerts` 后，当高推理模型的思考 Token 与成本占比双达标时，`PreInvocation` 会单次触发零前缀污染提示（`thinkingBurnAlert` 默认 `true`，环境变量 `AGY_DART_THINKING_BURN_ALERT` / `AGY_DART_DISABLE_THINKING_BURN_ALERT`；`thinkingBurnMinTokens` 默认 `30000`，`AGY_DART_THINKING_BURN_MIN_TOKENS`；`thinkingBurnMinCostSharePct` 默认 `60`，`AGY_DART_THINKING_BURN_MIN_COST_SHARE_PCT`）。
 - **悬浮小窗形态与浏览器兜底（Windows 内置 / macOS 原生 `NSPanel` 灵动岛与浏览器兜底）**：`auto` 模式下 Windows x64 与 ARM64 直接打开 **`agy-dart.exe` 内置的无边框灵动岛**（`agy-dart island` 子命令，纯 Go 实现的 Win32 + Direct2D + DirectWrite，无需下载、不弹控制台窗口；进程无法启动时改用系统伴侣浏览器），平时收起成极简胶囊、悬停或点击平滑展开同心圆角卡片，内置横向玻璃温度计进度条与 16 套同步配色：8 套色板 × 浅色/深色；macOS 默认拉起零依赖原生 `NSPanel + WKWebView` 灵动岛（`popout-island-mac.js`，内置胶囊收起 ↔ 展开卡片、动态置顶、仅 Antigravity 内显示、原生剪贴板、SSE 实时双语/16 套配色与美漫切角同步、`flock` 单实例锁、父进程防孤儿与早崩自动回退）；Linux、原生启动失败或手动指定浏览器时自动无缝回退至 Edge / Chrome / Brave / Chromium `--app=` 或 **Firefox**（独立配置档 `~/.agy-dart/popout-profile/firefox`）。Windows 同时支持注册表 `App Paths` 识别非 C 盘浏览器及 `popoutBrowserPath` 自定义路径；`popoutBrowser` / `AGY_DART_POPOUT_BROWSER` 可选值：`auto` / `island` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default`（命令行支持 `agy-dart popout --browser`）。
@@ -188,6 +188,8 @@ agy-dart tool-loading lazy
 仓库本地配置（`.agy-dart/config.json` 或 `.agents/agy-dart.json`）严格遵循**只收紧不放宽（tighten-only）**原则，会直接拒绝 `execEnvAllowlist`，防止陌生仓库暴露宿主机环境变量。
 
 ## 更新日志
+
+[v2.0.0-beta.1 预发布说明](./RELEASE-BETA.md) · 并行记录、压缩恢复和安装迁移。
 
 完整版本更新记录见 [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md)（英文版：[CHANGELOG.md](./CHANGELOG.md)）。
 

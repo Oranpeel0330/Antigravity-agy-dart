@@ -1,0 +1,71 @@
+// Release tooling only. Run from the Go repository root with a new output directory.
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import assert from 'node:assert/strict'
+
+const out = resolve(process.argv[2])
+const native = process.argv[3] === '--native'
+const version = JSON.parse(readFileSync('plugin.json')).version
+assert.match(version, /^2\.0\.0-beta\.\d+$/)
+for (const script of ['install.sh', 'install.ps1']) {
+  assert.ok(readFileSync(script, 'utf8').includes('/releases/download/v' + version), script)
+}
+const host = process.platform === 'win32' ? 'windows' : process.platform
+const arch = process.arch === 'x64' ? 'amd64' : process.arch
+const checksums = []
+function record(name) {
+  const digest = createHash('sha256').update(readFileSync(join(out, name))).digest('hex')
+  checksums.push(digest + '  ' + name)
+}
+
+function verifyInstall(bin) {
+  const root = mkdtempSync(join(tmpdir(), 'agy-beta-'))
+  const env = { ...process.env }
+  for (const key of Object.keys(env)) {
+    if (/^(AGY_|ANTIGRAVITY_|GEMINI_|XDG_)/i.test(key)) delete env[key]
+  }
+  Object.assign(env, { HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root,
+    GEMINI_HOME: join(root, '.gemini'), AGY_DART_DISABLE_STALL_WATCHDOG: '1' })
+  const run = (...args) => execFileSync(bin, args, { cwd: root, env, encoding: 'utf8', timeout: 60000 }).trim()
+  try {
+    assert.equal(run('version'), version)
+    run('install', '--project')
+    const target = join(root, '.agents', 'plugins', 'agy-dart')
+    const manifest = JSON.parse(readFileSync(join(target, 'plugin.json')))
+    assert.equal(manifest.version, version)
+    assert.deepEqual(readFileSync(join(target, manifest.logo)), readFileSync('assets/logo.svg'))
+    assert.equal(existsSync(join(root, '.gemini', 'config', 'plugins', 'agy-dart')), false)
+    run('uninstall', '--project')
+    assert.equal(existsSync(join(target, 'plugin.json')), false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+mkdirSync(out)
+execFileSync('go', ['mod', 'verify'], { stdio: 'inherit' })
+for (const os of ['darwin', 'linux', 'windows']) {
+  for (const cpu of ['amd64', 'arm64']) {
+    const local = os === host && cpu === arch
+    if (native && !local) continue
+    const name = 'agy-dart-' + os + '-' + cpu + (os === 'windows' ? '.exe' : '')
+    const dest = join(out, name)
+    execFileSync('go', ['build', '-mod=readonly', '-trimpath', '-buildvcs=false',
+      '-ldflags=-s -w', '-o', dest, './cmd/agy-dart'], {
+      env: { ...process.env, CGO_ENABLED: '0', GOOS: os, GOARCH: cpu, GOFLAGS: '', GOWORK: 'off' },
+      stdio: 'inherit'
+    })
+    if (local) verifyInstall(dest)
+    record(name)
+  }
+}
+assert.equal(checksums.length, native ? 1 : 6)
+for (const name of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
+  copyFileSync(name, join(out, name))
+  record(name)
+}
+writeFileSync(join(out, 'SHA256SUMS.txt'), checksums.join('\n') + '\n')
+console.log(checksums.join('\n'))

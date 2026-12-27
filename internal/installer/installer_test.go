@@ -151,6 +151,7 @@ func TestAgyRoundTripModeToolLoadingAndLocalRules(t *testing.T) {
 		"hooks.json",
 		"mcp_config.json",
 		"plugin.json",
+		filepath.Join("assets", "logo.svg"),
 		filepath.Join("bin", binaryFileName()),
 		filepath.Join("sidecars", "dashboard", "sidecar.json"),
 		filepath.Join("sidecars", "dashboard", "popout-island-mac.js"),

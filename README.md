@@ -66,7 +66,7 @@ Antigravity can occasionally re-review long chats in the background and quietly 
 5. **Loop warnings**: Shows a UI-only note (never injected into model context) when the AI gets stuck in `edit → fail → revert → fail` cycles.
 6. **Secret masking & sensitive-file protection**: Masks API keys and tokens in logs or web pages, blocks accidental reads of `.env` files when configured, and stops untrusted Git configs from running external commands.
 7. **Keep tool replies under 8.8 KB**: Antigravity spills tool replies above ~10 KB into a temp file that costs an extra read turn; the plugin stays inside 8.8 KB and shifts leftover space from short passing checks to real error stack traces.
-8. **Usage breakdown, inline diagnostic cards & one-click updates**: Inspect how much context goes to file reads, terminal output, or subagents, view 15-turn cache trends, see interactive inline cards when running `ctx_stats` / `ctx_doctor` (with one-click jump pills to open the side panel on Antigravity `v2.35.1+`), update right from the panel top bar, or replay past chats via CLI to estimate cache hits and warming cost.
+8. **Usage breakdown & inline diagnostic cards**: Inspect how much context goes to file reads, terminal output, or subagents, view 15-turn cache trends, see interactive inline cards when running `ctx_stats` / `ctx_doctor` (with one-click jump pills to open the side panel on Antigravity `v2.35.1+`), or replay past chats via CLI to estimate cache hits and warming cost.
 9. **Plays nicely with your Skills + Cache & Quota Audits**: Your Skills handle workflows while `agy-dart` quietly guards file reads, trims logs, and watches cache underneath; run `agy-dart audit cache --no-live` or `agy-dart audit quota` to inspect cache status and quota pools.
 
 > Antigravity updates frequently — click **Star** at the top right to follow compatibility updates.
@@ -77,20 +77,20 @@ Antigravity can occasionally re-review long chats in the background and quietly 
 
 Built as a **100% pure-Go (`CGO_ENABLED=0`) single binary** with an embedded SQLite FTS5 (Porter + Trigram) engine — zero Node.js runtime required. Requires **Go 1.27.1+** to build from source (or download a prebuilt binary from GitHub Releases).
 
-> **Beta note**: `2.0.0-beta.1` is not tagged yet. Options 1–3 below pull from `main` once the pure-Go rewrite is merged; before that merge, build and install from your local pure-Go checkout with `./install.sh`, `.\install.ps1`, or `CGO_ENABLED=0 go build -ldflags="-s -w" -o agy-dart ./cmd/agy-dart`.
+> **Opt-in beta** · [Downloads and rollback](./RELEASE-BETA.md) for Windows, macOS and Linux on x64 / ARM64. The one-line installers replace your global copy and may sync existing GEMINI_HOME and T3 profiles. Quit the host and back up your plugin and `~/.agy-dart` first. For a trial, download the binary and run `install --project` in a test project. [v1.22.17](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v1.22.17) remains stable.
 
 ### Option 1: One-line terminal install (no clone needed)
 
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.1/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.1/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -98,13 +98,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/main
 Send this to Antigravity:
 
 ```text
-Clone https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, build with `CGO_ENABLED=0 go build ./cmd/agy-dart`, run `agy-dart install`, and confirm `agy-dart doctor` passes.
+Download the binary for this system from https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.0-beta.1, verify it against SHA256SUMS.txt, run install --project only in this project and check the installed manifest version.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v2.0.0-beta.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell
@@ -139,7 +139,7 @@ Everyday switches live right in the **agy-dart Context** side panel:
 - **Auto-Keepalive (off by default)**: Turn it on for the current chat in the panel, or click **Warm 1×** next to the countdown anytime for a single manual ping. Use **Global Warm** to set the default count and schedule (**Auto**, **Fixed 4 / 9 / 15 min**, or **Custom 1–60 min**). Turning warming off for a chat also silences its expiry and limit alerts.
   > Note: Each warm-up asks the model for a short `OK` reply and uses input tokens (or the full conversation if the cache already expired).
 - **Desktop alerts (off by default)**: Cache expiry, stalled-chat alerts, and background quota burn alerts (**Burn Alert: OFF/ON**) all start off and can be toggled individually.
-- **One-click & automatic updates (with multi-source / CN mirror fallback)**: Click **Check Update** / **Update Now** in the top bar anytime, toggle **Auto-Update: OFF/ON** (off by default) for silent same-major upgrades, or switch the top-bar update source (`Auto` / `Official` / `CN Mirror`) for static-manifest checks (short-cache mirrors / `jsDelivr` fallback / raw before GitHub API) and SHA-256-verified mirror downloads.
+- **Updates** · Choose beta releases manually. The stable update feed stays on v1.22.17. To roll back, uninstall the beta and reinstall the stable release.
 - **Other panel controls**: Pause protection, clear old local data, and adjust file-size limits directly in the panel.
 - **Thinking-token burn alert (`~/.agy-dart/config.json` / `AGY_DART_*`)**: When opt-in `cacheWatchInlineAlerts` is enabled, `PreInvocation` emits a single-shot zero-prefix-pollution notice if a high-reasoning model's thinking tokens and cost share exceed thresholds (`thinkingBurnAlert`: `true` via `AGY_DART_THINKING_BURN_ALERT` / `AGY_DART_DISABLE_THINKING_BURN_ALERT`, `thinkingBurnMinTokens`: `30000` via `AGY_DART_THINKING_BURN_MIN_TOKENS`, `thinkingBurnMinCostSharePct`: `60` via `AGY_DART_THINKING_BURN_MIN_COST_SHARE_PCT`).
 - **Mini companion window (`popoutBrowser`, Windows & macOS Native Dynamic Island + browser fallback)**: In `auto` mode, Windows x64 and ARM64 open the frameless Dynamic Island built into `agy-dart.exe` itself (`agy-dart island`: pure-Go Win32 + Direct2D + DirectWrite, nothing to download, no console window; a companion browser opens instead if the process cannot be started), featuring a hovering pill ↔ concentric rounded card with a horizontal context thermometer gauge and 16 synced themes — 8 palettes × Light/Dark; macOS launches a zero-dependency native `NSPanel + WKWebView` Dynamic Island (`popout-island-mac.js`) with collapsed-capsule ↔ expanded-card morphing, live always-on-top & Antigravity-only visibility (`hostOnly`), native `NSPasteboard` copy, live SSE 16-theme/comic-HUD/language sync, `flock` single-instance locking, parent-PID orphan cleanup, and early-crash fallback; Linux, native launch failures, or explicit browser modes fall back smoothly to Edge / Chrome / Brave / Chromium `--app=` or **Firefox** (isolated profile at `~/.agy-dart/popout-profile/firefox`). On Windows, it also queries `App Paths` in the registry to detect browsers installed on custom drives (D:/E:/etc.), and portable/custom executables can be configured via `"popoutBrowserPath"` in `~/.agy-dart/config.json` or `AGY_DART_POPOUT_BROWSER_PATH`. Values for `popoutBrowser` / `AGY_DART_POPOUT_BROWSER`: `auto` / `island` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default` (or `agy-dart popout --browser`).
@@ -188,6 +188,8 @@ By default, `ctx_execute` runs child processes with a credential-stripped enviro
 Repo-local configs (`.agy-dart/config.json` or `.agents/agy-dart.json`) are strictly **tighten-only** and reject `execEnvAllowlist` so an untrusted repository cannot expose extra host environment variables.
 
 ## Changelog
+
+[v2.0.0-beta.1 release notes](./RELEASE-BETA.md) · Concurrent checkpoints, context recovery and migration.
 
 See [CHANGELOG.md](./CHANGELOG.md) for full release history (Chinese: [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md)).
 
