@@ -40,6 +40,7 @@ type Options struct {
 	Targets      []TargetName
 	Profile      string
 	MCPOnly      bool
+	NoSyncHosts  bool
 	Mode         ReadMode
 	ToolLoading  ToolLoading
 	Project      pathutil.Abs
@@ -76,14 +77,15 @@ func targetDesired(t Target, l Layout, o Options) ([]Artifact, error) {
 }
 
 type Result struct {
-	OK          bool         `json:"ok"`
-	Action      Action       `json:"action"`
-	Targets     []TargetName `json:"targets"`
-	Changed     int          `json:"changed"`
-	Mode        ReadMode     `json:"mode,omitempty"`
-	ToolLoading ToolLoading  `json:"toolLoading,omitempty"`
-	PluginRoot  string       `json:"pluginRoot,omitempty"`
-	Runtime     string       `json:"runtime,omitempty"`
+	SkippedHosts []string     `json:"skippedHosts,omitempty"`
+	OK           bool         `json:"ok"`
+	Action       Action       `json:"action"`
+	Targets      []TargetName `json:"targets"`
+	Changed      int          `json:"changed"`
+	Mode         ReadMode     `json:"mode,omitempty"`
+	ToolLoading  ToolLoading  `json:"toolLoading,omitempty"`
+	PluginRoot   string       `json:"pluginRoot,omitempty"`
+	Runtime      string       `json:"runtime,omitempty"`
 }
 
 type TargetReport struct {
@@ -214,6 +216,9 @@ func resolveSelectedTargets(l Layout, raw []TargetName, detectOnlyForAll bool) (
 	seen := make(map[TargetName]bool)
 	var out []Target
 	for _, name := range raw {
+		if isProjectLayout(l) && name != TargetAgy {
+			return nil, errors.New("--project is only supported for target agy")
+		}
 		if name == TargetAll {
 			for _, t := range allTargets() {
 				if detectOnlyForAll && t.Name() != TargetAgy && !t.Detect(l) {
@@ -348,12 +353,6 @@ func install(ctx context.Context, env config.Env, opts Options, persistMode bool
 	}
 	defer lock.Release()
 
-	for _, t := range targets {
-		if err := t.Precondition(l, opts, readFileSafe); err != nil {
-			return Result{}, err
-		}
-	}
-
 	var shimDir pathutil.Abs
 	if opts.BinShim {
 		var serr error
@@ -368,27 +367,21 @@ func install(ctx context.Context, env config.Env, opts Options, persistMode bool
 
 	totalChanged := 0
 	var appliedNames []TargetName
-	for _, t := range targets {
-		jPath := journalPathFor(l, t.Name())
-		j, err := LoadJournal(jPath)
+	locations, skipped := destinations(env, l, targets, opts)
+	var plans []installPlan
+	for _, loc := range locations {
+		plan, err := planInstall(loc.Layout, loc.Target, opts)
 		if err != nil {
 			return Result{}, err
 		}
-		desired, err := targetDesired(t, l, opts)
-		if err != nil {
-			return Result{}, err
+		plans = append(plans, plan)
+		totalChanged += len(plan.changes)
+		if loc.Layout == l {
+			appliedNames = append(appliedNames, loc.Name())
 		}
-		changes, err := diffWithScope(desired, j, readFileSafe, func(p pathutil.Abs) bool {
-			return pathInTargetScope(l, t.Name(), p)
-		})
-		if err != nil {
-			return Result{}, err
-		}
-		if err := Apply(ctx, changes, j, jPath); err != nil {
-			return Result{}, err
-		}
-		totalChanged += len(changes)
-		appliedNames = append(appliedNames, t.Name())
+	}
+	if err := applyPlans(ctx, plans); err != nil {
+		return Result{}, err
 	}
 
 	if persistMode && opts.Mode != "" && opts.Project == "" {
@@ -406,14 +399,15 @@ func install(ctx context.Context, env config.Env, opts Options, persistMode bool
 	}
 
 	return Result{
-		OK:          true,
-		Action:      ActionInstall,
-		Targets:     appliedNames,
-		Changed:     totalChanged,
-		Mode:        opts.Mode,
-		ToolLoading: opts.ToolLoading,
-		PluginRoot:  string(l.PluginRoot),
-		Runtime:     string(l.Runtime),
+		OK:           true,
+		Action:       ActionInstall,
+		SkippedHosts: skipped,
+		Targets:      appliedNames,
+		Changed:      totalChanged,
+		Mode:         opts.Mode,
+		ToolLoading:  opts.ToolLoading,
+		PluginRoot:   string(l.PluginRoot),
+		Runtime:      string(l.Runtime),
 	}, nil
 }
 
@@ -436,13 +430,16 @@ func Uninstall(ctx context.Context, env config.Env, opts Options) (Result, error
 
 	totalChanged := 0
 	var removedNames []TargetName
-	for _, t := range targets {
-		n, err := uninstallTarget(ctx, l, t, opts)
+	locations, skipped := destinations(env, l, targets, opts)
+	for _, loc := range locations {
+		n, err := uninstallTarget(ctx, loc.Layout, loc.Target, opts)
 		if err != nil {
 			return Result{}, err
 		}
 		totalChanged += n
-		removedNames = append(removedNames, t.Name())
+		if loc.Layout == l {
+			removedNames = append(removedNames, loc.Name())
+		}
 	}
 
 	touchesSharedRuntime := !isProjectLayout(l)
@@ -469,12 +466,13 @@ func Uninstall(ctx context.Context, env config.Env, opts Options) (Result, error
 	}
 
 	return Result{
-		OK:         true,
-		Action:     ActionUninstall,
-		Targets:    removedNames,
-		Changed:    totalChanged,
-		PluginRoot: string(l.PluginRoot),
-		Runtime:    string(l.Runtime),
+		OK:           true,
+		Action:       ActionUninstall,
+		SkippedHosts: skipped,
+		Targets:      removedNames,
+		Changed:      totalChanged,
+		PluginRoot:   string(l.PluginRoot),
+		Runtime:      string(l.Runtime),
 	}, nil
 }
 
@@ -499,6 +497,19 @@ func uninstallTarget(ctx context.Context, l Layout, t Target, opts Options) (int
 	}
 	_, jStatErr := os.Stat(string(jPath))
 	hasManagedInstall := jStatErr == nil || len(j.Files) > 0
+	if t.Name() != TargetAgy {
+		// A rejected v1 migration must leave the original receipt usable.
+		adopted := false
+		for _, rec := range j.Files {
+			if rec.Path != "" {
+				adopted = true
+				break
+			}
+		}
+		if !adopted {
+			return 0, nil
+		}
+	}
 
 	var changes []Change
 	handledKeys := make(map[string]bool)
@@ -507,7 +518,7 @@ func uninstallTarget(ctx context.Context, l Layout, t Target, opts Options) (int
 		handledKeys[k] = true
 		entries := jsonByPath[k]
 		p := entries[0].Path
-		if !inScope(p) {
+		if !inScope(p) || j.Files[k].Path == "" {
 			continue
 		}
 		before, rerr := readFileSafe(p)
@@ -532,8 +543,8 @@ func uninstallTarget(ctx context.Context, l Layout, t Target, opts Options) (int
 	for _, blk := range blocks {
 		k := normFileKey(blk.Path)
 		handledKeys[k] = true
-		if !inScope(blk.Path) {
-			continue
+		if !inScope(blk.Path) || j.Files[k].Path == "" {
+			return 0, nil
 		}
 		before, rerr := readFileSafe(blk.Path)
 		if rerr != nil {
@@ -543,6 +554,13 @@ func uninstallTarget(ctx context.Context, l Layout, t Target, opts Options) (int
 			return 0, rerr
 		}
 		if blk.Remove != nil {
+			if body, found, e := extractBlockBody(before, blk.Open, blk.Close); e != nil {
+				return 0, e
+			} else if found && blk.Verify != nil && j.Files[k].AfterHash != sha256Hex(before) {
+				if ok, err := blk.Verify(body); err != nil || !ok {
+					return 0, fmt.Errorf("refusing to remove modified block in %s", blk.Path)
+				}
+			}
 			var undo *BlockUndo
 			if rec, ok := j.Files[k]; ok {
 				undo = rec.BlockUndo
@@ -560,6 +578,19 @@ func uninstallTarget(ctx context.Context, l Layout, t Target, opts Options) (int
 		}
 	}
 
+	if t.Name() == TargetDSH {
+		for k, rec := range j.Files {
+			if !handledKeys[k] && filepath.Base(k) == "cordis.patch.yml" && (rec.BlockUndo != nil || rec.NodeUndo != nil) {
+				if err := Apply(ctx, changes, j, ""); err != nil {
+					return 0, err
+				}
+				for key := range handledKeys {
+					delete(j.Files, key)
+				}
+				return len(changes), SaveJournal(jPath, j)
+			}
+		}
+	}
 	if t.Name() == TargetAgy {
 		// Remove plugin-owned files under PluginRoot even when Go overwrote a pre-existing v1.22.17 file or skipped a byte-identical one.
 		for _, b := range bins {
@@ -725,7 +756,7 @@ func persistGlobalModeCutoff(env config.Env, mode ReadMode) error {
 	}
 	defer db.Close()
 	return db.Update(context.Background(), func(tx *store.Tx) error {
-		return store.SetMeta(tx.Q, store.KeyCutoffGlobal(), spec.cutoffBytes)
+		return tx.SavePreference("all", "cutoff", spec.cutoffBytes)
 	})
 }
 
@@ -903,43 +934,24 @@ func inspectTarget(l Layout, t Target, opts Options) TargetReport {
 		Target:   t.Name(),
 		Detected: t.Detect(l),
 	}
-	if err := t.Precondition(l, opts, readFileSafe); err != nil {
-		rep.State = "conflict"
-		rep.Error = err.Error()
-		return rep
-	}
-	j, err := LoadJournal(journalPathFor(l, t.Name()))
+	plan, err := planInstall(l, t, opts)
 	if err != nil {
 		rep.State = "conflict"
 		rep.Error = err.Error()
 		return rep
 	}
-	desired, err := targetDesired(t, l, opts)
-	if err != nil {
-		rep.State = "conflict"
-		rep.Error = err.Error()
-		return rep
-	}
-	changes, err := diffWithScope(desired, j, readFileSafe, func(p pathutil.Abs) bool {
-		return pathInTargetScope(l, t.Name(), p)
-	})
-	if err != nil {
-		rep.State = "conflict"
-		rep.Error = err.Error()
-		return rep
-	}
-	if len(changes) == 0 {
+	if len(plan.changes) == 0 {
 		rep.State = "installed"
 		return rep
 	}
 	allCreate := true
-	for _, c := range changes {
+	for _, c := range plan.changes {
 		if c.Kind != ChangeCreate {
 			allCreate = false
 		}
 		rep.Drifted = append(rep.Drifted, string(c.Path))
 	}
-	if allCreate && len(j.Files) == 0 {
+	if allCreate && len(plan.journal.Files) == 0 {
 		rep.State = "missing"
 	} else {
 		rep.State = "drifted"
@@ -1102,6 +1114,9 @@ func Main(io proc.Stdio, env config.Env, opts Options) int {
 		switch r := v.(type) {
 		case Result:
 			_, _ = fmt.Fprintf(io.Out, "agy-dart %s: ok (%d file(s) updated)\n", r.Action, r.Changed)
+			for _, p := range r.SkippedHosts {
+				_, _ = fmt.Fprintf(io.Out, "  Kept unverified secondary host: %s\n", sanitizeDoctorTerminalText(p, 260))
+			}
 		case DoctorReport:
 			_, _ = fmt.Fprintf(io.Out, "agy-dart doctor: ok=%v version=%s mode=%s tool-loading=%s\n", r.OK, r.Version, r.Mode, r.ToolLoading)
 			for _, t := range r.Targets {

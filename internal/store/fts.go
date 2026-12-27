@@ -14,6 +14,7 @@ import (
 	"math"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -91,17 +92,19 @@ type SourceRef struct {
 }
 
 type SearchQuery struct {
-	Queries       []string
-	SourceID      string
-	SourceIDs     []string
-	SessionID     identity.SessionID
-	Worktree      string
-	Scope         string
-	Limit         int
-	Offset        int
-	IncludeMemory *bool
-	SinceTs       int64
-	Reverse       bool
+	Queries          []string
+	SourceID         string
+	SourceIDs        []string
+	SessionID        identity.SessionID
+	Worktree         string
+	Scope            string
+	Limit            int
+	Offset           int
+	IncludeMemory    *bool
+	IncludeFamily    bool
+	IncludeAnonymous bool
+	SinceTs          int64
+	Reverse          bool
 }
 
 type Hit struct {
@@ -127,13 +130,15 @@ type SearchResult struct {
 }
 
 type ChunkWindowQuery struct {
-	SourceID      string
-	Ord           int
-	Around        int
-	SessionID     identity.SessionID
-	Worktree      string
-	Scope         string
-	IncludeMemory *bool
+	SourceID         string
+	Ord              int
+	Around           int
+	SessionID        identity.SessionID
+	Worktree         string
+	Scope            string
+	IncludeMemory    *bool
+	IncludeFamily    bool
+	IncludeAnonymous bool
 }
 
 type ChunkWindowResult struct {
@@ -718,29 +723,12 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 		}
 	}
 
-	var rankedStreams []string
-	var bindings []any
-	var triScope *trigramScopeInfo
-
-	type streamSpec struct {
-		table    string
-		isPorter bool
-		sanitize func(string) string
+	var family []string
+	if s.IncludeFamily && scope == "session" && !isAnon {
+		family = q.relatedSessions(sid, wtNorm)
 	}
-	for _, spec := range []streamSpec{
-		{table: "chunks", isPorter: true, sanitize: sanitizeFtsQuery},
-		{table: "chunks_tri", isPorter: false, sanitize: sanitizeTrigramQuery},
-	} {
-		var terms []string
-		for _, ql := range s.Queries {
-			if tok := spec.sanitize(ql); tok != "" {
-				terms = append(terms, tok)
-			}
-		}
-		if len(terms) == 0 && spec.isPorter {
-			continue
-		}
-
+	// Keep Porter, trigram, seam and short CJK searches on the same scope.
+	sourceScope := func(porter bool) ([]string, []any, bool) {
 		var scopeConds []string
 		var scopeBindings []any
 		if !allowMemory {
@@ -767,23 +755,27 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 		}
 
 		if scope == "session" {
-			if isAnon {
+			sessMatch := addSessionIn(append([]string{sid}, memSessions...))
+			if isAnon && s.IncludeAnonymous {
+				sessMatch = "(" + sessMatch + " OR c.session_id LIKE 'workspace:%')"
+			} else if isAnon {
 				joinSources = true
-				ids := append([]string{sid}, memSessions...)
-				sessMatch := addSessionIn(ids)
-				scopeConds = append(scopeConds, fmt.Sprintf("(%s OR (s.origin_session_id = ? AND (? = '' OR %s)))", sessMatch, worktreeMatchSQL("s.worktree")))
+				sessMatch = fmt.Sprintf("(%s OR (s.origin_session_id = ? AND (? = '' OR %s)))", sessMatch, worktreeMatchSQL("s.worktree"))
 				scopeBindings = append(scopeBindings, sid, wtNorm, wtNorm)
-			} else {
-				ids := append([]string{sid}, memSessions...)
-				scopeConds = append(scopeConds, addSessionIn(ids))
+			} else if len(family) > 0 {
+				joinSources = true
+				sessMatch = fmt.Sprintf("(%s OR (%s AND s.session_id = c.session_id AND %s AND s.kind IN ('%s')))", sessMatch,
+					addSessionIn(family), worktreeMatchSQL("s.worktree"), strings.Join(familyKinds, "','"))
+				scopeBindings = append(scopeBindings, wtNorm)
 			}
+			scopeConds = append(scopeConds, sessMatch)
 		} else if scope == "worktree" {
 			if wtNorm != "" {
-				if !spec.isPorter {
+				if !porter {
 					joinSources = true
 				}
 				var matchWS string
-				if spec.isPorter {
+				if porter {
 					matchWS = worktreeMatchSQL("c.worktree")
 				} else {
 					matchWS = worktreeMatchSQL("s.worktree")
@@ -798,6 +790,33 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 				scopeConds = append(scopeConds, addSessionIn([]string{sid}))
 			}
 		}
+		return scopeConds, scopeBindings, joinSources
+	}
+
+	var rankedStreams []string
+	var bindings []any
+	var triScope *trigramScopeInfo
+
+	type streamSpec struct {
+		table    string
+		isPorter bool
+		sanitize func(string) string
+	}
+	for _, spec := range []streamSpec{
+		{table: "chunks", isPorter: true, sanitize: sanitizeFtsQuery},
+		{table: "chunks_tri", isPorter: false, sanitize: sanitizeTrigramQuery},
+	} {
+		var terms []string
+		for _, ql := range s.Queries {
+			if tok := spec.sanitize(ql); tok != "" {
+				terms = append(terms, tok)
+			}
+		}
+		if len(terms) == 0 && spec.isPorter {
+			continue
+		}
+
+		scopeConds, scopeBindings, joinSources := sourceScope(spec.isPorter)
 
 		if !spec.isPorter {
 			triScope = &trigramScopeInfo{
@@ -872,48 +891,8 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 			}
 		}
 		bindings = append(bindings, primary, primary)
-		var conds []string
-		if !allowMemory {
-			conds = append(conds, "c.session_id NOT LIKE 'memory:%'")
-		}
-		addSourceCond(&conds, &bindings)
-		if s.SinceTs > 0 {
-			conds = append(conds, "s.created_ts >= ?")
-			bindings = append(bindings, s.SinceTs)
-		}
-		joinSources := s.SinceTs > 0
-		addSessionIn := func(ids []string) string {
-			ph := make([]string, len(ids))
-			for i, id := range ids {
-				ph[i] = "?"
-				bindings = append(bindings, id)
-			}
-			return fmt.Sprintf("c.session_id IN (%s)", strings.Join(ph, ","))
-		}
-		if scope == "session" {
-			if isAnon {
-				joinSources = true
-				ids := append([]string{sid}, memSessions...)
-				sessMatch := addSessionIn(ids)
-				conds = append(conds, fmt.Sprintf("(%s OR (s.origin_session_id = ? AND (? = '' OR %s)))", sessMatch, worktreeMatchSQL("s.worktree")))
-				bindings = append(bindings, sid, wtNorm, wtNorm)
-			} else {
-				ids := append([]string{sid}, memSessions...)
-				conds = append(conds, addSessionIn(ids))
-			}
-		} else if scope == "worktree" {
-			if wtNorm != "" {
-				matchWS := worktreeMatchSQL("c.worktree")
-				bindings = append(bindings, wtNorm)
-				if len(memSessions) > 0 {
-					conds = append(conds, fmt.Sprintf("(%s OR %s)", matchWS, addSessionIn(memSessions)))
-				} else {
-					conds = append(conds, matchWS)
-				}
-			} else {
-				conds = append(conds, addSessionIn([]string{sid}))
-			}
-		}
+		conds, scopeBindings, joinSources := sourceScope(true)
+		bindings = append(bindings, scopeBindings...)
 		for _, term := range cjkTerms {
 			conds = append(conds, "(instr(lower(coalesce(c.body, '')), ?) > 0 OR instr(lower(coalesce(c.title, '')), ?) > 0)")
 			bindings = append(bindings, term, term)
@@ -1368,18 +1347,9 @@ func (q Q) ChunkWindow(req ChunkWindowQuery) (*ChunkWindowResult, error) {
 	srcWtNorm := normalizeWorktreeForMatch(src.worktree)
 	memSids := computeWorkspaceMemorySessionIDs(req.Worktree)
 
-	inSlice := func(sl []string, target string) bool {
-		for _, v := range sl {
-			if v == target {
-				return true
-			}
-		}
-		return false
-	}
-
 	if scope == "worktree" {
 		if effWtNorm != "" {
-			if srcWtNorm != effWtNorm && !(allowMemory && inSlice(memSids, src.sid)) {
+			if srcWtNorm != effWtNorm && !(allowMemory && slices.Contains(memSids, src.sid)) {
 				return nil, nil
 			}
 		} else if src.sid != effSid {
@@ -1388,13 +1358,14 @@ func (q Q) ChunkWindow(req ChunkWindowQuery) (*ChunkWindowResult, error) {
 	} else if scope == "session" {
 		isAnon := effSid == "default" || strings.HasPrefix(effSid, "workspace:")
 		if isAnon {
-			directOK := src.sid == effSid || (allowMemory && inSlice(memSids, src.sid))
+			directOK := src.sid == effSid || (req.IncludeAnonymous && strings.HasPrefix(src.sid, "workspace:")) || (allowMemory && slices.Contains(memSids, src.sid))
 			originOK := src.originSid == effSid && (effWtNorm == "" || srcWtNorm == effWtNorm)
 			if !directOK && !originOK {
 				return nil, nil
 			}
-		} else {
-			if src.sid != effSid && !(allowMemory && inSlice(memSids, src.sid)) {
+		} else if src.sid != effSid && !(allowMemory && slices.Contains(memSids, src.sid)) {
+			if !req.IncludeFamily || srcWtNorm != effWtNorm || !slices.Contains(familyKinds, src.kind) ||
+				!slices.Contains(q.relatedSessions(effSid, effWtNorm), src.sid) {
 				return nil, nil
 			}
 		}
@@ -1468,6 +1439,10 @@ func (q Q) ChunkWindow(req ChunkWindowQuery) (*ChunkWindowResult, error) {
 }
 
 func (q Q) RecentSources(sessionID identity.SessionID, limit int) ([]SourceSummary, error) {
+	return q.RecentSourcesSince(sessionID, limit, 0)
+}
+
+func (q Q) RecentSourcesSince(sessionID identity.SessionID, limit int, since int64) ([]SourceSummary, error) {
 	if limit <= 0 {
 		limit = 5
 	}
@@ -1477,7 +1452,9 @@ func (q Q) RecentSources(sessionID identity.SessionID, limit int) ([]SourceSumma
 	}
 	var rows *sql.Rows
 	var err error
-	if sid == "all" || sid == "lifetime" {
+	if since > 0 {
+		rows, err = q.qe.Query("SELECT id, label, kind, bytes_total, chunk_count, created_at FROM sources WHERE "+appSourceFilter+" ORDER BY created_ts DESC LIMIT ?", since, appStartISO(since), limit)
+	} else if sid == "all" || sid == "lifetime" {
 		rows, err = q.qe.Query(
 			"SELECT id, label, kind, bytes_total, chunk_count, created_at FROM sources ORDER BY created_ts DESC LIMIT ?",
 			limit,
@@ -1599,6 +1576,10 @@ func (q Q) GetEventBySeq(seq int64, sessionID identity.SessionID) (*EventRow, er
 }
 
 func (q Q) RecentEvents(sessionID identity.SessionID, limit int) ([]EventRow, error) {
+	return q.RecentEventsSince(sessionID, limit, 0)
+}
+
+func (q Q) RecentEventsSince(sessionID identity.SessionID, limit int, since int64) ([]EventRow, error) {
 	if limit <= 0 {
 		limit = 5
 	}
@@ -1612,7 +1593,9 @@ func (q Q) RecentEvents(sessionID identity.SessionID, limit int) ([]EventRow, er
 		bytes, body, turn, sandbox_bytes, returned_bytes, execution_receipt, source_id, created_at`
 	// Pure delivery counters must not evict failure evidence from the resume window.
 	const journalFilter = `kind NOT IN ('retrieval', 'fast_edit', 'guard_retry') AND NOT (kind IN ('fast_check', 'fast_search', 'fast_slice', 'fast_read') AND bytes <= returned_bytes)`
-	if sid == "all" || sid == "lifetime" {
+	if since > 0 {
+		rows, err = q.qe.Query("SELECT "+cols+" FROM events WHERE julianday(created_at) >= julianday(?) AND "+journalFilter+" ORDER BY seq DESC LIMIT ?", appStartISO(since), limit)
+	} else if sid == "all" || sid == "lifetime" {
 		rows, err = q.qe.Query("SELECT "+cols+" FROM events WHERE "+journalFilter+" ORDER BY seq DESC LIMIT ?", limit)
 	} else {
 		rows, err = q.qe.Query("SELECT "+cols+" FROM events WHERE session_id = ? AND "+journalFilter+" ORDER BY seq DESC LIMIT ?", sid, limit)

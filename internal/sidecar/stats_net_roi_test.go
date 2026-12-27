@@ -244,13 +244,13 @@ func TestSidecarStatsIncludesNetROIAndAppScope(t *testing.T) {
 			t.Fatalf("expected 503 apiError on nil DB optimize, got %T (%v)", err, err)
 		}
 
-		for _, invalid := range []string{"bogus", "app", "session"} {
+		for _, invalid := range []string{"bogus", "session"} {
 			if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": invalid}); err == nil {
 				t.Fatalf("handlePurge must reject invalid scope %q even when DB is nil", invalid)
 			} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 400 {
 				t.Fatalf("expected 400 apiError for invalid scope %q, got %T (%v)", invalid, err, err)
-			} else if _, expected, found := strings.Cut(apiErr.message, "expected "); !found || strings.Contains(expected, "app") || strings.Contains(expected, "session") {
-				t.Fatalf("handlePurge error for scope %q must not advertise app or session, got %q", invalid, apiErr.message)
+			} else if _, expected, found := strings.Cut(apiErr.message, "expected "); !found || !strings.Contains(expected, "app") || strings.Contains(expected, "session") {
+				t.Fatalf("handlePurge error for scope %q must advertise app but reject session, got %q", invalid, apiErr.message)
 			}
 		}
 		for _, tc := range []struct {
@@ -270,7 +270,7 @@ func TestSidecarStatsIncludesNetROIAndAppScope(t *testing.T) {
 				t.Fatalf("handlePurge must reject empty scope with sessionId=%q even when DB is nil", tc.raw)
 			} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 400 {
 				t.Fatalf("expected 400 apiError for scope=\"\" sessionId=%q, got %T (%v)", tc.raw, err, err)
-			} else if wantMsg := `Invalid 'scope' value "` + tc.want + `": expected conversation, stale, worktree, lifetime, or all`; apiErr.message != wantMsg {
+			} else if wantMsg := `Invalid 'scope' value "` + tc.want + `": expected conversation, app, stale, worktree, lifetime, or all`; apiErr.message != wantMsg {
 				t.Fatalf("unexpected error message for scope=\"\" sessionId=%q: got %q, want %q", tc.raw, apiErr.message, wantMsg)
 			}
 		}
@@ -292,11 +292,12 @@ func TestSidecarStatsIncludesNetROIAndAppScope(t *testing.T) {
 				t.Fatalf("handlePurge(%v) must return 400 error", invalid.data)
 			} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 400 {
 				t.Fatalf("expected 400 apiError for purge %v, got %T (%v)", invalid.data, err, err)
-			} else if wantMsg := `Invalid 'scope' value "` + invalid.want + `": expected conversation, stale, worktree, lifetime, or all`; apiErr.message != wantMsg {
+			} else if wantMsg := `Invalid 'scope' value "` + invalid.want + `": expected conversation, app, stale, worktree, lifetime, or all`; apiErr.message != wantMsg {
 				t.Fatalf("unexpected error message for purge %v: got %q, want %q", invalid.data, apiErr.message, wantMsg)
 			}
 		}
 		for _, valid := range []map[string]any{
+			{"scope": "app"},
 			{"scope": "", "conversationId": "conv-1"},
 			{"scope": "conversation", "conversationId": "conv-1", "sessionId": "sess-1"},
 			{"scope": "all"},

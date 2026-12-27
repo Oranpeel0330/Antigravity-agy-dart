@@ -11,14 +11,18 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
-func unmarshalVerificationSlot(raw string, stripPrivate bool) *VerificationSlot {
+func unmarshalVerificationSlot(raw, sid string, stripPrivate bool) (*VerificationSlot, error) {
+	if raw == "" {
+		return nil, nil
+	}
 	var slot VerificationSlot
-	if json.Unmarshal([]byte(raw), &slot) != nil {
+	if decodeErr := json.Unmarshal([]byte(raw), &slot); decodeErr != nil {
 		var obj map[string]json.RawMessage
 		if json.Unmarshal([]byte(raw), &obj) != nil || obj == nil {
-			return nil
+			return nil, decodeErr
 		}
 		if ufRaw, ok := obj["unresolvedFailures"]; ok {
 			trimmed := strings.TrimSpace(string(ufRaw))
@@ -28,7 +32,29 @@ func unmarshalVerificationSlot(raw string, stripPrivate bool) *VerificationSlot 
 		}
 		cleaned, err := json.Marshal(obj)
 		if err != nil || json.Unmarshal(cleaned, &slot) != nil {
-			return nil
+			return nil, decodeErr
+		}
+	}
+	// Workspace fallback IDs persist across unrelated runs. Only anonymous failures expire.
+	if strings.HasPrefix(strings.ToLower(sid), "workspace:") {
+		cutoff := time.Now().Add(-6 * time.Hour)
+		expired := func(at string) bool {
+			if at == "" {
+				at = slot.At
+			}
+			ts, err := time.Parse(time.RFC3339Nano, at)
+			return err == nil && ts.Before(cutoff)
+		}
+		hadFailures := len(slot.UnresolvedFailures) > 0
+		slot.UnresolvedFailures = slices.DeleteFunc(slot.UnresolvedFailures, func(f UnresolvedFailure) bool { return expired(f.At) })
+		if hadFailures {
+			slot.UnresolvedCount = countUnresolvedFailures(slot.UnresolvedFailures)
+		}
+		if slot.PreviousFailure != nil && expired(slot.PreviousFailure.At) {
+			slot.PreviousFailure = nil
+		}
+		if !slot.OK && !slot.TimedOut && slot.Outcome != "timeout" && len(slot.UnresolvedFailures) == 0 && (hadFailures || expired(slot.At)) {
+			return nil, nil
 		}
 	}
 	if len(slot.UnresolvedFailures) > 0 {
@@ -52,7 +78,7 @@ func unmarshalVerificationSlot(raw string, stripPrivate bool) *VerificationSlot 
 		slot.PreviousFailure.FileScope = ""
 		slot.PreviousFailure.ScopedBatch = false
 	}
-	return &slot
+	return &slot, nil
 }
 
 // ExtractCheckIdentity extracts a normalized check identity including Dart/Flutter suite

@@ -195,12 +195,13 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
             class={`toggle-chip ${state.autoUpdateEnabled ? 'is-on' : ''}`}
             aria-pressed={state.autoUpdateEnabled}
             data-enabled={state.autoUpdateEnabled ? '1' : '0'}
-            title={t(locale, 'autoUpdateInstallTip')}
+            disabled={!state.autoUpdateAvailable && !state.autoUpdateEnabled}
+            title={t(locale, state.autoUpdateAvailable ? 'autoUpdateInstallTip' : 'autoUpdateUnavailable')}
             onClick={() => void store.toggleAutoUpdate()}
             data-popout-hide="true"
           >
             {t(locale, 'autoUpdateInstallLabel')}:{' '}
-            {t(locale, state.autoUpdateEnabled ? 'stateOn' : 'stateOff')}
+            {t(locale, !state.autoUpdateAvailable ? 'autoUpdatePaused' : state.autoUpdateEnabled ? 'stateOn' : 'stateOff')}
           </button>
 
           <div class="fold-wrap" id="update-source-fold" data-popout-hide="true">

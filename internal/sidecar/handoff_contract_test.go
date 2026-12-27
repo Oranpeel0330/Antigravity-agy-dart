@@ -202,6 +202,28 @@ func TestHandleHandoffContractAndSecurity(t *testing.T) {
 	}
 }
 
+func TestHandoffPreviewCopies(t *testing.T) {
+	brief := handoff.Brief{
+		SessionID:       "preview",
+		UserConstraints: []string{"private_constraint_do_not_copy"},
+		OpenTasks:       []string{"one", "two", "three", "four", "five"},
+		Checkpoint:      store.SessionCheckpoint{LastTest: &store.VerificationSlot{Command: "node bad.cjs", Summary: "ERR_731"}, ModifiedFiles: []string{strings.Repeat("长", 70), strings.Repeat("二", 70), strings.Repeat("三", 70), strings.Repeat("四", 70), strings.Repeat("五", 70), strings.Repeat("六", 70)}},
+	}
+	anchors := buildHandoffAnchors(brief, true, "preview", "preview", "")
+	for _, lang := range []string{"zh", "en"} {
+		compact := buildCompactCommand(brief, true, lang)
+		prompt := handoff.FormatSemanticPrompt(handoff.PromptInput{ConfirmedConversation: true, Lang: lang, Anchors: anchors})
+		for _, copied := range []string{compact, prompt} {
+			if !strings.Contains(copied, "ctx_resume") || !strings.Contains(copied, "task.md") || strings.Contains(copied, "private_constraint_do_not_copy") || !strings.Contains(copied, "ERR_731") {
+				t.Errorf("missing preview guard or failure: %s", copied)
+			}
+		}
+		if len([]rune(compact)) > compactCommandMaxRunes || strings.Contains(buildCompactCommand(brief, false, lang), "ERR_731") {
+			t.Error("budget or unconfirmed conversation")
+		}
+	}
+}
+
 func TestHandoffAnchorsAndCompactPreservePassWithUnresolvedFailures(t *testing.T) {
 	exit0, exit7, exit2 := 0, 7, 2
 	secret := "sk-ant-api03-123456789012345678901234567890"

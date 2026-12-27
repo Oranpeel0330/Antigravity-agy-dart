@@ -105,6 +105,32 @@ describe('Go <-> TS handoff-prompt golden parity', () => {
     expect(buildCompactCommand(brief, 'zh')).toContain('ctx_resume(sess-42)');
   });
 
+  it('keeps the recovery route and failing check visible when only a preview fits', () => {
+    const brief: HandoffBriefDTO = {
+      sessionId: 'preview', workspace: '/repo', branch: 'main', gitDiffStat: '',
+      stallContext: null, markdown: '', summary: '', truncated: false, redactedSecrets: 0,
+      openTasks: ['one', 'two', 'three', 'four', 'five'],
+      userConstraints: ['private_constraint_do_not_copy'], recentSources: [],
+      checkpoint: {
+        worktree: '/repo', modifiedFiles: Array(6).fill('长'.repeat(80)), modifiedFileCount: 7,
+        lastTest: { command: 'node bad.cjs', ok: false, outcome: 'fail', exitCode: 1, at: '', summary: 'ERR_731' },
+        lastBuild: null,
+      },
+    };
+    for (const lang of ['en', 'zh'] as const) {
+      const compact = buildCompactCommand(brief, lang);
+      const prompt = buildSemanticHandoffPrompt(brief, lang, { mode: 'partner', custom: '' });
+      for (const copy of [compact, prompt]) {
+        expect(copy).toContain('task.md');
+        expect(copy).toContain('ctx_resume');
+        expect(copy).toContain('ERR_731');
+        expect(copy).not.toContain('private_constraint_do_not_copy');
+      }
+      expect(Array.from(compact).length).toBeLessThanOrEqual(600);
+      expect(compact).toContain('ctx_resume(preview)');
+    }
+  });
+
   it('preserves passing check and surfaces unresolved failures on lastTest and lastBuild in en and zh', () => {
     const brief: HandoffBriefDTO = {
       sessionId: 'sess-unresolved',

@@ -56,13 +56,18 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 	if confirmed {
 		snap = d.snapshotFor(string(cr.Logical()))
 	}
-	_, _ = d.resolveSession(c, cr, false, "", "")
+	sid, _ := d.resolveSession(c, cr, false, "", "")
 
 	db, err := d.openStore()
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_doctor): %v", err)
 	}
 
+	prefs, err := db.Preferences(sid, snap)
+	if err != nil {
+		return mcp.Errorf("Tool error (ctx_doctor): %v", err)
+	}
+	snap = prefs.Config
 	docSummary, err := db.DoctorSummary()
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_doctor): %v", err)
@@ -73,6 +78,12 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 		statusStr = "DEGRADED"
 	}
 	doctorObj := map[string]any{
+		"allOk":             isHealthy,
+		"dbSizeBytes":       docSummary.Health.DBSizeBytes,
+		"walSizeBytes":      docSummary.Health.WALSizeBytes,
+		"freelistPages":     docSummary.Health.FreelistPages,
+		"reclaimableBytes":  docSummary.Health.ReclaimableBytes,
+		"reclaimablePct":    docSummary.Health.ReclaimablePct,
 		"ok":                isHealthy,
 		"status":            statusStr,
 		"dbPath":            docSummary.DBPath,
@@ -161,6 +172,8 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 
 	readGuard := map[string]any{
+		"sourceCutoffBytes":     snap.MaxReadBytes,
+		"sourceCutoffSource":    prefs.CutoffSource,
 		"mode":                  snap.ReadGuardMode,
 		"modeSource":            snap.SourceOf("readGuardMode").String(),
 		"noiseMaxReadBytes":     snap.NoiseMaxReadBytes,

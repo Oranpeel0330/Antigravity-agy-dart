@@ -159,22 +159,30 @@ func (s *Service) handleStats(ctx context.Context, _ *http.Request, data map[str
 	if s.deps.Quota != nil {
 		qSnap = s.deps.Quota.Snapshot(ctx)
 	}
-	s.mu.Lock()
-	paused := s.paused
-	cliFilter := s.cliFilter
-	readDedup := s.readDedup
-	s.mu.Unlock()
+	var q store.Q
+	if s.deps.DB != nil {
+		q = s.deps.DB.Q
+	}
+	prefs, err := q.Preferences(sess, s.loadConfigSnapshot(strField(data, "cwd")))
+	if err != nil {
+		return nil, err
+	}
 	return StatsResponse{
-		OK:         true,
-		Scope:      scope,
-		SessionID:  string(sess),
-		Version:    buildinfo.Version,
-		Stats:      stats,
-		FeatureROI: roi,
-		NetROI:     netROI,
-		Quota:      qSnap,
-		Paused:     paused,
-		CLIFilter:  cliFilter,
-		ReadDedup:  readDedup,
+		OK:                  true,
+		Scope:               scope,
+		SessionID:           string(sess),
+		Version:             buildinfo.Version,
+		Stats:               stats,
+		FeatureROI:          roi,
+		NetROI:              netROI,
+		Quota:               qSnap,
+		Paused:              prefs.Paused,
+		CLIFilter:           prefs.Config.CLIFilter,
+		ReadDedup:           prefs.Config.ReadDedup,
+		CutoffBytes:         prefs.Config.MaxReadBytes,
+		CustomExtensions:    prefs.Custom,
+		ActiveCategories:    prefs.Categories,
+		AutoUpdateEnabled:   prefs.Config.AutoUpdateInstall,
+		AutoUpdateAvailable: s.autoUpdateAvailable(),
 	}, nil
 }

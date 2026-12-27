@@ -390,6 +390,7 @@ func buildAnchorForSessionWithEnv(db *store.DB, c Call, txPath pathutil.Abs, max
 	disVal, _ := lookupEnv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS")
 	includeDefaultRoots := disVal != "1"
 	rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
+		FamilyWorkspace:     wsRoot,
 		ConvID:              c.ID.Direct,
 		Store:               dbQ,
 		Checkpoint:          cp,
@@ -638,6 +639,9 @@ func buildAnchorForSessionWithEnv(db *store.DB, c Call, txPath pathutil.Abs, max
 	}, "\n")
 
 	footer := fmt.Sprintf("Call %s if full checkpoint/FTS5 handles are needed.", resumeCall)
+	if rec.FamilyIncomplete {
+		footer += " " + handoff.FamilyIncompleteHint
+	}
 
 	bodyBudget := maxBytes - len(header) - len(footer) - 2
 	if bodyBudget < 32 {

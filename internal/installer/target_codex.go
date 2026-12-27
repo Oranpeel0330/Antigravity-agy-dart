@@ -311,9 +311,13 @@ func checkCodexUnmanaged(text string, allowClosedMcpServers bool) error {
 }
 
 func codexBlockBody(binStr string) string {
+	return codexServers(binStr, []string{"mcp", "fast"}, []string{"mcp", "context"})
+}
+
+func codexServers(binStr string, fast, ctx []string) string {
 	cmdBytes, _ := json.Marshal(binStr)
-	fastArgs, _ := json.Marshal([]string{"mcp", "fast"})
-	ctxArgs, _ := json.Marshal([]string{"mcp", "context"})
+	fastArgs, _ := json.Marshal(fast)
+	ctxArgs, _ := json.Marshal(ctx)
 	return strings.Join([]string{
 		"[mcp_servers.agy_dart_fast]",
 		"command = " + string(cmdBytes),
@@ -403,7 +407,10 @@ func (codexTarget) Desired(l Layout, o Options) []Artifact {
 			Verify: func(gotBody []byte) (bool, error) {
 				normGot := strings.TrimRight(strings.ReplaceAll(string(gotBody), "\r\n", "\n"), "\n")
 				normWant := strings.TrimRight(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
-				return normGot == normWant, nil
+				if normGot != normWant {
+					return false, errors.New("conflicting agy-dart TOML block")
+				}
+				return true, nil
 			},
 			Remove: func(fileBytes []byte, undo *BlockUndo) ([]byte, error) {
 				return removeCodexBlock(fileBytes, undo, true)

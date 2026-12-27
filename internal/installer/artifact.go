@@ -89,6 +89,7 @@ func (Binary) isArtifact()                  {}
 func (b Binary) artifactPath() pathutil.Abs { return b.Dst }
 
 type JSONEntry struct {
+	previous     *JSONEntry // verified Node entry to replace without reordering user hooks
 	Path         pathutil.Abs
 	Pointer      []string
 	Value        map[string]any
@@ -115,12 +116,14 @@ func (Block) isArtifact()                  {}
 func (b Block) artifactPath() pathutil.Abs { return b.Path }
 
 type BlockUndo struct {
-	AddedNewline       bool   `json:"addedNewline,omitempty"`
-	ReplacedEmptyArray bool   `json:"replacedEmptyArray,omitempty"`
-	Replaced           string `json:"replaced,omitempty"`
-	HadTrailingNewline bool   `json:"hadTrailingNewline,omitempty"`
-	Executable         string `json:"executable,omitempty"`
-	MCPOnly            *bool  `json:"mcpOnly,omitempty"`
+	Edits              []BlockUndo `json:"edits,omitempty"`
+	Dedicated          bool        `json:"dedicated,omitempty"`
+	AddedNewline       bool        `json:"addedNewline,omitempty"`
+	ReplacedEmptyArray bool        `json:"replacedEmptyArray,omitempty"`
+	Replaced           string      `json:"replaced,omitempty"`
+	HadTrailingNewline bool        `json:"hadTrailingNewline,omitempty"`
+	Executable         string      `json:"executable,omitempty"`
+	MCPOnly            *bool       `json:"mcpOnly,omitempty"`
 }
 
 type ChangeKind uint8
@@ -163,6 +166,10 @@ type JournalEntry struct {
 	AfterHash  string     `json:"afterHash,omitempty"`
 	OwnedNew   bool       `json:"ownedNew,omitempty"`
 	BlockUndo  *BlockUndo `json:"blockUndo,omitempty"`
+	// Node v1 used the same journal path and version, keyed by the absolute filename.
+	NodeUndo   *BlockUndo `json:"undo,omitempty"`
+	NodeBefore string     `json:"before,omitempty"`
+	NodeAfter  string     `json:"after,omitempty"`
 }
 
 type Journal struct {
@@ -188,6 +195,12 @@ func LoadJournal(p pathutil.Abs) (*Journal, error) {
 	var j Journal
 	if err := json.Unmarshal(raw, &j); err != nil {
 		return nil, fmt.Errorf("corrupt install journal %s: %w", p, err)
+	}
+	for name, entry := range j.Files {
+		if entry.NodeUndo != nil && entry.Path == "" && name != normFileKey(pathutil.Abs(name)) {
+			delete(j.Files, name)
+			j.Files[normFileKey(pathutil.Abs(name))] = entry
+		}
 	}
 	if j.Files == nil {
 		j.Files = make(map[string]JournalEntry)
@@ -512,7 +525,7 @@ func diffWithScope(desired []Artifact, owned *Journal, readFile func(pathutil.Ab
 		if exists {
 			for _, e := range entries {
 				ok, verr := verifyJSONEntry(before, e)
-				if verr != nil || !ok {
+				if verr != nil || !ok || e.previous != nil {
 					allVerified = false
 					break
 				}
@@ -877,7 +890,7 @@ func verifyJSONEntry(raw []byte, e JSONEntry) (bool, error) {
 func applyJSONEntries(before []byte, entries []JSONEntry) ([]byte, error) {
 	root := make(map[string]any)
 	if len(bytes.TrimSpace(before)) > 0 {
-		if err := json.Unmarshal(before, &root); err != nil {
+		if err := decodeUserSettings(before, &root); err != nil {
 			return nil, err
 		}
 		if root == nil {
@@ -915,15 +928,20 @@ func applyJSONEntries(before []byte, entries []JSONEntry) ([]byte, error) {
 				}
 				arr = a
 			}
-			for _, item := range e.ArrayItems {
-				already := false
+			for i, item := range e.ArrayItems {
+				found := false
+				out := arr[:0]
 				for _, v := range arr {
-					if jsonDeepEqual(v, item) {
-						already = true
-						break
+					if jsonDeepEqual(v, item) || (e.previous != nil && jsonDeepEqual(v, e.previous.ArrayItems[i])) {
+						if found {
+							continue
+						}
+						found, v = true, item
 					}
+					out = append(out, v)
 				}
-				if !already {
+				arr = out
+				if !found {
 					arr = append(arr, item)
 				}
 			}
@@ -940,6 +958,9 @@ func applyJSONEntries(before []byte, entries []JSONEntry) ([]byte, error) {
 				obj = make(map[string]any)
 			}
 			for k, v := range e.Value {
+				if old, exists := obj[k]; exists && !jsonDeepEqual(old, v) && (e.previous == nil || !jsonDeepEqual(old, e.previous.Value[k])) {
+					return nil, fmt.Errorf("unmanaged configuration key %q", k)
+				}
 				obj[k] = v
 			}
 			cur[lastKey] = obj
@@ -953,12 +974,22 @@ func applyJSONEntries(before []byte, entries []JSONEntry) ([]byte, error) {
 	return append(out, '\n'), nil
 }
 
+// JSON host settings may contain integer IDs outside float64's precision.
+func decodeUserSettings(raw []byte, dst *map[string]any) error {
+	if !json.Valid(raw) {
+		return errors.New("invalid JSON configuration")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	return dec.Decode(dst)
+}
+
 func removeJSONEntries(raw []byte, entries []JSONEntry) ([]byte, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return raw, nil
 	}
 	var root map[string]any
-	if err := json.Unmarshal(raw, &root); err != nil {
+	if err := decodeUserSettings(raw, &root); err != nil {
 		return nil, err
 	}
 	if root == nil {
@@ -1023,8 +1054,10 @@ func removeJSONEntries(raw []byte, entries []JSONEntry) ([]byte, error) {
 			if !ok {
 				continue
 			}
-			for k := range e.Value {
-				delete(obj, k)
+			for k, expected := range e.Value {
+				if jsonDeepEqual(obj[k], expected) {
+					delete(obj, k)
+				}
 			}
 			if len(obj) == 0 {
 				delete(cur, lastKey)

@@ -78,9 +78,10 @@ type Brief struct {
 	Markdown        string
 	RedactedSecrets int
 	Truncated       bool
+	PreviewOmitted  bool `json:"-"`
 }
 
-const nextStepLine = "Continue from the checkpoint and indexed handles above; use `ctx_search` / `ctx_chunk_window` to inspect specific indexed details instead of re-reading full files."
+const nextStepLine = "Use `ctx_resume` for the current session and `ctx_search` with `sourceId` and `ord` to inspect indexed details."
 
 func deriveBrainRootFromTranscriptPath(txPath pathutil.Abs, convID identity.ConvID) pathutil.Abs {
 	if txPath == "" || convID == "" {
@@ -149,8 +150,9 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 	}
 
 	var constraints []string
-	var disputed bool
-	var incompleteConstraints bool
+	var disputed, familyIncomplete bool
+	var incompleteConstraints, constraintsOmitted, tasksOmitted bool
+	var constraintCount, taskCount int
 	var openTasks []string
 	openTasksResolved := false
 	if confirmedConv && opts.TranscriptPath != "" {
@@ -165,6 +167,7 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 			brainRoots = []pathutil.Abs{root}
 		}
 		rec := RecoverSession(RecoverSessionOptions{
+			FamilyWorkspace:     workspace,
 			ConvID:              identity.ConvID(sid),
 			Store:               q,
 			Checkpoint:          rawCP,
@@ -175,16 +178,23 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 			ConstraintDetail:    false,
 		})
 		constraints = rec.UserConstraints
-		cp = rec.Checkpoint
+		constraintsOmitted = rec.UserConstraintsOmitted
+		constraintCount = len(rec.FullUserConstraints)
+		tasksOmitted, taskCount = rec.OpenTasksOmitted, rec.OpenTaskCount
+		cp, familyIncomplete = rec.Checkpoint, rec.FamilyIncomplete
 		disputed = rec.Disputed
 		incompleteConstraints = rec.UserConstraintsIncomplete || rec.AuthorityUnverified
 		if rec.OpenTasksResolved {
 			openTasks = cleanStringList(rec.OpenTasks, 8)
 			openTasksResolved = true
 		}
+	} else if confirmedConv && workspace != "" && q != (store.Q{}) {
+		cp, familyIncomplete = q.WithRootCheckpoint(identity.ConvID(sid), workspace, cp)
 	}
 	if !openTasksResolved {
 		openTasks = cleanStringList(opts.OpenTasks, 8)
+		taskCount = len(opts.OpenTasks)
+		tasksOmitted = taskCount > len(openTasks)
 	}
 
 	var inlineHits int
@@ -324,6 +334,9 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 		inlineHits += ph
 		summaryParts = append(summaryParts, part)
 	}
+	if familyIncomplete {
+		cpLines = append(cpLines, "- "+FamilyIncompleteHint)
+	}
 	if len(cpLines) > 0 {
 		sections = append(sections, "## Session Checkpoint\n"+strings.Join(cpLines, "\n"))
 	}
@@ -355,12 +368,15 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 		summaryParts = append(summaryParts, fmt.Sprintf("%d FTS5 %s", len(sources), unit))
 	}
 
-	if disputed || incompleteConstraints || len(constraints) > 0 {
+	if disputed || incompleteConstraints || constraintsOmitted || len(constraints) > 0 {
 		cLines := make([]string, 0, len(constraints)+1)
 		if disputed {
 			cLines = append(cLines, "- Transcript records disagree. Verify permissions with the user before acting.")
 		} else if incompleteConstraints {
 			cLines = append(cLines, "- Transcript evidence is incomplete. Verify missing instructions and permissions with the user before acting.")
+		}
+		if constraintsOmitted && constraintCount > len(constraints) {
+			cLines = append(cLines, fmt.Sprintf("- Showing %d of %d constraints. Use ctx_resume and its userConstraintLookup with ctx_search before acting.", len(constraints), constraintCount))
 		}
 		for _, c := range constraints {
 			cLines = append(cLines, "- "+cleanInline(c, 220))
@@ -371,8 +387,15 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 		}
 	}
 
-	if len(openTasks) > 0 {
-		tLines := make([]string, 0, len(openTasks))
+	if len(openTasks) > 0 || tasksOmitted {
+		tLines := make([]string, 0, len(openTasks)+1)
+		if tasksOmitted {
+			note := "Partial task list."
+			if taskCount > len(openTasks) {
+				note = fmt.Sprintf("Showing %d of %d open tasks.", len(openTasks), taskCount)
+			}
+			tLines = append(tLines, "- "+note+" Check task.md or the current plan for details.")
+		}
 		for _, t := range openTasks {
 			tLines = append(tLines, "- "+cleanInline(t, 200))
 		}
@@ -434,6 +457,7 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 		Markdown:        markdown,
 		RedactedSecrets: inlineHits + diffHits + hits1 + hits2,
 		Truncated:       truncated,
+		PreviewOmitted:  constraintsOmitted || tasksOmitted || incompleteConstraints || disputed || familyIncomplete,
 	}
 }
 

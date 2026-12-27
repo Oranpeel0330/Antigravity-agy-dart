@@ -11,6 +11,11 @@ import (
 
 const compactCommandMaxRunes = 600
 
+func partialPreview(b handoff.Brief) bool {
+	// The copy prompts intentionally omit the user's instruction text.
+	return b.PreviewOmitted || b.Truncated || len(b.UserConstraints) > 0
+}
+
 func buildHandoffAnchors(
 	brief handoff.Brief,
 	confirmedConv bool,
@@ -34,6 +39,7 @@ func buildHandoffAnchors(
 		Branch:           brief.Branch,
 		SampledAt:        sampledAt,
 		NextTasks:        brief.OpenTasks,
+		PreviewOmitted:   partialPreview(brief),
 		ModifiedFiles:    cp.ModifiedFiles,
 		ResumeSameWindow: "ctx_resume({})",
 	}
@@ -288,14 +294,9 @@ func buildCompactCommand(brief handoff.Brief, confirmedConv bool, lang string) s
 	if !confirmedConv {
 		return flattenCompactRunes(generic, compactCommandMaxRunes)
 	}
-	suffix := sep + tail
-	bodyBudget := compactCommandMaxRunes - len([]rune(prefix)) - len([]rune(suffix))
-	if bodyBudget < 24 {
-		return flattenCompactRunes(generic, compactCommandMaxRunes)
-	}
-
 	cp := store.RedactSessionCheckpoint(brief.Checkpoint)
 	var segments []string
+	var modified string
 	if len(cp.ModifiedFiles) > 0 {
 		limit := min(6, len(cp.ModifiedFiles))
 		shown := make([]string, 0, limit)
@@ -314,7 +315,7 @@ func buildCompactCommand(brief handoff.Brief, confirmedConv bool, lang string) s
 			if isEn {
 				label = "Modified: "
 			}
-			segments = append(segments, label+strings.Join(shown, ", ")+extra)
+			modified = label + strings.Join(shown, ", ") + extra
 		}
 	}
 
@@ -373,6 +374,9 @@ func buildCompactCommand(brief handoff.Brief, confirmedConv bool, lang string) s
 		segments = append(segments, label+strings.Join(passing, itemSep))
 	}
 
+	if modified != "" {
+		segments = append(segments, modified)
+	}
 	if len(brief.OpenTasks) > 0 {
 		limit := min(3, len(brief.OpenTasks))
 		tasks := make([]string, 0, limit)
@@ -390,7 +394,17 @@ func buildCompactCommand(brief handoff.Brief, confirmedConv bool, lang string) s
 		}
 	}
 
-	if len(segments) == 0 {
+	suffix := sep + tail
+	if partialPreview(brief) || len(brief.OpenTasks) > 3 || len([]rune(prefix+strings.Join(segments, sep)+suffix)) > compactCommandMaxRunes {
+		note := "仅为预览，核对用户约束及 task.md 或当前计划。"
+		if isEn {
+			note = " Preview only. Verify constraints and check task.md or the current plan."
+		}
+		suffix += note
+		generic += note
+	}
+	bodyBudget := compactCommandMaxRunes - len([]rune(prefix)) - len([]rune(suffix))
+	if len(segments) == 0 || bodyBudget < 24 {
 		return flattenCompactRunes(generic, compactCommandMaxRunes)
 	}
 

@@ -248,12 +248,7 @@ func (d Deps) resolveCwd(ctx context.Context, c mcp.Call, argCwd string, require
 }
 
 func (d Deps) resolveSession(c mcp.Call, cr pathutil.ConfirmedRoot, isHostAttributed bool, argSessionID, argConvID string) (sessionID identity.SessionID, directConvID identity.ConvID) {
-	hostIDs := []string{
-		c.Meta.RootConversationID,
-		c.Meta.ParentConversationID,
-		c.Meta.ConversationID,
-		c.Meta.SessionID,
-	}
+	hostIDs := c.Meta.SessionCandidates()
 	argIDs := []string{argSessionID, argConvID}
 
 	var candidates []string
@@ -286,7 +281,7 @@ func (d Deps) resolveSession(c mcp.Call, cr pathutil.ConfirmedRoot, isHostAttrib
 	}
 
 	if envRoot := d.env(); envRoot != nil {
-		for _, k := range []string{"ANTIGRAVITY_ROOT_CONVERSATION_ID", "ANTIGRAVITY_PARENT_CONVERSATION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CONVERSATION_ID"} {
+		for _, k := range mcp.SessionEnvKeys() {
 			if v, ok := envRoot.Lookup(k); ok {
 				if cid := identity.SanitizeConvID(v); cid != "" {
 					if directConvID == "" {

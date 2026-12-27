@@ -142,6 +142,7 @@ export interface DashboardState {
   keepaliveMenuOpen: boolean;
   updateSource: UpdateSourceMode;
   autoUpdateEnabled: boolean;
+  autoUpdateAvailable: boolean;
   versionChecking: boolean;
   versionInstalling: boolean;
   versionInstalledMessage: string;
@@ -199,6 +200,9 @@ export interface DashboardState {
   searchHits: Hit[];
   searchChunks: Chunk[];
   searchChunksLabel: string;
+  sourceId: string;
+  chunkCount: number;
+  nextChunk: number;
   purgeLoading: boolean;
   purgeError: string;
 
@@ -419,7 +423,7 @@ export interface DashboardStore {
   // Search Inspector & Source Chunks
   setSearchQuery: (query: string) => void;
   executeSearch: (overrideQuery?: string) => Promise<void>;
-  inspectSource: (sourceId: string, label: string) => Promise<void>;
+  inspectSource: (sourceId: string, label: string, start?: number) => Promise<void>;
   purgeScope: () => Promise<void>;
 
   // Exempt File Types & Cutoff

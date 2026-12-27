@@ -106,8 +106,9 @@ type Command struct {
 	Rules           bool
 	RulesOnly       bool
 
-	BinShim    bool
-	BinShimDir string
+	NoSyncHosts bool
+	BinShim     bool
+	BinShimDir  string
 
 	Cwd         string
 	MaxChars    int
@@ -246,7 +247,7 @@ func Parse(args []string) (Command, error) {
 		cmd.Role = RoleVersion
 	case "audit":
 		cmd.Role = RoleAudit
-	case "benchmark":
+	case "benchmark", "cache":
 		cmd.Role = RoleBenchmark
 		cmd.BenchmarkTarget = "cache"
 		cmd.Recent = 10
@@ -279,6 +280,10 @@ func Parse(args []string) (Command, error) {
 			return cmd, err
 		}
 		return cmd, nil
+	case "compare", "session":
+		return cmd, fmt.Errorf("%s requires the v1.22.17 benchmark CLI; use benchmark cache for the Go cache report", sub)
+	case "memory":
+		return cmd, fmt.Errorf("legacy memory operations require v1.22.17; use audit memory for a read-only report")
 	case "swarm-brief":
 		cmd.Role = RoleSwarmBrief
 	case "mcp-config":
@@ -380,6 +385,8 @@ func Parse(args []string) (Command, error) {
 			cmd.Rules = true
 		case "--rules-only":
 			cmd.RulesOnly = true
+		case "--no-sync-hosts":
+			cmd.NoSyncHosts = true
 		case "--bin-shim":
 			cmd.BinShim = true
 		case "--bin-shim-dir":
@@ -665,6 +672,17 @@ func Parse(args []string) (Command, error) {
 		}
 		target := cmd.Positionals[0]
 		switch target {
+		case "safety", "skills":
+			cmd.AuditTarget = "cache"
+			if target == "safety" {
+				cmd.SafetyAudit = true
+			} else {
+				cmd.SkillsOnly = true
+			}
+		case "prefix":
+			cmd.AuditTarget = "prefix-budget"
+		case "session":
+			return cmd, fmt.Errorf("audit %s requires v1.22.17; Go provides audit cache, harness and retro", target)
 		case "cache", "quota", "memory", "prefix-budget", "retro":
 			cmd.AuditTarget = target
 		case "harness", "prompt":

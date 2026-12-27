@@ -4,7 +4,7 @@ export type EffectiveTheme = "light" | "mocha";
 export type LeasePhase = "IDLE" | "LLM_INFLIGHT" | "SUBAGENT_BG" | "TOOL_RUNNING";
 export type LeaseSeverity = "active" | "idle" | "snoozed" | "stalled" | "suspect";
 export type PopoutAction = "close" | "open" | "pin" | "setAlwaysOnTop" | "setAutoLaunch" | "setHostOnly" | "setShowQuota" | "setTheme" | "status" | "theme";
-export type PurgeScope = "all" | "session" | "stale" | "worktree";
+export type PurgeScope = "all" | "app" | "session" | "stale" | "worktree";
 export type RemoteNotifyChannel = "bark" | "dingtalk" | "feishu" | "ntfy" | "telegram" | "webhook";
 export type SearchScope = "all" | "app" | "conversation" | "lifetime" | "session";
 export type UILocale = "en" | "zh";
@@ -141,6 +141,8 @@ export interface EventRow {
 }
 
 export interface ExemptionsRequest {
+  scope?: SearchScope;
+  conversationId?: string;
   action?: string;
   ext?: string;
 }
@@ -591,6 +593,7 @@ export interface SessionScopeRequest {
 }
 
 export interface SourceChunksRequest {
+  ord?: number;
   sourceId: string;
   scope?: SearchScope;
   conversationId?: string;
@@ -598,6 +601,9 @@ export interface SourceChunksRequest {
 }
 
 export interface SourceChunksResponse {
+  chunkCount: number;
+  hasNext: boolean;
+  endOrd: number;
   ok: boolean;
   sourceId: string;
   chunks: Chunk[];
@@ -645,6 +651,11 @@ export interface StatsBreakdown {
 }
 
 export interface StatsResponse {
+  cutoffBytes: number;
+  customExtensions: string[];
+  activeCategories: string[];
+  autoUpdateEnabled: boolean;
+  autoUpdateAvailable: boolean;
   ok: boolean;
   scope: string;
   sessionId: string;
@@ -670,6 +681,8 @@ export interface StorageHealth {
 }
 
 export interface ToggleActiveRequest {
+  scope?: SearchScope;
+  conversationId?: string;
   paused?: boolean | null;
 }
 
@@ -679,6 +692,8 @@ export interface ToggleActiveResponse {
 }
 
 export interface ToggleEnabledRequest {
+  scope?: SearchScope;
+  conversationId?: string;
   enabled?: boolean | null;
 }
 

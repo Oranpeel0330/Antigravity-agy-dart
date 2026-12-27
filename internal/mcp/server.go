@@ -60,6 +60,16 @@ type Meta struct {
 	SessionID            string
 }
 
+// SessionCandidates keeps the two MCP processes aligned with the hook owner.
+// A root or parent is a fallback, not a substitute for a known child.
+func (m Meta) SessionCandidates() []string {
+	return []string{m.ConversationID, m.SessionID, m.RootConversationID, m.ParentConversationID}
+}
+
+func SessionEnvKeys() []string {
+	return []string{"ANTIGRAVITY_CONVERSATION_ID", "CONVERSATION_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID", "ANTIGRAVITY_PARENT_CONVERSATION_ID"}
+}
+
 type Call struct {
 	Args    json.RawMessage
 	Meta    Meta

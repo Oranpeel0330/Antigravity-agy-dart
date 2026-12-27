@@ -4,6 +4,7 @@ import (
 	"agy-dart/internal/checkid"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/pathutil"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -83,12 +84,13 @@ type VerificationSlot struct {
 }
 
 type SessionCheckpoint struct {
-	Worktree          string            `json:"worktree"`
-	ModifiedFiles     []string          `json:"modifiedFiles"`
-	ModifiedFileCount int               `json:"modifiedFileCount"`
-	LastTest          *VerificationSlot `json:"lastTest"`
-	LastBuild         *VerificationSlot `json:"lastBuild"`
-	UpdatedAt         string            `json:"updatedAt,omitempty"`
+	entries           []ModifiedFileEntry // Preserve ordering before clipping a family view.
+	Worktree          string              `json:"worktree"`
+	ModifiedFiles     []string            `json:"modifiedFiles"`
+	ModifiedFileCount int                 `json:"modifiedFileCount"`
+	LastTest          *VerificationSlot   `json:"lastTest"`
+	LastBuild         *VerificationSlot   `json:"lastBuild"`
+	UpdatedAt         string              `json:"updatedAt,omitempty"`
 }
 
 type Verification struct {
@@ -143,14 +145,14 @@ func (q Q) checkpoint(sess identity.SessionID, stripPrivate bool) (SessionCheckp
 	sid := normSessionID(sess)
 	var row *sql.Row
 	if sid == "all" || sid == "lifetime" {
-		row = q.qe.QueryRow("SELECT worktree, modified_files_json, last_test_json, last_build_json, updated_at FROM session_checkpoints ORDER BY updated_ts DESC LIMIT 1")
+		row = q.qe.QueryRow("SELECT session_id, worktree, modified_files_json, last_test_json, last_build_json, updated_at FROM session_checkpoints ORDER BY updated_ts DESC LIMIT 1")
 	} else {
-		row = q.qe.QueryRow("SELECT worktree, modified_files_json, last_test_json, last_build_json, updated_at FROM session_checkpoints WHERE session_id = ?", sid)
+		row = q.qe.QueryRow("SELECT session_id, worktree, modified_files_json, last_test_json, last_build_json, updated_at FROM session_checkpoints WHERE session_id = ?", sid)
 	}
 
 	var wt, modJSON, updatedAt string
 	var testJSON, buildJSON sql.NullString
-	err := row.Scan(&wt, &modJSON, &testJSON, &buildJSON, &updatedAt)
+	err := row.Scan(&sid, &wt, &modJSON, &testJSON, &buildJSON, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SessionCheckpoint{ModifiedFiles: []string{}}, nil
 	}
@@ -167,15 +169,11 @@ func (q Q) checkpoint(sess identity.SessionID, stripPrivate bool) (SessionCheckp
 		}
 	}
 
-	var lastTest, lastBuild *VerificationSlot
-	if testJSON.Valid && testJSON.String != "" {
-		lastTest = unmarshalVerificationSlot(testJSON.String, stripPrivate)
-	}
-	if buildJSON.Valid && buildJSON.String != "" {
-		lastBuild = unmarshalVerificationSlot(buildJSON.String, stripPrivate)
-	}
+	lastTest, _ := unmarshalVerificationSlot(testJSON.String, sid, stripPrivate)
+	lastBuild, _ := unmarshalVerificationSlot(buildJSON.String, sid, stripPrivate)
 
 	return SessionCheckpoint{
+		entries:           entries,
 		Worktree:          wt,
 		ModifiedFiles:     files,
 		ModifiedFileCount: len(entries),
@@ -183,6 +181,39 @@ func (q Q) checkpoint(sess identity.SessionID, stripPrivate bool) (SessionCheckp
 		LastBuild:         lastBuild,
 		UpdatedAt:         updatedAt,
 	}, nil
+}
+
+// The same session can be written by independent MCP and hook processes.
+// Only DB entrypoints start a transaction. Tx already owns an immediate lock.
+func (db *DB) updateCheckpoint(write func(Q) (SessionCheckpoint, error)) (SessionCheckpoint, error) {
+	var cp SessionCheckpoint
+	err := db.Update(context.Background(), func(tx *Tx) error {
+		var err error
+		cp, err = write(tx.Q)
+		return err
+	})
+	if err != nil {
+		db.diag.Err("store.checkpoint", err)
+		return SessionCheckpoint{}, err
+	}
+	return cp, nil
+}
+
+func (db *DB) RecordModifiedFile(sess identity.SessionID, paths []string, worktree, tool string) (SessionCheckpoint, error) {
+	return db.updateCheckpoint(func(q Q) (SessionCheckpoint, error) { return q.RecordModifiedFile(sess, paths, worktree, tool) })
+}
+
+func (db *DB) RecordVerification(sess identity.SessionID, v Verification) (SessionCheckpoint, error) {
+	return db.updateCheckpoint(func(q Q) (SessionCheckpoint, error) { return q.RecordVerification(sess, v) })
+}
+
+// Legacy snapshots stored a file as a bare path rather than a structured entry.
+func (f *ModifiedFileEntry) UnmarshalJSON(b []byte) error {
+	if len(b) > 0 && b[0] == '"' {
+		return json.Unmarshal(b, &f.Path)
+	}
+	type entry ModifiedFileEntry
+	return json.Unmarshal(b, (*entry)(f))
 }
 
 func (q Q) RecordModifiedFile(sess identity.SessionID, filePaths []string, worktree, tool string) (SessionCheckpoint, error) {
@@ -200,19 +231,17 @@ func (q Q) RecordModifiedFile(sess identity.SessionID, filePaths []string, workt
 	now := time.Now().UnixMilli()
 	nowIso := time.UnixMilli(now).UTC().Format(time.RFC3339Nano)
 
-	var existingWt, modJSON string
-	var testJSON, buildJSON sql.NullString
-	err := q.qe.QueryRow(
-		"SELECT worktree, modified_files_json, last_test_json, last_build_json FROM session_checkpoints WHERE session_id = ?",
-		sid,
-	).Scan(&existingWt, &modJSON, &testJSON, &buildJSON)
+	var modJSON string
+	err := q.qe.QueryRow("SELECT modified_files_json FROM session_checkpoints WHERE session_id = ?", sid).Scan(&modJSON)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return SessionCheckpoint{}, err
 	}
 
 	var existing []ModifiedFileEntry
 	if modJSON != "" {
-		_ = json.Unmarshal([]byte(modJSON), &existing)
+		if err := json.Unmarshal([]byte(modJSON), &existing); err != nil {
+			return SessionCheckpoint{}, fmt.Errorf("decode file history: %w", err)
+		}
 	}
 
 	var orderedKeys []string
@@ -266,148 +295,155 @@ func (q Q) RecordModifiedFile(sess identity.SessionID, filePaths []string, workt
 		merged = append(merged, byKey[k])
 	}
 	mergedBytes, _ := json.Marshal(merged)
-	effWt := worktree
-	if effWt == "" {
-		effWt = existingWt
-	}
-
 	if _, err := q.qe.Exec(`
-		INSERT INTO session_checkpoints (session_id, worktree, modified_files_json, last_test_json, last_build_json, updated_ts, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO session_checkpoints (session_id, worktree, modified_files_json, updated_ts, updated_at)
+		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(session_id) DO UPDATE SET
 			worktree = CASE WHEN excluded.worktree != '' THEN excluded.worktree ELSE session_checkpoints.worktree END,
 			modified_files_json = excluded.modified_files_json,
 			updated_ts = excluded.updated_ts,
 			updated_at = excluded.updated_at
-	`, sid, effWt, string(mergedBytes), testJSON, buildJSON, now, nowIso); err != nil {
+	`, sid, worktree, string(mergedBytes), now, nowIso); err != nil {
 		return SessionCheckpoint{}, err
 	}
 
 	return q.Checkpoint(sess)
 }
 
-func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionCheckpoint, error) {
-	if v.RuleID == "run_checks" && (len(v.FailedCommands) > 0 || len(v.PassedCommands) > 0) {
-		var testFails, buildFails []BatchCheckItem
-		for _, fc := range v.FailedCommands {
-			if checkid.ClassifyCheckKind(fc.Name, fc.Command) == "build" {
-				buildFails = append(buildFails, fc)
-			} else {
-				testFails = append(testFails, fc)
-			}
-		}
-		var testPasses, buildPasses []BatchCheckItem
-		for _, pc := range v.PassedCommands {
-			if checkid.ClassifyCheckKind(pc.Name, pc.Command) == "build" {
-				buildPasses = append(buildPasses, pc)
-			} else {
-				testPasses = append(testPasses, pc)
-			}
-		}
-		fillItemCwd := func(items []BatchCheckItem, baseCwd string) []BatchCheckItem {
-			if len(items) == 0 || baseCwd == "" {
-				return items
-			}
-			out := make([]BatchCheckItem, len(items))
-			for i, it := range items {
-				if it.Cwd == "" {
-					it.Cwd = baseCwd
-				}
-				out[i] = it
-			}
-			return out
-		}
-		applySlotItem := func(dst *Verification, item BatchCheckItem, baseCwd string) {
-			cmd := strings.TrimSpace(item.Command)
-			name := strings.TrimSpace(item.Name)
-			if cmd == "" {
-				cmd = name
-			}
-			dst.Command = cmd
-			dst.Name = name
-			dst.CheckKey = ""
-			if item.Cwd != "" {
-				dst.Cwd = item.Cwd
-			} else {
-				dst.Cwd = baseCwd
-			}
-		}
-		baseCwd := v.Cwd
-		if len(buildFails) > 0 {
-			if len(testFails) > 0 || len(testPasses) > 0 || v.MissingDetails {
-				tv := v
-				tv.Kind = "test"
-				tv.FailedCommands = fillItemCwd(testFails, baseCwd)
-				tv.PassedCommands = fillItemCwd(testPasses, baseCwd)
-				tv.BatchCommands = fillItemCwd(v.BatchCommands, baseCwd)
-				if len(testFails) == 0 && !v.MissingDetails {
-					okTrue := true
-					zero := 0
-					tv.Passed = &okTrue
-					tv.Outcome = "pass"
-					tv.ExitCode = &zero
-					tv.FailureExcerpt = ""
-					if len(testPasses) > 0 {
-						applySlotItem(&tv, testPasses[0], baseCwd)
-					}
-				} else if len(testFails) > 0 {
-					applySlotItem(&tv, testFails[0], baseCwd)
-					tv.ExitCode = testFails[0].ExitCode
-					tv.FailureExcerpt = testFails[0].FailureExcerpt
-				} else {
-					tv.Command = "run_checks"
-					tv.Name = ""
-					tv.CheckKey = ""
-					tv.ExitCode = nil
-					tv.FailureExcerpt = ""
-				}
-				if _, err := q.recordVerificationSlot(sess, tv); err != nil {
-					return SessionCheckpoint{}, err
-				}
-			}
-			bv := v
-			bv.Kind = "build"
-			bv.FailedCommands = fillItemCwd(buildFails, baseCwd)
-			bv.PassedCommands = fillItemCwd(buildPasses, baseCwd)
-			bv.BatchCommands = fillItemCwd(v.BatchCommands, baseCwd)
-			bv.MissingDetails = false
-			applySlotItem(&bv, buildFails[0], baseCwd)
-			bv.ExitCode = buildFails[0].ExitCode
-			bv.FailureExcerpt = buildFails[0].FailureExcerpt
-			return q.recordVerificationSlot(sess, bv)
-		}
-		if len(testFails) > 0 && len(buildPasses) > 0 && !v.TimedOut && v.Outcome != "timeout" {
-			tv := v
-			tv.Kind = "test"
-			tv.FailedCommands = fillItemCwd(testFails, baseCwd)
-			tv.PassedCommands = fillItemCwd(testPasses, baseCwd)
-			tv.BatchCommands = fillItemCwd(v.BatchCommands, baseCwd)
-			applySlotItem(&tv, testFails[0], baseCwd)
-			tv.ExitCode = testFails[0].ExitCode
-			tv.FailureExcerpt = testFails[0].FailureExcerpt
-			if _, err := q.recordVerificationSlot(sess, tv); err != nil {
-				return SessionCheckpoint{}, err
-			}
-			bv := v
-			bv.Kind = "build"
-			bv.FailedCommands = nil
-			bv.PassedCommands = fillItemCwd(buildPasses, baseCwd)
-			bv.BatchCommands = fillItemCwd(v.BatchCommands, baseCwd)
-			bv.MissingDetails = false
-			okTrue := true
-			zero := 0
-			bv.Passed = &okTrue
-			bv.Outcome = "pass"
-			bv.ExitCode = &zero
-			bv.FailureExcerpt = ""
-			applySlotItem(&bv, buildPasses[0], baseCwd)
-			return q.recordVerificationSlot(sess, bv)
-		}
+func verificationFailures(s *VerificationSlot, kind string) []UnresolvedFailure {
+	if s == nil {
+		return nil
 	}
-	return q.recordVerificationSlot(sess, v)
+	if len(s.UnresolvedFailures) > 0 {
+		return s.UnresolvedFailures
+	}
+	if !s.OK && !s.TimedOut && s.Outcome != "timeout" && (s.Command != "" || s.MissingDetails) {
+		return []UnresolvedFailure{{
+			Kind: kind, Name: s.Name, Command: s.Command, CheckKey: s.CheckKey,
+			ExitCode: s.ExitCode, Summary: s.Summary, FailureExcerpt: s.FailureExcerpt, SourceID: s.SourceID,
+			MissingDetails: s.MissingDetails, BatchTotalCount: s.BatchTotalCount, BatchKeys: s.BatchKeys, BatchCommands: s.BatchCommands, At: s.At,
+		}}
+	}
+	if s.PreviousFailure != nil {
+		return []UnresolvedFailure{*s.PreviousFailure}
+	}
+	return nil
 }
 
-func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (SessionCheckpoint, error) {
+func failureDedupKey(f UnresolvedFailure, kind string) string {
+	if f.Kind != "" {
+		kind = f.Kind
+	}
+	id := ExtractCheckIdentityWithCwd(kind, f.Name, f.Command, checkid.CheckDirectory(f.CheckKey))
+	if key := checkid.StoredFailureKey(toFailureRef(f), id); key != "" {
+		return key
+	}
+	return kind + ":" + f.Command
+}
+
+// Advance all evidence together when the previous head was resolved.
+func setFailureHead(slot *VerificationSlot, top UnresolvedFailure) {
+	cmd := top.Command
+	if cmd == "" {
+		cmd = top.Name
+	}
+	slot.Command = redactAndPreviewCmd(cmd, 140, top.CheckKey)
+	slot.Name, slot.CheckKey = top.Name, top.CheckKey
+	slot.OK, slot.Outcome = false, "fail"
+	slot.ExitCode, slot.FailureExcerpt = top.ExitCode, top.FailureExcerpt
+	slot.Summary, slot.SourceID = top.Summary, top.SourceID
+	slot.BatchTotalCount, slot.BatchKeys, slot.BatchCommands = top.BatchTotalCount, top.BatchKeys, top.BatchCommands
+	slot.MissingDetails = top.MissingDetails
+	if top.At != "" {
+		slot.At = top.At
+	}
+}
+
+// Route the receipt by the commands actually executed. Only an unambiguous
+// single command can own a timeout with no per-command results.
+func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionCheckpoint, error) {
+	isBatch := v.RuleID == "run_checks" && v.CheckKey == ""
+	timeout := v.TimedOut || v.Outcome == "timeout"
+	if !isBatch || timeout || len(v.FailedCommands)+len(v.PassedCommands) == 0 {
+		if isBatch && timeout && len(v.BatchCommands) == 1 {
+			item := v.BatchCommands[0]
+			v.Kind = checkid.ClassifyCheckKind(item.Name, item.Command)
+			v.Name, v.Command = item.Name, item.Command
+			if item.Cwd != "" {
+				v.Cwd = item.Cwd
+			}
+		}
+		if err := q.recordVerificationSlot(sess, v, v.Cwd); err != nil {
+			return SessionCheckpoint{}, err
+		}
+		return q.Checkpoint(sess)
+	}
+	groups := [2]Verification{v, v}
+	groups[0].Kind, groups[1].Kind = "test", "build"
+	groups[1].MissingDetails = false
+	for i := range groups {
+		groups[i].FailedCommands = nil
+		groups[i].PassedCommands = nil
+	}
+	group := func(item BatchCheckItem) *Verification {
+		if checkid.ClassifyCheckKind(item.Name, item.Command) == "build" {
+			return &groups[1]
+		}
+		return &groups[0]
+	}
+	for _, item := range v.FailedCommands {
+		g := group(item)
+		g.FailedCommands = append(g.FailedCommands, item)
+	}
+	for _, item := range v.PassedCommands {
+		g := group(item)
+		g.PassedCommands = append(g.PassedCommands, item)
+	}
+	for _, g := range groups {
+		failed, passed := len(g.FailedCommands), len(g.PassedCommands)
+		if failed+passed == 0 && !g.MissingDetails {
+			continue
+		}
+		var head BatchCheckItem
+		success := failed == 0 && !g.MissingDetails
+		g.Passed = &success
+		if success {
+			head = g.PassedCommands[0]
+			zero := 0
+			head.ExitCode = &zero
+			head.FailureExcerpt = ""
+		} else {
+			head.Command = "run_checks"
+			if failed > 0 {
+				head = g.FailedCommands[0]
+			}
+		}
+		g.Name, g.Command = strings.TrimSpace(head.Name), strings.TrimSpace(head.Command)
+		if g.Command == "" {
+			g.Command = g.Name
+		}
+		g.ExitCode, g.FailureExcerpt = head.ExitCode, head.FailureExcerpt
+		if head.Cwd == "" {
+			head.Cwd = v.Cwd
+		}
+		if failed+passed < len(v.FailedCommands)+len(v.PassedCommands) && !g.MissingDetails {
+			g.Summary = fmt.Sprintf("Checks: %d/%d passed", passed, passed+failed)
+			if failed > 0 {
+				g.Summary += fmt.Sprintf(", %d failed", failed)
+			}
+		}
+		// A legacy aggregate failure can require proof across both groups.
+		if (g.Kind == "build" || len(groups[1].PassedCommands) == 0) && v.Passed != nil && *v.Passed && len(v.FailedCommands) == 0 && !v.MissingDetails {
+			g.PassedCommands = v.PassedCommands
+		}
+		if err := q.recordVerificationSlot(sess, g, head.Cwd); err != nil {
+			return SessionCheckpoint{}, err
+		}
+	}
+	return q.Checkpoint(sess)
+}
+
+func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification, headCwd string) error {
 	sid := normSessionID(sess)
 	now := time.Now().UnixMilli()
 	nowIso := time.UnixMilli(now).UTC().Format(time.RFC3339Nano)
@@ -452,7 +488,7 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 	if effBase == "" {
 		effBase = v.Worktree
 	}
-	effCwd := checkid.ResolveCommandCwd(v.Command, v.Cwd, v.Worktree)
+	effCwd := checkid.ResolveCommandCwd(v.Command, headCwd, v.Worktree)
 	baseCwdKey := checkid.CheckDirectoryKey(effCwd, v.Worktree)
 	newID := ExtractCheckIdentityWithCwd(kindName, slot.RuleID, v.Command, baseCwdKey)
 	if slot.CheckKey == "" {
@@ -481,38 +517,15 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 		otherKind = "test"
 	}
 	var otherJSON sql.NullString
-	_ = q.qe.QueryRow("SELECT "+col+", "+otherCol+" FROM session_checkpoints WHERE session_id = ?", sid).Scan(&prevJSON, &otherJSON)
-	extractSlotFailures := func(raw sql.NullString, fallbackKind string) (VerificationSlot, []UnresolvedFailure, bool) {
-		if !raw.Valid || raw.String == "" {
-			return VerificationSlot{}, nil, false
-		}
-		var s VerificationSlot
-		if json.Unmarshal([]byte(raw.String), &s) != nil {
-			return VerificationSlot{}, nil, false
-		}
-		var failures []UnresolvedFailure
-		if len(s.UnresolvedFailures) > 0 {
-			failures = append(failures, s.UnresolvedFailures...)
-		} else if !s.OK && !s.TimedOut && (s.Command != "" || s.MissingDetails) {
-			failures = append(failures, UnresolvedFailure{
-				Kind:            fallbackKind,
-				Name:            s.Name,
-				Command:         s.Command,
-				CheckKey:        s.CheckKey,
-				ExitCode:        s.ExitCode,
-				Summary:         s.Summary,
-				FailureExcerpt:  s.FailureExcerpt,
-				SourceID:        s.SourceID,
-				MissingDetails:  s.MissingDetails,
-				BatchTotalCount: s.BatchTotalCount,
-				BatchKeys:       s.BatchKeys,
-				BatchCommands:   s.BatchCommands,
-				At:              s.At,
-			})
-		}
-		return s, failures, true
+	err := q.qe.QueryRow("SELECT "+col+", "+otherCol+" FROM session_checkpoints WHERE session_id = ?", sid).Scan(&prevJSON, &otherJSON)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
 	}
-	_, existingFailures, _ := extractSlotFailures(prevJSON, kindName)
+	prior, err := unmarshalVerificationSlot(prevJSON.String, sid, false)
+	if err != nil {
+		return fmt.Errorf("decode verification history: %w", err)
+	}
+	existingFailures := verificationFailures(prior, kindName)
 	applyRestoreLegacy := func(items []UnresolvedFailure) []UnresolvedFailure {
 		if v.RestoreLegacy == nil || len(items) == 0 {
 			return items
@@ -540,7 +553,8 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 			passIds = extractCompoundPassIdentitiesWithRawCwd(kindName, slot.RuleID, v.Command, v.Cwd, v.Worktree)
 		}
 	}
-	resolves := checkResolution(passIds, isBatch && ok)
+	complete := isBatch && ok && len(v.PassedCommands) >= max(v.BatchTotalCount, len(v.BatchCommands))
+	resolves := checkResolution(passIds, complete)
 	filterUnresolved := func(items []UnresolvedFailure) []UnresolvedFailure {
 		var kept []UnresolvedFailure
 		for _, f := range items {
@@ -559,6 +573,11 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 		}
 	} else if outcome == "pass" {
 		slot.UnresolvedFailures = filterUnresolved(existingFailures)
+		// Preserve v1's outstanding build head on partial run_checks retries.
+		// A passing build alone must not mask a still-failing lint step.
+		if isBuild && isBatch && len(slot.UnresolvedFailures) > 0 && len(slot.UnresolvedFailures) < len(existingFailures) && prior != nil && !prior.OK && !prior.TimedOut {
+			setFailureHead(&slot, slot.UnresolvedFailures[0])
+		}
 	} else if outcome == "fail" {
 		remainingPrior := filterUnresolved(existingFailures)
 		var newFailures []UnresolvedFailure
@@ -747,42 +766,14 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 				})
 			}
 		}
-		merged := make([]UnresolvedFailure, 0, len(newFailures)+len(remainingPrior))
-		seenKey := make(map[string]bool)
-		dedupKeyFor := func(f UnresolvedFailure) string {
-			fk := f.Kind
-			if fk == "" {
-				fk = kindName
+		seen := make(map[string]bool)
+		for _, f := range append(newFailures, remainingPrior...) {
+			key := failureDedupKey(f, kindName)
+			if !seen[key] {
+				seen[key] = true
+				slot.UnresolvedFailures = append(slot.UnresolvedFailures, f)
 			}
-			cwdK := checkid.CheckDirectory(f.CheckKey)
-			id := ExtractCheckIdentityWithCwd(fk, f.Name, f.Command, cwdK)
-			dk := checkid.StoredFailureKey(toFailureRef(f), id)
-			if dk == "" {
-				dk = f.Kind + ":" + f.Command
-			}
-			return dk
 		}
-		for _, nf := range newFailures {
-			dk := dedupKeyFor(nf)
-			if dk != "" {
-				if seenKey[dk] {
-					continue
-				}
-				seenKey[dk] = true
-			}
-			merged = append(merged, nf)
-		}
-		for _, f := range remainingPrior {
-			dk := dedupKeyFor(f)
-			if dk != "" && seenKey[dk] {
-				continue
-			}
-			if dk != "" {
-				seenKey[dk] = true
-			}
-			merged = append(merged, f)
-		}
-		slot.UnresolvedFailures = merged
 	}
 	if len(slot.UnresolvedFailures) > 0 {
 		slot.UnresolvedCount = countUnresolvedFailures(slot.UnresolvedFailures)
@@ -799,7 +790,8 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 
 	// Cross-slot clearing: if passing checks resolve open failures in the other slot, clear them too.
 	if !isTimeout && len(passIds) > 0 {
-		if otherSlot, otherFailures, okOther := extractSlotFailures(otherJSON, otherKind); okOther && len(otherFailures) > 0 {
+		otherSlot, _ := unmarshalVerificationSlot(otherJSON.String, sid, false)
+		if otherFailures := verificationFailures(otherSlot, otherKind); len(otherFailures) > 0 {
 			otherFailures = applyRestoreLegacy(otherFailures)
 			remainingOther := filterUnresolved(otherFailures)
 			if len(remainingOther) < len(otherFailures) {
@@ -809,23 +801,7 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 				if len(remainingOther) > 0 {
 					top := remainingOther[0]
 					if !otherSlot.OK && !wasTimeout && !otherSlot.MissingDetails && otherSlot.CheckKey != top.CheckKey {
-						cmdText := top.Command
-						if cmdText == "" {
-							cmdText = top.Name
-						}
-						otherSlot.Command = redactAndPreviewCmd(cmdText, 140, top.CheckKey)
-						otherSlot.Name = top.Name
-						otherSlot.CheckKey = top.CheckKey
-						otherSlot.ExitCode = top.ExitCode
-						otherSlot.FailureExcerpt = top.FailureExcerpt
-						otherSlot.Summary = top.Summary
-						otherSlot.SourceID = top.SourceID
-						otherSlot.BatchTotalCount = 0
-						otherSlot.BatchKeys = nil
-						otherSlot.BatchCommands = nil
-						if top.At != "" {
-							otherSlot.At = top.At
-						}
+						setFailureHead(otherSlot, top)
 					}
 					if otherSlot.PreviousFailure != nil {
 						prevCopy := top
@@ -835,6 +811,8 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 					zero := 0
 					otherSlot.OK = true
 					otherSlot.Outcome = "pass"
+					otherSlot.Summary = ""
+					otherSlot.SourceID = ""
 					otherSlot.ExitCode = &zero
 					otherSlot.FailureExcerpt = ""
 					otherSlot.PreviousFailure = nil
@@ -863,10 +841,10 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 			updated_ts = excluded.updated_ts,
 			updated_at = excluded.updated_at
 	`, sid, v.Worktree, testVal, buildVal, now, nowIso); err != nil {
-		return SessionCheckpoint{}, err
+		return err
 	}
 
-	return q.Checkpoint(sess)
+	return nil
 }
 
 func (q Q) GetOutline(p pathutil.Abs, st FileStat, version string) ([]byte, int, bool) {

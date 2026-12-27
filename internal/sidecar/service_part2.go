@@ -7,7 +7,7 @@ import (
 	"agy-dart/internal/update"
 	"agy-dart/internal/watchdog"
 	"context"
-	"fmt"
+
 	"math"
 	"net/http"
 	"strconv"
@@ -513,23 +513,6 @@ func (s *Service) handlePopout(ctx context.Context, _ *http.Request, data map[st
 		return nil, badRequest(res.Error)
 	}
 	return res, nil
-}
-
-func (s *Service) handleAutoUpdate(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
-	if err := validateStringFields(data, "source"); err != nil {
-		return nil, err
-	}
-	enabled, _, err := boolField(data, "enabled")
-	if err != nil {
-		return nil, err
-	}
-	if s.deps.DB != nil {
-		_ = store.SetMeta(s.deps.DB.Q, store.KeyAutoUpdateState(), store.AutoUpdateState{
-			LastCheckTs: time.Now().UnixMilli(),
-			Status:      fmt.Sprintf("enabled=%v", enabled),
-		})
-	}
-	return ToggleEnabledResponse{OK: true, Enabled: enabled}, nil
 }
 
 func (s *Service) handleUpdate(ctx context.Context, _ *http.Request, data map[string]any) (any, error) {

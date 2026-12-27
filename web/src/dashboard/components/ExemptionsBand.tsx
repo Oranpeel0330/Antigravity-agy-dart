@@ -1,3 +1,4 @@
+import extensions from '../../../../internal/store/categories.json';
 import type { JSX } from 'preact';
 import { useState } from 'preact/hooks';
 import { t, type I18nKey } from '../../shared/i18n';
@@ -19,37 +20,37 @@ const CATEGORIES_META: readonly CategoryMeta[] = [
   {
     id: 'images',
     labelKey: 'catImages',
-    extensions: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.ico', '.tiff', '.psd'],
+    extensions: extensions.images,
   },
   {
     id: 'documents',
     labelKey: 'catDocuments',
-    extensions: ['.pdf', '.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt', '.odt', '.rtf'],
+    extensions: extensions.documents,
   },
   {
     id: 'code',
     labelKey: 'catCode',
-    extensions: ['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.rs', '.go', '.java', '.c', '.cpp', '.h', '.cs', '.html', '.css', '.yaml', '.yml', '.sh', '.ps1'],
+    extensions: extensions.code,
   },
   {
     id: 'models3d',
     labelKey: 'catModels3d',
-    extensions: ['.blend', '.fbx', '.obj', '.gltf', '.glb', '.stl', '.dae', '.3ds', '.step', '.iges'],
+    extensions: extensions.models3d,
   },
   {
     id: 'music',
     labelKey: 'catMusic',
-    extensions: ['.mp3', '.wav', '.ogg', '.flac', '.aac', '.m4a', '.wma', '.midi'],
+    extensions: extensions.music,
   },
   {
     id: 'video',
     labelKey: 'catVideo',
-    extensions: ['.mp4', '.mov', '.avi', '.mkv', '.webm', '.flv', '.wmv', '.m4v'],
+    extensions: extensions.video,
   },
   {
     id: 'archives',
     labelKey: 'catArchives',
-    extensions: ['.zip', '.tar', '.gz', '.7z', '.rar', '.wasm'],
+    extensions: extensions.archives,
   },
 ];
 

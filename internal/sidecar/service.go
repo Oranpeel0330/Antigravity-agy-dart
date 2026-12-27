@@ -53,13 +53,6 @@ type Service struct {
 	deps      ServiceDeps
 	stream    *IslandStreamHub
 	startedTs int64
-
-	mu               sync.Mutex
-	paused           bool
-	cliFilter        bool
-	readDedup        bool
-	exemptions       []string
-	exemptCategories []string
 }
 
 func NewService(deps ServiceDeps) *Service {
@@ -79,17 +72,9 @@ func NewService(deps ServiceDeps) *Service {
 	s := &Service{
 		deps:      deps,
 		startedTs: startedTs,
-		cliFilter: true,
-		readDedup: true,
 	}
 	if deps.DB != nil {
 		_ = store.SetMeta(deps.DB.Q, store.KeyAppStartTs(), s.startedTs)
-	}
-	if deps.Config != nil {
-		snap := deps.Config.Current()
-		s.cliFilter = snap.CLIFilter
-		s.readDedup = snap.ReadDedup
-		s.exemptions = append([]string(nil), snap.ExemptExtensions...)
 	}
 	if deps.Popout != nil {
 		deps.Popout.AttachRuntime(deps.DB, deps.Config)
@@ -397,14 +382,18 @@ func (s *Service) handleResume(_ context.Context, _ *http.Request, data map[stri
 		}
 		cpPtr = &cp
 	}
-	sources, err := s.deps.DB.Q.RecentSources(sess, 10)
+	var since int64
+	if scope == "app" {
+		since = s.startedTs
+	}
+	sources, err := s.deps.DB.Q.RecentSourcesSince(sess, 10, since)
 	if err != nil {
 		return nil, err
 	}
 	if sources == nil {
 		sources = []store.SourceSummary{}
 	}
-	events, err := s.deps.DB.Q.RecentEvents(sess, 15)
+	events, err := s.deps.DB.Q.RecentEventsSince(sess, 15, since)
 	if err != nil {
 		return nil, err
 	}
@@ -436,27 +425,38 @@ func (s *Service) handleSourceChunks(_ context.Context, _ *http.Request, data ma
 		return nil, err
 	}
 	storeScope := "session"
-	if scope == "lifetime" || scope == "app" || (strField(data, "conversationId") == "" && strField(data, "sessionId") == "") {
+	if scope == "lifetime" || scope == "app" {
 		storeScope = "all"
 	}
+	var ord int64
+	if raw, ok := data["ord"]; ok {
+		n, valid := parseOptionalInt64(raw)
+		if !valid || n < 0 || n > math.MaxInt32 {
+			return nil, badRequest("Invalid source ordinal")
+		}
+		ord = n
+	}
 	res, err := s.deps.DB.Q.ChunkWindow(store.ChunkWindowQuery{
-		SourceID:  sourceID,
-		SessionID: sess,
-		Scope:     storeScope,
-		Around:    3,
+		Ord:              int(ord),
+		SourceID:         sourceID,
+		SessionID:        sess,
+		Scope:            storeScope,
+		IncludeAnonymous: sess == "default",
+		Around:           3,
 	})
 	if err != nil {
 		return nil, err
 	}
-	chunks := []store.Chunk{}
-	if res != nil && len(res.Chunks) > 0 {
-		chunks = res.Chunks
+	out := SourceChunksResponse{OK: true, SourceID: sourceID, Chunks: []store.Chunk{}}
+	if res != nil {
+		out.ChunkCount = res.ChunkCount
+		out.HasNext = res.HasNext
+		out.EndOrd = res.EndOrd
+		if res.Chunks != nil {
+			out.Chunks = res.Chunks
+		}
 	}
-	return SourceChunksResponse{
-		OK:       true,
-		SourceID: sourceID,
-		Chunks:   chunks,
-	}, nil
+	return out, nil
 }
 
 func (s *Service) handleCacheDiag(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
@@ -1172,19 +1172,16 @@ func (s *Service) handleSearch(_ context.Context, _ *http.Request, data map[stri
 	case "app":
 		ftsScope = "all"
 		sinceTs = s.startedTs
-	default:
-		// Unbound standalone search (no conversationId/sessionId) spans workspace-anonymous and default chunks.
-		if strField(data, "conversationId") == "" && strField(data, "sessionId") == "" {
-			ftsScope = "all"
-		}
+
 	}
 	res, err := s.deps.DB.Q.Search(store.SearchQuery{
-		Queries:   queries,
-		SourceID:  strField(data, "sourceId"),
-		SessionID: sess,
-		Scope:     ftsScope,
-		SinceTs:   sinceTs,
-		Limit:     10,
+		Queries:          queries,
+		SourceID:         strField(data, "sourceId"),
+		SessionID:        sess,
+		Scope:            ftsScope,
+		IncludeAnonymous: sess == "default",
+		SinceTs:          sinceTs,
+		Limit:            10,
 	})
 	if err != nil {
 		return nil, err
@@ -1313,107 +1310,6 @@ func (s *Service) handleQuota(ctx context.Context, _ *http.Request, data map[str
 	return QuotaSnapshotResponse{OK: true, Quota: snap}, nil
 }
 
-func (s *Service) handleCutoff(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
-	if err := validateStringFields(data, "scope", "conversationId", "sessionId"); err != nil {
-		return nil, err
-	}
-	rawVal, ok := data["cutoffBytes"]
-	if !ok {
-		return nil, badRequest("cutoffBytes is required")
-	}
-	num, ok := rawVal.(float64)
-	if !ok || math.IsNaN(num) || math.IsInf(num, 0) || math.Trunc(num) != num || num < 0 || num > float64(math.MaxInt32) {
-		return nil, badRequest("cutoffBytes must be a finite non-negative integer within range")
-	}
-	cutoff := int(num)
-	if s.deps.DB != nil {
-		scope, sess, err := resolveSessionScope(data)
-		if err != nil {
-			return nil, err
-		}
-		if scope == "app" || scope == "lifetime" {
-			_ = store.SetMeta(s.deps.DB.Q, store.KeyCutoffGlobal(), cutoff)
-		} else {
-			_ = store.SetMeta(s.deps.DB.Q, store.KeyCutoffSession(sess), cutoff)
-		}
-	}
-	return CutoffResponse{OK: true, CutoffBytes: cutoff}, nil
-}
-
-func (s *Service) handleExemptions(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
-	if err := validateStringFields(data, "action", "ext"); err != nil {
-		return nil, err
-	}
-	action := strField(data, "action")
-	ext := strField(data, "ext")
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	switch action {
-	case "add":
-		if ext != "" {
-			found := false
-			for _, item := range s.exemptions {
-				if item == ext {
-					found = true
-					break
-				}
-			}
-			if !found {
-				s.exemptions = append(s.exemptions, ext)
-			}
-		}
-	case "remove":
-		if ext != "" {
-			filtered := s.exemptions[:0]
-			for _, item := range s.exemptions {
-				if item != ext {
-					filtered = append(filtered, item)
-				}
-			}
-			s.exemptions = filtered
-		}
-	case "toggleCategory":
-		if ext != "" {
-			idx := -1
-			for i, item := range s.exemptCategories {
-				if item == ext {
-					idx = i
-					break
-				}
-			}
-			if idx >= 0 {
-				s.exemptCategories = append(s.exemptCategories[:idx], s.exemptCategories[idx+1:]...)
-			} else {
-				s.exemptCategories = append(s.exemptCategories, ext)
-			}
-		}
-	case "reset":
-		s.exemptions = nil
-		s.exemptCategories = nil
-	}
-	out := make([]string, len(s.exemptions))
-	copy(out, s.exemptions)
-	cats := make([]string, len(s.exemptCategories))
-	copy(cats, s.exemptCategories)
-	return ExemptionsResponse{OK: true, Exemptions: out, ActiveCategories: cats}, nil
-}
-
-func (s *Service) handleToggleActive(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
-	paused, hasPaused, err := boolField(data, "paused")
-	if err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	if hasPaused {
-		s.paused = paused
-	} else {
-		s.paused = !s.paused
-	}
-	cur := s.paused
-	s.mu.Unlock()
-	return ToggleActiveResponse{OK: true, Paused: cur}, nil
-}
-
 func isReservedPurgeScopeToken(s string) bool {
 	switch s {
 	case "app", "session", "all", "lifetime":
@@ -1430,9 +1326,12 @@ func resolvePurgeTarget(data map[string]any) (store.PurgeScope, identity.Session
 	convLower := strings.ToLower(strings.TrimSpace(convID))
 	sessLower := strings.ToLower(strings.TrimSpace(sessID))
 	invalidScopeErr := func(val string) error {
-		return badRequest(fmt.Sprintf("Invalid 'scope' value %q: expected conversation, stale, worktree, lifetime, or all", val))
+		return badRequest(fmt.Sprintf("Invalid 'scope' value %q: expected conversation, app, stale, worktree, lifetime, or all", val))
 	}
 	resolveTargetSession := func() (identity.SessionID, error) {
+		if convLower == "default" || sessLower == "default" {
+			return "", badRequest("A single bound conversation is required for purge")
+		}
 		if isReservedPurgeScopeToken(convLower) {
 			return "", invalidScopeErr(convLower)
 		}
@@ -1445,10 +1344,15 @@ func resolvePurgeTarget(data map[string]any) (store.PurgeScope, identity.Session
 		if sessID != "" {
 			return identity.SessionID(sessID), nil
 		}
-		return identity.SessionID("default"), nil
+		if rawScope == "worktree" {
+			return "", nil
+		}
+		return "", badRequest("A bound conversation is required for purge")
 	}
 
 	switch rawScope {
+	case "app":
+		return store.PurgeApp, "", "", nil
 	case "stale":
 		return store.PurgeStale, "", "", nil
 	case "worktree":
@@ -1474,7 +1378,7 @@ func resolvePurgeTarget(data map[string]any) (store.PurgeScope, identity.Session
 	}
 }
 
-func (s *Service) handlePurge(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
+func (s *Service) handlePurge(ctx context.Context, _ *http.Request, data map[string]any) (any, error) {
 	if err := validateStringFields(data, "scope", "conversationId", "sessionId", "worktree"); err != nil {
 		return nil, err
 	}
@@ -1485,12 +1389,13 @@ func (s *Service) handlePurge(_ context.Context, _ *http.Request, data map[strin
 	if s.deps.DB == nil {
 		return nil, &apiError{status: http.StatusServiceUnavailable, message: "Database unavailable; purge was not executed"}
 	}
-	return s.deps.DB.Q.Purge(store.PurgeSpec{
-		Scope:         pScope,
-		SessionID:     sess,
-		Worktree:      worktree,
-		OlderThanDays: 14,
+	var result store.PurgeResult
+	err = s.deps.DB.Update(ctx, func(tx *store.Tx) error {
+		var purgeErr error
+		result, purgeErr = tx.Purge(store.PurgeSpec{Scope: pScope, SessionID: sess, Worktree: worktree, OlderThanDays: 14, SinceTs: s.startedTs})
+		return purgeErr
 	})
+	return result, err
 }
 
 func (s *Service) handleMaintenance(ctx context.Context, _ *http.Request, data map[string]any) (any, error) {
@@ -1537,38 +1442,6 @@ func (s *Service) handleMaintenance(ctx context.Context, _ *http.Request, data m
 		Vacuum:        action == "vacuum",
 		WALCheckpoint: action == "checkpoint" || action == "vacuum",
 	})
-}
-
-func (s *Service) handleCLIFilter(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
-	enabled, hasVal, err := boolField(data, "enabled")
-	if err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	if hasVal {
-		s.cliFilter = enabled
-	} else {
-		s.cliFilter = !s.cliFilter
-	}
-	cur := s.cliFilter
-	s.mu.Unlock()
-	return ToggleEnabledResponse{OK: true, Enabled: cur}, nil
-}
-
-func (s *Service) handleReadDedup(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
-	enabled, hasVal, err := boolField(data, "enabled")
-	if err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	if hasVal {
-		s.readDedup = enabled
-	} else {
-		s.readDedup = !s.readDedup
-	}
-	cur := s.readDedup
-	s.mu.Unlock()
-	return ToggleEnabledResponse{OK: true, Enabled: cur}, nil
 }
 
 var (

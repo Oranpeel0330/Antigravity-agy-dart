@@ -301,6 +301,12 @@ function createMockBackend(recorded: CallRecord[]): FetchLike {
         });
       case '/api/source-chunks': {
         const bodyObj = (parsedBody ?? {}) as { sourceId?: string };
+        if (bodyObj.sourceId === 'src-window') {
+          const ord = (bodyObj as { ord?: number }).ord ?? 0;
+          return jsonResp({ ok: true, sourceId: 'src-window', chunkCount: 5, hasNext: ord === 0,
+            startOrd: ord, endOrd: ord === 0 ? 3 : 4,
+            chunks: (ord === 0 ? [0,1,2,3] : [4]).map(i => ({ ord: i, body: '前缀'.repeat(220) + 'SEGMENT_' + i })) });
+        }
         if (bodyObj.sourceId === 'src-empty') {
           return jsonResp({ ok: true, sourceId: 'src-empty', chunks: [] });
         }
@@ -653,9 +659,58 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
     expect(calls.filter((c) => c.path === '/api/search').length).toBeGreaterThanOrEqual(2);
     expect(document.getElementById('search-results')?.textContent).toContain('Auth Middleware');
 
-    (document.getElementById('purge-btn') as HTMLButtonElement).click();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    try {
+      await activeStore!.purgeScope();
+      expect(calls.some((c) => c.path === '/api/purge')).toBe(false);
+      (document.getElementById('purge-btn') as HTMLButtonElement).click();
+      expect(confirm).toHaveBeenCalledTimes(2);
+    } finally {
+      confirm.mockRestore();
+    }
     await flushUi();
     expect(calls.some((c) => c.path === '/api/purge')).toBe(true);
+  });
+
+  it('binds confirmation and settings replies to their original scope', async () => {
+    const calls: CallRecord[] = [];
+    const backend = createMockBackend(calls);
+    let finish!: () => void;
+    const fetchImpl: FetchLike = (url, init) => String(url).includes('/api/cutoff')
+      ? new Promise(resolve => { finish = () => resolve(jsonResp({ ok: true, cutoffBytes: 8192 })); })
+      : backend(url, init);
+    const store = createDashboardStore({ api: new ApiClient({ fetchImpl, doc: document }), doc: document });
+    activeStore = store;
+    await store.setScope('app');
+    const pending = store.setCutoffBytes(8192);
+    const confirm = vi.spyOn(window, 'confirm').mockImplementation(() => {
+      void store.setScope('lifetime');
+      return true;
+    });
+    try {
+      await store.purgeScope();
+      await flushUi();
+      expect(confirm).toHaveBeenCalled();
+      expect(calls.some(c => c.path === '/api/purge')).toBe(false);
+      finish();
+      await pending;
+      expect(store.getState().cutoffBytes).toBe(32768);
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
+  it('uses the real chunk count and can fetch the last chunk', async () => {
+    const { store } = setupHarness();
+    await flushUi();
+    await store.inspectSource('src-window', 'logs');
+    await flushUi();
+    const more = document.getElementById('more-chunks-btn') as HTMLButtonElement;
+    expect(more).toBeTruthy();
+    more.click();
+    await flushUi();
+    expect(document.getElementById('search-results')?.textContent).toContain('SEGMENT_4');
+    expect(document.getElementById('more-chunks-btn')).toBeNull();
   });
 
   it('wires Band 4 Exemptions & Cutoff, Band 5 Gates & Health, Star Banner, and Version Updates', async () => {

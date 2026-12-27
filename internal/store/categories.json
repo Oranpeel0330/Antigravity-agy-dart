@@ -1,0 +1,7 @@
+{"images": [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico", ".tiff", ".psd"],
+ "documents": [".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".odt", ".rtf"],
+ "code": [".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".rs", ".go", ".java", ".c", ".cpp", ".h", ".cs", ".html", ".css", ".yaml", ".yml", ".sh", ".ps1"],
+ "models3d": [".blend", ".fbx", ".obj", ".gltf", ".glb", ".stl", ".dae", ".3ds", ".step", ".iges"],
+ "music": [".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".midi"],
+ "video": [".mp4", ".mov", ".avi", ".mkv", ".webm", ".flv", ".wmv", ".m4v"],
+ "archives": [".zip", ".tar", ".gz", ".7z", ".rar", ".wasm"]}

@@ -1,9 +1,6 @@
 import type { ApiClient } from '../shared/api-client';
 import { t } from '../shared/i18n';
 import {
-  DEFAULT_ACTIVE_CATEGORIES,
-  EXEMPT_CATEGORIES_KEY,
-  EXEMPT_CUSTOM_KEY,
   WARM_MIN_CTX_KEY,
   type DashboardState,
 } from './store-types';
@@ -29,6 +26,27 @@ export function createExemptionsAndGatesActions(deps: ExemptionsAndGatesDeps): {
   runMaintenance: (action: 'optimize' | 'vacuum') => Promise<void>;
 } {
   const { getState, patch, api, storage, getSessionId, onRefresh } = deps;
+  const target = () => ({ scope: getState().scope, conversationId: getSessionId() });
+  // A response can arrive after a manual or automatic session switch.
+  async function save(change: (scope: ReturnType<typeof target>) => Promise<Partial<DashboardState>>) {
+    const scope = target();
+    const current = () => scope.scope === getState().scope && scope.conversationId === getSessionId();
+    try {
+      const values = await change(scope);
+      if (!current()) return false;
+      patch({ ...values, exemptError: '' });
+      return true;
+    } catch (err) {
+      if (current()) patch({ exemptError: err instanceof Error ? err.message : String(err) });
+      return false;
+    }
+  }
+  function exemption(action: string, ext = '') {
+    return save(async scope => {
+      const result = await api.request('/api/exemptions', { action, ext, ...scope });
+      return { customExtensions: result.exemptions ?? [], activeCategories: result.activeCategories ?? [] };
+    });
+  }
   return {
     // Band 4: Exempt File Types & Cutoff
     setWarmMinCtxPct: (pct) => {
@@ -41,121 +59,35 @@ export function createExemptionsAndGatesActions(deps: ExemptionsAndGatesDeps): {
       patch({ warmMinCtxPct: clamped });
     },
     setCutoffBytes: async (bytes) => {
-      const prev = getState().cutoffBytes;
-      const next = Math.max(0, Math.round(bytes));
-      patch({ cutoffBytes: next, exemptError: '' });
-      try {
-        const convId = getSessionId();
-        const res = await api.request('/api/cutoff', {
-          cutoffBytes: next,
-          scope: getState().scope,
-          ...(convId ? { conversationId: convId } : {}),
-        });
-        patch({ cutoffBytes: res.cutoffBytes });
-      } catch (err) {
-        patch({
-          cutoffBytes: prev,
-          exemptError: err instanceof Error ? err.message : String(err),
-        });
-      }
+      await save(async scope => {
+        const res = await api.request('/api/cutoff', { ...scope, cutoffBytes: Math.max(0, Math.round(bytes)) });
+        return { cutoffBytes: res.cutoffBytes };
+      });
     },
-    toggleExemptCategory: async (categoryId) => {
-      const prev = getState().activeCategories;
-      const next = prev.includes(categoryId)
-        ? prev.filter((c) => c !== categoryId)
-        : [...prev, categoryId];
-      try {
-        storage?.setItem(EXEMPT_CATEGORIES_KEY, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      patch({ activeCategories: next, exemptError: '' });
-      try {
-        await api.request('/api/exemptions', { action: 'toggleCategory', ext: categoryId });
-      } catch (err) {
-        patch({
-          activeCategories: prev,
-          exemptError: err instanceof Error ? err.message : String(err),
-        });
-      }
-    },
+    toggleExemptCategory: async (categoryId) => { await exemption('toggleCategory', categoryId); },
     addCustomExemption: async (rawExt) => {
-      const trimmed = rawExt.trim();
-      if (!trimmed) return false;
-      const cleanExt = trimmed.startsWith('*.') ? trimmed.slice(1) : trimmed;
-      if (!/^\.?[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$/.test(cleanExt)) {
+      const clean = rawExt.trim().replace(/^\*\./, '.');
+      if (!/^\.?[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$/.test(clean)) {
         patch({ exemptError: t(getState().locale, 'invalidExtFmt') });
         return false;
       }
-      patch({ exemptError: '' });
-      try {
-        const res = await api.request('/api/exemptions', { action: 'add', ext: cleanExt });
-        const nextList = Array.isArray(res.exemptions)
-          ? res.exemptions
-          : Array.from(new Set([...getState().customExtensions, cleanExt]));
-        try {
-          storage?.setItem(EXEMPT_CUSTOM_KEY, JSON.stringify(nextList));
-        } catch {
-          // ignore
-        }
-        patch({ customExtensions: nextList });
-        return true;
-      } catch (err) {
-        patch({ exemptError: err instanceof Error ? err.message : String(err) });
-        return false;
-      }
+      return exemption('add', clean);
     },
-    removeCustomExemption: async (ext) => {
-      patch({ exemptError: '' });
-      try {
-        const res = await api.request('/api/exemptions', { action: 'remove', ext });
-        const nextList = Array.isArray(res.exemptions)
-          ? res.exemptions
-          : getState().customExtensions.filter((e) => e !== ext);
-        try {
-          storage?.setItem(EXEMPT_CUSTOM_KEY, JSON.stringify(nextList));
-        } catch {
-          // ignore
-        }
-        patch({ customExtensions: nextList });
-      } catch (err) {
-        patch({ exemptError: err instanceof Error ? err.message : String(err) });
-      }
-    },
-    resetExemptions: async () => {
-      const defaults = [...DEFAULT_ACTIVE_CATEGORIES];
-      try {
-        storage?.setItem(EXEMPT_CATEGORIES_KEY, JSON.stringify(defaults));
-        storage?.setItem(EXEMPT_CUSTOM_KEY, JSON.stringify([]));
-      } catch {
-        // ignore
-      }
-      patch({ activeCategories: defaults, customExtensions: [], exemptError: '' });
-      await Promise.allSettled([api.request('/api/exemptions', { action: 'reset' })]);
-    },
+    removeCustomExemption: async (ext) => { await exemption('remove', ext); },
+    resetExemptions: async () => { await exemption('reset'); },
 
     // Band 5: Lifecycle Gates & Engine Health
     toggleCliFilter: async () => {
-      const prev = getState().cliFilterEnabled;
-      const next = !prev;
-      patch({ cliFilterEnabled: next });
-      try {
-        const res = await api.request('/api/cli-filter', { enabled: next });
-        patch({ cliFilterEnabled: res.enabled });
-      } catch {
-        patch({ cliFilterEnabled: prev });
-      }
+      await save(async scope => {
+        const res = await api.request('/api/cli-filter', { enabled: !getState().cliFilterEnabled, ...scope });
+        return { cliFilterEnabled: res.enabled };
+      });
     },
     toggleReadDedup: async () => {
-      const prev = getState().readDedupEnabled;
-      const next = !prev;
-      patch({ readDedupEnabled: next });
-      try {
-        const res = await api.request('/api/read-dedup', { enabled: next });
-        patch({ readDedupEnabled: res.enabled });
-      } catch {
-        patch({ readDedupEnabled: prev });
-      }
+      await save(async scope => {
+        const res = await api.request('/api/read-dedup', { enabled: !getState().readDedupEnabled, ...scope });
+        return { readDedupEnabled: res.enabled };
+      });
     },
     runMaintenance: async (action) => {
       patch({ maintenanceStatus: 'running', maintenanceReclaimedBytes: 0 });

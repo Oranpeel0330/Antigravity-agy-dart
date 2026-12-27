@@ -859,5 +859,6 @@ func TestEnumRegistryMatchesDomainValidators(t *testing.T) {
 		string(store.PurgeWorktree): true,
 		string(store.PurgeAll):      true,
 		string(store.PurgeStale):    true,
+		string(store.PurgeApp):      true,
 	})
 }

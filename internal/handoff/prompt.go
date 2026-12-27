@@ -86,6 +86,7 @@ type PromptAnchors struct {
 	GitDirtyEntries   *int             `json:"gitDirtyEntries,omitempty"`
 	Artifacts         []PromptArtifact `json:"artifacts,omitempty"`
 	NextTasks         []string         `json:"nextTasks,omitempty"`
+	PreviewOmitted    bool             `json:"-"`
 	ModifiedFiles     []string         `json:"modifiedFiles,omitempty"`
 	ModifiedFileCount *int             `json:"modifiedFileCount,omitempty"`
 	FailingChecks     []PromptCheck    `json:"failingChecks,omitempty"`
@@ -391,6 +392,13 @@ func FormatSemanticPrompt(in PromptInput) string {
 		}
 	}
 
+	if a.PreviewOmitted {
+		if isZh {
+			anchorLines = append(anchorLines, "- 仅为预览。请用 ctx_resume 核对用户约束，并查看 task.md 或当前计划。")
+		} else {
+			anchorLines = append(anchorLines, "- Preview only. Verify constraints with ctx_resume and check task.md or the current plan.")
+		}
+	}
 	if len(a.NextTasks) > 0 {
 		safeTasks := make([]string, 0, len(a.NextTasks))
 		for _, item := range a.NextTasks {

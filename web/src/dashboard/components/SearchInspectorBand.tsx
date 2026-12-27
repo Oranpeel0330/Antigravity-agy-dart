@@ -112,20 +112,25 @@ export function SearchInspectorBand({ state, store }: SearchInspectorBandProps):
           state.searchMode === 'chunks' &&
           state.searchChunks.map((ch, idx) => {
             const bodyStr = typeof ch.body === 'string' ? ch.body : String(ch.body ?? '');
-            const preview = bodyStr.length > 380 ? `${bodyStr.slice(0, 380)}...` : bodyStr;
             return (
               <div key={`${ch.ord}-${idx}`} class="result-item">
                 <div class="result-head">
                   <span class="result-title">
                     {ch.title || state.searchChunksLabel} [
-                    {t(locale, 'chunkLabel', { i: idx + 1, total: state.searchChunks.length })}]
+                    {t(locale, 'chunkLabel', { i: (ch.ord ?? idx) + 1, total: state.chunkCount || '?' })}]
                   </span>
-                  <span class="result-badge">{bodyStr.length} B</span>
+                  <span class="result-badge">{new TextEncoder().encode(bodyStr).length} B</span>
                 </div>
-                <div class="result-body">{preview}</div>
+                <div class="result-body">{bodyStr}</div>
               </div>
             );
           })}
+        {state.searchMode === 'chunks' && state.nextChunk > 0 && (
+          <button id="more-chunks-btn" class="btn btn-sm" disabled={state.searchLoading}
+            onClick={() => void store.inspectSource(state.sourceId, state.searchChunksLabel, state.nextChunk)}>
+            {t(locale, 'moreChunks')}
+          </button>
+        )}
       </div>
 
       <div id="recent-sources-section" class="health-divider">

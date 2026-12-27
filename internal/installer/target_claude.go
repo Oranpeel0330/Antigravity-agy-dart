@@ -56,69 +56,44 @@ func claudeRuntimeBin(l Layout) string {
 	return filepath.Join(string(l.Runtime), "bin", binaryFileName())
 }
 
-func claudeHookEntries(binStr string) []JSONEntry {
-	settingsPath := pathutil.Abs(filepath.Join(string(binStr)))
-	_ = settingsPath
-	return nil
-}
-
 func (claudeTarget) Desired(l Layout, o Options) []Artifact {
 	binPath := pathutil.Abs(claudeRuntimeBin(l))
-	binStr := string(binPath)
-
-	claudeJSON := pathutil.Abs(filepath.Join(string(l.Home), ".claude.json"))
-	settingsJSON := pathutil.Abs(filepath.Join(string(l.Home), ".claude", "settings.json"))
-
-	hookItem := func(matcher, event string) map[string]any {
-		return map[string]any{
-			"matcher": matcher,
-			"hooks": []map[string]any{
-				{
-					"type":    "command",
-					"command": hookCommandString(binStr, event),
-				},
-			},
-		}
-	}
-
-	return []Artifact{
+	out := []Artifact{
 		Binary{Dst: binPath, SrcPath: o.SourceBinary},
-		JSONEntry{
-			Path:    claudeJSON,
-			Pointer: []string{"mcpServers"},
-			Value: map[string]any{
-				"agy-dart_fast": map[string]any{
-					"command": binStr,
-					"args":    []string{"mcp", "fast"},
-				},
-				"agy-dart_context": map[string]any{
-					"command": binStr,
-					"args":    []string{"mcp", "context"},
-				},
-			},
-		},
-		JSONEntry{
-			Path:       settingsJSON,
-			Pointer:    []string{"hooks", "PreToolUse"},
-			IsArray:    true,
-			ArrayItems: []any{hookItem("Read|Bash", "pre-tool-use")},
-		},
-		JSONEntry{
-			Path:       settingsJSON,
-			Pointer:    []string{"hooks", "PostToolUse"},
-			IsArray:    true,
-			ArrayItems: []any{hookItem("Read", "post-tool-use")},
-		},
-		JSONEntry{
-			Path:       settingsJSON,
-			Pointer:    []string{"hooks", "PostToolUseFailure"},
-			IsArray:    true,
-			ArrayItems: []any{hookItem("Read", "post-tool-use")},
-		},
 		Tree{
 			Dst:       pathutil.Abs(filepath.Join(string(l.Home), ".claude", "skills", "agy-dart")),
 			Src:       agydart.Bundle(),
 			SrcPrefix: "skills/agy-dart",
 		},
+	}
+	for _, e := range claudeEntries(l, string(binPath), false) {
+		out = append(out, e)
+	}
+	return out
+}
+
+func claudeEntries(l Layout, exe string, node bool) []JSONEntry {
+	settings := pathutil.Abs(filepath.Join(string(l.Home), ".claude", "settings.json"))
+	hook := func(name, matcher, event string) JSONEntry {
+		cmd := hookCommandString(exe, event)
+		if node {
+			cmd = quoteShellArg(exe) + " " + quoteShellArg(filepath.Join(string(l.Runtime), "hooks", event+".mjs"))
+		}
+		item := map[string]any{"matcher": matcher, "hooks": []any{map[string]any{"type": "command", "command": cmd}}}
+		return JSONEntry{Path: settings, Pointer: []string{"hooks", name}, IsArray: true, ArrayItems: []any{item}}
+	}
+	server := func(name, script string) map[string]any {
+		args := []string{"mcp", name}
+		if node {
+			args = []string{filepath.Join(string(l.Runtime), script)}
+		}
+		return map[string]any{"command": exe, "args": args}
+	}
+	return []JSONEntry{
+		{Path: pathutil.Abs(filepath.Join(string(l.Home), ".claude.json")), Pointer: []string{"mcpServers"},
+			Value: map[string]any{"agy-dart_fast": server("fast", "fast/mcp-server.mjs"), "agy-dart_context": server("context", "context/server.js")}},
+		hook("PreToolUse", "Read|Bash", "pre-tool-use"),
+		hook("PostToolUse", "Read", "post-tool-use"),
+		hook("PostToolUseFailure", "Read", "post-tool-use"),
 	}
 }

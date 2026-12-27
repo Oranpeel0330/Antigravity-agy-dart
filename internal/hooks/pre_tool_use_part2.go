@@ -305,6 +305,9 @@ func handleReadSlow(rt *Runtime, c Call, db *store.DB) PreToolVerdict {
 		}
 	}
 
+	if !rt.Config.ReadHook {
+		return Allow()
+	}
 	info, err := os.Stat(string(abs))
 	if err != nil || info.IsDir() {
 		return Allow()

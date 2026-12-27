@@ -49,7 +49,7 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_resume): %v", err)
 	}
-	cr, _, err := d.resolveCwd(ctx, c, args.Cwd, false)
+	cr, confirmed, err := d.resolveCwd(ctx, c, args.Cwd, false)
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_resume): %v", err)
 	}
@@ -78,15 +78,7 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 		if h, hErr := tx.SnapshotHashes(sessionID); hErr == nil && len(h) > 0 {
 			snapshotHashes = h
 		}
-		if err := tx.ClearSessionReads(sessionID); err != nil {
-			return err
-		}
-		if directConvID != "" && identity.SessionID(directConvID) != sessionID {
-			if err := tx.ClearSessionReads(identity.SessionID(directConvID)); err != nil {
-				return err
-			}
-		}
-		return nil
+		return tx.ClearSessionReads(sessionID)
 	})
 
 	dbStats, _ := db.Stats(sessionID, 0)
@@ -111,7 +103,12 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 			tPath = located
 		}
 	}
+	familyWorkspace := ""
+	if host := directHostID(c); confirmed && (host == "" || host == directConvID) {
+		familyWorkspace = string(cr.Logical())
+	}
 	rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
+		FamilyWorkspace:     familyWorkspace,
 		ConvID:              directConvID,
 		Store:               db.Q,
 		Checkpoint:          cp,
@@ -254,6 +251,9 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 	if brief.Summary != "" {
 		fields = append(fields, stablejson.Field{Key: "brief", Value: brief.Summary})
+	}
+	if rec.FamilyIncomplete {
+		rhHint = strings.TrimSpace(rhHint + " " + handoff.FamilyIncompleteHint)
 	}
 	if rhHint != "" {
 		fields = append(fields, stablejson.Field{Key: "hint", Value: rhHint})

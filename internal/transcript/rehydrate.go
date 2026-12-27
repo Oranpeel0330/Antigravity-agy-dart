@@ -1000,11 +1000,12 @@ func (r *rawStepLine) isFailedStatus() bool {
 			}
 		}
 	}
-	st := strings.ToUpper(strings.TrimSpace(r.Status))
-	if st != "" && st != "DONE" && st != "COMPLETED" && st != "SUCCESS" && st != "OK" {
-		return true
-	}
-	return false
+	return failedStatus(r.Status)
+}
+
+func failedStatus(status string) bool {
+	st := strings.ToUpper(strings.TrimSpace(status))
+	return st != "" && st != "DONE" && st != "COMPLETED" && st != "SUCCESS" && st != "OK"
 }
 
 func buildParsedStep(r *rawStepLine, stepIdx int, wsRoot, cwdDir string) parsedStep {
@@ -1049,38 +1050,58 @@ func pruneBranchFrom(branch []parsedStep, stepIdx int) []parsedStep {
 	return branch[:cut]
 }
 
-// resolveToolOutcomes matches TOOL_RESULT / GENERIC outcome steps 1-to-1 back to tool_calls
-// by explicit call ID first, then sequentially for Antigravity transcripts without call IDs.
+// PendingCalls pairs receipts within one compaction episode. Calls without
+// IDs occupy FIFO positions even when the consumer ignores that tool.
+type PendingCalls[T any] struct {
+	byID map[string]T
+	fifo []T
+}
+
+func (q *PendingCalls[T]) add(id string, v T) {
+	if id == "" {
+		q.fifo = append(q.fifo, v)
+		return
+	}
+	if q.byID == nil {
+		q.byID = make(map[string]T)
+	}
+	q.byID[id] = v
+}
+
+func (q *PendingCalls[T]) take(id string) (v T, ok bool) {
+	if id != "" {
+		v, ok = q.byID[id]
+		delete(q.byID, id)
+	} else if len(q.fifo) > 0 {
+		v, ok = q.fifo[0], true
+		q.fifo = q.fifo[1:]
+	}
+	return
+}
+
+func (q *PendingCalls[T]) Track(call map[string]any, v T) {
+	q.add(extractToolCallID(call), v)
+}
+
+// Rejected consumes one result, returning true only for a matched failure.
+func (q *PendingCalls[T]) Rejected(result map[string]any) (T, bool) {
+	v, ok := q.take(extractResultCallID(result))
+	return v, ok && (isFailedStepMap(result) || failedStatus(strField(result, "status")))
+}
+
 func resolveToolOutcomes(branch []parsedStep) {
-	byID := make(map[string]*parsedToolCallGroup)
-	var fifo []*parsedToolCallGroup
+	var pending PendingCalls[*parsedToolCallGroup]
 	for i := range branch {
 		st := &branch[i]
 		if st.isCompaction {
-			clear(byID)
-			fifo = fifo[:0]
+			pending = PendingCalls[*parsedToolCallGroup]{}
 			continue
 		}
-		if len(st.callGroups) > 0 {
-			for _, grp := range st.callGroups {
-				if grp.callID != "" {
-					byID[grp.callID] = grp
-				} else {
-					fifo = append(fifo, grp)
-				}
-			}
-			continue
+		for _, grp := range st.callGroups {
+			pending.add(grp.callID, grp)
 		}
 		if st.isResult {
-			if st.resultCallID != "" {
-				if grp, ok := byID[st.resultCallID]; ok {
-					grp.resolved = true
-					grp.succeeded = !st.resultFailed
-					delete(byID, st.resultCallID)
-				}
-			} else if len(fifo) > 0 {
-				grp := fifo[0]
-				fifo = fifo[1:]
+			if grp, ok := pending.take(st.resultCallID); ok {
 				grp.resolved = true
 				grp.succeeded = !st.resultFailed
 			}

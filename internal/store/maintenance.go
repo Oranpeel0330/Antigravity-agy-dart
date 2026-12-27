@@ -80,10 +80,12 @@ const (
 	PurgeSession  PurgeScope = "session"
 	PurgeWorktree PurgeScope = "worktree"
 	PurgeAll      PurgeScope = "all"
+	PurgeApp      PurgeScope = "app"
 	PurgeStale    PurgeScope = "stale"
 )
 
 type PurgeSpec struct {
+	SinceTs       int64
 	Scope         PurgeScope
 	SessionID     identity.SessionID
 	Worktree      string
@@ -472,6 +474,10 @@ func (q Q) FeatureROI(sess identity.SessionID, sinceTs int64) (ROIReport, error)
 	return ROIReport{SessionID: sid, Features: features}, nil
 }
 
+const appSourceFilter = "created_ts >= ? OR (created_ts <= 0 AND julianday(created_at) >= julianday(?))"
+
+func appStartISO(ts int64) string { return time.UnixMilli(ts).UTC().Format("2006-01-02T15:04:05.000Z") }
+
 func (q Q) Purge(p PurgeSpec) (PurgeResult, error) {
 	var deleted int64
 	execCount := func(query string, args ...any) error {
@@ -524,6 +530,34 @@ func (q Q) Purge(p PurgeSpec) (PurgeResult, error) {
 		}
 		return PurgeResult{OK: true, Purged: PurgeAll, DeletedRows: deleted}, nil
 
+	case PurgeApp:
+		if p.SinceTs <= 0 {
+			return PurgeResult{}, errors.New("store: missing application start")
+		}
+		// Select the same sources for each FTS table before deleting their metadata.
+		since := appStartISO(p.SinceTs)
+		for _, tbl := range []string{"chunks", "chunks_tri", "chunk_meta"} {
+			if err := execCount("DELETE FROM "+tbl+" WHERE source_id IN (SELECT id FROM sources WHERE "+appSourceFilter+")", p.SinceTs, since); err != nil {
+				return PurgeResult{}, err
+			}
+		}
+		if err := execCount("DELETE FROM sources WHERE "+appSourceFilter, p.SinceTs, since); err != nil {
+			return PurgeResult{}, err
+		}
+		if err := execCount("DELETE FROM events WHERE julianday(created_at) >= julianday(?)", since); err != nil {
+			return PurgeResult{}, err
+		}
+		for _, stmt := range []string{
+			"DELETE FROM file_reads WHERE read_ts >= ?",
+			"DELETE FROM file_snapshots WHERE updated_ts >= ?",
+			"DELETE FROM ghost_interceptions WHERE blocked_ts >= ?",
+			"DELETE FROM session_checkpoints WHERE updated_ts >= ?",
+		} {
+			if err := execCount(stmt, p.SinceTs); err != nil {
+				return PurgeResult{}, err
+			}
+		}
+		return PurgeResult{OK: true, Purged: PurgeApp, DeletedRows: deleted}, nil
 	case PurgeWorktree:
 		normWt := normalizeWorktreeForMatch(p.Worktree)
 		if normWt == "" {

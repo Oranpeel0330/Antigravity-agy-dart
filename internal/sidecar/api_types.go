@@ -124,6 +124,7 @@ func EnumValues() EnumRegistry {
 			string(store.PurgeWorktree),
 			string(store.PurgeAll),
 			string(store.PurgeStale),
+			string(store.PurgeApp),
 		},
 	}
 }
@@ -182,6 +183,7 @@ type HostGetMetadataRequest struct {
 }
 
 type SourceChunksRequest struct {
+	Ord            int         `json:"ord,omitempty"`
 	SourceID       string      `json:"sourceId"`
 	Scope          SearchScope `json:"scope,omitempty"`
 	ConversationID string      `json:"conversationId,omitempty"`
@@ -247,12 +249,16 @@ type CutoffRequest struct {
 }
 
 type ExemptionsRequest struct {
-	Action string `json:"action,omitempty"`
-	Ext    string `json:"ext,omitempty"`
+	Scope          SearchScope `json:"scope,omitempty"`
+	ConversationID string      `json:"conversationId,omitempty"`
+	Action         string      `json:"action,omitempty"`
+	Ext            string      `json:"ext,omitempty"`
 }
 
 type ToggleActiveRequest struct {
-	Paused *bool `json:"paused,omitempty"`
+	Scope          SearchScope `json:"scope,omitempty"`
+	ConversationID string      `json:"conversationId,omitempty"`
+	Paused         *bool       `json:"paused,omitempty"`
 }
 
 type PurgeRequest struct {
@@ -270,7 +276,9 @@ type MaintenanceRequest struct {
 }
 
 type ToggleEnabledRequest struct {
-	Enabled *bool `json:"enabled,omitempty"`
+	Scope          SearchScope `json:"scope,omitempty"`
+	ConversationID string      `json:"conversationId,omitempty"`
+	Enabled        *bool       `json:"enabled,omitempty"`
 }
 
 type WatchdogActionRequest struct {
@@ -355,17 +363,22 @@ func hostConversationMetaFromDomain(m hostapi.ConversationMeta) HostConversation
 }
 
 type StatsResponse struct {
-	OK         bool               `json:"ok"`
-	Scope      string             `json:"scope"`
-	SessionID  string             `json:"sessionId"`
-	Version    string             `json:"version"`
-	Stats      store.DBStats      `json:"stats"`
-	FeatureROI store.ROIReport    `json:"featureRoi"`
-	NetROI     store.NetROIReport `json:"netRoi"`
-	Quota      quota.Snapshot     `json:"quota"`
-	Paused     bool               `json:"paused"`
-	CLIFilter  bool               `json:"cliFilter"`
-	ReadDedup  bool               `json:"readDedup"`
+	CutoffBytes         int                `json:"cutoffBytes"`
+	CustomExtensions    []string           `json:"customExtensions"`
+	ActiveCategories    []string           `json:"activeCategories"`
+	AutoUpdateEnabled   bool               `json:"autoUpdateEnabled"`
+	AutoUpdateAvailable bool               `json:"autoUpdateAvailable"`
+	OK                  bool               `json:"ok"`
+	Scope               string             `json:"scope"`
+	SessionID           string             `json:"sessionId"`
+	Version             string             `json:"version"`
+	Stats               store.DBStats      `json:"stats"`
+	FeatureROI          store.ROIReport    `json:"featureRoi"`
+	NetROI              store.NetROIReport `json:"netRoi"`
+	Quota               quota.Snapshot     `json:"quota"`
+	Paused              bool               `json:"paused"`
+	CLIFilter           bool               `json:"cliFilter"`
+	ReadDedup           bool               `json:"readDedup"`
 }
 
 type DoctorResponse struct {
@@ -385,9 +398,12 @@ type ResumeResponse struct {
 }
 
 type SourceChunksResponse struct {
-	OK       bool          `json:"ok"`
-	SourceID string        `json:"sourceId"`
-	Chunks   []store.Chunk `json:"chunks"`
+	ChunkCount int           `json:"chunkCount"`
+	HasNext    bool          `json:"hasNext"`
+	EndOrd     int           `json:"endOrd"`
+	OK         bool          `json:"ok"`
+	SourceID   string        `json:"sourceId"`
+	Chunks     []store.Chunk `json:"chunks"`
 }
 
 type CacheDiagModelProfile struct {

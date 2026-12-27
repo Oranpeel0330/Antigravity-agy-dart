@@ -38,10 +38,7 @@ import { createFramelessController } from './store-frameless';
 import { createExemptionsAndGatesActions } from './store-gates';
 import { createRemoteNotifyActions } from './store-remote-notify';
 import {
-  AUTO_UPDATE_KEY,
   DEFAULT_ACTIVE_CATEGORIES,
-  EXEMPT_CATEGORIES_KEY,
-  EXEMPT_CUSTOM_KEY,
   SAFETY_BURN_ALERT_KEY,
   TTL_NOTIFY_KEY,
   UPDATE_SOURCE_KEY,
@@ -50,7 +47,6 @@ import {
   readBoolPref,
   readIntPref,
   readRemoteNotifyUiPref,
-  readStringListPref,
   readUpdateSource,
   writeBoolPref,
   type DashboardState,
@@ -180,7 +176,8 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     updateSourceMenuOpen: false,
     keepaliveMenuOpen: false,
     updateSource: readUpdateSource(storage),
-    autoUpdateEnabled: readBoolPref(storage, AUTO_UPDATE_KEY, false),
+    autoUpdateEnabled: false,
+    autoUpdateAvailable: false,
     versionChecking: false,
     versionInstalling: false,
     versionInstalledMessage: '',
@@ -232,13 +229,14 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     searchHits: [],
     searchChunks: [],
     searchChunksLabel: '',
+    sourceId: '', chunkCount: 0, nextChunk: 0,
     purgeLoading: false,
     purgeError: '',
 
     warmMinCtxPct: readIntPref(storage, WARM_MIN_CTX_KEY, 15, 0, 100),
     cutoffBytes: 46080,
-    activeCategories: readStringListPref(storage, EXEMPT_CATEGORIES_KEY, DEFAULT_ACTIVE_CATEGORIES),
-    customExtensions: readStringListPref(storage, EXEMPT_CUSTOM_KEY, []),
+    activeCategories: [...DEFAULT_ACTIVE_CATEGORIES],
+    customExtensions: [],
     exemptError: '',
 
     cliFilterEnabled: true,
@@ -279,9 +277,14 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
 
   function patch(partial: Partial<DashboardState>): void {
     const prevSessionId = currentSessionId();
+    const previousScope = state.scope;
     state = { ...state, ...partial };
     const nextSessionId = currentSessionId();
     const sessionChanged = nextSessionId !== prevSessionId;
+    if (sessionChanged || state.scope !== previousScope) {
+      searchRequestSeq++;
+      state = { ...state, searchLoading: false, searchHits: [], searchChunks: [], searchError: '', exemptError: '', nextChunk: 0, sourceId: '' };
+    }
     if (sessionChanged) {
       handoffRequestSeq++;
       handoffBriefSessionId = '';
@@ -458,6 +461,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       versionReq,
     ]);
 
+    if (scope !== state.scope || (sessionId && sessionId !== currentSessionId())) return;
     const next: Partial<DashboardState> = {
       loading: false,
       refreshing: false,
@@ -477,6 +481,12 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       next.stats = statsRes.value;
       next.cliFilterEnabled = statsRes.value.cliFilter;
       next.readDedupEnabled = statsRes.value.readDedup;
+      const settings = statsRes.value;
+      next.activeCategories = settings.activeCategories ?? state.activeCategories;
+      next.customExtensions = settings.customExtensions ?? state.customExtensions;
+      next.cutoffBytes = settings.cutoffBytes ?? state.cutoffBytes;
+      next.autoUpdateAvailable = settings.autoUpdateAvailable ?? true;
+      next.autoUpdateEnabled = settings.autoUpdateEnabled ?? state.autoUpdateEnabled;
       anySuccess = true;
       if (statsRes.value.version && state.version === '--') {
         next.version = statsRes.value.version.startsWith('v')
@@ -876,17 +886,15 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     },
     toggleAutoUpdate: async () => {
       const next = !state.autoUpdateEnabled;
-      writeBoolPref(storage, AUTO_UPDATE_KEY, next);
-      patch({ autoUpdateEnabled: next });
+      if (next && !state.autoUpdateAvailable) return;
       try {
         const res = await api.request('/api/auto-update', {
           enabled: next,
           ...(state.updateSource !== 'auto' ? { source: state.updateSource } : {}),
         });
         patch({ autoUpdateEnabled: res.enabled });
-        writeBoolPref(storage, AUTO_UPDATE_KEY, res.enabled);
-      } catch {
-        // keep optimistic preference
+      } catch (err) {
+        patch({ versionUpdateError: String(err) });
       }
     },
     checkForUpdates: async () => {
@@ -1270,52 +1278,58 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       patch({ searchQuery: query });
     },
     executeSearch: executeSearchInternal,
-    inspectSource: async (sourceId, label) => {
+    inspectSource: async (sourceId, label, start = 0) => {
       const reqSeq = ++searchRequestSeq;
+      const convId = currentSessionId();
       patch({
-        searchQuery: label,
-        searchLoading: true,
-        searchError: '',
-        searchMode: 'chunks',
-        searchChunks: [],
-        searchHits: [],
-        searchChunksLabel: label,
+        searchQuery: label, searchLoading: true, searchError: '',
+        searchMode: 'chunks', searchHits: [], searchChunksLabel: label,
+        sourceId, ...(start ? {} : { searchChunks: [], chunkCount: 0, nextChunk: 0 }),
       });
       try {
-        const convId = currentSessionId();
         const res = await api.request('/api/source-chunks', {
-          sourceId,
-          scope: state.scope,
+          sourceId, scope: state.scope, ord: start,
           ...(convId ? { conversationId: convId } : {}),
         });
         if (reqSeq !== searchRequestSeq) return;
-        if (Array.isArray(res.chunks) && res.chunks.length > 0) {
+        const chunks = (res.chunks ?? []).filter(ch => !start || ch.ord >= start);
+        if (chunks.length) {
           patch({
             searchLoading: false,
-            searchMode: 'chunks',
-            searchChunks: res.chunks,
-            searchChunksLabel: label,
+            searchChunks: start ? state.searchChunks.concat(chunks) : chunks,
+            chunkCount: res.chunkCount ?? 0,
+            nextChunk: res.hasNext ? res.endOrd + 1 : 0,
           });
-          const card = doc?.getElementById('search-inspector-card');
-          if (card && typeof card.scrollIntoView === 'function') {
-            card.scrollIntoView({ behavior: 'smooth' });
-          }
+          if (!start) doc?.getElementById('search-inspector-card')?.scrollIntoView?.({ behavior: 'smooth' });
           return;
         }
-      } catch {
+        if (start) throw new Error(t(state.locale, 'sourceChanged'));
+      } catch (err) {
         if (reqSeq !== searchRequestSeq) return;
+        patch({ searchLoading: false, searchError: String(err) });
+        return;
       }
-      if (reqSeq !== searchRequestSeq) return;
       await executeSearchInternal(label);
     },
     purgeScope: async () => {
+      const { scope, locale } = state;
+      const convId = currentSessionId();
+      if (state.purgeLoading) return;
+      if (scope === 'conversation' && !isSpecificSessionId(convId)) {
+        patch({ purgeError: t(locale, 'purgeUnbound') });
+        return;
+      }
+      const label = scope === 'app' ? 'purgeAppTip' : scope === 'lifetime' ? 'purgeLifetimeBtn' : 'purgeConvBtn';
+      const target = t(locale, label) + (scope === 'conversation' ? ' ' + convId : '');
+      if (!win?.confirm(t(locale, 'confirmPurge', { target }))) return;
+      if (scope !== state.scope || convId !== currentSessionId()) return;
       patch({ purgeLoading: true, purgeError: '' });
       try {
-        const convId = currentSessionId();
         await api.request('/api/purge', {
-          scope: state.scope,
-          ...(convId ? { conversationId: convId } : {}),
+          scope, ...(scope === 'conversation' ? { conversationId: convId } : {}),
         });
+        searchRequestSeq++;
+        patch({ searchHits: [], searchChunks: [], searchLoading: false, nextChunk: 0 });
         patch({ purgeLoading: false });
         await refreshAll(true);
       } catch (err) {

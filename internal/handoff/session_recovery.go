@@ -590,111 +590,97 @@ func VisibleCheckpoint(q store.Q, convID identity.ConvID, cp store.SessionCheckp
 	return cpCopy
 }
 
-// ExtractNativePlan reads txPath for the newest update_steps tool call owned by convID.
+// ExtractNativePlan uses the same receipt handling as automatic recovery.
 func ExtractNativePlan(txPath pathutil.Abs, convID string) (tasks []string, partial bool, found bool) {
-	if txPath == "" {
-		return nil, false, false
-	}
-	raw, err := os.ReadFile(string(txPath))
-	if err != nil {
-		return nil, false, false
-	}
-	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
-	// Walk from newest to oldest so the latest plan snapshot wins.
-	for i := len(lines) - 1; i >= 0; i-- {
-		tr := strings.TrimSpace(lines[i])
-		if tr == "" {
-			continue
-		}
-		var m map[string]any
-		if json.Unmarshal([]byte(tr), &m) != nil || m == nil {
-			return nil, true, true
-		}
-		if !stepBelongsToConv(m, convID) {
-			continue
-		}
-		if tasks, partial, isPlan := parseUpdateStepsFromStepMap(m); isPlan {
-			return tasks, partial, true
-		}
-	}
-	return nil, false, false
+	data := reconcileMirroredTranscripts(txPath, "", convID)
+	return data.plan.tasks, data.plan.partial || data.incomplete, data.plan.found || data.incomplete
 }
 
-func parseUpdateStepsFromStepMap(m map[string]any) (tasks []string, partial bool, isPlan bool) {
-	tUpper := strings.TrimPrefix(strings.ToUpper(strAny(m["type"])), "CORTEX_STEP_TYPE_")
-	src := strings.ToUpper(strAny(m["source"]))
-	if tUpper != "PLANNER_RESPONSE" || (src != "" && src != "MODEL") {
-		return nil, false, false
+type planHistory struct {
+	pending transcript.PendingCalls[*nativePlanSnapshot]
+}
+
+func (p *planHistory) observe(step map[string]any, kind string, compact bool) *nativePlanSnapshot {
+	if compact {
+		p.pending = transcript.PendingCalls[*nativePlanSnapshot]{}
+		return nil
 	}
-	calls, ok := m["tool_calls"].([]any)
-	if !ok {
-		return nil, false, false
+	if kind == "TOOL_RESULT" || kind == "GENERIC" {
+		if plan, failed := p.pending.Rejected(step); failed && plan != nil {
+			plan.found = false
+		}
+		return nil
 	}
-	for cIdx := len(calls) - 1; cIdx >= 0; cIdx-- {
-		cm, _ := calls[cIdx].(map[string]any)
-		if cm == nil {
+	if kind != "PLANNER_RESPONSE" {
+		return nil
+	}
+	source := strings.ToUpper(strAny(step["source"]))
+	if source != "" && source != "MODEL" {
+		return nil
+	}
+	calls, _ := step["tool_calls"].([]any)
+	var latest *nativePlanSnapshot
+	for _, raw := range calls {
+		call, _ := raw.(map[string]any)
+		var plan *nativePlanSnapshot
+		if strings.TrimPrefix(strAny(call["name"]), "default_api:") == "update_steps" {
+			status := strings.ToUpper(strAny(step["status"]))
+			if (status == "" || status == "DONE") && call["error"] == nil {
+				plan = parsePlan(call)
+				latest = plan
+			}
+		}
+		// Preserve legacy snapshots without a separate receipt. A matching
+		// rejection invalidates this proposal before plans are reconciled.
+		p.pending.Track(call, plan)
+	}
+	return latest
+}
+
+func parsePlan(call map[string]any) *nativePlanSnapshot {
+	args := mapAny(call["args"])
+	if args == nil {
+		args = mapAny(call["arguments"])
+	}
+	var rows []any
+	switch raw := args["steps"].(type) {
+	case []any:
+		rows = raw
+	case string:
+		if len(raw) > MaxRecoveryLineBytes || json.Unmarshal([]byte(raw), &rows) != nil {
+			return &nativePlanSnapshot{partial: true, found: true}
+		}
+	default:
+		return &nativePlanSnapshot{partial: true, found: true}
+	}
+	plan := &nativePlanSnapshot{found: true}
+	for _, raw := range rows {
+		row, _ := raw.(map[string]any)
+		status := strAny(row["status"])
+		if status == "done" || status == "completed" {
 			continue
 		}
-		cName := strings.TrimPrefix(strAny(cm["name"]), "default_api:")
-		if cName != "update_steps" {
+		title := InstructionLine(strAny(row["title"]), 140)
+		if (status != "pending" && status != "in_progress") || title == "" {
+			plan.partial = true
 			continue
 		}
-		status := strings.ToUpper(strAny(m["status"]))
-		if (status != "" && status != "DONE") || cm["error"] != nil {
-			return nil, true, true
+		plan.total++
+		if len(plan.tasks) >= 5 {
+			plan.partial = true
+			continue
 		}
-		args := mapAny(cm["args"])
-		if args == nil {
-			args = mapAny(cm["arguments"])
+		marker := "[ ] "
+		if status == "in_progress" {
+			marker = "[/] "
 		}
-		if args == nil {
-			return nil, true, true
-		}
-		var stepsArr []any
-		switch sv := args["steps"].(type) {
-		case []any:
-			stepsArr = sv
-		case string:
-			if len(sv) > MaxRecoveryLineBytes || json.Unmarshal([]byte(sv), &stepsArr) != nil {
-				return nil, true, true
-			}
-		default:
-			return nil, true, true
-		}
-		const maxOpenTasks = 5
-		var openTasks []string
-		isPartial := false
-		for _, rowRaw := range stepsArr {
-			rm, _ := rowRaw.(map[string]any)
-			if rm == nil {
-				isPartial = true
-				continue
-			}
-			st := strAny(rm["status"])
-			if st == "done" || st == "completed" {
-				continue
-			}
-			title := InstructionLine(strAny(rm["title"]), 140)
-			if (st != "pending" && st != "in_progress") || title == "" {
-				isPartial = true
-				continue
-			}
-			marker := " "
-			if st == "in_progress" {
-				marker = "/"
-			}
-			if len(openTasks) < maxOpenTasks {
-				openTasks = append(openTasks, "["+marker+"] "+title)
-			} else {
-				isPartial = true
-			}
-		}
-		return openTasks, isPartial, true
+		plan.tasks = append(plan.tasks, marker+title)
 	}
-	return nil, false, false
+	return plan
 }
 
 type nativePlanSnapshot struct {
+	total   int
 	tasks   []string
 	partial bool
 	found   bool
@@ -831,6 +817,7 @@ func readRecoveryStepsFromFile(txPath pathutil.Abs, convID string) (steps []reco
 	defer f.Close()
 
 	reader := bufio.NewReaderSize(f, 64*1024)
+	var plans planHistory
 	for {
 		lineBytes, readErr := reader.ReadBytes('\n')
 		if len(lineBytes) > 0 {
@@ -866,10 +853,7 @@ func readRecoveryStepsFromFile(txPath pathutil.Abs, convID string) (steps []reco
 							}
 						}
 
-						var plan *nativePlanSnapshot
-						if tasks, partial, isPlan := parseUpdateStepsFromStepMap(m); isPlan {
-							plan = &nativePlanSnapshot{tasks: tasks, partial: partial, found: true}
-						}
+						plan := plans.observe(m, tUpper, isCompact)
 
 						rawStr := ""
 						if hasUser || isCompact || plan != nil || len(trimmed) <= 64*1024 {
@@ -955,7 +939,7 @@ func reconcileMirroredTranscripts(primary, full pathutil.Abs, convID string) rec
 			}
 		}
 		for i := len(live) - 1; i >= 0; i-- {
-			if live[i].plan != nil {
+			if live[i].plan != nil && live[i].plan.found {
 				out.plan = *live[i].plan
 				break
 			}
@@ -981,6 +965,17 @@ func reconcileMirroredTranscripts(primary, full pathutil.Abs, convID string) rec
 		return 0, false
 	}
 
+	// A delayed mirror can contain the identical proposal without its
+	// rejection. Only suppress exact matches, never infer intent from titles.
+	rejected := make(map[string]bool)
+	for _, steps := range [][]recoveryStep{live, archive} {
+		for _, st := range steps {
+			if st.plan != nil && !st.plan.found {
+				rejected[st.raw] = true
+			}
+		}
+	}
+
 	var liveLatestPlan, archiveLatestPlan *recoveryStep
 	var resolvedPlan *nativePlanSnapshot
 
@@ -1004,7 +999,7 @@ func reconcileMirroredTranscripts(primary, full pathutil.Abs, convID string) rec
 	}
 
 	trackPlan := func(st recoveryStep, isLive bool) {
-		if resolvedPlan != nil || st.plan == nil {
+		if resolvedPlan != nil || st.plan == nil || rejected[st.raw] {
 			return
 		}
 		if isLive {
@@ -1133,9 +1128,12 @@ func reconcileMirroredTranscripts(primary, full pathutil.Abs, convID string) rec
 	return out
 }
 
+const FamilyIncompleteHint = "Related session workspace unverified. Checkpoints may be incomplete. Verify the active workspace before resuming."
+
 // RecoverSessionOptions configures cold-path session recovery across PostCompact and ctx_resume.
 type RecoverSessionOptions struct {
 	ConvID              identity.ConvID
+	FamilyWorkspace     string
 	Store               store.Q
 	Checkpoint          store.SessionCheckpoint
 	CheckpointSessionID string
@@ -1156,6 +1154,8 @@ type RecoverSessionResult struct {
 	OpenTasks                 []string
 	OpenTasksOmitted          bool
 	OpenTasksResolved         bool
+	OpenTaskCount             int
+	FamilyIncomplete          bool
 	Checkpoint                store.SessionCheckpoint
 	AuthorityUnverified       bool
 	Disputed                  bool
@@ -1220,16 +1220,21 @@ func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 		if _, err := os.Stat(taskFile); err == nil {
 			tm := ReadTaskMdPartial(taskFile, 5)
 			res.OpenTasks = tm.Tasks
-			res.OpenTasksOmitted = tm.OpenTasksOmitted
+			res.OpenTasksOmitted = tm.OpenTasksOmitted || tm.Partial
+			if !tm.Partial {
+				res.OpenTaskCount = tm.TotalOpenInFile
+			}
 			res.OpenTasksResolved = true
 		} else if reconciled.plan.found {
 			res.OpenTasks = reconciled.plan.tasks
 			res.OpenTasksOmitted = reconciled.plan.partial
+			res.OpenTaskCount = reconciled.plan.total
 			res.OpenTasksResolved = true
 		}
 	} else if opts.TranscriptPath != "" && reconciled.plan.found {
 		res.OpenTasks = reconciled.plan.tasks
 		res.OpenTasksOmitted = reconciled.plan.partial
+		res.OpenTaskCount = reconciled.plan.total
 		res.OpenTasksResolved = true
 	}
 
@@ -1243,6 +1248,9 @@ func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 			IncludeDefaultRoots: opts.IncludeDefaultRoots,
 			LookupEnv:           opts.LookupEnv,
 		})
+	}
+	if opts.Store != (store.Q{}) && opts.FamilyWorkspace != "" && opts.CheckpointSessionID == string(safeID) {
+		res.Checkpoint, res.FamilyIncomplete = opts.Store.WithRootCheckpoint(safeID, opts.FamilyWorkspace, res.Checkpoint)
 	}
 	stripPrivateCheckpointMarkers(&res.Checkpoint)
 	return res

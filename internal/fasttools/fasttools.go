@@ -263,12 +263,7 @@ func (d Deps) resolveWorkspace(ctx context.Context, c mcp.Call, cwdArg string, r
 }
 
 func (d Deps) sessionID(c mcp.Call, root pathutil.ConfirmedRoot) identity.SessionID {
-	for _, raw := range []string{
-		c.Meta.RootConversationID,
-		c.Meta.ParentConversationID,
-		c.Meta.ConversationID,
-		c.Meta.SessionID,
-	} {
+	for _, raw := range c.Meta.SessionCandidates() {
 		if cid := identity.SanitizeConvID(raw); cid != "" {
 			return identity.SessionID(cid)
 		}
@@ -282,7 +277,7 @@ func (d Deps) sessionID(c mcp.Call, root pathutil.ConfirmedRoot) identity.Sessio
 	if id.Session != "" && id.Session != "default" {
 		return id.Session
 	}
-	for _, k := range []string{"ANTIGRAVITY_ROOT_CONVERSATION_ID", "ANTIGRAVITY_PARENT_CONVERSATION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CONVERSATION_ID"} {
+	for _, k := range mcp.SessionEnvKeys() {
 		if v, ok := os.LookupEnv(k); ok {
 			if cid := identity.SanitizeConvID(v); cid != "" {
 				return identity.SessionID(cid)

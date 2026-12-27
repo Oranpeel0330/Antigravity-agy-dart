@@ -643,6 +643,13 @@ func matchInstructionSourceCandidates(sourceID, convID, boundWorkspace string, r
 	return nil
 }
 
+func directHostID(c mcp.Call) identity.ConvID {
+	if id := identity.SanitizeConvID(c.Meta.ConversationID); id != "" {
+		return id
+	}
+	return identity.SanitizeConvID(c.Meta.SessionID)
+}
+
 func instructionWorkspaceMatches(cachedCwdKey, boundWorkspace string) bool {
 	if cachedCwdKey == "" || boundWorkspace == "" {
 		return false
@@ -696,13 +703,9 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 	var indexSessionID identity.SessionID
 	var directConvID identity.ConvID
 	identityMismatch := false
-	var hostID identity.ConvID
+	hostID := directHostID(c)
 	if isInstructionSource {
 		indexSessionID, directConvID = d.resolveSession(c, cr, true, args.SessionID, "")
-		hostID = identity.SanitizeConvID(c.Meta.ConversationID)
-		if hostID == "" {
-			hostID = identity.SanitizeConvID(c.Meta.SessionID)
-		}
 		reqID := identity.SanitizeConvID(args.SessionID)
 		var issuedEnt *issuedInstructionEntry
 		if d.issuedInstructions != nil {
@@ -723,6 +726,9 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 	} else {
 		indexSessionID, directConvID = d.resolveSession(c, cr, false, args.SessionID, "")
 	}
+	// Cross-window handoffs retain their original explicit session scope.
+	includeFamily := confirmed && !isReadHistorySource && !isInstructionSource &&
+		(hostID == "" || hostID == directConvID)
 	sessionID := indexSessionID
 	if scope == "all" || scope == "worktree" || instructionWindowOnly {
 		sessionID = ""
@@ -829,6 +835,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 				Worktree:      string(cr.Logical()),
 				Scope:         scope,
 				IncludeMemory: &memEnabled,
+				IncludeFamily: includeFamily,
 			})
 			if wErr != nil {
 				return mcp.Errorf("Tool error (ctx_search): %v", wErr)
@@ -915,6 +922,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 		Limit:         limit,
 		Offset:        offset,
 		IncludeMemory: &memEnabled,
+		IncludeFamily: includeFamily,
 		Reverse:       args.Reverse,
 	})
 	if sErr != nil {

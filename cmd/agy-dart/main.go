@@ -366,6 +366,7 @@ func runInstaller(cmd cli.Command, io proc.Stdio, env config.Env) int {
 		Project:     projectAbs,
 		JSON:        cmd.JSON,
 		Purge:       cmd.Purge,
+		NoSyncHosts: cmd.NoSyncHosts,
 		BinShim:     cmd.BinShim,
 		BinShimDir:  cmd.BinShimDir,
 	})

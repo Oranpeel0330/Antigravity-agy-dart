@@ -126,7 +126,13 @@ func assertDSHYAMLArrayOrEmpty(text string) error {
 	return nil
 }
 
-func dshExpectedEntries(binStr, runtimeDir string, mcpOnly bool) []any {
+func dshExpectedEntries(binStr, runtimeDir string, mcpOnly, node bool) []any {
+	args := func(name, script string) []any {
+		if node {
+			return []any{filepath.Join(runtimeDir, script)}
+		}
+		return []any{"mcp", name}
+	}
 	entries := []any{
 		map[string]any{
 			"id":   "mcp-agy-dart-fast",
@@ -135,7 +141,7 @@ func dshExpectedEntries(binStr, runtimeDir string, mcpOnly bool) []any {
 				"serverName":        "agy_dart_fast",
 				"transport":         "stdio",
 				"command":           binStr,
-				"args":              []any{"mcp", "fast"},
+				"args":              args("fast", "fast/mcp-server.mjs"),
 				"toolCallTimeoutMs": int64(180000),
 			},
 		},
@@ -146,7 +152,7 @@ func dshExpectedEntries(binStr, runtimeDir string, mcpOnly bool) []any {
 				"serverName":        "agy_dart_context",
 				"transport":         "stdio",
 				"command":           binStr,
-				"args":              []any{"mcp", "context"},
+				"args":              args("context", "context/server.js"),
 				"toolCallTimeoutMs": int64(310000),
 			},
 		},
@@ -291,7 +297,7 @@ func (dshTarget) Precondition(l Layout, o Options, readFile func(pathutil.Abs) (
 	}
 	if found {
 		binStr := claudeRuntimeBin(l)
-		expected := dshExpectedEntries(binStr, string(l.Runtime), o.MCPOnly)
+		expected := dshExpectedEntries(binStr, string(l.Runtime), o.MCPOnly, false)
 		parsed, ok := ParseYAMLBlock(string(body))
 		if !ok || !DeepEqualYAML(parsed, expected) {
 			return errors.New("conflicting agy-dart DSH patch block")
@@ -327,7 +333,7 @@ func (dshTarget) desiredChecked(l Layout, o Options) ([]Artifact, error) {
 	patchFile := pathutil.Abs(filepath.Join(string(l.Home), ".dsh", "profiles", profile, "cordis.patch.yml"))
 
 	body := dshBlockBody(binStr, runtimeDir, o.MCPOnly)
-	expected := dshExpectedEntries(binStr, runtimeDir, o.MCPOnly)
+	expected := dshExpectedEntries(binStr, runtimeDir, o.MCPOnly, false)
 
 	artifacts := []Artifact{
 		Binary{Dst: binPath, SrcPath: o.SourceBinary},

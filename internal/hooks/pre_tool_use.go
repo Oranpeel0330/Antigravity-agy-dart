@@ -102,6 +102,9 @@ func (preToolUseHandler) Fast(rt *Runtime, c Call) Step[PreToolVerdict] {
 		}
 		if rt.Config.CLIFilter && !rt.Config.StallWatchdog {
 			if v, ok := maybeCLIRewrite(rt, c, cmd); ok {
+				if rt.DBExists() {
+					return Continue[PreToolVerdict]()
+				}
 				return Done(v)
 			}
 			return Done(Allow())
@@ -118,6 +121,18 @@ func (preToolUseHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreTool
 		return Emit(Allow())
 	}
 
+	// Apply dashboard overrides only after the zero-SQLite gates.
+	if p, err := db.Preferences(c.ID.Session, rt.Config); err == nil {
+		local := *rt
+		local.Config = p.Config
+		if p.Paused {
+			local.Config.ReadHook = false
+		}
+		if p.Config.MaxReadBytes == 0 && p.CutoffSource == "sqlite" {
+			local.Config.MaxReadBytes = math.MaxInt
+		}
+		rt = &local
+	}
 	var v PreToolVerdict
 	switch c.Tool.Name {
 	case "read_file", "view_file":

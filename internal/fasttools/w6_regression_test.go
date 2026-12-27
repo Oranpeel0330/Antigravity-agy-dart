@@ -277,3 +277,16 @@ func TestFastToolsAnnotationsAndCompactSchemaDerived(t *testing.T) {
 		}
 	}
 }
+
+// A subagent may run before its watchdog lease exists. The two MCP
+// processes must agree on the owner of its edits and failed checks.
+func TestRecoveryUsesDirectSession(t *testing.T) {
+	meta := mcp.Meta{RootConversationID: "root-session", ParentConversationID: "parent-session", ConversationID: "child-session"}
+	t.Setenv("ANTIGRAVITY_ROOT_CONVERSATION_ID", meta.RootConversationID)
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", meta.ConversationID)
+	for _, call := range []mcp.Call{{Meta: meta}, {}} {
+		if id := (Deps{}).sessionID(call, pathutil.ConfirmedRoot{}); id != "child-session" {
+			t.Errorf("checkpoint attributed to %s", id)
+		}
+	}
+}

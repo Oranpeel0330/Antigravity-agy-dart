@@ -243,6 +243,9 @@ func Main(ctx context.Context, stdio proc.Stdio, env config.Env, opts Options) i
 	}
 
 	go wd.Run(runCtx)
+	if svc.deps.DB != nil && svc.autoUpdateAvailable() {
+		go svc.runAutoUpdates(runCtx)
+	}
 
 	errCh := make(chan error, 1)
 	go func() {

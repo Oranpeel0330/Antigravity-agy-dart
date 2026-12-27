@@ -569,6 +569,18 @@ function appendPromptChecksForSlot(
   }
 }
 
+// The brief DTO carries a five-task preview, without a separate total.
+// Copied prompts do not repeat the user's original instructions.
+function needsPreviewNote(brief: HandoffBriefDTO, compact: boolean): boolean {
+  return brief.truncated || !!brief.userConstraints?.length || (brief.openTasks?.length ?? 0) >= (compact ? 1 : 5);
+}
+
+function previewNote(lang: UILocale): string {
+  return lang === 'zh'
+    ? '仅为预览。请用 ctx_resume 核对用户约束，并查看 task.md 或当前计划。'
+    : 'Preview only. Verify constraints with ctx_resume and check task.md or the current plan.';
+}
+
 export function buildSemanticHandoffPrompt(
   brief: HandoffBriefDTO,
   lang: UILocale,
@@ -578,7 +590,7 @@ export function buildSemanticHandoffPrompt(
   const passingChecks: SemanticPromptCheck[] = [];
   appendPromptChecksForSlot('test', brief.checkpoint?.lastTest, lang, passingChecks, failingChecks);
   appendPromptChecksForSlot('build', brief.checkpoint?.lastBuild, lang, passingChecks, failingChecks);
-  return formatSemanticPrompt({
+  const prompt = formatSemanticPrompt({
     confirmedConversation: true,
     secretRedactionEnabled: true,
     lang,
@@ -600,6 +612,7 @@ export function buildSemanticHandoffPrompt(
         : undefined,
     },
   });
+  return needsPreviewNote(brief, false) ? `${prompt}\n- ${previewNote(lang)}` : prompt;
 }
 
 function formatCompactUnresolvedPart(
@@ -660,6 +673,11 @@ function appendCompactSlotParts(
 
 export function buildCompactCommand(brief: HandoffBriefDTO, lang: UILocale): string {
   const parts: string[] = [];
+  if (brief.sessionId) {
+    parts.push(`ctx_resume(${flattenDisplayAnchor(redactDisplayAnchor(brief.sessionId), 64)})`);
+  }
+  appendCompactSlotParts('test', brief.checkpoint?.lastTest, parts);
+  appendCompactSlotParts('build', brief.checkpoint?.lastBuild, parts);
   if (brief.branch) {
     parts.push(`branch=${flattenDisplayAnchor(redactDisplayAnchor(brief.branch), 64)}`);
   }
@@ -670,13 +688,13 @@ export function buildCompactCommand(brief: HandoffBriefDTO, lang: UILocale): str
       .filter(Boolean);
     if (safeFiles.length > 0) parts.push(`files=${safeFiles.join(',')}`);
   }
-  appendCompactSlotParts('test', brief.checkpoint?.lastTest, parts);
-  appendCompactSlotParts('build', brief.checkpoint?.lastBuild, parts);
-  if (brief.sessionId) {
-    parts.push(`ctx_resume(${flattenDisplayAnchor(redactDisplayAnchor(brief.sessionId), 64)})`);
-  }
+  const prefix = lang === 'zh'
+    ? '/compact 保留红线约束、已改文件、失败报错与待办，压缩后使用 ctx_resume 恢复'
+    : '/compact preserve constraints, modified files, failing checks & open tasks, then recover via ctx_resume';
   const suffix = parts.length > 0 ? ` [${parts.join(' | ')}]` : '';
-  return lang === 'zh'
-    ? `/compact 保留红线约束、已改文件、失败报错与待办，压缩后使用 ctx_resume 恢复${suffix}`
-    : `/compact preserve constraints, modified files, failing checks & open tasks, then recover via ctx_resume${suffix}`;
+  const limit = 600;
+  const partial = needsPreviewNote(brief, true) || Array.from(prefix + suffix).length > limit;
+  const command = prefix + (partial ? ` ${previewNote(lang)}` : '') + suffix;
+  const runes = Array.from(command);
+  return runes.length <= limit ? command : runes.slice(0, limit - 2).join('') + '…]';
 }
