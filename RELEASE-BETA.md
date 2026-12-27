@@ -1,11 +1,9 @@
-## agy-dart v2.0.0-beta.1
+## agy-dart v2.0.0-beta.2
 
 ### 本次更新了什么
 
-- Go 版把插件打包成一个可执行文件。Windows、macOS、Linux 各提供 x64 和 ARM64 两种下载，预编译版无需安装 Go 或 Node.js。
-- 多个工具同时修改文件时，恢复记录会保留各自的改动。只重试一项检查时，其他仍未解决的错误会继续显示。
-- 压缩后可回查被折叠的指令和待办。待办更新失败时保留上一次成功的记录。
-- 侧边栏清理前会确认作用范围。过滤、去重和读取限制可保存并在下一次运行时生效。
+- 修复反重力桌面版的用户限制在日常交接和上下文压缩后消失的问题。比如“禁止修改这个文件”和“禁止推送”现在可以通过 `ctx_resume` 找回。
+- 预览省略部分限制时，可沿返回的引用用 `ctx_search` 逐页核对。涉及操作权限时，请同时核对原始要求，尤其是具体追加内容和保留首行等细节。
 
 ### 怎么更新
 
@@ -18,25 +16,28 @@
 Windows PowerShell
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.1/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.2/install.ps1 | iex
 ```
 
 macOS / Linux
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.1/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.2/install.sh | sh
 ```
 
 ### English Summary
 
-- Opt-in Go preview for Windows, Linux and macOS on x64 and ARM64. The v1 stable channel stays on v1.22.17.
-- Concurrent edits, pending failures and task updates survive recovery more reliably. Test with `install --project` first.
-- Global installation replaces v1 on your machine. Back up your configuration, quit the host, and reinstall stable after uninstalling the beta to roll back.
+- Restore explicit Antigravity desktop restrictions in daily handoffs and after compaction. Follow the lookup from `ctx_resume` to review additional constraints with `ctx_search`.
+- This is an opt-in preview. Stable users stay on v1.22.17. Back up the global plugin and settings before switching.
 
 <details>
 <summary>技术细节与验证 / Technical Details & Verification</summary>
 
-六个平台文件使用 `CGO_ENABLED=0` 构建。CI 覆盖三种系统的原生安装和卸载、Linux 和 macOS 竞态检测、Windows Hook、灵动岛及前端构建。ARM64 产物经过交叉编译。压缩恢复使用合成会话验证，未使用真实账号测试自然压缩。
+桌面版会把直接输入标记为 `USER_EXPLICIT`。本次修复只对用户输入步骤识别这一来源，继续过滤工具、子智能体和其他会话的消息。
+
+使用包含同一修复的本机候选版，在反重力桌面版 2.43.1 的同一会话中用合成数据触发三轮自然压缩。逐轮核对了原有及新增禁令、待办、未解决的失败记录和长输出回执。限制列表只提供摘要及回查线索，不保证逐字保留每个操作细节。
+
+CI 覆盖 Windows、Linux 和 macOS 的测试及原生安装与卸载，另检查 Linux 和 macOS 的竞态、Windows Hook、灵动岛和前端。六个目标均使用 `CGO_ENABLED=0` 打包，ARM64 产物通过交叉编译生成。
 
 旧版 `compare`、`session`、`audit session` 和部分旧记忆命令会给出迁移提示并返回非零退出码。依赖 `ctx_doctor` 旧版 Node 指标的脚本需要核对字段。Windows 原生 C Hook 是可选组件，本次预编译包采用内置 Go Hook。
 
