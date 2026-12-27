@@ -38,6 +38,45 @@ func writeTranscriptJSONL(t *testing.T, dir string, name string, entries []map[s
 	return p
 }
 
+func TestDesktopExplicitUserRestrictionsSurviveCheckpoints(t *testing.T) {
+	base := t.TempDir()
+	ws, brain := filepath.Join(base, "project"), filepath.Join(base, "brain")
+	if err := os.Mkdir(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const sid = "desktop-explicit"
+	logs := filepath.Join(brain, sid, ".system_generated", "logs")
+	rows := []map[string]any{
+		{"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "<USER_REQUEST>禁止修改 keep.txt。禁止提交或推送。</USER_REQUEST>\n<ADDITIONAL_METADATA>禁止修改 meta.txt</ADDITIONAL_METADATA>"},
+		{"type": "USER_INPUT", "source": "USER_EXPLICIT", "role": "tool", "content": "禁止修改 tool.txt"},
+		{"type": "USER_INPUT", "source": "USER_EXPLICIT", "role": "subagent", "content": "禁止修改 child.txt"},
+		{"type": "USER_INPUT", "source": "USER_EXPLICIT", "conversationId": "other", "content": "禁止修改 other.txt"},
+		{"type": "USER_INPUT", "source": "USER_IMPLICIT", "content": "禁止修改 implicit.txt"},
+		{"type": "CHECKPOINT", "status": "DONE", "content": "禁止修改 summary.txt"},
+		{"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "禁止修改 second.txt"},
+		{"type": "CHECKPOINT", "status": "DONE"},
+	}
+	args, _ := json.Marshal(map[string]string{"cwd": ws, "sessionId": sid})
+	d, _ := newReview4Deps(t, base, ws, brain)
+	for _, stage := range []struct{ steps, rules int }{{5, 2}, {6, 2}, {8, 3}} {
+		n := stage.steps
+		writeTranscriptJSONL(t, logs, "transcript.jsonl", rows[:n])
+		p := d.callResume(context.Background(), mcp.Call{Args: args, Meta: mcp.Meta{ConversationID: sid}}).Fit(utf8cap.Budget(8800))
+		var doc struct {
+			UserConstraints     []string
+			UserConstraintCount int
+		}
+		if p.IsError || json.Unmarshal([]byte(p.Text), &doc) != nil {
+			t.Fatalf("resume at %d: %s", n, p.Text)
+		}
+		got := strings.Join(doc.UserConstraints, " ")
+		if !strings.Contains(got, "禁止修改 keep.txt") || !strings.Contains(got, "禁止提交或推送") ||
+			(stage.rules == 3 && !strings.Contains(got, "禁止修改 second.txt")) || doc.UserConstraintCount != stage.rules {
+			t.Errorf("unexpected restrictions after %d steps: %+v", n, doc)
+		}
+	}
+}
+
 func TestDesktopInstructionPagingKeepsIssuedWorkspaceAndInvalidatesOnChange(t *testing.T) {
 	base := t.TempDir()
 	wsDir := filepath.Join(base, "project")

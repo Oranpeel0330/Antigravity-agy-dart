@@ -440,6 +440,10 @@ func IsNonHumanSourceStep(m map[string]any) bool {
 	switch src := m["source"].(type) {
 	case string:
 		low := strings.ToLower(strings.TrimSpace(src))
+		// Desktop marks direct user turns with this source, not nested text fragments.
+		if low == "user_explicit" {
+			return normalizeStepType(strField(m, "type")) != "USER_INPUT" || isSubagentStepMap(m)
+		}
 		if low != "" && low != "user" && low != "human" {
 			return true
 		}
