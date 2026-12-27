@@ -578,9 +578,18 @@ type AnnotationEntry struct {
 }
 
 type BurstTracker struct {
-	mu                      sync.Mutex
-	burstWindowMs           int64
-	lastProcessedBurstMaxMs int64
+	mu            sync.Mutex
+	burstWindowMs int64
+	burstStartMs  int64
+	departing     identity.ConvID
+	dir           pathutil.Abs
+	files         map[identity.ConvID]cachedAnnotation
+}
+
+type cachedAnnotation struct {
+	modTime time.Time
+	size    int64
+	entry   AnnotationEntry
 }
 
 func NewBurstTracker(burstWindowMs int64) *BurstTracker {
@@ -593,89 +602,68 @@ func NewBurstTracker(burstWindowMs int64) *BurstTracker {
 func (b *BurstTracker) Select(entries []AnnotationEntry, prevConvID identity.ConvID) (AnnotationEntry, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.selectView(append([]AnnotationEntry(nil), entries...), prevConvID, nil)
+}
 
-	var cands []AnnotationEntry
-	for _, e := range entries {
-		if e.Archived || e.ViewMs <= 0 || e.ConvID == "" {
-			continue
+func (b *BurstTracker) selectView(entries []AnnotationEntry, prevConvID identity.ConvID, eligible func(identity.ConvID) bool) (AnnotationEntry, bool) {
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].ViewMs != entries[j].ViewMs {
+			return entries[i].ViewMs > entries[j].ViewMs
 		}
-		cands = append(cands, e)
-	}
-	if len(cands) == 0 {
-		return AnnotationEntry{}, false
-	}
-	sort.Slice(cands, func(i, j int) bool {
-		if cands[i].ViewMs != cands[j].ViewMs {
-			return cands[i].ViewMs > cands[j].ViewMs
-		}
-		return cands[i].MtimeMs > cands[j].MtimeMs
+		return entries[i].MtimeMs > entries[j].MtimeMs
 	})
 
-	maxViewMs := cands[0].ViewMs
-	var burst []AnnotationEntry
-	for _, e := range cands {
-		if maxViewMs-e.ViewMs <= b.burstWindowMs {
-			burst = append(burst, e)
-		} else {
+	var best AnnotationEntry
+	var latest int64
+	for _, e := range entries {
+		if e.ViewMs <= 0 || latest-e.ViewMs > b.burstWindowMs {
 			break
 		}
-	}
-	if len(burst) == 0 {
-		return AnnotationEntry{}, false
-	}
-
-	pool := burst
-	cleanPrev := identity.SanitizeConvID(string(prevConvID))
-	isNewBurst := maxViewMs > b.lastProcessedBurstMaxMs
-	if len(burst) >= 2 && cleanPrev != "" {
-		if isNewBurst {
-			var arriving []AnnotationEntry
-			for _, e := range burst {
-				if e.ConvID != cleanPrev {
-					arriving = append(arriving, e)
-				}
+		if e.Archived || e.ConvID == "" {
+			continue
+		}
+		// Only probe identity near the latest eligible view.
+		if eligible != nil && !eligible(e.ConvID) {
+			continue
+		}
+		if latest == 0 {
+			latest = e.ViewMs
+			// Departing and arriving writes may straddle a poll. Keep the
+			// pre-switch ID for this entire burst, regardless of write order.
+			if latest < b.burstStartMs || latest-b.burstStartMs > b.burstWindowMs {
+				b.burstStartMs = latest
+				b.departing = identity.SanitizeConvID(string(prevConvID))
 			}
-			if len(arriving) > 0 {
-				pool = arriving
-			}
-		} else {
-			var stay []AnnotationEntry
-			for _, e := range burst {
-				if e.ConvID == cleanPrev {
-					stay = append(stay, e)
-				}
-			}
-			if len(stay) > 0 {
-				pool = stay
-			}
+			best = e
+		} else if e.ConvID != b.departing && (best.ConvID == b.departing || e.MtimeMs > best.MtimeMs) {
+			best = e
 		}
 	}
-
-	sort.Slice(pool, func(i, j int) bool {
-		if pool[i].MtimeMs != pool[j].MtimeMs {
-			return pool[i].MtimeMs > pool[j].MtimeMs
-		}
-		return pool[i].ViewMs > pool[j].ViewMs
-	})
-	best := pool[0]
-	if maxViewMs > b.lastProcessedBurstMaxMs {
-		b.lastProcessedBurstMaxMs = maxViewMs
-	}
-	return best, true
+	return best, best.ConvID != ""
 }
 
 func ActiveConversation(annotationsDir pathutil.Abs, tracker *BurstTracker, prevConvID identity.ConvID) (identity.ConvID, bool) {
-	if annotationsDir == "" {
-		return "", false
-	}
 	if tracker == nil {
 		tracker = NewBurstTracker(defaultBurstWindowMs)
 	}
+	best, ok := tracker.ActiveView(annotationsDir, prevConvID, nil)
+	return best.ConvID, ok
+}
+
+// ActiveView observes in-place edits as well as file creation. Directory mtime
+// alone misses switches between existing conversations.
+func (b *BurstTracker) ActiveView(annotationsDir pathutil.Abs, prevConvID identity.ConvID, eligible func(identity.ConvID) bool) (AnnotationEntry, bool) {
+	if annotationsDir == "" {
+		return AnnotationEntry{}, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	dirEntries, err := os.ReadDir(string(annotationsDir))
 	if err != nil {
-		return "", false
+		return AnnotationEntry{}, false
 	}
-	var entries []AnnotationEntry
+	files := make(map[identity.ConvID]cachedAnnotation, len(dirEntries))
+	entries := make([]AnnotationEntry, 0, len(dirEntries))
 	for _, de := range dirEntries {
 		if de.IsDir() || !strings.HasSuffix(strings.ToLower(de.Name()), ".pbtxt") {
 			continue
@@ -689,22 +677,28 @@ func ActiveConversation(annotationsDir pathutil.Abs, tracker *BurstTracker, prev
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		data, err := readBoundedAnnotationFile(filepath.Join(string(annotationsDir), de.Name()))
-		if err != nil {
-			continue
+		cached, ok := b.files[cid]
+		if b.dir != annotationsDir || !ok || cached.modTime != info.ModTime() || cached.size != info.Size() {
+			data, err := readBoundedAnnotationFile(filepath.Join(string(annotationsDir), de.Name()))
+			if err != nil {
+				continue
+			}
+			arch, title, viewMs := ParseAnnotationViewMetadata(string(data))
+			cached = cachedAnnotation{info.ModTime(), info.Size(), AnnotationEntry{
+				ConvID: cid, Title: title, Archived: arch != nil && *arch,
+				ViewMs: viewMs, MtimeMs: info.ModTime().UnixMilli(),
+			}}
 		}
-		arch, title, viewMs := ParseAnnotationViewMetadata(string(data))
-		entries = append(entries, AnnotationEntry{
-			ConvID:   cid,
-			Title:    title,
-			Archived: arch != nil && *arch,
-			ViewMs:   viewMs,
-			MtimeMs:  info.ModTime().UnixMilli(),
-		})
+		files[cid] = cached
+		entries = append(entries, cached.entry)
 	}
-	best, ok := tracker.Select(entries, prevConvID)
-	if !ok {
-		return "", false
-	}
-	return best.ConvID, true
+	b.dir, b.files = annotationsDir, files
+	return b.selectView(entries, prevConvID, eligible)
+}
+
+// Title returns the observed title for a target, including a pinned one.
+func (b *BurstTracker) Title(id identity.ConvID) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.files[id].entry.Title
 }

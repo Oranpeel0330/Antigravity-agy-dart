@@ -254,8 +254,8 @@ func rhHashWorkspaceKey(cwd string, evalSymlinks bool) string {
 		resolved = cwd
 	}
 	if evalSymlinks {
-		if realP, err := filepath.EvalSymlinks(resolved); err == nil {
-			resolved = realP
+		if realP, err := pathutil.Real(pathutil.Abs(resolved)); err == nil {
+			resolved = string(realP)
 		}
 	}
 	norm := filepath.ToSlash(filepath.Clean(resolved))

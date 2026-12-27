@@ -682,7 +682,7 @@ func AuditRetro(opts RetroAuditOptions) RetroAuditReport {
 	}
 
 	safetyMonitor := readSafetyAuditStateReadOnly(opts.SafetyStatePath, env.Home(), windowStartMs)
-	memoryPitfalls := readWorkspacePitfallAnchors(resolvedWorkspace, opts.MemoryDir, snap)
+	memoryPitfalls := readWorkspacePitfallAnchors(resolvedWorkspace, env.Home(), opts.MemoryDir, snap)
 
 	projectAreas := make([]RetroProjectArea, 0, len(projectAreaCounts))
 	for area, cnt := range projectAreaCounts {

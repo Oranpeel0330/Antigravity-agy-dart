@@ -68,6 +68,7 @@ type Diagnosis struct {
 	LatestCompaction         *CompactionSignal
 	ContextComposition       ContextComposition
 	EstimatedCostUSD         float64
+	EstimatedInputCostUSD    float64
 	EstimatedSavedUSD        float64
 }
 
@@ -112,7 +113,7 @@ func AnalyzeSteps(steps []json.RawMessage, opts AnalyzeOptions) Diagnosis {
 	type fileOsc = fileOscStateAlias
 	fileOscMap := make(map[string]*fileOsc)
 
-	var totalUSD, thinkingUSD, savedUSD float64
+	var thinkingUSD float64
 	var prevCtx int
 	var comp ContextComposition
 	awaitingPostCompactPlanner := false
@@ -285,51 +286,48 @@ func AnalyzeSteps(steps []json.RawMessage, opts AnalyzeOptions) Diagnosis {
 				diag.ThinkingTokensTotal += u.ThinkingTokens
 
 				cost := ComputeStepCostUSD(u, turnModel, now.UnixMilli())
-				totalUSD += cost.TotalUSD
+				diag.EstimatedCostUSD += cost.TotalUSD
+				diag.EstimatedInputCostUSD += cost.InputUSD
 				thinkingUSD += cost.ThinkingUSD
-				savedUSD += cost.CacheSavingsUSD
+				diag.EstimatedSavedUSD += cost.CacheSavingsUSD
 
-				if u.ContextTokens > 0 {
-					if u.ContextTokens > diag.PeakContextTokens {
-						diag.PeakContextTokens = u.ContextTokens
+				if ownsContext && u.ContextTokens > 0 {
+					diag.PeakContextTokens = max(diag.PeakContextTokens, u.ContextTokens)
+					if awaitingPostCompactPlanner && diag.LatestCompaction != nil && diag.LatestCompaction.CurrCtxTokens == 0 {
+						diag.LatestCompaction.CurrCtxTokens = u.ContextTokens
 					}
-					if ownsContext {
-						if awaitingPostCompactPlanner && diag.LatestCompaction != nil && diag.LatestCompaction.CurrCtxTokens == 0 {
-							diag.LatestCompaction.CurrCtxTokens = u.ContextTokens
-						}
-						awaitingPostCompactPlanner = false
+					awaitingPostCompactPlanner = false
 
-						turnModelKey := strings.ToLower(strings.TrimSpace(turnModel))
-						prof := ResolveModelProfile(turnModel, ModelProfileOptions{
-							WindowTokens:    windowOverrides[turnModelKey],
-							MaxOutputTokens: maxOutputOverrides[turnModelKey],
-							AtMs:            now.UnixMilli(),
-						})
-						if u.ContextTokens >= prof.MinCacheableTokens {
-							diag.CacheableTurns++
-							if u.CacheReadTokens > 0 {
-								diag.WarmTurns++
-							} else if prevCtx >= prof.MinCacheableTokens {
-								diag.CacheBusts++
-							}
+					turnModelKey := strings.ToLower(strings.TrimSpace(turnModel))
+					prof := ResolveModelProfile(turnModel, ModelProfileOptions{
+						WindowTokens:    windowOverrides[turnModelKey],
+						MaxOutputTokens: maxOutputOverrides[turnModelKey],
+						AtMs:            now.UnixMilli(),
+					})
+					if u.ContextTokens >= prof.MinCacheableTokens {
+						diag.CacheableTurns++
+						if u.CacheReadTokens > 0 {
+							diag.WarmTurns++
+						} else if prevCtx >= prof.MinCacheableTokens {
+							diag.CacheBusts++
 						}
-						if prevCtx > 0 {
-							severe := prevCtx >= MinCacheableContextTokens && float64(u.ContextTokens) < float64(prevCtx)*BustDropRatio
-							mild := prevCtx >= 12000 && float64(u.ContextTokens) < float64(prevCtx)*0.85 && (prevCtx-u.ContextTokens) >= 8000
-							if severe {
-								sig := buildCompactionSignal(CompactionBust, m, i, prevCtx, u.ContextTokens, "")
-								diag.LatestCompaction = &sig
-								diag.CompactionCount++
-								diag.CacheBusts++
-							} else if mild {
-								sig := buildCompactionSignal(CompactionShrink, m, i, prevCtx, u.ContextTokens, "")
-								diag.LatestCompaction = &sig
-								diag.CompactionCount++
-							}
-						}
-						diag.CurrentContextTokens = u.ContextTokens
-						prevCtx = u.ContextTokens
 					}
+					if prevCtx > 0 {
+						severe := prevCtx >= MinCacheableContextTokens && float64(u.ContextTokens) < float64(prevCtx)*BustDropRatio
+						mild := prevCtx >= 12000 && float64(u.ContextTokens) < float64(prevCtx)*0.85 && (prevCtx-u.ContextTokens) >= 8000
+						if severe {
+							sig := buildCompactionSignal(CompactionBust, m, i, prevCtx, u.ContextTokens, "")
+							diag.LatestCompaction = &sig
+							diag.CompactionCount++
+							diag.CacheBusts++
+						} else if mild {
+							sig := buildCompactionSignal(CompactionShrink, m, i, prevCtx, u.ContextTokens, "")
+							diag.LatestCompaction = &sig
+							diag.CompactionCount++
+						}
+					}
+					diag.CurrentContextTokens = u.ContextTokens
+					prevCtx = u.ContextTokens
 				}
 			}
 			continue
@@ -341,10 +339,8 @@ func AnalyzeSteps(steps []json.RawMessage, opts AnalyzeOptions) Diagnosis {
 	comp.TotalEstTokens = comp.SystemAndTools + comp.UserPrompts + comp.AssistantText +
 		comp.Thinking + comp.ToolCalls + comp.ToolResults + comp.Other
 	diag.ContextComposition = comp
-	diag.EstimatedCostUSD = totalUSD
-	diag.EstimatedSavedUSD = savedUSD
-	if totalUSD > 0 {
-		diag.ThinkingBurnSharePct = math.Min(100, math.Max(0, math.Round((thinkingUSD/totalUSD)*1000)/10))
+	if diag.EstimatedCostUSD > 0 {
+		diag.ThinkingBurnSharePct = math.Min(100, math.Max(0, math.Round((thinkingUSD/diag.EstimatedCostUSD)*1000)/10))
 	}
 
 	denom := diag.CachedTokensTotal + diag.UncachedInputTokensTotal + diag.CacheCreationTokensTotal
@@ -552,7 +548,7 @@ func selectContextOwnerMaps(steps []map[string]any, truncated bool, conversation
 		}
 		tUpper := normalizeStepType(strField(step, "type"))
 		rLower := strings.ToLower(strField(step, "role"))
-		if tUpper != "PLANNER_RESPONSE" && rLower != "assistant" && tUpper != "ASSISTANT" {
+		if !isAssistantStep(tUpper, rLower) {
 			continue
 		}
 		if !IsContextWorker(step) {

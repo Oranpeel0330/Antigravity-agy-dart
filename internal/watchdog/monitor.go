@@ -102,6 +102,7 @@ type KeepaliveSnapshot struct {
 	ConversationID   identity.ConvID `json:"conversationId"`
 	Enabled          bool            `json:"enabled"`
 	UsedCount        int             `json:"usedCount"`
+	ColdMissTripped  bool            `json:"coldMissTripped,omitempty"`
 	MaxCount         int             `json:"maxCount"`
 	IntervalSec      int             `json:"intervalSec"`
 	IsCustomOverride bool            `json:"isCustomOverride"`
@@ -200,7 +201,6 @@ type Monitor struct {
 	desktopOver          *bool
 	globalKAMax          *int
 	globalKASet          bool
-	coldTripGlobal       bool
 }
 
 func New(deps Deps) *Monitor {
@@ -387,9 +387,9 @@ func (m *Monitor) KeepaliveInfo(convID identity.ConvID) KeepaliveSnapshot {
 			hasOverride = ks.Enabled != nil || ks.MaxCount != nil || ks.IntervalSec != nil
 		}
 	}
-	usedCount := 0
+	var ka keepalive.State
 	if cm, ok := m.convMem[targetConv]; ok {
-		usedCount = cm.Keepalive.UsedCount
+		ka = cm.Keepalive
 	}
 	if st, ok := m.lastStatus.Sessions[targetConv]; ok && st.IsSubagent {
 		isSubagent = true
@@ -423,7 +423,8 @@ func (m *Monitor) KeepaliveInfo(convID identity.ConvID) KeepaliveSnapshot {
 	return KeepaliveSnapshot{
 		ConversationID:   targetConv,
 		Enabled:          policy.Enabled,
-		UsedCount:        usedCount,
+		UsedCount:        ka.UsedCount,
+		ColdMissTripped:  ka.ColdMissTripped,
 		MaxCount:         policy.MaxCount,
 		IntervalSec:      intervalSec,
 		IsCustomOverride: !isSubagent && hasOverride,
@@ -683,16 +684,22 @@ func (m *Monitor) observe(
 				m.mu.RUnlock()
 			}
 			m.mu.RLock()
-			o.ColdMissTripped = m.coldTripGlobal
 			distilled := false
+			checkReply := false
 			if cm, ok := m.convMem[cid]; ok {
 				distilled = cm.Distilled
+				checkReply = cm.Keepalive.PendingAck && l.IdleAnchorTs >= cm.Keepalive.LastSentTs && l.UpdatedTs != cm.LastLeaseUpdatedTs
 			}
 			m.mu.RUnlock()
 
 			needDistill := m.deps.Distiller != nil && !distilled
 			needKeepaliveSummary := false
 			if !l.IsSubagent && l.Subphase == "stopped" {
+				// Inspect a newly stopped keepalive once. The pre-send guard
+				// retries if the planner had not been flushed at Stop.
+				if checkReply {
+					m.evaluateShortCliffGuard(cid, l.TranscriptPath, l.IdleAnchorTs, nowWall, false)
+				}
 				var convEnabled *bool
 				var convMax *int
 				if o.KeepaliveConv != nil {
@@ -734,20 +741,31 @@ func (m *Monitor) observe(
 
 				m.mu.Lock()
 				mem := m.getOrCreateMemLocked(cid)
-				if size > mem.LastStatSize || mtimeMs > mem.LastStatMtimeMs {
-					if mem.LastStatSize >= 0 || mem.LastStatMtimeMs > 0 {
+				samePath := mem.TranscriptPath == txPath
+				if !samePath || size != mem.LastStatSize || mtimeMs != mem.LastStatMtimeMs {
+					if samePath && (size > mem.LastStatSize || mtimeMs > mem.LastStatMtimeMs) {
 						o.TranscriptGrowing = true
 						mem.LastTranscriptGrowthTs = nowWall
+						mem.LastNotifyKey = "" // Keep the time-based cooldown across growth.
 					} else if mtimeMs > 0 {
 						mem.LastTranscriptGrowthTs = mtimeMs
 					}
+					mem.TranscriptPath = txPath
 					mem.LastStatSize = size
 					mem.LastStatMtimeMs = mtimeMs
 				}
+				if !samePath || size == 0 {
+					mem.LastInspectedSize = -1
+					mem.LastTerminal = false
+					mem.LastHasAssistantSteps = false
+					mem.LastAssistantTs = 0
+				}
 				needTail := size > 0 && (size != mem.LastInspectedSize || mtimeMs != mem.LastInspectedMtimeMs)
+				var assistantTs int64
 				if !needTail {
 					o.Terminal = mem.LastTerminal
 					o.HasAssistantSteps = mem.LastHasAssistantSteps
+					assistantTs = mem.LastAssistantTs
 				}
 				sleepGrace := mem.SleepGraceMs
 				growthTs := mem.LastTranscriptGrowthTs
@@ -757,23 +775,25 @@ func (m *Monitor) observe(
 				o.LeaseObs.TranscriptGrowthTs = growthTs
 
 				if needTail {
-					if absPath, absErr := pathutil.Resolve("", txPath); absErr == nil {
-						if tail, tailErr := transcript.ReadTail(absPath, 0); tailErr == nil {
-							o.Terminal = tail.Terminal
-							o.HasAssistantSteps = len(tail.Steps) > 0
-							if !tail.LastGrowth.IsZero() && tail.LastGrowth.UnixMilli() > o.LeaseObs.TranscriptGrowthTs {
-								o.LeaseObs.TranscriptGrowthTs = tail.LastGrowth.UnixMilli()
-							}
-							m.mu.Lock()
-							mem := m.getOrCreateMemLocked(cid)
-							mem.LastInspectedSize = size
-							mem.LastInspectedMtimeMs = mtimeMs
-							mem.LastTerminal = tail.Terminal
-							mem.LastHasAssistantSteps = len(tail.Steps) > 0
-							m.mu.Unlock()
-						}
+					if tail, err := m.readTail(txPath, 0); err == nil {
+						o.Terminal = tail.Terminal
+						o.HasAssistantSteps = tail.HasAssistantSteps
+						assistantTs = tail.LastAssistantAt.UnixMilli()
+						o.LeaseObs.TranscriptGrowthTs = max(growthTs, tail.LastGrowth.UnixMilli())
+						m.mu.Lock()
+						mem := m.getOrCreateMemLocked(cid)
+						mem.LastInspectedSize = size
+						mem.LastInspectedMtimeMs = mtimeMs
+						mem.LastTerminal = tail.Terminal
+						mem.LastHasAssistantSteps = tail.HasAssistantSteps
+						mem.LastAssistantTs = assistantTs
+						m.mu.Unlock()
 					}
 				}
+				// An undated primary response rules out abandonment but cannot
+				// establish that the current turn has already finished.
+				o.HasAssistantSteps = o.HasAssistantSteps && (assistantTs <= 0 || assistantTs >= l.StartedTs)
+				o.Terminal = o.Terminal && assistantTs > 0 && assistantTs >= l.StartedTs
 			}
 		} else {
 			m.mu.RLock()
@@ -787,6 +807,15 @@ func (m *Monitor) observe(
 		out[cid] = o
 	}
 	return out
+}
+
+func (m *Monitor) readTail(path string, maxBytes int64) (transcript.Tail, error) {
+	abs, err := pathutil.Resolve("", path)
+	if err != nil {
+		return transcript.Tail{}, err
+	}
+	m.tailReadCount.Add(1)
+	return m.readTailFn(abs, maxBytes)
 }
 
 func (m *Monitor) apply(ctx context.Context, acts []action, nowWall int64) {
@@ -964,17 +993,32 @@ func (m *Monitor) evaluateShortCliffGuard(convID identity.ConvID, transcriptPath
 		return res
 	}
 
-	absPath, err := pathutil.Resolve("", txRaw)
-	if err != nil {
-		return shortCliffResult{}
-	}
-	m.tailReadCount.Add(1)
-	tail, err := m.readTailFn(absPath, 131072)
+	tail, err := m.readTail(txRaw, 131072)
 	if err != nil || len(tail.Steps) == 0 {
 		return remember(shortCliffResult{})
 	}
-	postCompact := transcript.InspectLatestTurn(tail.Steps).HasCompactionAfterLastPlanner
-	return remember(shortCliffResult{postCompact: postCompact})
+	info := transcript.InspectLatestTurn(tail.Steps)
+	if info.KeepaliveCacheRead != nil {
+		m.recordKeepaliveRead(convID, idleAnchorTs, info.KeepalivePlannerAt, *info.KeepaliveCacheRead)
+	}
+	return remember(shortCliffResult{postCompact: info.HasCompactionAfterLastPlanner})
+}
+
+// Match explicit cache usage to this conversation's latest successful dispatch.
+// An absent counter or an older planner cannot establish a cold miss.
+func (m *Monitor) recordKeepaliveRead(cid identity.ConvID, anchor int64, at time.Time, tokens int) {
+	m.mu.Lock()
+	st := m.getOrCreateMemLocked(cid)
+	ka := &st.Keepalive
+	if !ka.PendingAck || ka.InFlight || ka.LastSentTs <= 0 ||
+		at.UnixMilli() < ka.LastSentTs || at.UnixMilli() > anchor+5_000 {
+		m.mu.Unlock()
+		return
+	}
+	ka.PendingAck = false
+	ka.ColdMissTripped = ka.ColdMissTripped || tokens == 0
+	m.mu.Unlock()
+	m.saveKeepaliveState()
 }
 
 func (m *Monitor) clearCompactedContext(ctx context.Context, convID identity.ConvID, cur lease.Lease) {
@@ -1058,6 +1102,10 @@ func (m *Monitor) applyKeepalive(ctx context.Context, a fireKeepalive, nowWall i
 
 	m.mu.Lock()
 	st := m.getOrCreateMemLocked(a.Conv)
+	if !a.Manual && st.Keepalive.ColdMissTripped {
+		m.mu.Unlock()
+		return nil
+	}
 	if st.Keepalive.InFlight || (!a.Manual && st.Keepalive.LastIdleAnchorTs == a.Anchor) {
 		m.mu.Unlock()
 		return errors.New("watchdog: keepalive already in flight or claimed for anchor")
@@ -1308,6 +1356,7 @@ func (m *Monitor) Act(ctx context.Context, a UserAction) (ActionResult, error) {
 		if cm, ok := m.convMem[targetConv]; ok {
 			cm.Keepalive.UsedCount = 0
 			cm.Keepalive.PendingAck = false
+			cm.Keepalive.ColdMissTripped = false
 			cm.Keepalive.LastIdleAnchorTs = 0
 		}
 		m.mu.Unlock()
@@ -1394,6 +1443,7 @@ func (m *Monitor) Act(ctx context.Context, a UserAction) (ActionResult, error) {
 			if cm, ok := m.convMem[targetConv]; ok {
 				cm.Keepalive.UsedCount = 0
 				cm.Keepalive.PendingAck = false
+				cm.Keepalive.ColdMissTripped = false
 			}
 		}
 		m.mu.Unlock()
@@ -1513,6 +1563,7 @@ type persistedKeepaliveState struct {
 	LastIdleAnchorTs int64 `json:"lastIdleAnchorTs"`
 	LastSentTs       int64 `json:"lastSentTs"`
 	PendingAck       bool  `json:"pendingAck"`
+	ColdMissTripped  bool  `json:"coldMissTripped,omitempty"`
 }
 
 func (m *Monitor) keepaliveStatePath() string {
@@ -1547,7 +1598,7 @@ func (m *Monitor) loadKeepaliveState() {
 	}
 	m.mu.Lock()
 	for cid, ks := range loaded {
-		if cid == "" || (ks.UsedCount == 0 && ks.LastIdleAnchorTs == 0 && ks.LastSentTs == 0 && !ks.PendingAck) {
+		if cid == "" || ks == (persistedKeepaliveState{}) {
 			continue
 		}
 		st := m.getOrCreateMemLocked(cid)
@@ -1555,6 +1606,7 @@ func (m *Monitor) loadKeepaliveState() {
 		st.Keepalive.LastIdleAnchorTs = ks.LastIdleAnchorTs
 		st.Keepalive.LastSentTs = ks.LastSentTs
 		st.Keepalive.PendingAck = ks.PendingAck
+		st.Keepalive.ColdMissTripped = ks.ColdMissTripped
 	}
 	m.mu.Unlock()
 }
@@ -1571,14 +1623,15 @@ func (m *Monitor) saveKeepaliveState() {
 	snap := make(map[identity.ConvID]persistedKeepaliveState)
 	for cid, st := range m.convMem {
 		ka := st.Keepalive
-		if ka.UsedCount == 0 && ka.LastIdleAnchorTs == 0 && ka.LastSentTs == 0 && !ka.PendingAck {
-			continue
-		}
-		snap[cid] = persistedKeepaliveState{
+		ks := persistedKeepaliveState{
 			UsedCount:        ka.UsedCount,
 			LastIdleAnchorTs: ka.LastIdleAnchorTs,
 			LastSentTs:       ka.LastSentTs,
 			PendingAck:       ka.PendingAck,
+			ColdMissTripped:  ka.ColdMissTripped,
+		}
+		if ks != (persistedKeepaliveState{}) {
+			snap[cid] = ks
 		}
 	}
 	m.mu.RUnlock()

@@ -15,8 +15,8 @@ func Alive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	// Do not truncate oversized lock-file PIDs or infer death from probe errors.
+	return pid > 1<<31-1 || !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
 
 func SystemBinary(name string) (string, error) {

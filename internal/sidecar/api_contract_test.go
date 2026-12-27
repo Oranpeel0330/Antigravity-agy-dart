@@ -364,7 +364,11 @@ func TestAPIContractCharacterizationAllRoutes(t *testing.T) {
 	})
 	assertNonNullArray(t, "/api/island-state", islandObj, "sessions")
 
-	// Mutate routes (17)
+	// Mutate routes. A missing confirmation must never trigger a copy.
+	if status, obj, _ := h.doJSON(t, ModeStandalone, "POST", "/api/memory-migrate", "{}"); status != http.StatusBadRequest {
+		t.Fatalf("memory migration without confirmation: %d %v", status, obj)
+	}
+	covered["/api/memory-migrate"] = true
 	searchObj := checkRoute("POST", "/api/search", `{"query":"contractMatchAlpha","conversationId":"conv-contract-1"}`, []string{
 		"ok", "hits", "totalMatches", "returned", "offset", "limit", "hasTruncatedSnippets", "truncatedHits",
 	})

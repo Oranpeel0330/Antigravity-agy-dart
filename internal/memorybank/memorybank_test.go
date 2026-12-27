@@ -306,11 +306,66 @@ func TestConsolidatePreservesHeadingsAndSkipsFences(t *testing.T) {
 	}
 }
 
+func TestLiveOwnerNeverExpires(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	b, err := New(dir, WithClock(func() time.Time { return now }), WithLockTimeout(20*time.Millisecond), WithAliveFunc(func(int) bool { return true }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, LockFilename)
+	for _, pid := range []int{os.Getpid(), 123} {
+		raw, _ := json.Marshal(lockPayload{PID: pid, Token: "live", AcquiredAt: 1})
+		if err := os.WriteFile(p, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		release, err := b.acquireLock()
+		if err == nil {
+			release()
+		}
+		got, readErr := os.ReadFile(p)
+		if !errors.Is(err, ErrLockTimeout) || readErr != nil || string(got) != string(raw) {
+			t.Errorf("live owner %d displaced: err=%v got=%q", pid, err, got)
+		}
+	}
+}
+
+func TestUnknownMemoryLockNeverExpires(t *testing.T) {
+	dir := t.TempDir()
+	b, err := New(dir, WithLockTimeout(20*time.Millisecond), WithAliveFunc(func(int) bool { return false }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, LockFilename)
+	for _, raw := range []string{"", `{"acquiredAt":1}`, `{"pid":123,"acquiredAt":1,"token":[]}`} {
+		if err := os.WriteFile(p, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		old := time.Unix(1, 0)
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+		if release, err := b.acquireLock(); !errors.Is(err, ErrLockTimeout) {
+			if release != nil {
+				release()
+			}
+			t.Fatalf("expected bounded refusal for %q, got %v", raw, err)
+		}
+		if got, err := os.ReadFile(p); err != nil || string(got) != raw {
+			t.Fatalf("lock changed: %q, %v", got, err)
+		}
+	}
+}
+
 func TestTryAcquireReclaimGuardRespectsFreshPayloadTimestamp(t *testing.T) {
 	guardPath := filepath.Join(t.TempDir(), reclaimLockFile)
+	bank, err := New(filepath.Dir(guardPath), WithAliveFunc(func(pid int) bool { return pid != 99999999 }))
+	if err != nil {
+		t.Fatal(err)
+	}
 	now := time.Unix(1_700_000_000, 0)
 	freshPayload, _ := json.Marshal(lockPayload{
-		PID:        os.Getpid(),
+		PID:        99999999,
 		Token:      "fresh-token",
 		AcquiredAt: now.Add(-1 * time.Second).UnixMilli(),
 	})
@@ -321,7 +376,7 @@ func TestTryAcquireReclaimGuardRespectsFreshPayloadTimestamp(t *testing.T) {
 	if err := os.Chtimes(guardPath, oldMod, oldMod); err != nil {
 		t.Fatal(err)
 	}
-	if tryAcquireReclaimGuard(guardPath, now, "challenger") {
+	if _, ok := bank.tryAcquireReclaimGuard(guardPath, now, "challenger"); ok {
 		t.Fatalf("expected fresh JSON payload timestamp to prevent reclaim despite old mtime")
 	}
 
@@ -333,7 +388,20 @@ func TestTryAcquireReclaimGuardRespectsFreshPayloadTimestamp(t *testing.T) {
 	if err := os.WriteFile(guardPath, stalePayload, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !tryAcquireReclaimGuard(guardPath, now, "winner") {
+	if _, ok := bank.tryAcquireReclaimGuard(guardPath, now, "challenger"); ok {
+		t.Error("age alone displaced a live reclamation guard")
+	}
+	// A missing owner is not proof of process death.
+	if err := os.WriteFile(guardPath, []byte(`{"acquiredAt":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := bank.tryAcquireReclaimGuard(guardPath, now, "challenger"); ok {
+		t.Error("reclaimed a guard with an unknown owner")
+	}
+	if err := os.WriteFile(guardPath, []byte(`{"pid":99999999,"acquiredAt":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := bank.tryAcquireReclaimGuard(guardPath, now, "winner"); !ok {
 		t.Fatalf("expected stale JSON payload to be atomically reclaimed")
 	}
 	raw, err := os.ReadFile(guardPath)
@@ -410,7 +478,7 @@ func TestB1LockTOCTOUAndSymlinkEscapeSafety(t *testing.T) {
 func TestTryReclaimStaleLockChecksOwnershipAndGuard(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Unix(1_700_000_000, 0)
-	bank, err := New(dir, WithClock(func() time.Time { return now }), WithStaleLockAge(5*time.Second))
+	bank, err := New(dir, WithClock(func() time.Time { return now }), WithAliveFunc(func(int) bool { return false }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +486,7 @@ func TestTryReclaimStaleLockChecksOwnershipAndGuard(t *testing.T) {
 	guardPath := filepath.Join(dir, reclaimLockFile)
 
 	// Guard replaced by another owner must not be deleted by guardOwned check.
-	info, ok := tryAcquireReclaimGuardWithInfo(guardPath, now, "owner-a")
+	info, ok := bank.tryAcquireReclaimGuard(guardPath, now, "owner-a")
 	if !ok {
 		t.Fatal("failed to acquire guard")
 	}
@@ -437,7 +505,14 @@ func TestTryReclaimStaleLockChecksOwnershipAndGuard(t *testing.T) {
 	}
 
 	// Lock replaced by newer owner before reclaim must not be reclaimed, and owner-b's guard must remain.
-	staleSnap := lockSnapshot{payload: lockPayload{PID: os.Getpid(), Token: "stale-0", AcquiredAt: now.Add(-10 * time.Second).UnixMilli()}}
+	staleRaw, _ := json.Marshal(lockPayload{PID: 999999, Token: "stale-0", AcquiredAt: now.Add(-10 * time.Second).UnixMilli()})
+	if err := os.WriteFile(lockPath, staleRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	staleSnap, err := readLockSnapshot(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	newLock, _ := json.Marshal(lockPayload{PID: os.Getpid(), Token: "fresh-1", AcquiredAt: now.UnixMilli()})
 	if err := os.WriteFile(lockPath, newLock, 0o600); err != nil {
 		t.Fatal(err)
@@ -458,7 +533,6 @@ func TestTryReclaimStaleLockChecksOwnershipAndGuard(t *testing.T) {
 	}
 
 	// Matching stale lock is reclaimed and its own guard is removed.
-	staleRaw, _ := json.Marshal(staleSnap.payload)
 	if err := os.WriteFile(lockPath, staleRaw, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -473,7 +547,7 @@ func TestTryReclaimStaleLockChecksOwnershipAndGuard(t *testing.T) {
 	}
 
 	// Post-rename identity mismatch helper check.
-	if sameLockIdentity(staleSnap, gotSnap, nil) {
-		t.Fatal("sameLockIdentity must reject mismatched tokens")
+	if staleSnap.Matches(gotSnap.Snapshot) {
+		t.Fatal("a lock snapshot must reject a mismatched token")
 	}
 }

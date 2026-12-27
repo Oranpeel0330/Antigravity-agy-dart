@@ -1,14 +1,16 @@
-## agy-dart v2.0.0-beta.3
+## agy-dart v2.0.0-beta.5
 
 ### 本次更新了什么
 
-- 修复反重力桌面版查询会话元数据时返回 HTTP 500 的问题。面板和桌面版 SDK 都能读到会话所属的项目。
-- 手动和自动保活都会重新核对会话状态。已知会话正在运行、取消中、已终止、已归档或属于子智能体时，Dart 不发送保活消息。查询临时失败且本机也无法确认主会话身份时，Dart 暂缓发送。
-- 交接简报仍只展示部分限制。需要核对更多限制时，请用 `ctx_resume` 返回的引用在 `ctx_search` 逐页查看。涉及写入权限和具体操作细节时，请核对原始指令。
+- 灵动岛开启自动跟随后，切换到另一段对话即可更新标题、状态和上下文用量，无需先发消息。手动锁定仍会保留指定对话。
+- 恢复上下文时，允许修改某个文件会保留“禁止推送”等独立限制，也能识别先写文件名再说明追加范围的指令。遇到歧义会提示核对原文。
+- 大日志只索引了部分内容时会明确提示，并优先保留关键错误。手动和自动刷新额度时，面板会标明旧快照的实际获取时间。
+- 会话恢复和搜索会核对工作区归属，减少跨工作区混入的记录。后台任务的迟到回执也不会再覆盖新一轮工具的运行状态。
+- 面板发现旧版工作区记忆时会显示新旧路径。点击“迁移记忆”后，插件复制并校验文件，保留旧目录。目标目录已有内容时会提示手动合并。
 
 ### 怎么更新
 
-这是自愿试用版。继续使用 [v1.22.17 正式版](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v1.22.17) 的用户无需操作，自动更新不会切到 Beta。
+这是自愿试用版。使用下方安装命令前，请确认 [Beta.5 预发布页](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.0-beta.5) 已提供对应系统的安装包。继续使用 [v1.22.17 正式版](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v1.22.17) 的用户无需操作，自动更新不会切到 Beta。
 
 **建议先在测试项目试用。** 下载对应系统的 `agy-dart-系统-架构` 文件，用 `SHA256SUMS.txt` 核对 SHA-256。Windows 文件带 `.exe`，macOS 和 Linux 请先用 `chmod +x` 添加执行权限。在项目目录运行所下载的程序并传入 `install --project`，试用结束运行 `uninstall --project`。如果宿主优先加载全局同名插件，请核对实际加载版本。
 
@@ -17,29 +19,30 @@
 Windows PowerShell
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.3/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.5/install.ps1 | iex
 ```
 
 macOS / Linux
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.3/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.5/install.sh | sh
 ```
 
 ### English Summary
 
-- Fix HTTP 500 errors when Antigravity Desktop looks up conversation metadata. The dashboard and desktop SDK can both read the project ID.
-- Recheck the conversation before manual and automatic keepalives. If the lookup fails and local records cannot confirm the primary conversation, Dart defers the message.
-- This is an opt-in preview. Stable users stay on v1.22.17. Back up the global plugin and settings before switching.
+- The Dynamic Island follows conversation switches without requiring a new message. Pinned windows stay on the selected conversation.
+- Handoffs retain independent restrictions and respect workspace boundaries. Large logs flag partial indexing, and stale quota snapshots show their original fetch time.
+- The dashboard offers a verified copy of older workspace memories and keeps the originals. Background tool results no longer overwrite a newer turn.
+- This preview is opt-in. Stable users stay on v1.22.17.
 
 <details>
 <summary>技术细节与验证 / Technical Details & Verification</summary>
 
-桌面服务只监听 IPv4 时，Dart 现在会在同一超时内尝试经过校验的本机回环地址。Dart 同时识别桌面服务和 Agent API 的响应格式，并为原有面板客户端保留顶层字段。
+Windows 版 Antigravity Desktop 2.43.1 上已实测候选版的灵动岛对话切换。自动跟随依赖宿主写入查看记录。若宿主没有提供这类记录，插件会根据用户轮次和可用的会话状态选择对话。
 
-在 Windows 反重力桌面版 2.43.1 上，用包含此修复的候选版交替查询两个测试项目的会话，三次请求均从 HTTP 500 恢复到 200。SDK 返回的会话与项目对应正确，恢复记录和交接正文与升级前一致。
+隔离回归覆盖连续三轮上下文压缩、跨工作区查询、日志截断、额度缓存和记忆迁移。灵动岛测试覆盖同时打开跟随与锁定窗口，以及宿主分两次写入切换记录的情况。
 
-用已有的桌面版测试快照离线回放日常使用及三轮自然压缩后的恢复流程。`ctx_resume` 与 `ctx_search` 分别找回 10、16、17、18 条限制，逐条与 Beta.2 相同。保活测试使用模拟宿主。
+文件锁在无法确认持有进程已经退出时会保留。检查结果支持含冒号的任务名，安装器遇到无法安全改写的 DSH 配置会停止写入。显式设置 `memoryDir` 时，插件继续使用指定目录，跳过默认路径的迁移提示。
 
 旧版 `compare`、`session`、`audit session` 和部分旧记忆命令会给出迁移提示并返回非零退出码。依赖 `ctx_doctor` 旧版 Node 指标的脚本需要核对字段。Windows 原生 C Hook 是可选组件，本次预编译包采用内置 Go Hook。
 

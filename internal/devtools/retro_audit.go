@@ -1289,18 +1289,16 @@ func readSafetyAuditStateReadOnly(safetyStatePath, homeDir string, windowStartMs
 	return res
 }
 
-func readWorkspacePitfallAnchors(workspace, memoryDir string, snap config.Snapshot) []string {
+func readWorkspacePitfallAnchors(workspace, home, memoryDir string, snap config.Snapshot) []string {
 	memRoot := strings.TrimSpace(memoryDir)
 	if memRoot == "" {
 		memRoot = strings.TrimSpace(snap.MemoryDir)
 	}
-	if memRoot == "" && workspace != "" {
-		memRoot = filepath.Join(workspace, ".agy-dart", "memory")
-	}
-	if memRoot == "" {
+	bank, err := memorybank.ForWorkspace(workspace, home, memRoot)
+	if err != nil {
 		return []string{}
 	}
-	pitfallsPath := filepath.Join(memRoot, memorybank.TopicsDirname, "pitfalls.md")
+	pitfallsPath := filepath.Join(string(bank.Root()), memorybank.TopicsDirname, "pitfalls.md")
 	lst, err := os.Lstat(pitfallsPath)
 	if err != nil || lst.Mode()&os.ModeSymlink != 0 || !lst.Mode().IsRegular() || lst.Size() > 512*1024 {
 		return []string{}

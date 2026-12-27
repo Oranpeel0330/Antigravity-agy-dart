@@ -116,6 +116,44 @@ func TestAgentsHiddenDirExceptionAndReload(t *testing.T) {
 	}
 }
 
+func TestTrailingGlobstarAndNegatedDescendants(t *testing.T) {
+	root := t.TempDir()
+	for _, tc := range []struct {
+		patterns string
+		ignored  []string
+		visible  []string
+	}{
+		{"foo/**\n!foo/keep\n!foo/sub/keep\n",
+			[]string{"foo/drop", "foo/sub/", "foo/sub/keep"},
+			[]string{"foo/", "foo/keep", "other/foo/drop"}},
+		{"foo/**\n!foo/sub/\n!foo/sub/keep\n",
+			[]string{"foo/keep", "foo/sub/drop"},
+			[]string{"foo/", "foo/sub/", "foo/sub/keep"}},
+		{"foo/\n!foo/**\n",
+			[]string{"foo/", "foo/keep", "foo/sub/keep"}, nil},
+		{"foo/**/\n",
+			[]string{"foo/sub/", "foo/sub/keep"},
+			[]string{"foo/", "foo/keep"}},
+		{"**/foo/**\n!**/foo/keep\n",
+			[]string{"foo/drop", "other/foo/drop"},
+			[]string{"other/foo/", "foo/keep", "other/foo/keep"}},
+		{"foo/**\n!foo/**\nfoo/drop\n",
+			[]string{"foo/drop"}, []string{"foo/keep", "foo/sub/keep"}},
+	} {
+		if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(tc.patterns), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m := Load(root, ProfileWalk)
+		for want, paths := range map[bool][]string{true: tc.ignored, false: tc.visible} {
+			for _, p := range paths {
+				if got := m.Ignored(p, strings.HasSuffix(p, "/")); got != want {
+					t.Errorf("rules %q: Ignored(%q) = %v, want %v", tc.patterns, p, got, want)
+				}
+			}
+		}
+	}
+}
+
 func TestLoadForDirAndSizeCap(t *testing.T) {
 	root := t.TempDir()
 	sub := filepath.Join(root, "pkg")
@@ -166,6 +204,10 @@ func TestGlobMatchEdgeCases(t *testing.T) {
 		{"a/**/b/**/c", "a/b/c", true},
 		{"a/**/b/**/c", "a/x/y/b/z/c", true},
 		{"a/**/b/**/c", "a/x/y/c", false},
+		{"foo/**", "foo", false},
+		{"foo/**", "foo/child", true},
+		{"**/foo/**", "nested/foo", false},
+		{"**/foo/**", "nested/foo/deeper/file", true},
 		{"src/?at.go", "src/cat.go", true},
 		{"src/?at.go", "src/at.go", false},
 		{"*.go", "main.go", true},

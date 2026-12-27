@@ -700,17 +700,11 @@ func isCtxResumeSuccessStep(step map[string]any) bool {
 }
 
 func isPrimaryTurnStep(step map[string]any) bool {
-	if IsContextWorker(step) {
-		return false
-	}
-	t := normalizeStepType(strField(step, "type"))
-	if t == "PLANNER_RESPONSE" {
-		return true
-	}
-	if strings.EqualFold(strField(step, "role"), "assistant") || t == "ASSISTANT" {
-		return true
-	}
-	return false
+	return !IsContextWorker(step) && isAssistantStep(normalizeStepType(strField(step, "type")), strField(step, "role"))
+}
+
+func isAssistantStep(kind, role string) bool {
+	return kind == "PLANNER_RESPONSE" || kind == "ASSISTANT" || strings.EqualFold(role, "assistant")
 }
 
 // IsSubagentStepMap reports whether a parsed transcript step belongs to a subagent.
@@ -722,7 +716,7 @@ func hasSwarmWorkerMarker(bag map[string]any) bool {
 	if bag == nil {
 		return false
 	}
-	for _, k := range []string{"isSwarmWorker", "is_swarm_worker", "swarmWorker"} {
+	for _, k := range []string{"isSwarmWorker", "is_swarm_worker", "swarmWorker", "isContextWorker", "is_context_worker"} {
 		if b, _ := bag[k].(bool); b {
 			return true
 		}

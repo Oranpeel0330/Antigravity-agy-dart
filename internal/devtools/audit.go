@@ -1105,14 +1105,11 @@ func AuditMemory(_ context.Context, env config.Env, opts MemoryAuditOptions) (Me
 		}
 	}
 
+	snap = config.LoadWithWorkspace(env, wsDir)
 	memDir := strings.TrimSpace(opts.MemoryDir)
 	if memDir == "" {
 		memDir = strings.TrimSpace(snap.MemoryDir)
 	}
-	if memDir == "" && wsDir != "" {
-		memDir = filepath.Join(wsDir, ".agy-dart", "memory")
-	}
-
 	var bankOpts []memorybank.Option
 	if snap.MemoryMaxIndexLines > 0 {
 		bankOpts = append(bankOpts, memorybank.WithMaxIndexLines(snap.MemoryMaxIndexLines))
@@ -1120,7 +1117,7 @@ func AuditMemory(_ context.Context, env config.Env, opts MemoryAuditOptions) (Me
 	if snap.MemoryMaxTopicBytes > 0 {
 		bankOpts = append(bankOpts, memorybank.WithMaxTopicBytes(snap.MemoryMaxTopicBytes))
 	}
-	bank, err := memorybank.New(memDir, bankOpts...)
+	bank, err := memorybank.ForWorkspace(wsDir, env.Home(), memDir, bankOpts...)
 	if err != nil {
 		return MemoryAuditReport{}, err
 	}

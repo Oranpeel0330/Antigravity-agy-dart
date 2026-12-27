@@ -1,6 +1,7 @@
 package store
 
 import (
+	"agy-dart/internal/identity"
 	"agy-dart/internal/lease"
 	"encoding/json"
 	"fmt"
@@ -38,6 +39,9 @@ func TestFamilyProjectsAllFilesBeforeClipping(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, sid := range []string{"root", "child"} {
+		if err := SetMeta(db.Q, KeySessionWorkspace(identity.ConvID(sid)), SessionWorkspace{Workspace: workspace}); err != nil {
+			t.Fatal(err)
+		}
 		entries := []ModifiedFileEntry{{Path: "shared.ts"}}
 		for j := 0; j < 24; j++ {
 			entries = append(entries, ModifiedFileEntry{Path: fmt.Sprintf("%s-%d.ts", sid, j), UpdatedAt: fmt.Sprintf("2026-01-12T12:30:%02dZ", j*2+i)})

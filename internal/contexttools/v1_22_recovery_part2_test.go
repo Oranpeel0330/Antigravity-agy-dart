@@ -147,7 +147,7 @@ func TestAutoCompactionTokenDropRecoveryAndControls(t *testing.T) {
 			}
 			d1 := Deps{
 				Store:                    func() (*store.DB, error) { return db1, nil },
-				Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+				Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: base, CwdDir: ws},
 				BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 				DisableDefaultBrainRoots: true,
 			}
@@ -209,7 +209,7 @@ func TestAutoCompactionTokenDropRecoveryAndControls(t *testing.T) {
 			defer db2.Close()
 			d2 := Deps{
 				Store:                    func() (*store.DB, error) { return db2, nil },
-				Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+				Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: base, CwdDir: ws},
 				BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 				DisableDefaultBrainRoots: true,
 			}
@@ -286,7 +286,7 @@ func TestAutoCompactionTokenDropRecoveryAndControls(t *testing.T) {
 			defer db.Close()
 			d := Deps{
 				Store:                    func() (*store.DB, error) { return db, nil },
-				Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+				Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: base, CwdDir: ws},
 				BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 				DisableDefaultBrainRoots: true,
 			}
@@ -387,7 +387,7 @@ func TestSubagentMultipleDeliveriesAndMetadataRejection(t *testing.T) {
 
 	d := Deps{
 		Store:                    func() (*store.DB, error) { return db, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: base, CwdDir: ws},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 		DisableDefaultBrainRoots: true,
 	}
@@ -485,7 +485,7 @@ func TestValidFileNotFoundPrefixWithSuccessTrue(t *testing.T) {
 
 	d := Deps{
 		Store:                    func() (*store.DB, error) { return db, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: base, CwdDir: ws},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 		DisableDefaultBrainRoots: true,
 	}
@@ -598,7 +598,7 @@ func TestParallelIDLessReadSlicesReverseOrderAndStringifiedRanges(t *testing.T) 
 
 	d := Deps{
 		Store:                    func() (*store.DB, error) { return db, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: base, CwdDir: ws},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 		DisableDefaultBrainRoots: true,
 	}
@@ -701,7 +701,7 @@ func TestUTF16ReadSlicesEncodingSuffixRecovery(t *testing.T) {
 	}
 	d1 := Deps{
 		Store:                    func() (*store.DB, error) { return db1, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: base, CwdDir: ws},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 		DisableDefaultBrainRoots: true,
 	}
@@ -733,7 +733,7 @@ func TestUTF16ReadSlicesEncodingSuffixRecovery(t *testing.T) {
 	defer db2.Close()
 	d2 := Deps{
 		Store:                    func() (*store.DB, error) { return db2, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: base, CwdDir: ws},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 		DisableDefaultBrainRoots: true,
 	}
@@ -812,7 +812,7 @@ func TestNodeV1224ReportHandleUpgradeCompat(t *testing.T) {
 
 	d := Deps{
 		Store:                    func() (*store.DB, error) { return db, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: base, CwdDir: ws},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 		DisableDefaultBrainRoots: true,
 	}
@@ -904,7 +904,7 @@ func TestSubagentConflictingParentInvalidatesEvenWithDirectSummary(t *testing.T)
 
 	d := Deps{
 		Store:                    func() (*store.DB, error) { return db, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: base, CwdDir: ws},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 		DisableDefaultBrainRoots: true,
 	}
@@ -992,7 +992,7 @@ func TestSubagentDirectSummaryPlusHostFollowupBothRecovered(t *testing.T) {
 
 	d := Deps{
 		Store:                    func() (*store.DB, error) { return db, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: base, CwdDir: ws},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 		DisableDefaultBrainRoots: true,
 	}

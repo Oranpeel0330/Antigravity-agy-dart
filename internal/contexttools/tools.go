@@ -268,14 +268,8 @@ func (d Deps) resolveSession(c mcp.Call, cr pathutil.ConfirmedRoot, isHostAttrib
 		}
 	}
 
-	directCandidates := []string{argConvID, argSessionID, c.Meta.ConversationID, c.Meta.SessionID}
-	for _, raw := range directCandidates {
-		if cid := identity.SanitizeConvID(raw); cid != "" {
-			directConvID = cid
-			break
-		}
-	}
-
+	// Selection (including a model-supplied session or a root) is never authentication.
+	directConvID = identity.SanitizeConvID(c.Meta.ConversationID)
 	if chosen != "" {
 		return identity.SessionID(chosen), directConvID
 	}
@@ -284,9 +278,6 @@ func (d Deps) resolveSession(c mcp.Call, cr pathutil.ConfirmedRoot, isHostAttrib
 		for _, k := range mcp.SessionEnvKeys() {
 			if v, ok := envRoot.Lookup(k); ok {
 				if cid := identity.SanitizeConvID(v); cid != "" {
-					if directConvID == "" {
-						directConvID = cid
-					}
 					return identity.SessionID(cid), directConvID
 				}
 			}

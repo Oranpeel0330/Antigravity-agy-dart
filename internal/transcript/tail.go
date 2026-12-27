@@ -30,13 +30,15 @@ var preferredTranscriptRelPaths = [][]string{
 }
 
 type Tail struct {
-	Steps            []json.RawMessage
-	Terminal         bool
-	PendingToolCalls []string
-	LastGrowth       time.Time
-	Usage            StepUsage
-	Model            string
-	Truncated        bool
+	Steps             []json.RawMessage
+	HasAssistantSteps bool
+	LastAssistantAt   time.Time // A worker append cannot date a preceding primary response.
+	Terminal          bool
+	PendingToolCalls  []string
+	LastGrowth        time.Time
+	Usage             StepUsage
+	Model             string
+	Truncated         bool
 }
 
 func LocateTranscript(convID identity.ConvID, extraRoots ...pathutil.Abs) (pathutil.Abs, error) {
@@ -139,7 +141,7 @@ func ReadTail(path pathutil.Abs, maxBytes int64) (Tail, error) {
 
 	window := min(st.Size(), max(int64(4096), maxBytes))
 	var steps []json.RawMessage
-	var truncated bool
+	var truncated, hasPrimaryUsage bool
 	for {
 		offset := st.Size() - window
 		start := max(int64(0), offset-1)
@@ -162,7 +164,6 @@ func ReadTail(path pathutil.Abs, maxBytes int64) (Tail, error) {
 		}
 
 		steps = parseJSONLLines(chunk)
-		hasPrimaryUsage := false
 		for _, s := range steps {
 			var m map[string]any
 			if json.Unmarshal(s, &m) != nil || m == nil {
@@ -185,7 +186,7 @@ func ReadTail(path pathutil.Abs, maxBytes int64) (Tail, error) {
 		LastGrowth: st.ModTime(),
 		Truncated:  truncated,
 	}
-	populateTailSummary(&t)
+	populateTailSummary(&t, hasPrimaryUsage)
 	return t, nil
 }
 
@@ -210,39 +211,36 @@ func hasPrimaryPlannerUsageMap(m map[string]any) bool {
 	return isPrimaryTurnStep(m) && extractStepUsageMap(m, "").ContextTokens > 0
 }
 
-func populateTailSummary(t *Tail) {
-	hasPrimaryUsage := false
-	for _, raw := range t.Steps {
-		var m map[string]any
-		if json.Unmarshal(raw, &m) != nil || m == nil {
-			continue
-		}
-		if hasPrimaryPlannerUsageMap(m) {
-			hasPrimaryUsage = true
-			break
-		}
-	}
-
+func populateTailSummary(t *Tail, hasPrimaryUsage bool) {
 	pending := make(map[string]struct{})
 	var order []string
+	var lastAssistantAt string
 	for _, raw := range t.Steps {
 		var m map[string]any
 		if json.Unmarshal(raw, &m) != nil || m == nil {
 			continue
 		}
-		ownsContext := !IsContextWorker(m) || !hasPrimaryUsage
+		worker := IsContextWorker(m)
 		typeUpper := normalizeStepType(strField(m, "type"))
 		role := strings.ToLower(strField(m, "role"))
-		isPlanner := typeUpper == "PLANNER_RESPONSE" || role == "assistant" || typeUpper == "ASSISTANT"
-		stepModel := firstNonEmptyStr(strField(m, "model"), strField(m, "model_name"), strField(mapField(m, "message"), "model"))
-		if ownsContext && isPlanner && stepModel != "" {
-			t.Model = stepModel
-		}
-		if ownsContext && isPlanner {
-			u := extractStepUsageMap(m, firstNonEmptyStr(stepModel, t.Model))
+		isPlanner := isAssistantStep(typeUpper, role)
+		// A complete standalone worker transcript may still supply usage. Worker
+		// steps never own the primary lease or its pending tool IDs.
+		if isPlanner && (!worker || (!hasPrimaryUsage && !t.Truncated)) {
+			t.Model = firstNonEmptyStr(strField(m, "model"), strField(m, "model_name"), strField(mapField(m, "message"), "model"), t.Model)
+			u := extractStepUsageMap(m, t.Model)
 			if u.ContextTokens > 0 || u.OutputTokens > 0 {
 				t.Usage = u
 			}
+		}
+		if worker {
+			t.LastAssistantAt = time.Time{} // File mtime now belongs to the worker.
+			continue
+		}
+		if isPlanner {
+			t.HasAssistantSteps = true
+			t.LastAssistantAt = t.LastGrowth
+			lastAssistantAt = extractStepCreatedAt(m)
 		}
 		if calls, ok := m["tool_calls"].([]any); ok {
 			for _, c := range calls {
@@ -265,11 +263,20 @@ func populateTailSummary(t *Tail) {
 				delete(pending, id)
 			}
 		}
+		isUser := typeUpper == "USER_INPUT" || (role == "user" && typeUpper != "TOOL_RESULT" && typeUpper != "GENERIC")
+		if isUser {
+			t.HasAssistantSteps = false
+			t.LastAssistantAt = time.Time{}
+			lastAssistantAt = ""
+		}
 		if typeUpper == "PLANNER_RESPONSE" && len(pending) == 0 {
 			t.Terminal = true
-		} else if typeUpper == "USER_INPUT" || len(pending) > 0 {
+		} else if isUser || len(pending) > 0 {
 			t.Terminal = false
 		}
+	}
+	if lastAssistantAt != "" {
+		t.LastAssistantAt, _ = time.Parse(time.RFC3339Nano, lastAssistantAt)
 	}
 	for _, id := range order {
 		if _, ok := pending[id]; ok {
@@ -334,26 +341,17 @@ func DetectKeepaliveTurn(steps []json.RawMessage, lastUserInput string) bool {
 	if len(steps) == 0 {
 		return false
 	}
-	lastPlanner := -1
-	parsed := make([]map[string]any, len(steps))
-	for i, raw := range steps {
-		var m map[string]any
-		if json.Unmarshal(raw, &m) == nil && m != nil {
-			parsed[i] = m
-			t := strings.TrimPrefix(strings.ToUpper(strField(m, "type")), "CORTEX_STEP_TYPE_")
-			if t == "PLANNER_RESPONSE" {
-				lastPlanner = i
-			}
-		}
-	}
 	matchedKeepalive := false
 	sawUserStep := false
-	for i := lastPlanner + 1; i < len(parsed); i++ {
-		st := parsed[i]
-		if st == nil {
+	for i := len(steps) - 1; i >= 0; i-- {
+		var st map[string]any
+		if json.Unmarshal(steps[i], &st) != nil || st == nil || IsContextWorker(st) {
 			continue
 		}
-		t := strings.TrimPrefix(strings.ToUpper(strField(st, "type")), "CORTEX_STEP_TYPE_")
+		t := normalizeStepType(strField(st, "type"))
+		if isAssistantStep(t, strField(st, "role")) {
+			break
+		}
 		if t != "USER_INPUT" && t != "SYSTEM_MESSAGE" {
 			continue
 		}
@@ -725,45 +723,31 @@ func inspectPendingIdleMessages(transcriptPath pathutil.Abs, convID identity.Con
 type LatestTurnInfo struct {
 	HasPromptAfterLastPlanner     bool
 	HasCompactionAfterLastPlanner bool
+	KeepaliveCacheRead            *int
+	KeepalivePlannerAt            time.Time
 }
 
-// InspectLatestTurn scans the tail after the last PLANNER_RESPONSE (or from step 0 when
-// the tail contains no planner step) to detect standalone CHECKPOINT or /compact markers
-// that invalidate a pre-compaction IDLE lease.
+// InspectLatestTurn checks the last primary response for an explicit keepalive
+// cache read and detects newer CHECKPOINT or /compact markers.
 func InspectLatestTurn(steps []json.RawMessage) LatestTurnInfo {
-	if len(steps) == 0 {
-		return LatestTurnInfo{}
-	}
-	parsed := make([]map[string]any, len(steps))
-	lastPlannerIdx := -1
-	for i, raw := range steps {
+	var info LatestTurnInfo
+	for i := len(steps) - 1; i >= 0; i-- {
 		var m map[string]any
-		if json.Unmarshal(raw, &m) != nil || m == nil {
-			continue
-		}
-		parsed[i] = m
-	}
-	for i := len(parsed) - 1; i >= 0; i-- {
-		m := parsed[i]
-		if m == nil {
+		if json.Unmarshal(steps[i], &m) != nil || m == nil || IsContextWorker(m) {
 			continue
 		}
 		tUpper := normalizeStepType(strField(m, "type"))
 		rLower := strings.ToLower(strField(m, "role"))
-		if tUpper == "PLANNER_RESPONSE" || rLower == "assistant" || tUpper == "ASSISTANT" {
-			lastPlannerIdx = i
+		if isAssistantStep(tUpper, rLower) {
+			if !info.HasPromptAfterLastPlanner && !stepHasToolCalls(m) && !isAbortedStepMap(m) && DetectKeepaliveTurn(steps[:i], "") {
+				u := extractStepUsageMap(m, "")
+				if u.CacheReadReported {
+					info.KeepaliveCacheRead = &u.CacheReadTokens
+					info.KeepalivePlannerAt, _ = time.Parse(time.RFC3339Nano, extractStepCreatedAt(m))
+				}
+			}
 			break
 		}
-	}
-
-	var info LatestTurnInfo
-	for i := lastPlannerIdx + 1; i < len(parsed); i++ {
-		m := parsed[i]
-		if m == nil {
-			continue
-		}
-		tUpper := normalizeStepType(strField(m, "type"))
-		rLower := strings.ToLower(strField(m, "role"))
 		isToolResult := tUpper == "TOOL_RESULT" || tUpper == "GENERIC" ||
 			m["tool_call_id"] != nil || m["toolCallId"] != nil || m["call_id"] != nil
 		if isToolResult {

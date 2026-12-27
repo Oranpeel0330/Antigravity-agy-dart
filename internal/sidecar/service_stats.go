@@ -167,7 +167,13 @@ func (s *Service) handleStats(ctx context.Context, _ *http.Request, data map[str
 	if err != nil {
 		return nil, err
 	}
+	id := strField(data, "conversationId")
+	if id == "" {
+		id = strField(data, "sessionId")
+	}
+	_, migration := s.memoryMigration(id)
 	return StatsResponse{
+		MemoryMigration:     migration,
 		OK:                  true,
 		Scope:               scope,
 		SessionID:           string(sess),

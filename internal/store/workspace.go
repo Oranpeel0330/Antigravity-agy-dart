@@ -138,6 +138,10 @@ func normalizeSafeSessionWorkspaceDir(rawDir string, opts SessionWorkspaceOption
 
 // ResolveRootSessionID walks watchdog_lease parent/root links up to 12 hops to find the top-level root session ID.
 func ResolveRootSessionID(q Q, cid identity.ConvID) identity.ConvID {
+	return q.resolveRootSessionID(cid, "")
+}
+
+func (q Q) resolveRootSessionID(cid identity.ConvID, wt string) identity.ConvID {
 	cur := sanitizeSessionWorkspaceConvID(string(cid))
 	if cur == "" {
 		return ""
@@ -167,6 +171,9 @@ func ResolveRootSessionID(q Q, cid identity.ConvID) identity.ConvID {
 		}
 		if next == "" || visited[next] {
 			break
+		}
+		if wt != "" && !q.sessionInWorktree(next, wt) {
+			return ""
 		}
 		visited[next] = true
 		cur = next

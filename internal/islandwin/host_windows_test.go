@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -365,6 +366,59 @@ func TestEscapeMenuAmpersands(t *testing.T) {
 	for _, tc := range cases {
 		if got := escapeMenuAmpersands(tc.in); got != tc.want {
 			t.Errorf("escapeMenuAmpersands(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestMenuBitmapLifetimeDuringDPIAndShutdown(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	getObject := modGdi32.NewProc("GetObjectW")
+	alive := func(bmp uintptr) bool {
+		var data [128]byte
+		n, _, _ := getObject.Call(bmp, uintptr(len(data)), uintptr(unsafe.Pointer(&data[0])))
+		return n != 0
+	}
+	for _, action := range []string{"dpi", "shutdown", "unchanged"} {
+		h := NewIslandHost(defaultConfig()) // no window
+		bmp, _ := CreateDIBSection(0, 10, 10)
+		if bmp == 0 {
+			t.Fatal("failed to allocate a menu bitmap")
+		}
+		h.paletteDots = []uintptr{bmp}
+		menu := h.buildPopupMenu([]menuItem{{label: "test", dot: 1}})
+		if menu == 0 {
+			h.shutdown(false)
+			t.Fatal("failed to build a menu")
+		}
+		item := menuItemInfoW{Size: uint32(unsafe.Sizeof(menuItemInfoW{})), Mask: miimBitmap}
+		ok, _, _ := procGetMenuItemInfoW.Call(menu, 0, 1, uintptr(unsafe.Pointer(&item)))
+		if ok == 0 || item.BmpItem != bmp {
+			procDestroyMenu.Call(menu)
+			h.shutdown(false)
+			t.Fatal("menu did not reference the supplied bitmap")
+		}
+		// Simulate nested messages from TrackPopupMenuEx without displaying it.
+		menuDPI := h.geo.DPI
+		h.state.ContextOpen = true
+		switch action {
+		case "dpi":
+			h.wndProc(0, wmDpiChanged, 144<<16, 0)
+			h.wndProc(0, wmDpiChanged, 192<<16, 0)
+		case "shutdown":
+			h.shutdown(false)
+		}
+		if valid := alive(bmp); !valid || len(h.paletteDots) != 1 {
+			t.Errorf("%s: menu still borrows bitmap, valid=%t cached=%d", action, valid, len(h.paletteDots))
+		}
+		h.finishPopupMenu(menu, menuDPI)
+		cached := action == "unchanged"
+		if h.state.ContextOpen || alive(bmp) != cached || (h.paletteDots != nil) != cached {
+			t.Errorf("%s: unexpected menu or bitmap lifetime after close", action)
+		}
+		h.shutdown(false)
+		if alive(bmp) || h.paletteDots != nil {
+			t.Errorf("%s: shutdown leaked a palette bitmap", action)
 		}
 	}
 }

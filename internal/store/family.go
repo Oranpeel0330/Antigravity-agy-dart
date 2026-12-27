@@ -12,24 +12,14 @@ import (
 // instruction handles remain bound to the original conversation.
 var familyKinds = []string{"content", "text", "file", "directory", "web", "execution", "execution-snapshot", "batch", "tool_output", "checkpoint"}
 
-// A caller-supplied cwd alone isn't proof that a session belongs to that
-// workspace. Prefer host records, falling back to existing local evidence.
+// Only the Hook binding attests to membership. Leases supply links, and
+// model-selected folders or old indexed rows cannot authorize those links.
 func (q Q) sessionInWorktree(cid identity.ConvID, wt string) bool {
 	if wt == "" || cid == "" {
 		return false
 	}
-	if sw, ok, _ := GetMeta(q, KeySessionWorkspace(cid)); ok && sw.Dir() != "" {
-		return normalizeWorktreeForMatch(sw.Dir()) == wt
-	}
-	if wl, ok, _ := GetMeta(q, KeyWatchdogLease(cid)); ok && wl.Cwd != "" {
-		return normalizeWorktreeForMatch(wl.Cwd) == wt
-	}
-	var dir string
-	if q.qe.QueryRow("SELECT worktree FROM session_checkpoints WHERE session_id = ?", string(cid)).Scan(&dir) == nil && dir != "" {
-		return normalizeWorktreeForMatch(dir) == wt
-	}
-	var exists int
-	return q.qe.QueryRow("SELECT 1 FROM sources WHERE session_id = ? AND "+worktreeMatchSQL("worktree")+" LIMIT 1", string(cid), wt).Scan(&exists) == nil
+	sw, ok, err := GetMeta(q, KeySessionWorkspace(cid))
+	return err == nil && ok && q.matchesWorktree(sw.Dir(), wt)
 }
 
 func (q Q) relatedSessions(sid, wt string) []string {
@@ -37,13 +27,16 @@ func (q Q) relatedSessions(sid, wt string) []string {
 	if !q.sessionInWorktree(cid, wt) {
 		return nil
 	}
-	root := ResolveRootSessionID(q, cid)
+	root := q.resolveRootSessionID(cid, wt)
+	if root == "" {
+		return nil
+	}
 	var ids []string
 	if root != cid && root != "" {
 		ids = append(ids, string(root))
 	}
 	for _, child := range SessionFamilyIDs(q, root) {
-		if child != cid {
+		if child != cid && q.sessionInWorktree(child, wt) {
 			ids = append(ids, string(child))
 		}
 	}
@@ -54,16 +47,19 @@ func (q Q) relatedSessions(sid, wt string) []string {
 // checkpoint into the ledger or use its transcript as evidence for this one.
 // The second result indicates a known link that could not be verified.
 func (q Q) WithRootCheckpoint(cid identity.ConvID, workspace string, cp SessionCheckpoint) (SessionCheckpoint, bool) {
-	root := ResolveRootSessionID(q, cid)
-	if root == "" || root == cid {
+	wt := normalizeWorktreeForMatch(workspace)
+	root := q.resolveRootSessionID(cid, wt)
+	if root == cid {
 		return cp, false
 	}
-	wt := normalizeWorktreeForMatch(workspace)
-	if !q.sessionInWorktree(cid, wt) || (cp.Worktree != "" && normalizeWorktreeForMatch(cp.Worktree) != wt) {
+	if root == "" {
+		return cp, true
+	}
+	if !q.sessionInWorktree(cid, wt) || (cp.Worktree != "" && !q.matchesWorktree(cp.Worktree, wt)) {
 		return cp, true
 	}
 	second, err := q.Checkpoint(identity.SessionID(root))
-	if err != nil || (second.Worktree != "" && normalizeWorktreeForMatch(second.Worktree) != wt) {
+	if err != nil || (second.Worktree != "" && !q.matchesWorktree(second.Worktree, wt)) {
 		return cp, true
 	}
 	if second.Worktree == "" {

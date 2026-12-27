@@ -22,6 +22,7 @@ var pkgLayer = map[string]int{
 	"agy-dart":                       0,
 	"agy-dart/internal/buildinfo":    0,
 	"agy-dart/internal/diag":         0,
+	"agy-dart/internal/lockfile":     0,
 	"agy-dart/internal/lazyre":       0,
 	"agy-dart/internal/utf8cap":      0,
 	"agy-dart/internal/stablejson":   0,

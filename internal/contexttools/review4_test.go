@@ -47,7 +47,7 @@ func newReview4Deps(t *testing.T, base, ws, brain string) (Deps, *store.DB) {
 	t.Cleanup(func() { _ = db.Close() })
 	return Deps{
 		Store:                    func() (*store.DB, error) { return db, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: base, CwdDir: ws},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 		DisableDefaultBrainRoots: true,
 	}, db

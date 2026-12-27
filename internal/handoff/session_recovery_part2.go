@@ -420,17 +420,22 @@ func scanLegacyTranscript(steps []map[string]any, convID, workspaceCwd string) (
 				if hm[3] != "" {
 					failedInHeader, _ = strconv.Atoi(hm[3])
 				}
-				if totalH > 0 && passedH == totalH && failedInHeader == 0 {
+				if totalH > 0 && totalH == len(specs) && passedH == totalH && failedInHeader == 0 {
 					allPassed = true
 				}
 			}
-			hasFailBlock := false
 			for _, b := range bound {
-				if b.Kind == "fail" || b.Kind == "error" {
-					hasFailBlock = true
+				if b.Kind != "pass" || !b.CwdBound {
+					allPassed = false
 				}
 			}
-			if allPassed && !hasFailBlock {
+			for _, c := range specs {
+				if !checkid.PassIsEvidence(c.Command) {
+					allPassed = false
+				}
+			}
+			headerOnly := !strings.ContainsAny(strings.TrimSpace(output), "\r\n")
+			if allPassed && (headerOnly || len(bound) == len(specs)) {
 				passIDs, _ := checkid.ExtractBatchCheckIdentities(cmdRefs, checkid.ExtractOptions{})
 				batchPassIDs = passIDs
 				for _, pid := range batchPassIDs {
@@ -493,7 +498,7 @@ func scanLegacyTranscript(steps []map[string]any, convID, workspaceCwd string) (
 				seq++
 				kind := checkid.ClassifyVerificationKind(b.Name + " " + b.Command)
 				if b.Kind == "pass" {
-					if !b.CwdBound {
+					if !b.CwdBound || !checkid.PassIsEvidence(b.Command) {
 						continue
 					}
 					rName, _ := security.Redact(b.Name)

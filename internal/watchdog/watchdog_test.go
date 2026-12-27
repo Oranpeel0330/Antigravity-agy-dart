@@ -415,7 +415,7 @@ func TestKeepaliveSingleFlightSleepJumpColdMissAndRollback(t *testing.T) {
 	}
 
 	m.mu.Lock()
-	m.coldTripGlobal = true
+	m.getOrCreateMemLocked(cid).Keepalive.ColdMissTripped = true
 	m.mu.Unlock()
 	newAnchor := now - 260_000
 	_ = db.Update(context.Background(), func(tx *store.Tx) error {

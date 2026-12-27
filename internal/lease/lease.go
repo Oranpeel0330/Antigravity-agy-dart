@@ -634,11 +634,8 @@ func transitionPreToolUse(old, next Lease, ev PreToolUse, nowMs int64) (Lease, b
 }
 
 func isLatePostToolOnIdle(old Lease, eventTs int64) bool {
-	if old.Phase != Idle {
-		return false
-	}
-	existingStopTs := max64(old.UpdatedTs, old.PhaseChangedTs, old.IdleAnchorTs)
-	return old.UpdatedTs >= eventTs || (old.HookEvent == "Stop" && existingStopTs >= eventTs)
+	// A hook timestamp can be the receipt time. Only a new Pre event can reopen a stopped turn.
+	return old.Phase == Idle && (old.HookEvent == "Stop" || old.UpdatedTs >= eventTs)
 }
 
 func transitionPostToolUse(old, next Lease, ev PostToolUse, nowMs int64) (Lease, bool) {
@@ -680,6 +677,13 @@ func transitionPostToolUse(old, next Lease, ev PostToolUse, nowMs int64) (Lease,
 		ev.Tool.Name != old.ActiveTool &&
 		old.PhaseChangedTs > 0 &&
 		nowMs-old.PhaseChangedTs < postToolSlowWindowMs
+
+	// A Post may omit the original async arguments. An unrelated ID must
+	// belong to a known pending call or a concurrent lower-tier tool.
+	if toolCallID != "" && old.ActiveToolCallID != "" && !matchedActiveByID &&
+		!preserveExistingSlowTool && len(remainingPendingSlow) == len(livePendingSlow) {
+		return old, false
+	}
 
 	completedTool := ev.Tool.Name
 	if completedTool == "" {

@@ -455,6 +455,81 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
     return { calls, store, container };
   }
 
+  it('offers legacy memory migration only on explicit click and preserves the backup notice', async () => {
+    const calls: CallRecord[] = [];
+    const backend = createMockBackend(calls);
+    const plan = { sessionId: 'sess-p2-1', source: '/old/notes', destination: '/project/.agy-dart/memory', blocked: false };
+    let migrations = 0;
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = String(input);
+      if (url.includes('/api/memory-migrate')) {
+        migrations++;
+        expect(JSON.parse(String(init?.body))).toEqual({
+          sessionId: plan.sessionId, source: plan.source, destination: plan.destination, confirm: true,
+        });
+        return jsonResp({ ok: true });
+      }
+      const result = await backend(input, init);
+      if (url.includes('/api/stats')) return jsonResp({ ...(await result.json()), memoryMigration: plan });
+      return result;
+    };
+    activeStore = createDashboardStore({ api: new ApiClient({ fetchImpl, doc: document }), doc: document });
+    root = document.createElement('div');
+    document.body.appendChild(root);
+    render(<App store={activeStore} />, root);
+    activeStore.start();
+    await flushUi(70);
+    const notice = root.querySelector('#memory-migration');
+    expect(notice?.textContent).toContain(plan.source);
+    expect(notice?.textContent).toContain(plan.destination);
+    expect(migrations).toBe(0);
+    const button = notice!.querySelector('button')!;
+    button.click();
+    await flushUi();
+    expect(migrations).toBe(1);
+    expect(notice?.querySelector('[role="status"]')?.textContent).toMatch(/保留|retained|kept/i);
+    expect(notice?.querySelector('button')).toBeNull();
+  });
+
+  it('keeps migration errors visible and prevents retries for blocked or stale plans', async () => {
+    const backend = createMockBackend([]);
+    const plan = { sessionId: 'sess-p2-1', source: '/old', destination: '/new', blocked: false };
+    let migrations = 0;
+    const fetchImpl: FetchLike = async (input, init) => {
+      if (String(input).includes('/api/memory-migrate')) {
+        migrations++;
+        return jsonResp({ ok: false });
+      }
+      const result = await backend(input, init);
+      if (String(input).includes('/api/stats')) return jsonResp({ ...(await result.json()), memoryMigration: plan });
+      return result;
+    };
+    activeStore = createDashboardStore({ api: new ApiClient({ fetchImpl, doc: document }), doc: document });
+    root = document.createElement('div');
+    document.body.appendChild(root);
+    render(<App store={activeStore} />, root);
+    activeStore.start();
+    await flushUi(70);
+    const original = activeStore.getState().stats!.memoryMigration!;
+    root.querySelector<HTMLButtonElement>('#memory-migration button')!.click();
+    await flushUi();
+    expect(root.querySelector('#memory-migration [role="alert"]')).not.toBeNull();
+    plan.blocked = true;
+    await activeStore.refreshAll();
+    await flushUi();
+    expect(root.querySelector('#memory-migration [role="alert"]')).not.toBeNull();
+    expect(root.querySelector('#memory-migration button')).toBeNull();
+    expect(await activeStore.migrateMemory(original)).toBe(false);
+    expect(await activeStore.migrateMemory(activeStore.getState().stats!.memoryMigration!)).toBe(false);
+    plan.sessionId = 'different-session';
+    plan.blocked = false;
+    await activeStore.refreshAll();
+    await flushUi();
+    expect(root.querySelector('#memory-migration')).toBeNull();
+    expect(await activeStore.migrateMemory(activeStore.getState().stats!.memoryMigration!)).toBe(false);
+    expect(migrations).toBe(1);
+  });
+
   it('exports working bound window.apiFetch when mountDashboard runs', async () => {
     const fetchMock = vi.fn(async () => jsonResp({ ok: true }));
     const origFetch = globalThis.fetch;

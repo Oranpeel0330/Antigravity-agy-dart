@@ -365,6 +365,20 @@ export interface MaintenanceUIAppearanceResponse {
   appearance: UIAppearance;
 }
 
+export interface MemoryMigrateRequest {
+  sessionId: string;
+  source: string;
+  destination: string;
+  confirm: boolean;
+}
+
+export interface MemoryMigration {
+  sessionId: string;
+  source: string;
+  destination: string;
+  blocked: boolean;
+}
+
 export interface NetROIReport {
   sessionId: string;
   currentToolLoading?: string;
@@ -674,6 +688,7 @@ export interface StatsBreakdown {
 }
 
 export interface StatsResponse {
+  memoryMigration?: MemoryMigration | null;
   cutoffBytes: number;
   customExtensions: string[];
   activeCategories: string[];
@@ -1026,6 +1041,7 @@ export interface ApiEndpoints {
   "/api/island-stream": { kind: "stream"; request: IslandStateRequest; response: IslandSnapshotEvent };
   "/api/kv": { kind: "read"; request: SessionScopeRequest; response: CacheDiagResponse };
   "/api/maintenance": { kind: "mutate"; request: MaintenanceRequest; response: MaintenanceResponse };
+  "/api/memory-migrate": { kind: "mutate"; request: MemoryMigrateRequest; response: OkResponse };
   "/api/paused": { kind: "mutate"; request: ToggleActiveRequest; response: ToggleActiveResponse };
   "/api/popout": { kind: "mutate"; request: PopoutRequest; response: PopoutStatus };
   "/api/purge": { kind: "mutate"; request: PurgeRequest; response: PurgeResult };

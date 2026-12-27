@@ -5,6 +5,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 
@@ -451,6 +452,7 @@ func (m *Matcher) Ignored(relPosix string, isDir bool) bool {
 			}
 		}
 		if matchedIgnored {
+			// A child exception cannot reopen an excluded parent directory.
 			return true
 		}
 	}
@@ -533,8 +535,13 @@ func matchAnchoredSegments(patSegs, pathSegs []string) bool {
 	dp := make([]bool, m+1)
 	dp[0] = true
 
-	for _, pSeg := range patSegs {
+	for i, pSeg := range patSegs {
 		if pSeg == "**" {
+			// A trailing "/**" matches descendants only. The prefix must
+			// therefore match before the last path component.
+			if i > 0 && i == len(patSegs)-1 {
+				return slices.Contains(dp[:m], true)
+			}
 			for j := 1; j <= m; j++ {
 				if dp[j-1] {
 					dp[j] = true

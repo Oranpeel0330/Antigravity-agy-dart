@@ -298,16 +298,41 @@ func lockPathFor(l Layout) pathutil.Abs {
 	return pathutil.Abs(filepath.Join(string(l.Home), ".agy-dart", "targets.lock"))
 }
 
-func acquireLockForLayout(l Layout, opts Options) (*LockHandle, error) {
+func lockDestinations(env config.Env, l Layout, targets []Target, opts Options) ([]destination, []string, func(), error) {
 	names := make([]string, len(opts.Targets))
 	for i, t := range opts.Targets {
 		names[i] = string(t)
 	}
-	return AcquireTargetsLock(lockPathFor(l), LockOptions{
+	lo := LockOptions{
 		Action:   string(opts.Action),
 		Targets:  names,
 		ProbePID: opts.ProbePID,
-	})
+	}
+	global, err := AcquireTargetsLock(lockPathFor(l), lo)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	// v1 also locks each plugin directory. Reserve every destination before
+	// applying a plan, including project installs and synchronized copies.
+	locks := []*LockHandle{global}
+	release := func() {
+		for i := len(locks) - 1; i >= 0; i-- {
+			locks[i].Release()
+		}
+	}
+	locations, skipped := destinations(env, l, targets, opts)
+	for _, loc := range locations {
+		if loc.Name() != TargetAgy {
+			continue
+		}
+		lock, err := AcquireTargetsLock(loc.PluginRoot+".install.lock", lo)
+		if err != nil {
+			release()
+			return nil, nil, nil, err
+		}
+		locks = append(locks, lock)
+	}
+	return locations, skipped, release, nil
 }
 
 func validateOptions(opts *Options) error {
@@ -347,11 +372,11 @@ func install(ctx context.Context, env config.Env, opts Options, persistMode bool
 		return Result{}, err
 	}
 
-	lock, err := acquireLockForLayout(l, opts)
+	locations, skipped, release, err := lockDestinations(env, l, targets, opts)
 	if err != nil {
 		return Result{}, err
 	}
-	defer lock.Release()
+	defer release()
 
 	var shimDir pathutil.Abs
 	if opts.BinShim {
@@ -367,7 +392,6 @@ func install(ctx context.Context, env config.Env, opts Options, persistMode bool
 
 	totalChanged := 0
 	var appliedNames []TargetName
-	locations, skipped := destinations(env, l, targets, opts)
 	var plans []installPlan
 	for _, loc := range locations {
 		plan, err := planInstall(loc.Layout, loc.Target, opts)
@@ -422,15 +446,14 @@ func Uninstall(ctx context.Context, env config.Env, opts Options) (Result, error
 		return Result{}, err
 	}
 
-	lock, err := acquireLockForLayout(l, opts)
+	locations, skipped, release, err := lockDestinations(env, l, targets, opts)
 	if err != nil {
 		return Result{}, err
 	}
-	defer lock.Release()
+	defer release()
 
 	totalChanged := 0
 	var removedNames []TargetName
-	locations, skipped := destinations(env, l, targets, opts)
 	for _, loc := range locations {
 		n, err := uninstallTarget(ctx, loc.Layout, loc.Target, opts)
 		if err != nil {

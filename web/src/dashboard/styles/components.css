@@ -550,6 +550,15 @@
     scroll-margin-top: 140px;
   }
 
+  #memory-migration {
+    overflow-wrap: anywhere;
+    font-family: 'Source Han Sans CN', sans-serif;
+  }
+
+  #memory-migration .btn {
+    align-self: flex-start;
+  }
+
   .card-head {
     display: flex;
     flex-wrap: wrap;

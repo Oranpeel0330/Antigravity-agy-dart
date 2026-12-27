@@ -168,6 +168,10 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 		modelName = tail.Model
 	}
 
+	var watchdogPath string
+	if rt.Config.StallWatchdog {
+		watchdogPath = watchdogTranscriptPath(rt.Env, convID, txPath)
+	}
 	_ = db.Update(rt.Ctx, func(tx *store.Tx) error {
 		if !isKeepaliveTurn {
 			_, _ = store.BumpTurnSeq(tx, convID)
@@ -206,7 +210,7 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 				if isKeepaliveTurn {
 					subphase = "ttl_keepalive"
 				}
-				return lease.Transition(old, lease.PreInvocation{
+				next, changed := lease.Transition(old, lease.PreInvocation{
 					InvocationNum: invPtr,
 					InitialSteps:  stepPtr,
 					UserInput:     c.Turn.LastUserInput,
@@ -216,6 +220,10 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 					Model:         modelName,
 					ContextTokens: int(ctxTokens),
 				}, nowMs)
+				if watchdogPath != "" {
+					next.TranscriptPath = watchdogPath
+				}
+				return next, changed
 			})
 		}
 		return nil
@@ -729,6 +737,24 @@ func buildAnchorForSessionWithEnv(db *store.DB, c Call, txPath pathutil.Abs, max
 		}
 	}
 	return anchor
+}
+
+// A hook can supply an arbitrary transcript for a single call. Persist only the
+// current conversation's own file under the configured brain roots.
+func watchdogTranscriptPath(env config.Env, id identity.ConvID, txPath pathutil.Abs) string {
+	if env == nil || id.IsDefaultOrEmpty() || txPath == "" {
+		return ""
+	}
+	real, err := pathutil.Real(txPath)
+	if err != nil || len(inferBrainRootsFromTranscriptPath(real, id)) == 0 {
+		return ""
+	}
+	gemini, _ := env.Lookup("ANTIGRAVITY_GEMINI_DIR")
+	main, sibling, err := transcript.LocateTranscriptForCacheDiagWithEnv(id, env.Home(), gemini)
+	if err != nil || (real != main && real != sibling) {
+		return ""
+	}
+	return string(real)
 }
 
 func inferBrainRootsFromTranscriptPath(txPath pathutil.Abs, convID identity.ConvID) []pathutil.Abs {

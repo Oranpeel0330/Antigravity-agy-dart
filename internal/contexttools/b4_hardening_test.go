@@ -78,7 +78,7 @@ func TestCtxResumeTwelveLongFailuresValidJSONUnderBudget(t *testing.T) {
 	d := Deps{
 		Store: func() (*store.DB, error) { return db2, nil },
 		Env: &config.MapEnv{
-			Vars:    map[string]string{"AGY_DART_DB_PATH": dbPath},
+			Vars:    map[string]string{"AGY_DART_DB_PATH": dbPath, "ANTIGRAVITY_WORKSPACE_ROOT": ws},
 			HomeDir: ws,
 			CwdDir:  ws,
 		},
@@ -220,7 +220,7 @@ func TestReview3ContextToolsRegressions(t *testing.T) {
 
 		d := Deps{
 			Store:                    func() (*store.DB, error) { return db, nil },
-			Env:                      &config.MapEnv{Vars: map[string]string{}, HomeDir: tmp, CwdDir: ws},
+			Env:                      &config.MapEnv{Vars: map[string]string{"ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: tmp, CwdDir: ws},
 			BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 			DisableDefaultBrainRoots: true,
 		}
@@ -325,12 +325,12 @@ func TestReview3ContextToolsRegressions(t *testing.T) {
 
 		d := Deps{
 			Store:                    func() (*store.DB, error) { return db, nil },
-			Env:                      &config.MapEnv{Vars: map[string]string{}, HomeDir: tmp, CwdDir: ws},
+			Env:                      &config.MapEnv{Vars: map[string]string{"ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: tmp, CwdDir: ws},
 			BrainRoots:               []pathutil.Abs{pathutil.Abs(filepath.Join(tmp, "brain"))},
 			DisableDefaultBrainRoots: true,
 		}
 		resArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(sess)})
-		resPay := d.callResume(context.Background(), mcp.Call{Args: resArgs}).Fit(utf8cap.Budget(8800))
+		resPay := d.callResume(context.Background(), mcp.Call{Args: resArgs, Meta: mcp.Meta{ConversationID: string(sess)}}).Fit(utf8cap.Budget(8800))
 		var resDoc struct {
 			SessionCheckpoint struct {
 				LastTest struct {
@@ -503,7 +503,7 @@ func TestOversizedUserInputSuppressesEarlierPermissionGrantAcrossAllSurfaces(t *
 			d := Deps{
 				Store: func() (*store.DB, error) { return db, nil },
 				Env: &config.MapEnv{
-					Vars:    map[string]string{"AGY_DART_DB_PATH": dbPath},
+					Vars:    map[string]string{"AGY_DART_DB_PATH": dbPath, "ANTIGRAVITY_WORKSPACE_ROOT": cwd},
 					HomeDir: tmp,
 					CwdDir:  cwd,
 				},

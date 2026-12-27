@@ -72,7 +72,6 @@ type convObservation struct {
 	Archived          bool
 	ArchiveSummary    string
 	KeepaliveConv     *store.KeepaliveConvState
-	ColdMissTripped   bool
 }
 
 type convMemState struct {
@@ -84,6 +83,7 @@ type convMemState struct {
 	LastInspectedSize            int64
 	LastTerminal                 bool
 	LastHasAssistantSteps        bool
+	LastAssistantTs              int64
 	SleepGraceMs                 int64
 	LastSleepJumpWallMs          int64
 	LastLeaseUpdatedTs           int64
@@ -208,7 +208,7 @@ func plan(in planInput) planResult {
 			continue
 		}
 
-		if obs.Terminal && obs.TranscriptPath != "" {
+		if obs.Terminal && obs.HasAssistantSteps && obs.TranscriptPath != "" {
 			stopReason := "transcript_terminal_self_heal"
 			res.Actions = append(res.Actions, casLease{
 				Conv: cid,
@@ -371,9 +371,6 @@ func decideKeepalive(cid identity.ConvID, l lease.Lease, obs convObservation, me
 	if mem != nil {
 		kaState = mem.Keepalive
 		shortCliff = mem.ShortCliffBlocked
-	}
-	if obs.ColdMissTripped {
-		kaState.ColdMissTripped = true
 	}
 
 	effectiveTTLSec := l.CacheTtlSec

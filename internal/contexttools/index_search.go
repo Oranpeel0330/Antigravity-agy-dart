@@ -643,13 +643,6 @@ func matchInstructionSourceCandidates(sourceID, convID, boundWorkspace string, r
 	return nil
 }
 
-func directHostID(c mcp.Call) identity.ConvID {
-	if id := identity.SanitizeConvID(c.Meta.ConversationID); id != "" {
-		return id
-	}
-	return identity.SanitizeConvID(c.Meta.SessionID)
-}
-
 func instructionWorkspaceMatches(cachedCwdKey, boundWorkspace string) bool {
 	if cachedCwdKey == "" || boundWorkspace == "" {
 		return false
@@ -660,6 +653,39 @@ func instructionWorkspaceMatches(cachedCwdKey, boundWorkspace string) bool {
 		return true
 	}
 	return rhWorkspaceKey(cachedCwdKey) == wsKey
+}
+
+// An issued handle is a cache key, never an identity or workspace credential.
+// If live evidence exists it supersedes even a cached, previously valid page.
+func (d Deps) instructionSource(owner identity.ConvID, workspace, sourceID string, includeDefault bool) *handoff.UserInstructionSource {
+	if owner == "" {
+		return nil
+	}
+	var path pathutil.Abs
+	if dir, ok := handoff.ResolveConversationBrainDir(owner, d.BrainRoots, includeDefault); ok {
+		path, _ = handoff.FindConversationTranscripts(dir)
+	} else {
+		path, _ = transcript.LocateTranscript(owner, d.BrainRoots...)
+	}
+	if path == "" {
+		if d.issuedInstructions != nil {
+			if ent, ok := d.issuedInstructions.Get(sourceID, d.now()); ok && ent.convID == owner && instructionWorkspaceMatches(ent.src.CwdKey, workspace) {
+				return &ent.src
+			}
+		}
+		return nil
+	}
+	rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
+		ConvID: owner, TranscriptPath: path, BrainRoots: d.BrainRoots, IncludeDefaultRoots: includeDefault, ConstraintDetail: true,
+	})
+	if len(rec.FullUserConstraints) == 0 && !rec.UserConstraintsOmitted {
+		return nil
+	}
+	if sourceID != "" {
+		return matchInstructionSourceCandidates(sourceID, string(owner), workspace, rec.FullUserConstraints, rec.UserConstraintsIncomplete)
+	}
+	src := handoff.BuildInstructionSource(string(owner), rhWorkspaceKey(workspace), rec.FullUserConstraints, rec.UserConstraintsIncomplete)
+	return &src
 }
 
 func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
@@ -689,63 +715,39 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 
 	targetPaths := []string(args.Path)
 	needsConfirmed := !isInstructionSource && (scope == "worktree" || hasRelativeLocalPath(targetPaths, d.env().Home()))
-	cr, confirmed, err := d.resolveCwd(ctx, c, args.Cwd, needsConfirmed)
-	if err != nil {
-		return mcp.Errorf("Tool error (ctx_search): %v", err)
-	}
-	snap := d.snapshot()
-	if confirmed {
-		snap = d.snapshotFor(string(cr.Logical()))
-	}
-
-	// Host identity protection for user-instructions:* handles: args.SessionID never overrides host _meta.
-	instructionWindowOnly := isInstructionSource && args.Ord != nil
-	var indexSessionID identity.SessionID
-	var directConvID identity.ConvID
-	identityMismatch := false
-	hostID := directHostID(c)
-	if isInstructionSource {
-		indexSessionID, directConvID = d.resolveSession(c, cr, true, args.SessionID, "")
-		reqID := identity.SanitizeConvID(args.SessionID)
-		var issuedEnt *issuedInstructionEntry
-		if d.issuedInstructions != nil {
-			if ent, ok := d.issuedInstructions.Get(sourceID, d.now()); ok {
-				issuedEnt = &ent
-			}
-		}
-		if args.SessionID != "" && (reqID == "" || (hostID != "" && hostID != reqID)) {
-			identityMismatch = true
-			directConvID = ""
-		} else if hostID != "" {
-			directConvID = hostID
-		} else if reqID != "" {
-			directConvID = reqID
-		} else if issuedEnt != nil {
-			directConvID = issuedEnt.convID
-		}
-	} else {
-		indexSessionID, directConvID = d.resolveSession(c, cr, false, args.SessionID, "")
-	}
-	// Cross-window handoffs retain their original explicit session scope.
-	includeFamily := confirmed && !isReadHistorySource && !isInstructionSource &&
-		(hostID == "" || hostID == directConvID)
-	sessionID := indexSessionID
-	if scope == "all" || scope == "worktree" || instructionWindowOnly {
-		sessionID = ""
-	}
-
 	db, err := d.openStore()
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_search): %v", err)
 	}
+	a, err := d.resolveRead(ctx, c, db.Q, args.Cwd, args.SessionID, scope, needsConfirmed)
+	if err != nil {
+		return mcp.Errorf("Tool error (ctx_search): %v", err)
+	}
+	cr, indexSessionID, directConvID := a.root, a.target, a.owner
+	snap := d.snapshot()
+	if a.confirmed || args.Cwd != "" {
+		snap = d.snapshotFor(string(cr.Logical()))
+	}
+	sessionID := indexSessionID
+	if scope != "session" {
+		sessionID = ""
+		directConvID = ""
+	}
+	q := db.ForSessionReads(cr)
+	includeFamily := directConvID != "" && !isReadHistorySource && !isInstructionSource
+	canWrite := scope == "session" && (directConvID != "" || isAnonymousSession(sessionID))
+	// An explicit file lookup may be expanded on the next call, even when
+	// the caller cannot write the selected session. Keep its JIT rows separate.
+	if !canWrite && (len(targetPaths) > 0 || strings.HasPrefix(sourceID, "jit_")) {
+		indexSessionID = identity.AnonymousSession(string(cr.Real()) + "\x00jit:" + string(a.target))
+		if scope == "session" {
+			sessionID = indexSessionID
+		}
+	}
 
 	memEnabled := snap.MemoryBank
-	if memEnabled && cr.Logical() != "" && len(targetPaths) == 0 && (sourceID == "" || strings.HasPrefix(sourceID, "mem:")) {
-		memDir := snap.MemoryDir
-		if memDir == "" {
-			memDir = filepath.Join(string(cr.Logical()), ".agy-dart", "memory")
-		}
-		if bank, bErr := memorybank.New(memDir); bErr == nil {
+	if canWrite && memEnabled && cr.Logical() != "" && len(targetPaths) == 0 && (sourceID == "" || strings.HasPrefix(sourceID, "mem:")) {
+		if bank, bErr := memorybank.ForWorkspace(string(cr.Logical()), d.env().Home(), snap.MemoryDir); bErr == nil {
 			_, _ = bank.SyncToFTS(ctx, db, sessionID)
 		}
 	}
@@ -770,64 +772,19 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 
 		var win *store.ChunkWindowResult
 		includeDefault := !d.DisableDefaultBrainRoots && os.Getenv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS") != "1"
-		if isReadHistorySource && scope == "session" && confirmed && directConvID != "" {
-			if w, ok := expandReadHistoryWindow(db, directConvID, string(cr.Logical()), sourceID, *args.Ord, around, d.BrainRoots, includeDefault); ok {
-				win = w
+		if isReadHistorySource {
+			if directConvID != "" {
+				win, _ = expandReadHistoryWindow(db, directConvID, string(cr.Logical()), sourceID, *args.Ord, around, d.BrainRoots, includeDefault)
 			}
 		} else if isInstructionSource {
-			var resolvedSrc *handoff.UserInstructionSource
-			var ent *issuedInstructionEntry
-			if !identityMismatch && d.issuedInstructions != nil {
-				if e, ok := d.issuedInstructions.Get(sourceID, d.now()); ok {
-					if e.convID == "" || e.convID == directConvID {
-						ent = &e
-					}
-				}
-			}
-			// Only a handle issued by this server can supply a missing Desktop root.
-			boundWorkspace := string(cr.Logical())
-			canUseBoundWorkspace := instructionWindowOnly && hostID == "" && !confirmed && strings.TrimSpace(args.Cwd) == "" && ent != nil && ent.convID == directConvID
-			if canUseBoundWorkspace {
-				boundWorkspace = ent.src.CwdKey
-			}
-			wsMatches := ent != nil && instructionWorkspaceMatches(ent.src.CwdKey, boundWorkspace)
-
-			if !identityMismatch && directConvID != "" {
-				var tPath pathutil.Abs
-				if dir, ok := handoff.ResolveConversationBrainDir(directConvID, d.BrainRoots, includeDefault); ok {
-					tPath, _ = handoff.FindConversationTranscripts(dir)
-				} else if p, tErr := transcript.LocateTranscript(directConvID, d.BrainRoots...); tErr == nil {
-					tPath = p
-				}
-				if tPath != "" {
-					rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
-						ConvID:              directConvID,
-						TranscriptPath:      tPath,
-						BrainRoots:          d.BrainRoots,
-						IncludeDefaultRoots: includeDefault,
-						ConstraintDetail:    true,
-					})
-					if len(rec.FullUserConstraints) > 0 || rec.UserConstraintsOmitted {
-						if matchedSrc := matchInstructionSourceCandidates(sourceID, string(directConvID), boundWorkspace, rec.FullUserConstraints, rec.UserConstraintsIncomplete); matchedSrc != nil {
-							resolvedSrc = matchedSrc
-						}
-					}
-				} else if wsMatches {
-					sCopy := ent.src
-					resolvedSrc = &sCopy
-				}
-			} else if wsMatches {
-				sCopy := ent.src
-				resolvedSrc = &sCopy
-			}
-			if resolvedSrc != nil {
-				if w, ok := handoff.InstructionWindow(*resolvedSrc, *args.Ord, around); ok {
+			if src := d.instructionSource(directConvID, string(cr.Logical()), sourceID, includeDefault); src != nil {
+				if w, ok := handoff.InstructionWindow(*src, *args.Ord, around); ok {
 					win = &w
 				}
 			}
 		} else {
 			var wErr error
-			win, wErr = db.ChunkWindow(store.ChunkWindowQuery{
+			win, wErr = q.ChunkWindow(store.ChunkWindowQuery{
 				SourceID:      sourceID,
 				Ord:           *args.Ord,
 				Around:        around,
@@ -912,7 +869,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 		return newShedReply(fields)
 	}
 
-	res, sErr := db.Search(store.SearchQuery{
+	res, sErr := q.Search(store.SearchQuery{
 		Queries:       queries,
 		SourceID:      sourceID,
 		SourceIDs:     jitSourceIDs,
@@ -933,14 +890,8 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 		_, _ = db.EnforceMaxSize(ctx, int64(snap.MaxDatabaseSizeMB)*1024*1024)
 	}
 
-	if len(targetPaths) == 0 && scope == "session" && confirmed && directConvID != "" && (sourceID == "" || isReadHistorySource || isInstructionSource) {
+	if len(targetPaths) == 0 && directConvID != "" && (sourceID == "" || isReadHistorySource || isInstructionSource) {
 		includeDefault := !d.DisableDefaultBrainRoots && os.Getenv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS") != "1"
-		var tPath pathutil.Abs
-		if dir, ok := handoff.ResolveConversationBrainDir(directConvID, d.BrainRoots, includeDefault); ok {
-			tPath, _ = handoff.FindConversationTranscripts(dir)
-		} else if p, tErr := transcript.LocateTranscript(directConvID, d.BrainRoots...); tErr == nil {
-			tPath = p
-		}
 		if sourceID == "" || isReadHistorySource {
 			rhHits, rhMatches := searchReadHistory(db, directConvID, string(cr.Logical()), sourceID, queries, offset, limit, res.TotalMatches, d.BrainRoots, includeDefault)
 			if rhMatches > 0 {
@@ -954,25 +905,10 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 				res.TotalMatches += rhMatches
 			}
 		}
-		if (sourceID == "" || isInstructionSource) && tPath != "" {
+		if sourceID == "" || isInstructionSource {
 			var matched []store.Hit
-			if !identityMismatch {
-				rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
-					ConvID:              directConvID,
-					TranscriptPath:      tPath,
-					BrainRoots:          d.BrainRoots,
-					IncludeDefaultRoots: includeDefault,
-					ConstraintDetail:    true,
-				})
-				if len(rec.FullUserConstraints) > 0 || rec.UserConstraintsOmitted {
-					incomplete := rec.UserConstraintsIncomplete
-					if !isInstructionSource {
-						src := handoff.BuildInstructionSource(string(directConvID), rhWorkspaceKey(string(cr.Logical())), rec.FullUserConstraints, incomplete)
-						matched = handoff.MatchInstructionSource(src, queries, len(src.Chunks))
-					} else if matchedSrc := matchInstructionSourceCandidates(sourceID, string(directConvID), string(cr.Logical()), rec.FullUserConstraints, incomplete); matchedSrc != nil {
-						matched = handoff.MatchInstructionSource(*matchedSrc, queries, len(matchedSrc.Chunks))
-					}
-				}
+			if src := d.instructionSource(directConvID, string(cr.Logical()), sourceID, includeDefault); src != nil {
+				matched = handoff.MatchInstructionSource(*src, queries, len(src.Chunks))
 			}
 			priorMatches := res.TotalMatches
 			res.TotalMatches += len(matched)
@@ -1008,7 +944,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 	sr := newShedReply(fields)
 	// Charge the caller session only a byte count for delivered search replies.
-	if replyJSON, mErr := fields.MarshalJSON(); mErr == nil && sessionID != "" && db != nil {
+	if replyJSON, mErr := fields.MarshalJSON(); mErr == nil && canWrite {
 		_, _ = db.RecordEvent(store.Event{
 			SessionID:     sessionID,
 			Worktree:      string(cr.Logical()),

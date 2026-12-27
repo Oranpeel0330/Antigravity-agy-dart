@@ -83,7 +83,9 @@ func (postToolUseHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PostTo
 
 	invPaths, clearAll := extractInvalidationTargets(c.Tool, c.CwdRaw)
 	if clearAll {
-		_ = db.ClearSessionReads(c.ID.Session)
+		if owner := successfulResumeOwner(db.Q, c); owner != "" {
+			_ = db.ClearSessionReads(identity.SessionID(owner))
+		}
 	} else {
 		if (bare == "apply_edits" || strings.HasSuffix(bare, "_apply_edits") || isWrappedMCPTool(c.Tool, "apply_edits")) && c.Result != nil && c.Result.Output != "" {
 			if rec, ok := edit.ParseReceipt(c.Result.Output); ok && !rec.DryRun {
@@ -189,6 +191,7 @@ func recordToolVerificationWithRuntime(rt *Runtime, db *store.DB, c Call, bare s
 		timeoutCount := 0
 		skippedCount := 0
 		hasChecksHeader := false
+		headerOnly := !strings.ContainsAny(strings.TrimSpace(c.Result.Output), "\r\n")
 		headerPassedCnt := 0
 		headerTotalCnt := 0
 		headerFailedCnt := 0
@@ -232,41 +235,10 @@ func recordToolVerificationWithRuntime(rt *Runtime, db *store.DB, c Call, bare s
 			blocks := checkid.ParseRunCheckBlocks(c.Result.Output, specs)
 			ordered := len(blocks) == batchTotalCount && batchTotalCount == len(specs) && len(distinctDirs) > 1
 			bound := checkid.BindCheckResults(specs, blocks, ordered)
-			byName := make(map[string][]store.BatchCheckItem, len(batchCmds))
-			for i, bc := range batchCmds {
-				name := strings.TrimSpace(bc.Name)
-				if name == "" {
-					name = fmt.Sprintf("check-%d", i+1)
-				}
-				byName[name] = append(byName[name], bc)
-			}
 			for _, b := range bound {
 				var item store.BatchCheckItem
-				matchedByName := false
-				if q := byName[b.Name]; len(q) > 0 {
-					for qi, cand := range q {
-						candKey := checkid.CheckDirectoryKey(cand.Cwd, worktree)
-						if (b.Command == "" || cand.Command == b.Command) && (!b.CwdBound || candKey == b.CwdKey) {
-							item = cand
-							byName[b.Name] = append(q[:qi], q[qi+1:]...)
-							matchedByName = true
-							break
-						}
-					}
-				}
-				if !matchedByName {
-					item = store.BatchCheckItem{Name: b.Name, Command: b.Command, Cwd: verifyCwd}
-					if b.CwdBound {
-						for _, bc := range batchCmds {
-							if (b.Command == "" || bc.Command == b.Command) && checkid.CheckDirectoryKey(bc.Cwd, worktree) == b.CwdKey {
-								item.Cwd = bc.Cwd
-								if item.Command == "" {
-									item.Command = bc.Command
-								}
-								break
-							}
-						}
-					}
+				if b.CwdBound {
+					item = batchCmds[b.BatchIndex]
 				}
 				switch b.Kind {
 				case "pass":
@@ -309,7 +281,7 @@ func recordToolVerificationWithRuntime(rt *Runtime, db *store.DB, c Call, bare s
 			}
 		}
 		hasBlockEvidence := len(passedCmds) > 0 || len(failedCmds) > 0 || timeoutCount > 0 || skippedCount > 0 || missingDetails
-		isFullHeaderPass := hasChecksHeader &&
+		isFullHeaderPass := hasChecksHeader && headerOnly &&
 			headerTotalCnt > 0 &&
 			headerPassedCnt == headerTotalCnt &&
 			headerFailedCnt == 0 &&
@@ -328,7 +300,7 @@ func recordToolVerificationWithRuntime(rt *Runtime, db *store.DB, c Call, bare s
 				return
 			}
 		}
-		if isFullHeaderPass && len(passedCmds) == 0 {
+		if isFullHeaderPass {
 			passedCmds = batchCmds
 		}
 	}
@@ -553,6 +525,44 @@ func toolNeedsVerificationCheck(tc *ToolCall) bool {
 		}
 	}
 	return false
+}
+
+// A requested ID, a parent link and a successful result alone do not identify
+// the caller. Require the host's direct conversation and a matching receipt.
+func successfulResumeOwner(q store.Q, c Call) identity.ConvID {
+	owner := identity.SanitizeConvID(identity.ExtractBag(c.Raw).ConversationID)
+	if owner == "" || c.Result == nil || c.Result.IsError || (c.Result.ExitCode != nil && *c.Result.ExitCode != 0) {
+		return ""
+	}
+	var receipt struct {
+		SessionID         string
+		ReadOnly          bool
+		SessionCheckpoint *struct{}
+	}
+	if json.Unmarshal([]byte(c.Result.Output), &receipt) != nil || receipt.ReadOnly || receipt.SessionCheckpoint == nil || receipt.SessionID != string(owner) {
+		return ""
+	}
+	args := c.Tool.Args
+	if stripHostNamespace(c.Tool.Name) == "call_mcp_tool" {
+		args = parseMaybeJSONMap(c.Tool.Args["Arguments"])
+		if args == nil {
+			args = parseMaybeJSONMap(c.Tool.Args["arguments"])
+		}
+		if args == nil {
+			return ""
+		}
+	}
+	if sid := firstNonEmptyStr(args, "sessionId"); sid != "" && sid != string(owner) {
+		return ""
+	}
+	sw, bound, err := store.GetMeta(q, store.KeySessionWorkspace(owner))
+	if err != nil || c.Cwd == "" || (bound && !store.SameWorktree(sw.Dir(), string(c.Cwd))) {
+		return ""
+	}
+	if cwd := firstNonEmptyStr(args, "cwd"); cwd != "" && !store.SameWorktree(cwd, string(c.Cwd)) {
+		return ""
+	}
+	return owner
 }
 
 func extractInvalidationTargets(tc *ToolCall, cwd string) ([]pathutil.Abs, bool) {

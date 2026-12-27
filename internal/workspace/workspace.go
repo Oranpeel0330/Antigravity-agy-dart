@@ -50,6 +50,7 @@ type ResolveOptions struct {
 	ParentConversationID string
 	SessionID            string
 	RequireConfirmed     bool
+	hostOnly             bool
 }
 
 // ResolveResult describes the resolved workspace root and its confirmation state.
@@ -172,6 +173,12 @@ func (r *Resolver) nowTime(nowFn func() int64) time.Time {
 	return time.Now()
 }
 
+// HostRoot consults only the host environment and negotiated MCP roots.
+// No tool arguments, suggested directories or session-family heuristics can confirm it.
+func (r *Resolver) HostRoot(ctx context.Context, roots RootsLister) (ResolveResult, error) {
+	return r.resolveRaw(ctx, ResolveOptions{Roots: roots, hostOnly: true})
+}
+
 func (r *Resolver) resolveRaw(ctx context.Context, opts ResolveOptions) (ResolveResult, error) {
 	home := r.env.Home()
 	procCwd := r.env.Cwd()
@@ -182,6 +189,9 @@ func (r *Resolver) resolveRaw(ctx context.Context, opts ResolveOptions) (Resolve
 	r.mu.Lock()
 	extraPlugin := append([]pathutil.Abs(nil), r.extraPluginRoots...)
 	storeFn := r.existingStore
+	if opts.hostOnly {
+		storeFn = nil
+	}
 	nowFn := r.nowFn
 	r.mu.Unlock()
 
@@ -317,7 +327,7 @@ func (r *Resolver) resolveBase(
 	now := r.nowTime(nowFn)
 	var rootsChangedInFlight bool
 	var probeFailureReason string
-	if rl != nil && !rootsUnsupported && (rootsInvalidated || retryAfter.IsZero() || !now.Before(retryAfter)) {
+	if rl != nil && (!opts.hostOnly || explicitSupportsRoots) && !rootsUnsupported && (rootsInvalidated || retryAfter.IsZero() || !now.Before(retryAfter)) {
 		for attempt := 0; attempt < 2; attempt++ {
 			var attemptEpoch uint64
 			if hasEpoch {
@@ -454,7 +464,7 @@ func (r *Resolver) resolveBase(
 		}
 	}
 
-	if r.cfg != nil {
+	if !opts.hostOnly && r.cfg != nil {
 		snap := r.cfg.Current()
 		if strings.TrimSpace(snap.DefaultCwd) != "" {
 			if cr, err := r.confirmNonPluginDir(snap.DefaultCwd, home, extraPlugin); err == nil {

@@ -95,15 +95,12 @@ const SURFACE_PROBE_LIMIT = 4;
 const COMPACT_KIND_RE = /compact[-_]?checkpoint/i;
 const COMPACT_MARKER_RE = /<compacted-by-mbsf>|<compacted-summary>/i;
 
+function hostSessionId(exec) {
+  return exec?.agent?.session?.id || exec?.session?.id || exec?.agent?.sessionId || exec?.sessionId;
+}
+
 function resolveSessionId(exec) {
-  return (
-    exec?.agent?.session?.id ||
-    exec?.session?.id ||
-    exec?.agent?.sessionId ||
-    exec?.agent?.id ||
-    exec?.sessionId ||
-    "dsh-default"
-  );
+  return hostSessionId(exec) || exec?.agent?.id || "dsh-default";
 }
 
 function parseOptionalInt(val) {
@@ -257,7 +254,7 @@ export function detectSurfaceCompaction(session, prevWatermark = null) {
 }
 
 function resolveCwd(ctx, exec) {
-  const session = exec?.agent?.session;
+  const session = exec?.agent?.session || exec?.session;
   try {
     const wd = typeof ctx.get === "function" ? ctx.get("workingDirectory") : ctx.workingDirectory;
     if (wd && session && typeof wd.get === "function") {
@@ -349,17 +346,20 @@ export function apply(ctx, config = {}) {
     if (rewrittenCommand === undefined && !contextTool) return next();
     pendingCommandRewrites.delete(exec);
     const originalArgs = exec.arguments;
-    const session = exec.agent?.session || exec.session;
-    if (contextTool && !session?.id) return next();
+    const ownRead = contextTool === "ctx_resume" ||
+      (contextTool === "ctx_search" && originalArgs?.scope !== "all");
+    const sessionId = hostSessionId(exec);
+    if (contextTool && !sessionId && !ownRead) return next();
     try {
       if (contextTool) {
         await pendingPostWork;
         const args = { ...originalArgs };
-        if (!args.cwd) args.cwd = resolveCwd(ctx, exec);
+        if (ownRead || !args.cwd) args.cwd = resolveCwd(ctx, exec);
         // The bundled MCP client forwards only name and arguments, without
         // session metadata. Bind reads and writes to the same ID as tools/result.
-        if (!args.sessionId || ["ctx_execute", "ctx_index", "ctx_batch"].includes(contextTool)) {
-          args.sessionId = session.id;
+        if (ownRead || !args.sessionId || ["ctx_execute", "ctx_index", "ctx_batch"].includes(contextTool)) {
+          if (sessionId) args.sessionId = sessionId;
+          else delete args.sessionId;
         }
         exec.arguments = Object.freeze(args);
       } else {

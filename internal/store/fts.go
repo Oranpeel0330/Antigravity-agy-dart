@@ -273,6 +273,11 @@ func splitOversizedLine(line string, maxBytes int) []string {
 	return parts
 }
 
+func SameWorktree(a, b string) bool {
+	left := normalizeWorktreeForMatch(a)
+	return left != "" && left == normalizeWorktreeForMatch(b)
+}
+
 func normalizeWorktreeForMatch(p string) string {
 	trimmed := strings.TrimSpace(p)
 	if trimmed == "" {
@@ -295,6 +300,23 @@ func worktreeMatchSQL(col string) string {
 		return fmt.Sprintf("lower(replace(rtrim(%s, '/\\'), '\\', '/')) = ?", col)
 	}
 	return fmt.Sprintf("(CASE WHEN rtrim(%s, '/') = '' AND %s != '' THEN '/' ELSE rtrim(%s, '/') END) = ?", col, col, col)
+}
+
+func (q Q) matchSQL(col, wt string, args *[]any) string {
+	*args = append(*args, wt)
+	match := worktreeMatchSQL(col)
+	if wt != q.readWorkspace || q.readReal == "" || q.readReal == wt {
+		return match
+	}
+	*args = append(*args, q.readReal)
+	return "(" + match + " OR " + match + ")"
+}
+
+func (q Q) sourceBindingFilter(args *[]any) string {
+	// SessionWorkspace.Dir accepts both the JS cwd and Go workspace keys.
+	dir := `coalesce(nullif(trim(json_extract(m.value, '$.cwd')), ''), json_extract(m.value, '$.workspace'), '')`
+	return `NOT EXISTS (SELECT 1 FROM meta m WHERE m.key = 'session_workspace:' || s.session_id
+		AND CASE WHEN json_valid(m.value) THEN NOT (` + q.matchSQL(dir, q.readWorkspace, args) + `) ELSE 1 END)`
 }
 
 func computeWorkspaceMemorySessionIDs(worktree string) []string {
@@ -760,27 +782,28 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 				sessMatch = "(" + sessMatch + " OR c.session_id LIKE 'workspace:%')"
 			} else if isAnon {
 				joinSources = true
-				sessMatch = fmt.Sprintf("(%s OR (s.origin_session_id = ? AND (? = '' OR %s)))", sessMatch, worktreeMatchSQL("s.worktree"))
-				scopeBindings = append(scopeBindings, sid, wtNorm, wtNorm)
+				scopeBindings = append(scopeBindings, sid, wtNorm)
+				sessMatch = fmt.Sprintf("(%s OR (s.origin_session_id = ? AND (? = '' OR %s)))", sessMatch, q.matchSQL("s.worktree", wtNorm, &scopeBindings))
 			} else if len(family) > 0 {
 				joinSources = true
 				sessMatch = fmt.Sprintf("(%s OR (%s AND s.session_id = c.session_id AND %s AND s.kind IN ('%s')))", sessMatch,
-					addSessionIn(family), worktreeMatchSQL("s.worktree"), strings.Join(familyKinds, "','"))
-				scopeBindings = append(scopeBindings, wtNorm)
+					addSessionIn(family), q.matchSQL("s.worktree", wtNorm, &scopeBindings), strings.Join(familyKinds, "','"))
 			}
 			scopeConds = append(scopeConds, sessMatch)
+			if q.readWorkspace != "" {
+				joinSources = true
+				scopeConds = append(scopeConds, q.matchSQL("s.worktree", q.readWorkspace, &scopeBindings))
+			}
 		} else if scope == "worktree" {
 			if wtNorm != "" {
 				if !porter {
 					joinSources = true
 				}
-				var matchWS string
+				col := "s.worktree"
 				if porter {
-					matchWS = worktreeMatchSQL("c.worktree")
-				} else {
-					matchWS = worktreeMatchSQL("s.worktree")
+					col = "c.worktree"
 				}
-				scopeBindings = append(scopeBindings, wtNorm)
+				matchWS := q.matchSQL(col, wtNorm, &scopeBindings)
 				if len(memSessions) > 0 {
 					scopeConds = append(scopeConds, fmt.Sprintf("(%s OR %s)", matchWS, addSessionIn(memSessions)))
 				} else {
@@ -789,6 +812,12 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 			} else {
 				scopeConds = append(scopeConds, addSessionIn([]string{sid}))
 			}
+		}
+		// A stale source can still name this worktree after its owning
+		// session was bound elsewhere. Filter before ranking and pagination.
+		if q.readWorkspace != "" && (scope == "worktree" || (isAnon && scope == "session")) {
+			joinSources = true
+			scopeConds = append(scopeConds, q.sourceBindingFilter(&scopeBindings))
 		}
 		return scopeConds, scopeBindings, joinSources
 	}
@@ -1318,10 +1347,12 @@ func (q Q) ChunkWindow(req ChunkWindowQuery) (*ChunkWindowResult, error) {
 		chunkCount                                int
 	}
 	var origin sql.NullString
-	err := q.qe.QueryRow(
-		"SELECT id, session_id, origin_session_id, worktree, kind, label, chunk_count FROM sources WHERE id = ? LIMIT 1",
-		srcID,
-	).Scan(&src.id, &src.sid, &origin, &src.worktree, &src.kind, &src.label, &src.chunkCount)
+	sqlSrc := "SELECT id, session_id, origin_session_id, worktree, kind, label, chunk_count FROM sources s WHERE id = ?"
+	bindings := []any{srcID}
+	if q.readWorkspace != "" && req.Scope != "all" && (req.Scope == "worktree" || strings.HasPrefix(string(req.SessionID), "workspace:")) {
+		sqlSrc += " AND " + q.sourceBindingFilter(&bindings)
+	}
+	err := q.qe.QueryRow(sqlSrc, bindings...).Scan(&src.id, &src.sid, &origin, &src.worktree, &src.kind, &src.label, &src.chunkCount)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -1344,27 +1375,30 @@ func (q Q) ChunkWindow(req ChunkWindowQuery) (*ChunkWindowResult, error) {
 		effSid = "default"
 	}
 	effWtNorm := normalizeWorktreeForMatch(req.Worktree)
-	srcWtNorm := normalizeWorktreeForMatch(src.worktree)
+	sameWorkspace := q.matchesWorktree(src.worktree, effWtNorm)
 	memSids := computeWorkspaceMemorySessionIDs(req.Worktree)
 
 	if scope == "worktree" {
 		if effWtNorm != "" {
-			if srcWtNorm != effWtNorm && !(allowMemory && slices.Contains(memSids, src.sid)) {
+			if !sameWorkspace && !(allowMemory && slices.Contains(memSids, src.sid)) {
 				return nil, nil
 			}
 		} else if src.sid != effSid {
 			return nil, nil
 		}
 	} else if scope == "session" {
+		if q.readWorkspace != "" && !q.matchesWorktree(src.worktree, q.readWorkspace) {
+			return nil, nil
+		}
 		isAnon := effSid == "default" || strings.HasPrefix(effSid, "workspace:")
 		if isAnon {
 			directOK := src.sid == effSid || (req.IncludeAnonymous && strings.HasPrefix(src.sid, "workspace:")) || (allowMemory && slices.Contains(memSids, src.sid))
-			originOK := src.originSid == effSid && (effWtNorm == "" || srcWtNorm == effWtNorm)
+			originOK := src.originSid == effSid && (effWtNorm == "" || sameWorkspace)
 			if !directOK && !originOK {
 				return nil, nil
 			}
 		} else if src.sid != effSid && !(allowMemory && slices.Contains(memSids, src.sid)) {
-			if !req.IncludeFamily || srcWtNorm != effWtNorm || !slices.Contains(familyKinds, src.kind) ||
+			if !req.IncludeFamily || !sameWorkspace || !slices.Contains(familyKinds, src.kind) ||
 				!slices.Contains(q.relatedSessions(effSid, effWtNorm), src.sid) {
 				return nil, nil
 			}
@@ -1459,6 +1493,10 @@ func (q Q) RecentSourcesSince(sessionID identity.SessionID, limit int, since int
 			"SELECT id, label, kind, bytes_total, chunk_count, created_at FROM sources ORDER BY created_ts DESC LIMIT ?",
 			limit,
 		)
+	} else if q.readWorkspace != "" {
+		args := []any{sid}
+		match := q.matchSQL("worktree", q.readWorkspace, &args)
+		rows, err = q.qe.Query("SELECT id, label, kind, bytes_total, chunk_count, created_at FROM sources WHERE session_id = ? AND "+match+" ORDER BY created_ts DESC LIMIT ?", append(args, limit)...)
 	} else {
 		rows, err = q.qe.Query(
 			"SELECT id, label, kind, bytes_total, chunk_count, created_at FROM sources WHERE session_id = ? ORDER BY created_ts DESC LIMIT ?",
@@ -1569,7 +1607,7 @@ func (q Q) GetEventBySeq(seq int64, sessionID identity.SessionID) (*EventRow, er
 	}
 
 	ev, err := scanEventRow(row)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && q.readWorkspace != "" && !q.matchesWorktree(ev.Worktree, q.readWorkspace)) {
 		return nil, nil
 	}
 	return ev, err
@@ -1597,6 +1635,10 @@ func (q Q) RecentEventsSince(sessionID identity.SessionID, limit int, since int6
 		rows, err = q.qe.Query("SELECT "+cols+" FROM events WHERE julianday(created_at) >= julianday(?) AND "+journalFilter+" ORDER BY seq DESC LIMIT ?", appStartISO(since), limit)
 	} else if sid == "all" || sid == "lifetime" {
 		rows, err = q.qe.Query("SELECT "+cols+" FROM events WHERE "+journalFilter+" ORDER BY seq DESC LIMIT ?", limit)
+	} else if q.readWorkspace != "" {
+		args := []any{sid}
+		match := q.matchSQL("worktree", q.readWorkspace, &args)
+		rows, err = q.qe.Query("SELECT "+cols+" FROM events WHERE session_id = ? AND "+match+" AND "+journalFilter+" ORDER BY seq DESC LIMIT ?", append(args, limit)...)
 	} else {
 		rows, err = q.qe.Query("SELECT "+cols+" FROM events WHERE session_id = ? AND "+journalFilter+" ORDER BY seq DESC LIMIT ?", sid, limit)
 	}

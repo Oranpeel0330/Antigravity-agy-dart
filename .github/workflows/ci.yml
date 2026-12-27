@@ -63,19 +63,17 @@ jobs:
           CGO_ENABLED=0 go test -count=1 ./.agents/skills/verify-agy-dart/scripts/desktope2e/...
           go run ./.agents/skills/verify-agy-dart/scripts/desktope2e --check-features
 
-      - name: Check native beta install and uninstall in an isolated project
-        shell: bash
-        run: node scripts/package-beta.mjs beta-native --native
+      - name: Test DSH session binding
+        run: node --test dsh/plugin.test.mjs
 
-      - name: Build agy-dart binary
+      - name: Build and smoke-test the native release candidate in an isolated project
         shell: bash
         run: |
+          node scripts/package-beta.mjs beta-native --native
           mkdir -p dist
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            CGO_ENABLED=0 go build -ldflags="-s -w" -o dist/agy-dart.exe ./cmd/agy-dart
-          else
-            CGO_ENABLED=0 go build -ldflags="-s -w" -o dist/agy-dart ./cmd/agy-dart
-          fi
+          suffix=""
+          if [ "$RUNNER_OS" = "Windows" ]; then suffix=".exe"; fi
+          cp beta-native/agy-dart-* "dist/agy-dart$suffix"
 
       - name: Build agy-dart-hook.exe (Windows)
         if: runner.os == 'Windows'
@@ -149,12 +147,8 @@ jobs:
         shell: pwsh
         run: |
           $env:CGO_ENABLED = '0'
-          $env:GOOS = 'windows'
-          foreach ($arch in 'amd64', 'arm64') {
-            $env:GOARCH = $arch
-            go build -ldflags="-s -w" -o "dist/agy-dart-windows-$arch.exe" ./cmd/agy-dart
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          node scripts/package-beta.mjs dist --windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run deterministic headless smoke tests
         shell: pwsh

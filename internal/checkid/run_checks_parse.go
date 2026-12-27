@@ -28,11 +28,12 @@ type RunCheckBlock struct {
 }
 
 var (
-	compactPassLineRE = lazyre.New(`^-\s+\[(PASS|SKIPPED|CANCELLED)[^\]]*\]\s+(.+)$`)
-	compactPartsRE    = lazyre.New("^(.+?)(?:\\s+\\(`(.+?)`\\))?:\\s*(.*)$")
-	headingBlockRE    = lazyre.New(`^##\s+\[(PASS|FAIL|TIMEOUT|ERROR|SKIPPED|CANCELLED)([^\]]*)\]\s*(.*)$`)
-	headingExitRE     = lazyre.New(`(?i)\bexit\s+(\d+)\b`)
-	echoCmdPrefixRE   = lazyre.New(`^\$\s+`)
+	nonConvergingReadOnlyHeadRE = lazyre.New(`(?i)^(?:echo|printf|cat|type|head|tail|more|less|ls|dir|pwd|whoami|date|which|where|env|printenv|true|false|grep|rg|ripgrep|ag|ack|findstr|select-string|git\s+(?:status|diff|log|show|rev-parse|branch|tag|ls-files|remote|config\s+--get)|test\s+-[a-z]|wc|stat|file|du|df)(?:\s|$)`)
+	compactPassLineRE           = lazyre.New(`^-\s+\[(PASS|SKIPPED|CANCELLED)[^\]]*\]\s+(.+)$`)
+	compactPartsRE              = lazyre.New("^(.+?)(?:\\s+\\(`(.+?)`\\))?:(?:\\s+(.*)|$)$")
+	headingBlockRE              = lazyre.New(`^##\s+\[(PASS|FAIL|TIMEOUT|ERROR|SKIPPED|CANCELLED)([^\]]*)\]\s*(.*)$`)
+	headingExitRE               = lazyre.New(`(?i)\bexit\s+(\d+)\b`)
+	echoCmdPrefixRE             = lazyre.New(`^\$\s+`)
 )
 
 // ParseRunCheckBlocks parses compact and full run_checks blocks, matching multiline
@@ -213,79 +214,68 @@ func BindCheckResults(commands []RunCheckCommandSpec, blocks []RunCheckBlock, or
 	if len(blocks) == 0 {
 		return nil
 	}
-	hasCwdOrMulti := false
-	for _, c := range commands {
-		if c.CwdKey != "" || strings.ContainsAny(c.Command, "\r\n") {
-			hasCwdOrMulti = true
-			break
-		}
-	}
-	out := make([]RunCheckBlock, len(blocks))
-	copy(out, blocks)
-	if !hasCwdOrMulti {
-		for i := range out {
-			out[i].CwdBound = true
-		}
-		return out
-	}
-
+	out := append([]RunCheckBlock(nil), blocks...)
+	used := make([]bool, len(commands))
 	for i := range out {
 		b := &out[i]
-		var named []RunCheckCommandSpec
-		if b.Name != "" {
-			for idx, c := range commands {
-				cname := strings.TrimSpace(c.Name)
-				if cname == "" {
-					cname = fmt.Sprintf("check-%d", idx+1)
-				}
-				if cname == b.Name {
-					named = append(named, c)
-				}
-			}
+		pos := b.BatchIndex
+		if ordered {
+			pos = i
 		}
-		pool := commands
-		if len(named) > 0 {
-			pool = named
-		}
-		var candidates []RunCheckCommandSpec
-		if b.Command != "" {
-			for _, c := range pool {
-				if c.Command == b.Command {
-					candidates = append(candidates, c)
-				}
-			}
-		} else {
-			candidates = pool
-		}
-		dirs := make(map[string]bool)
-		for _, c := range candidates {
-			dirs[c.CwdKey] = true
-		}
-		if len(dirs) == 1 {
-			for k := range dirs {
-				b.CwdKey = k
-				b.CwdBound = true
-			}
+		b.BatchIndex, b.CwdBound = -1, false
+		if b.Kind == "pass" && b.ExitCode != nil && *b.ExitCode != 0 {
 			continue
 		}
-		posIdx := b.BatchIndex
-		if ordered {
-			posIdx = i
+		match, ambiguous := -1, false
+		for idx, c := range commands {
+			if used[idx] {
+				continue
+			}
+			name := strings.TrimSpace(c.Name)
+			if name == "" {
+				name = fmt.Sprintf("check-%d", idx+1)
+			}
+			if (b.Name != "" && name != b.Name) || (b.Command != "" && b.Command != c.Command) {
+				continue
+			}
+			if idx == pos {
+				match, ambiguous = idx, false
+				break
+			}
+			if match == -1 {
+				match = idx
+			} else if commands[match].Command != c.Command || commands[match].CwdKey != c.CwdKey {
+				// A name without an echo cannot select between different commands.
+				ambiguous = true
+			}
 		}
-		if posIdx >= 0 && posIdx < len(commands) {
-			pos := commands[posIdx]
-			matchedPos := false
-			for _, c := range candidates {
-				if c.Name == pos.Name && c.Command == pos.Command && c.CwdKey == pos.CwdKey {
-					matchedPos = true
-					break
-				}
-			}
-			if matchedPos {
-				b.CwdKey = pos.CwdKey
-				b.CwdBound = true
-			}
+		if match >= 0 && !ambiguous {
+			used[match] = true
+			b.BatchIndex, b.CwdBound = match, true
+			b.CwdKey, b.Command = commands[match].CwdKey, commands[match].Command
 		}
 	}
 	return out
+}
+
+// PassIsEvidence keeps shell success distinct from verification. Preserve
+// custom checks but reject setup-only, read-only and masked outcomes.
+func PassIsEvidence(cmd string) bool {
+	clauses, hasOr := SplitShellClauses(cmd)
+	if hasOr {
+		return false
+	}
+	var last string
+	for _, clause := range clauses {
+		// A pipeline reports its final stage's status. Do not infer that
+		// an earlier check succeeded from a downstream command's exit code.
+		if firstPipeStage(clause) != clause {
+			return false
+		}
+		stage := stripSubshellParens(stripEnvPrefix(clause))
+		if stage != "" && !isSetupClause(stage) {
+			last = stage
+		}
+	}
+	return last != "" && !nonConvergingReadOnlyHeadRE.MatchString(last)
 }

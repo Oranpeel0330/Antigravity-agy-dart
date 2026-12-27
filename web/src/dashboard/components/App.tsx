@@ -5,6 +5,7 @@ import { ExemptionsBand } from './ExemptionsBand';
 import { FramelessIsland } from './FramelessIsland';
 import { GatesHealthBand } from './GatesHealthBand';
 import { KvCacheBand } from './KvCacheBand';
+import { MemoryMigrationNotice } from './MemoryMigrationNotice';
 import { SafetyAuditBand } from './SafetyAuditBand';
 import { SavingsBand } from './SavingsBand';
 import { SearchInspectorBand } from './SearchInspectorBand';
@@ -85,11 +86,20 @@ export function App({ store }: AppProps): JSX.Element {
     return () => observer.disconnect();
   }, [store]);
 
+  const migration = state.stats?.memoryMigration;
   return (
     <div class="shell">
       <FramelessIsland state={state} store={store} />
       <Topbar state={state} store={store} />
       <main class="main-bands">
+        {migration && migration.sessionId === store.currentSessionId() && (
+          <MemoryMigrationNotice
+            key={migration.sessionId + migration.destination}
+            plan={migration}
+            locale={state.locale}
+            store={store}
+          />
+        )}
         <KvCacheBand state={state} store={store} />
         <SafetyAuditBand state={state} store={store} />
         <WatchdogBand state={state} store={store} />

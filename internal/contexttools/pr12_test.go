@@ -621,6 +621,7 @@ func TestPR12MaxDatabaseSizeMBRejectedCrossRepoProtection(t *testing.T) {
 	pc.call("initialize", map[string]any{
 		"protocolVersion": "2025-03-26",
 		"capabilities":    map[string]any{},
+		"rootPath":        h.wsDir,
 	})
 
 	// Repo A (h.wsDir) indexes 12 distinct sources (~150 KiB each, >1.8 MiB total so >1 MiB cap).

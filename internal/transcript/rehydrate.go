@@ -133,6 +133,8 @@ type rawStepLine struct {
 	IsSwarmWorker bool            `json:"isSwarmWorker"`
 	IsSwarmWorkS  bool            `json:"is_swarm_worker"`
 	SwarmWorker   bool            `json:"swarmWorker"`
+	IsCtxWorker   bool            `json:"isContextWorker"`
+	IsCtxWorkerS  bool            `json:"is_context_worker"`
 	Swarm         json.RawMessage `json:"swarm"`
 	SwarmRole     string          `json:"swarmRole"`
 	SwarmRoleS    string          `json:"swarm_role"`
@@ -875,7 +877,7 @@ func (r *rawStepLine) isContextWorker() bool {
 	if r.isSubagent() {
 		return true
 	}
-	if r.IsSwarmWorker || r.IsSwarmWorkS || r.SwarmWorker {
+	if r.IsSwarmWorker || r.IsSwarmWorkS || r.SwarmWorker || r.IsCtxWorker || r.IsCtxWorkerS {
 		return true
 	}
 	for _, val := range []string{r.SwarmRole, r.SwarmRoleS, r.Role, r.AgentNameC} {

@@ -237,6 +237,13 @@ type VersionRequest struct {
 	Fresh  *bool         `json:"fresh,omitempty"`
 }
 
+type MemoryMigrateRequest struct {
+	SessionID   string `json:"sessionId"`
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+	Confirm     bool   `json:"confirm"`
+}
+
 type QuotaRequest struct {
 	Refresh *bool `json:"refresh,omitempty"`
 }
@@ -398,7 +405,15 @@ func hostConversationMetaFromDomain(m hostapi.ConversationMeta) HostConversation
 	}
 }
 
+type MemoryMigration struct {
+	SessionID   string `json:"sessionId"`
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+	Blocked     bool   `json:"blocked"`
+}
+
 type StatsResponse struct {
+	MemoryMigration     *MemoryMigration   `json:"memoryMigration,omitempty"`
 	CutoffBytes         int                `json:"cutoffBytes"`
 	CustomExtensions    []string           `json:"customExtensions"`
 	ActiveCategories    []string           `json:"activeCategories"`
@@ -845,6 +860,7 @@ func EndpointRegistry() []EndpointSpec {
 			ResponseUnion:    "QuotaResponse",
 			ResponseVariants: []any{QuotaDisabledResponse{}, QuotaSnapshotResponse{}},
 		},
+		{Path: "/api/memory-migrate", Kind: KindMutate, Request: MemoryMigrateRequest{}, Response: OkResponse{}},
 		{Path: "/api/cutoff", Kind: KindMutate, Request: CutoffRequest{}, Response: CutoffResponse{}},
 		{Path: "/api/exemptions", Kind: KindMutate, Request: ExemptionsRequest{}, Response: ExemptionsResponse{}},
 		{Path: "/api/toggle-active", Kind: KindMutate, Request: ToggleActiveRequest{}, Response: ToggleActiveResponse{}},

@@ -678,9 +678,10 @@ func indexReadHistory(db *store.DB, convID identity.ConvID, cwd string, extraRoo
 	if rawOld, ok := db.Q.GetReadHistoryMeta(string(convID)); ok {
 		if oldMeta, decOK := decodeReadHistoryMeta(rawOld); decOK {
 			hasOld = true
-			if oldMeta.AmbiguousWorkspace || (oldMeta.Ws != "" && oldMeta.Ws != wsKey) {
-				ambiguousWorkspace = true
+			if oldMeta.Ws != "" && oldMeta.Ws != wsKey {
+				return false, true
 			}
+			ambiguousWorkspace = oldMeta.AmbiguousWorkspace
 		}
 	}
 

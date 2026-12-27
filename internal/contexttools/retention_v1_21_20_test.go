@@ -90,7 +90,7 @@ func TestSearchUserInstructionsHostIdentityProtection(t *testing.T) {
 	src := handoff.BuildInstructionSource("conv-A", ws, []string{"Do not push to main"}, false)
 	d := Deps{
 		Store:              func() (*store.DB, error) { return db, nil },
-		Env:                &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": dbPath}, HomeDir: ws, CwdDir: ws},
+		Env:                &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": dbPath, "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: ws, CwdDir: ws},
 		issuedInstructions: cache,
 	}
 	cache.Put(src, identity.ConvID("conv-A"), d.now())

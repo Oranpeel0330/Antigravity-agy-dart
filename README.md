@@ -84,13 +84,13 @@ Built as a **100% pure-Go (`CGO_ENABLED=0`) single binary** with an embedded SQL
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.3/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.5/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.3/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.5/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -98,13 +98,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0
 Send this to Antigravity:
 
 ```text
-Download the binary for this system from https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.0-beta.3, verify it against SHA256SUMS.txt, run install --project only in this project and check the installed manifest version.
+Download the binary for this system from https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.0-beta.5, verify it against SHA256SUMS.txt, run install --project only in this project and check the installed manifest version.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v2.0.0-beta.3 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v2.0.0-beta.5 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell
@@ -173,6 +173,12 @@ agy-dart tool-loading lazy
 
 ---
 
+### Moving workspace memories from the JS version
+
+The Go version stores memories in `.agy-dart/memory` under the workspace by default. Open the dashboard for that session. If it finds notes in the old `~/.agy-dart/memory/<slug>-<hash>` directory, check both paths and select **Migrate memories**. The dashboard copies and verifies the notes and keeps the original directory as a backup. If the destination already contains files, review and merge them manually to avoid overwriting notes.
+
+An explicit `memoryDir` takes precedence and disables the default migration prompt. Relative paths must stay inside the workspace, `~/` starts at your home directory, and local absolute paths are supported. Migration leaves the `memoryBank` setting unchanged. It is off by default.
+
 ### Background idle wake-ups
 
 The default `idleWakeupGuard: "block"` ends a primary turn before inference when its transcript contains only the host's background-idle notice after the last response. User input, task completions, unfamiliar notifications and incomplete transcripts pass through. Choose `observe` to count matches or `off` to disable the guard. A repeat within `idleWakeupSpinCooldownSec` (default 300, range 60–1800) passes through. Set `idleWakeupDesktopNotify: true` for a local notification on a block.
@@ -189,7 +195,7 @@ Repo-local configs (`.agy-dart/config.json` or `.agents/agy-dart.json`) are stri
 
 ## Changelog
 
-[v2.0.0-beta.3 release notes](./RELEASE-BETA.md) · Fix desktop conversation metadata lookups and recheck the session before sending a keepalive.
+[v2.0.0-beta.5 release notes](./RELEASE-BETA.md) · The Dynamic Island follows conversation switches, handoffs keep independent restrictions, and the dashboard can migrate older workspace memories.
 
 See [CHANGELOG.md](./CHANGELOG.md) for full release history (Chinese: [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md)).
 

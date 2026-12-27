@@ -148,7 +148,7 @@ func TestDesktopInstructionPagingKeepsIssuedWorkspaceAndInvalidatesOnChange(t *t
 
 	cache := newIssuedInstructionCache()
 	env := &config.MapEnv{
-		Vars:    map[string]string{"AGY_DART_DB_PATH": dbPath},
+		Vars:    map[string]string{"AGY_DART_DB_PATH": dbPath, "ANTIGRAVITY_WORKSPACE_ROOT": wsDir},
 		HomeDir: base,
 		CwdDir:  wsDir,
 	}
@@ -198,6 +198,11 @@ func TestDesktopInstructionPagingKeepsIssuedWorkspaceAndInvalidatesOnChange(t *t
 		"contextChunks": ctx3,
 	})
 	srchPay := dShared.callSearch(context.Background(), mcp.Call{Args: searchArgsJSON}).Fit(utf8cap.Budget(8800))
+	if srchPay.IsError || !strings.Contains(srchPay.Text, `"found":false`) {
+		t.Fatalf("anonymous instruction paging: %s", srchPay.Text)
+	}
+	trusted := mcp.Call{Args: searchArgsJSON, Meta: mcp.Meta{ConversationID: string(sid)}}
+	srchPay = d.callSearch(context.Background(), trusted).Fit(utf8cap.Budget(8800))
 	var srchDoc struct {
 		Found    bool          `json:"found"`
 		Returned int           `json:"returned"`
@@ -217,7 +222,7 @@ func TestDesktopInstructionPagingKeepsIssuedWorkspaceAndInvalidatesOnChange(t *t
 	}
 	_, _ = f.WriteString(`{"type":"USER_INPUT","content":"禁止修改 log.txt"}` + "\n")
 	_ = f.Close()
-	stalePay := dShared.callSearch(context.Background(), mcp.Call{Args: searchArgsJSON}).Fit(utf8cap.Budget(8800))
+	stalePay := d.callSearch(context.Background(), trusted).Fit(utf8cap.Budget(8800))
 	var staleDoc struct {
 		Found bool `json:"found"`
 	}
@@ -271,7 +276,7 @@ func TestReadHistoryOccurrencesParallelMirrorAndVisibility(t *testing.T) {
 
 	d := Deps{
 		Store:                    func() (*store.DB, error) { return db, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": dbPath}, HomeDir: base, CwdDir: ws},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": dbPath, "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: base, CwdDir: ws},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 		DisableDefaultBrainRoots: true,
 	}
@@ -460,7 +465,7 @@ func TestReadHistorySourceIdOrdAcrossDBReopenAndWrongWorkspaceRejection(t *testi
 	}
 	d1 := Deps{
 		Store:                    func() (*store.DB, error) { return db1, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: wsA},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": wsA}, HomeDir: base, CwdDir: wsA},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 		DisableDefaultBrainRoots: true,
 	}
@@ -498,7 +503,7 @@ func TestReadHistorySourceIdOrdAcrossDBReopenAndWrongWorkspaceRejection(t *testi
 	// 1. Expand in original workspace wsA -> recovers original text.
 	dA := Deps{
 		Store:                    func() (*store.DB, error) { return db2, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: wsA},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": wsA}, HomeDir: base, CwdDir: wsA},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 		DisableDefaultBrainRoots: true,
 	}
@@ -518,7 +523,7 @@ func TestReadHistorySourceIdOrdAcrossDBReopenAndWrongWorkspaceRejection(t *testi
 	// 2. Call ctx_search with the same sourceId+ord from a DIFFERENT workspace wsB -> refuses to leak text.
 	dB := Deps{
 		Store:                    func() (*store.DB, error) { return db2, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: wsB},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": wsB}, HomeDir: base, CwdDir: wsB},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 		DisableDefaultBrainRoots: true,
 	}
@@ -594,7 +599,7 @@ func TestReadHistorySecurityBoundariesAndNodeEnvelope(t *testing.T) {
 
 	d := Deps{
 		Store:                    func() (*store.DB, error) { return db, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: base, CwdDir: ws},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 		DisableDefaultBrainRoots: true,
 	}
@@ -674,7 +679,7 @@ func TestValidReadContainingErrorSubstringsRoundTrips(t *testing.T) {
 	}
 	d := Deps{
 		Store:                    func() (*store.DB, error) { return db, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: base, CwdDir: ws},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 		DisableDefaultBrainRoots: true,
 	}
@@ -721,7 +726,7 @@ func TestValidReadContainingErrorSubstringsRoundTrips(t *testing.T) {
 	defer db2.Close()
 	d2 := Deps{
 		Store:                    func() (*store.DB, error) { return db2, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: base, CwdDir: ws},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 		DisableDefaultBrainRoots: true,
 	}
@@ -784,7 +789,7 @@ func TestDeliveredSubagentReportsRecoveryAndIsolation(t *testing.T) {
 	}
 	d := Deps{
 		Store:                    func() (*store.DB, error) { return db, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: base, CwdDir: ws},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 		DisableDefaultBrainRoots: true,
 	}
@@ -842,7 +847,7 @@ func TestDeliveredSubagentReportsRecoveryAndIsolation(t *testing.T) {
 	defer db2.Close()
 	d2 := Deps{
 		Store:                    func() (*store.DB, error) { return db2, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: base, CwdDir: ws},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 		DisableDefaultBrainRoots: true,
 	}
@@ -891,7 +896,7 @@ func TestMalformedTranscriptResumeAndSearchKeepIntactRestrictions(t *testing.T) 
 
 	d := Deps{
 		Store:                    func() (*store.DB, error) { return db, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": dbPath}, HomeDir: base, CwdDir: wsDir},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": dbPath, "ANTIGRAVITY_WORKSPACE_ROOT": wsDir}, HomeDir: base, CwdDir: wsDir},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 		DisableDefaultBrainRoots: true,
 		issuedInstructions:       newIssuedInstructionCache(),

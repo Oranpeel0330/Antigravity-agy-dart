@@ -47,6 +47,7 @@ type Call struct {
 	Turn       TurnInfo
 	Transcript pathutil.Abs
 	StopReason string
+	FullyIdle  *bool
 	Raw        map[string]any
 }
 
@@ -138,6 +139,12 @@ func parseCall(ev Event, raw []byte, env config.Env) (Call, bool) {
 	}
 
 	c.StopReason = firstNonEmptyStr(m, "terminationReason", "termination_reason", "stopReason", "stop_reason", "endReason", "end_reason", "reason")
+	for _, key := range []string{"fullyIdle", "fully_idle"} {
+		if idle, ok := m[key].(bool); ok {
+			c.FullyIdle = &idle
+			break
+		}
+	}
 	return c, true
 }
 
@@ -294,49 +301,35 @@ func extractMCPContentText(v any) string {
 }
 
 func extractToolResult(m map[string]any) *ToolResult {
-	var tr ToolResult
-	found := false
-
-	if s := firstNonEmptyStr(m, "tool_response", "toolResponse", "output", "result"); s != "" {
-		tr.Output = s
-		found = true
-	} else {
-		var resp map[string]any
-		var hasResp bool
-		for _, k := range []string{"tool_response", "toolResponse", "toolResult"} {
-			if obj, ok := mapVal(m[k]); ok {
-				resp = obj
-				hasResp = true
-				break
-			}
+	var resp map[string]any
+	for _, k := range []string{"tool_response", "toolResponse", "toolResult"} {
+		if obj, ok := mapVal(m[k]); ok {
+			resp = obj
+			break
 		}
-		if hasResp {
-			if s := firstNonEmptyStr(resp, "output", "stdout", "text", "content", "markdown"); s != "" {
-				tr.Output = s
-				found = true
-			} else if s := extractMCPContentText(resp["content"]); s != "" {
-				tr.Output = s
-				found = true
-			} else if nested, ok := mapVal(resp["result"]); ok {
-				if s := firstNonEmptyStr(nested, "output", "stdout", "text", "content", "markdown"); s != "" {
-					tr.Output = s
-					found = true
-				} else if s := extractMCPContentText(nested["content"]); s != "" {
-					tr.Output = s
-					found = true
-				}
-			}
-			if b, ok := firstBoolVal(resp, "is_error", "isError"); ok {
-				tr.IsError = b
-				found = true
-			}
-			if ec, ok := firstIntVal(resp, "exit_code", "exitCode"); ok {
-				tr.ExitCode = &ec
-				found = true
+	}
+	nested, _ := mapVal(resp["result"])
+	tr := ToolResult{Output: firstNonEmptyStr(m, "tool_response", "toolResponse", "output", "result")}
+	for _, layer := range []map[string]any{resp, nested} {
+		if tr.Output == "" {
+			tr.Output = firstNonEmptyStr(layer, "output", "stdout", "text", "content", "markdown")
+			if tr.Output == "" {
+				tr.Output = extractMCPContentText(layer["content"])
 			}
 		}
 	}
-
+	// A transport success cannot cancel a failure reported by another layer.
+	found := tr.Output != ""
+	for _, layer := range []map[string]any{m, resp, nested} {
+		if b, ok := firstBoolVal(layer, "is_error", "isError"); ok {
+			tr.IsError = tr.IsError || b
+			found = true
+		}
+		if ec, ok := firstIntVal(layer, "exit_code", "exitCode"); ok && (tr.ExitCode == nil || *tr.ExitCode == 0) {
+			tr.ExitCode = &ec
+			found = true
+		}
+	}
 	if !found {
 		return nil
 	}

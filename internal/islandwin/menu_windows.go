@@ -136,6 +136,11 @@ func contextMenuItems(st *IslandState) []menuItem {
 }
 
 func (h *IslandHost) destroyPaletteDots() {
+	// TrackPopupMenuEx pumps DPI and shutdown messages while the native
+	// menu borrows these bitmaps. finishPopupMenu handles both on return.
+	if h.state.ContextOpen {
+		return
+	}
 	for _, bmp := range h.paletteDots {
 		if bmp != 0 {
 			DeleteObject(bmp)
@@ -204,9 +209,10 @@ func (h *IslandHost) buildPopupMenu(items []menuItem) uintptr {
 // trackMenu shows items at pt, runs the chosen command and restores the
 // hover/visibility timers that were paused while the menu was open.
 func (h *IslandHost) trackMenu(items []menuItem, pt winPoint) {
-	if h.closed || h.hwnd == 0 {
+	if h.closed || h.hwnd == 0 || h.state.ContextOpen {
 		return
 	}
+	menuDPI := h.geo.DPI
 	h.ensurePaletteDots()
 	menu := h.buildPopupMenu(items)
 	if menu == 0 {
@@ -223,8 +229,7 @@ func (h *IslandHost) trackMenu(items []menuItem, pt winPoint) {
 	cmd, _, _ := procTrackPopupMenuEx.Call(menu, tpmReturnCmd|tpmRightButton,
 		uintptr(pt.X), uintptr(pt.Y), h.hwnd, 0)
 	h.allowActivation = false
-	h.state.ContextOpen = false
-	procDestroyMenu.Call(menu)
+	h.finishPopupMenu(menu, menuDPI)
 	if h.closed || h.hwnd == 0 {
 		return
 	}
@@ -237,6 +242,14 @@ func (h *IslandHost) trackMenu(items []menuItem, pt winPoint) {
 	h.scheduleCollapseIfPointerOutside()
 	h.syncHostVisibility(false)
 	h.scheduleIdleHibernate() // drawing the dots may have woken Direct2D
+}
+
+func (h *IslandHost) finishPopupMenu(menu uintptr, menuDPI uint32) {
+	procDestroyMenu.Call(menu)
+	h.state.ContextOpen = false
+	if h.closed || menuDPI != h.geo.DPI {
+		h.destroyPaletteDots()
+	}
 }
 
 func (h *IslandHost) showThemeMenu() {

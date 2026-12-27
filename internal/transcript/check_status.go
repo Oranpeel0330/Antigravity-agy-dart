@@ -718,7 +718,7 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 						if !b.CwdBound {
 							continue
 						}
-						if b.Command != "" && isNonConvergingPassCommand(b.Command) {
+						if !checkid.PassIsEvidence(b.Command) {
 							continue
 						}
 						zero := 0
@@ -794,7 +794,7 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 				kind := checkid.ClassifyVerificationKind(info.verifyCmdStr)
 				switch vTag {
 				case "PASS":
-					if !isNonConvergingPassCommand(info.verifyCmdStr) {
+					if checkid.PassIsEvidence(info.verifyCmdStr) {
 						zero := 0
 						events = append(events, pendingEvent{
 							outcome:  "pass",

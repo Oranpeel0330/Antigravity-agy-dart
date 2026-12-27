@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"agy-dart/internal/identity"
+	"agy-dart/internal/lockfile"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/proc"
 	"agy-dart/internal/security"
@@ -104,6 +105,8 @@ type Bank struct {
 	maxIndexLines  int
 	maxIndexBytes  int
 	maxTopicBytes  int
+	workspace      string
+	legacyDir      string
 	workspaceSlug  string
 	workspaceHash  string
 	evalSymlinksFn func(string) (string, error)
@@ -167,7 +170,15 @@ func (b *Bank) Root() pathutil.Abs { return b.root }
 
 func SanitizeTopicSlug(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
-	s = strings.TrimSuffix(s, ".md")
+	clean := cleanSlug(strings.TrimSuffix(s, ".md"), 48)
+	if !validTopicSlugRE.MatchString(clean) {
+		return ""
+	}
+	return clean
+}
+
+// Workspace names, unlike topic filenames, retain a trailing ".md".
+func cleanSlug(s string, limit int) string {
 	var out strings.Builder
 	prevDash := false
 	for _, r := range s {
@@ -185,18 +196,11 @@ func SanitizeTopicSlug(raw string) string {
 			out.WriteByte('-')
 			prevDash = true
 		}
-		if out.Len() >= 48 {
+		if limit > 0 && out.Len() >= limit {
 			break
 		}
 	}
-	clean := strings.Trim(out.String(), "-_")
-	if len(clean) > 48 {
-		clean = clean[:48]
-	}
-	if !validTopicSlugRE.MatchString(clean) {
-		return ""
-	}
-	return clean
+	return strings.Trim(out.String(), "-_")
 }
 
 func sanitizeSlug(raw, fallback string) string {
@@ -505,50 +509,23 @@ func (b *Bank) acquireLock() (func(), error) {
 	}
 
 	token := randomHex(12)
-	deadline := b.nowFn().Add(b.lockTimeout)
-	pid := os.Getpid()
+	deadline := time.Now().Add(b.lockTimeout)
 
 	for attempt := 0; ; attempt++ {
 		now := b.nowFn()
-		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		info, err := publishLock(lockPath, now, token)
 		if err == nil {
-			payload, _ := json.Marshal(lockPayload{
-				PID:        pid,
-				Token:      token,
-				AcquiredAt: now.UnixMilli(),
-			})
-			_, werr := f.Write(payload)
-			if werr == nil {
-				_ = f.Sync()
-			}
-			_ = f.Close()
-			if werr != nil {
-				_ = os.Remove(lockPath)
-				return nil, werr
-			}
-			var once sync.Once
-			return func() {
-				once.Do(func() {
-					snap, err := readLockSnapshot(lockPath)
-					if err == nil && !snap.isSymlink && snap.payload.Token == token {
-						removeWithWinRetry(lockPath, 5)
-					}
-				})
-			}, nil
+			return sync.OnceFunc(func() { releaseOwnedLock(lockPath, info, token, 5) }), nil
 		}
 
 		reclaimed := false
 		if errors.Is(err, os.ErrExist) {
 			snap, rerr := readLockSnapshot(lockPath)
-			if rerr == nil {
-				if snap.isSymlink {
-					return nil, ErrInvalidTarget
-				}
-				if b.isLockStale(snap, now, pid) {
-					if b.tryReclaimStaleLock(lockPath, reclaimGuardPath, snap, token) {
-						reclaimed = true
-					}
-				}
+			if errors.Is(rerr, lockfile.ErrNotRegular) {
+				return nil, ErrInvalidTarget
+			}
+			if rerr == nil && b.isLockStale(snap, now, b.stalePIDGrace) {
+				reclaimed = b.tryReclaimStaleLock(lockPath, reclaimGuardPath, snap, token)
 			} else if errors.Is(rerr, os.ErrNotExist) {
 				reclaimed = true
 			}
@@ -556,7 +533,7 @@ func (b *Bank) acquireLock() (func(), error) {
 			return nil, err
 		}
 
-		remaining := deadline.Sub(b.nowFn())
+		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			return nil, ErrLockTimeout
 		}
@@ -575,148 +552,73 @@ func (b *Bank) acquireLock() (func(), error) {
 }
 
 type lockSnapshot struct {
-	isSymlink bool
-	info      os.FileInfo
-	modTime   time.Time
-	payload   lockPayload
+	lockfile.Snapshot
+	payload lockPayload
+}
+
+func publishLock(path string, now time.Time, token string) (os.FileInfo, error) {
+	raw, _ := json.Marshal(lockPayload{PID: os.Getpid(), Token: token, AcquiredAt: now.UnixMilli()})
+	return lockfile.Publish(path, raw)
 }
 
 func readLockSnapshot(lockPath string) (lockSnapshot, error) {
-	st, err := os.Lstat(lockPath)
-	if err != nil {
-		return lockSnapshot{}, err
-	}
-	if st.Mode()&os.ModeSymlink != 0 {
-		return lockSnapshot{isSymlink: true, info: st}, nil
-	}
-	raw, err := os.ReadFile(lockPath)
+	snap, err := lockfile.Read(lockPath)
 	if err != nil {
 		return lockSnapshot{}, err
 	}
 	var p lockPayload
-	_ = json.Unmarshal(raw, &p)
+	if err := json.Unmarshal(snap.Data, &p); err != nil {
+		return lockSnapshot{}, err
+	}
 	if p.AcquiredAt == 0 {
-		p.AcquiredAt = st.ModTime().UnixMilli()
+		p.AcquiredAt = snap.Info.ModTime().UnixMilli()
 	}
-	return lockSnapshot{info: st, modTime: st.ModTime(), payload: p}, nil
+	return lockSnapshot{Snapshot: snap, payload: p}, nil
 }
 
-func (b *Bank) isLockStale(snap lockSnapshot, now time.Time, selfPID int) bool {
+func (b *Bank) isLockStale(snap lockSnapshot, now time.Time, grace time.Duration) bool {
 	age := now.Sub(time.UnixMilli(snap.payload.AcquiredAt))
-	if age < 0 {
-		age = 0
-	}
-	if age >= b.staleLockAge {
-		return true
-	}
 	owner := snap.payload.PID
-	return owner > 0 && owner != selfPID && age >= b.stalePIDGrace && !b.aliveFn(owner)
+	return owner > 0 && owner != os.Getpid() && age >= min(grace, b.staleLockAge) && !b.aliveFn(owner)
 }
 
-func sameLockIdentity(want, got lockSnapshot, err error) bool {
-	if err != nil || got.isSymlink {
-		return false
-	}
-	if want.payload.Token != "" {
-		return got.payload.Token == want.payload.Token
-	}
-	return got.payload.Token == "" && got.modTime.Equal(want.modTime)
-}
-
-func guardOwned(guardPath string, guardInfo os.FileInfo, token string) bool {
-	cur, err := readLockSnapshot(guardPath)
-	if err != nil || cur.isSymlink || cur.payload.Token != token {
-		return false
-	}
-	return guardInfo == nil || (cur.info != nil && os.SameFile(guardInfo, cur.info))
+func guardOwned(path string, info os.FileInfo, token string) bool {
+	cur, err := readLockSnapshot(path)
+	return err == nil && token != "" && cur.payload.PID == os.Getpid() && cur.payload.Token == token && os.SameFile(info, cur.Info)
 }
 
 func (b *Bank) tryReclaimStaleLock(lockPath, guardPath string, snap lockSnapshot, token string) bool {
-	guardInfo, ok := tryAcquireReclaimGuardWithInfo(guardPath, b.nowFn(), token)
+	guardInfo, ok := b.tryAcquireReclaimGuard(guardPath, b.nowFn(), token)
 	if !ok {
 		return false
 	}
-	defer func() {
-		if guardOwned(guardPath, guardInfo, token) {
-			removeWithWinRetry(guardPath, 3)
-		}
-	}()
+	defer releaseOwnedLock(guardPath, guardInfo, token, 3)
 
 	cur, err := readLockSnapshot(lockPath)
 	if err != nil {
 		return errors.Is(err, os.ErrNotExist)
 	}
-	if !sameLockIdentity(snap, cur, nil) || !b.isLockStale(cur, b.nowFn(), os.Getpid()) {
+	if !snap.Matches(cur.Snapshot) || !b.isLockStale(cur, b.nowFn(), b.stalePIDGrace) || !guardOwned(guardPath, guardInfo, token) {
 		return false
 	}
-	if !guardOwned(guardPath, guardInfo, token) {
-		return false
-	}
-	reclaimPath := lockPath + ".reclaim." + token
-	if err := os.Rename(lockPath, reclaimPath); err != nil {
-		return false
-	}
-	moved, merr := readLockSnapshot(reclaimPath)
-	if !sameLockIdentity(snap, moved, merr) {
-		if merr == nil && !moved.isSymlink {
-			_ = os.Link(reclaimPath, lockPath)
-		}
-		removeWithWinRetry(reclaimPath, 3)
-		return false
-	}
-	removeWithWinRetry(reclaimPath, 3)
-	return true
+	reclaimed, _ := cur.Reclaim(lockPath, token)
+	return reclaimed
 }
 
-func tryAcquireReclaimGuard(guardPath string, now time.Time, token string) bool {
-	_, ok := tryAcquireReclaimGuardWithInfo(guardPath, now, token)
-	return ok
-}
-
-func tryAcquireReclaimGuardWithInfo(guardPath string, now time.Time, token string) (os.FileInfo, bool) {
-	for i := 0; i < 2; i++ {
-		f, err := os.OpenFile(guardPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			payload, _ := json.Marshal(lockPayload{PID: os.Getpid(), Token: token, AcquiredAt: now.UnixMilli()})
-			_, _ = f.Write(payload)
-			info, _ := f.Stat()
-			_ = f.Close()
-			return info, true
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, false
-		}
-		snap, serr := readLockSnapshot(guardPath)
-		if serr != nil {
-			if errors.Is(serr, os.ErrNotExist) {
-				continue
-			}
-			return nil, false
-		}
-		if snap.isSymlink {
-			return nil, false
-		}
-		if now.Sub(time.UnixMilli(snap.payload.AcquiredAt)) < DefaultReclaimLockAge {
-			return nil, false
-		}
-		reclaimPath := guardPath + ".stale." + token + "." + randomHex(4)
-		if err := os.Rename(guardPath, reclaimPath); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return nil, false
-		}
-		moved, merr := readLockSnapshot(reclaimPath)
-		if !sameLockIdentity(snap, moved, merr) {
-			if merr == nil && !moved.isSymlink {
-				_ = os.Link(reclaimPath, guardPath)
-			}
-			removeWithWinRetry(reclaimPath, 3)
-			return nil, false
-		}
-		removeWithWinRetry(reclaimPath, 3)
+func (b *Bank) tryAcquireReclaimGuard(path string, now time.Time, token string) (os.FileInfo, bool) {
+	info, err := publishLock(path, now, token)
+	if !errors.Is(err, os.ErrExist) {
+		return info, err == nil
 	}
-	return nil, false
+	snap, err := readLockSnapshot(path)
+	if err != nil || !b.isLockStale(snap, now, DefaultReclaimLockAge) {
+		return nil, false
+	}
+	if removed, err := snap.Reclaim(path, token); !removed || err != nil {
+		return nil, false
+	}
+	info, err = publishLock(path, now, token)
+	return info, err == nil
 }
 
 type SyncResult struct {
@@ -777,13 +679,17 @@ func (b *Bank) SyncToFTS(ctx context.Context, db *store.DB, sessionID identity.S
 		return SyncResult{Unchanged: unchanged, Skipped: skipped}, nil
 	}
 
+	worktree := b.workspace
+	if worktree == "" {
+		worktree = string(b.root)
+	}
 	isMD := true
 	err = db.Update(ctx, func(tx *store.Tx) error {
 		for _, pf := range toIndex {
 			if _, err := tx.IndexContent(store.IndexInput{
 				SourceID:   pf.sourceID,
 				SessionID:  sessionID,
-				Worktree:   string(b.root),
+				Worktree:   worktree,
 				Agent:      "memory-bank",
 				Kind:       "memory",
 				Label:      "memory:" + pf.relPosix,
@@ -1129,8 +1035,11 @@ func writeFileAtomic(filePath string, content []byte) error {
 	return lastErr
 }
 
-func removeWithWinRetry(p string, maxRetries int) {
+func releaseOwnedLock(p string, info os.FileInfo, token string, maxRetries int) {
 	for i := 0; i <= maxRetries; i++ {
+		if !guardOwned(p, info, token) {
+			return
+		}
 		err := os.Remove(p)
 		if err == nil || errors.Is(err, os.ErrNotExist) {
 			return
@@ -1186,7 +1095,8 @@ func hasSymlinkComponent(p string) bool {
 			}
 			return true
 		}
-		if st.Mode()&os.ModeSymlink != 0 {
+		// Windows junctions are reported as irregular by current Go releases.
+		if st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			if runtime.GOOS == "darwin" && cur != clean && (cur == "/var" || cur == "/tmp" || cur == "/etc") {
 				continue
 			}

@@ -5,9 +5,12 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import assert from 'node:assert/strict'
+import { verifyCandidate } from './smoke-beta.mjs'
 
 const out = resolve(process.argv[2])
 const native = process.argv[3] === '--native'
+const windows = process.argv[3] === '--windows'
+assert.ok(process.argv[3] === undefined || native || windows)
 const version = JSON.parse(readFileSync('plugin.json')).version
 assert.match(version, /^2\.0\.0-beta\.\d+$/)
 for (const script of ['install.sh', 'install.ps1']) {
@@ -25,13 +28,16 @@ function verifyInstall(bin) {
   const root = mkdtempSync(join(tmpdir(), 'agy-beta-'))
   const env = { ...process.env }
   for (const key of Object.keys(env)) {
-    if (/^(AGY_|ANTIGRAVITY_|GEMINI_|XDG_)/i.test(key)) delete env[key]
+    if (/^(AGY_|ANTIGRAVITY_|GEMINI_|XDG_|SIDECAR_|CONVERSATION_ID$|PORT$)/i.test(key)) delete env[key]
   }
   Object.assign(env, { HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root,
-    GEMINI_HOME: join(root, '.gemini'), AGY_DART_DISABLE_STALL_WATCHDOG: '1' })
+    GEMINI_HOME: join(root, '.gemini'), AGY_DART_DISABLE_STALL_WATCHDOG: '1',
+    AGY_DART_DB_PATH: join(root, 'context.db'), AGY_DART_CONFIG_PATH: join(root, 'config.json'),
+    AGY_DART_ISLAND_MUTEX_SUFFIX: 'smoke-' + process.pid })
   const run = (...args) => execFileSync(bin, args, { cwd: root, env, encoding: 'utf8', timeout: 60000 }).trim()
   try {
     assert.equal(run('version'), version)
+    verifyCandidate(bin, { ...env, ANTIGRAVITY_WORKSPACE_ROOT: root }, root)
     run('install', '--project')
     const target = join(root, '.agents', 'plugins', 'agy-dart')
     const manifest = JSON.parse(readFileSync(join(target, 'plugin.json')))
@@ -50,7 +56,7 @@ execFileSync('go', ['mod', 'verify'], { stdio: 'inherit' })
 for (const os of ['darwin', 'linux', 'windows']) {
   for (const cpu of ['amd64', 'arm64']) {
     const local = os === host && cpu === arch
-    if (native && !local) continue
+    if ((native && !local) || (windows && os !== 'windows')) continue
     const name = 'agy-dart-' + os + '-' + cpu + (os === 'windows' ? '.exe' : '')
     const dest = join(out, name)
     execFileSync('go', ['build', '-mod=readonly', '-trimpath', '-buildvcs=false',
@@ -62,7 +68,7 @@ for (const os of ['darwin', 'linux', 'windows']) {
     record(name)
   }
 }
-assert.equal(checksums.length, native ? 1 : 6)
+assert.equal(checksums.length, native ? 1 : windows ? 2 : 6)
 for (const name of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
   copyFileSync(name, join(out, name))
   record(name)

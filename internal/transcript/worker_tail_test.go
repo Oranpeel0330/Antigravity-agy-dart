@@ -1,0 +1,96 @@
+package transcript
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"testing"
+)
+
+func TestTailWorkerCannotFinishOrClaimPrimaryTools(t *testing.T) {
+	call := json.RawMessage(`{"type":"PLANNER_RESPONSE","tool_calls":[{"id":"main"}]}`)
+	for _, flag := range []string{"isSwarmWorker", "isContextWorker", "isSubagent"} {
+		t.Run(flag, func(t *testing.T) {
+			result := json.RawMessage(fmt.Sprintf(`{"type":"TOOL_RESULT","%s":true,"tool_call_id":"main"}`, flag))
+			done := json.RawMessage(fmt.Sprintf(`{"type":"PLANNER_RESPONSE","%s":true}`, flag))
+			var raw rawStepLine
+			if err := json.Unmarshal(done, &raw); err != nil || !raw.isContextWorker() {
+				t.Errorf("streaming reader missed worker marker %q: %v", flag, err)
+			}
+			workerCall := json.RawMessage(fmt.Sprintf(`{"type":"PLANNER_RESPONSE","%s":true,"tool_calls":[{"id":"child"}]}`, flag))
+			tail := Tail{Steps: []json.RawMessage{call, result, done}}
+			populateTailSummary(&tail, false)
+			if tail.Terminal || len(tail.PendingToolCalls) != 1 || tail.PendingToolCalls[0] != "main" {
+				t.Errorf("worker result/terminal mutated primary: terminal=%v pending=%v", tail.Terminal, tail.PendingToolCalls)
+			}
+			finished := Tail{Steps: []json.RawMessage{
+				call, json.RawMessage(`{"type":"TOOL_RESULT","tool_call_id":"main"}`),
+				json.RawMessage(`{"type":"PLANNER_RESPONSE"}`), workerCall,
+			}}
+			populateTailSummary(&finished, false)
+			if !finished.Terminal || len(finished.PendingToolCalls) != 0 {
+				t.Errorf("worker tool claimed primary: terminal=%v pending=%v", finished.Terminal, finished.PendingToolCalls)
+			}
+			if !InspectLatestTurn([]json.RawMessage{call, json.RawMessage(`{"type":"CHECKPOINT"}`), done}).HasCompactionAfterLastPlanner {
+				t.Error("worker response hid primary compaction")
+			}
+		})
+	}
+}
+
+func TestInputCostExcludesOutputAndCountsBothCacheWriteRates(t *testing.T) {
+	const model = "claude-sonnet-4-5"
+	now := orchNow().UnixMilli()
+	p := ResolveModelProfile(model, ModelProfileOptions{AtMs: now})
+	u := StepUsage{
+		InputTokens: 1000, CacheReadTokens: 4000, CacheCreationTokens: 3000, CacheCreation1hTokens: 1000,
+		OutputTokens: 120, ThinkingTokens: 100,
+	}
+	wantInput := (p.InputPer1M*(1000+2000*p.CacheWriteMultiplier+1000*p.CacheWrite1hMultiplier) + 4000*p.CacheReadPer1M) / 1e6
+	for _, included := range []bool{false, true} {
+		u.OutputIncludesThinking = included
+		cost := ComputeStepCostUSD(u, model, now)
+		out := u.OutputTokens
+		if !included {
+			out += u.ThinkingTokens
+		}
+		wantTotal := wantInput + float64(out)*p.OutputPer1M/1e6
+		if math.Abs(cost.InputUSD-wantInput) > 1e-10 || math.Abs(cost.TotalUSD-wantTotal) > 1e-10 {
+			t.Errorf("included=%v: input=%g total=%g, want %g/%g", included, cost.InputUSD, cost.TotalUSD, wantInput, wantTotal)
+		}
+	}
+	d := orchAnalyze(t, orchMain(1200, map[string]any{"model": model}), orchWorker(800))
+	want := 2000 * p.InputPer1M / 1e6
+	if math.Abs(d.EstimatedInputCostUSD-want) > 1e-10 || math.Abs(d.EstimatedCostUSD-want-24*p.OutputPer1M/1e6) > 1e-10 {
+		t.Errorf("aggregated primary and worker input=%g total=%g", d.EstimatedInputCostUSD, d.EstimatedCostUSD)
+	}
+}
+
+func TestWorkerContextPeakAndSampledCacheBusts(t *testing.T) {
+	marker := map[string]any{"isSwarmWorker": true, "conversationId": "worker"}
+	d := orchAnalyze(t, orchMain(30000), orchMain(140000, marker), orchMain(28000))
+	if d.PeakContextTokens != 30000 || d.UncachedInputTokensTotal != 198000 {
+		t.Errorf("peak=%d, all input=%d, want 30000 and 198000", d.PeakContextTokens, d.UncachedInputTokensTotal)
+	}
+	var rows []json.RawMessage
+	for _, tokens := range []int{140000, 135000} {
+		row, err := json.Marshal(orchMain(tokens, marker))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, row)
+	}
+	for _, cid := range []string{"", "primary", "worker"} {
+		d := AnalyzeSteps(rows, AnalyzeOptions{Now: orchNow(), IsTailSlice: true, ConversationID: cid})
+		if d.TurnsWithUsage != 2 || d.UncachedInputTokensTotal != 275000 {
+			t.Errorf("%q lost usage: turns=%d, input=%d", cid, d.TurnsWithUsage, d.UncachedInputTokensTotal)
+		}
+		if cid == "worker" {
+			if d.PeakContextTokens != 140000 || d.CurrentContextTokens != 135000 || d.CacheBusts != 1 {
+				t.Errorf("matching worker lost owned context: peak=%d current=%d busts=%d", d.PeakContextTokens, d.CurrentContextTokens, d.CacheBusts)
+			}
+		} else if d.PeakContextTokens != 0 || d.CurrentContextTokens != 0 || d.CacheBusts != 0 || d.CacheableTurns != 0 {
+			t.Errorf("unowned tail %q: peak=%d current=%d busts=%d cacheable=%d", cid, d.PeakContextTokens, d.CurrentContextTokens, d.CacheBusts, d.CacheableTurns)
+		}
+	}
+}

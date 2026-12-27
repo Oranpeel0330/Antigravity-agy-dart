@@ -100,8 +100,6 @@ var (
 		"view_code_item": true, "ctx_search": true, "ctx_stats": true, "ctx_doctor": true,
 		"search_web": true, "read_url_content": true,
 	}
-	nonConvergingReadOnlyHeadRE = lazyre.New(`(?i)^(?:echo|printf|cat|type|head|tail|more|less|ls|dir|pwd|whoami|date|which|where|env|printenv|true|false|grep|rg|ripgrep|ag|ack|findstr|select-string|git\s+(?:status|diff|log|show|rev-parse|branch|tag|ls-files|remote|config\s+--get)|test\s+-[a-z]|wc|stat|file|du|df)(?:\s|$)`)
-	filterStageCmdRE            = lazyre.New(`(?i)^(?:head|tail|grep|rg|ripgrep|findstr|select-string|wc|cut|awk|sed|jq|sort|uniq|tr|more|less)(?:\s|$)`)
 )
 
 func hasExplicitToolError(step map[string]any, bareTool string) bool {
@@ -1020,63 +1018,7 @@ func isConvergingVerifyCommand(cmd string) bool {
 	if !checkid.IsRealVerifyCommand(last) {
 		return false
 	}
-	return !clauseHasFilterPipe(last)
-}
-
-func isNonConvergingPassCommand(cmd string) bool {
-	clauses, hasOr := checkid.SplitShellClauses(strings.TrimSpace(cmd))
-	if len(clauses) == 0 {
-		return false
-	}
-	if hasOr {
-		return true
-	}
-	for _, c := range clauses {
-		t := strings.TrimSpace(c)
-		if t == "" {
-			continue
-		}
-		if !nonConvergingReadOnlyHeadRE.MatchString(t) && !clauseHasFilterPipe(t) {
-			return false
-		}
-	}
-	return true
-}
-
-func clauseHasFilterPipe(clause string) bool {
-	inSingle := false
-	inDouble := false
-	escaped := false
-	for i := 0; i < len(clause); i++ {
-		ch := clause[i]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if ch == '\\' && !inSingle {
-			escaped = true
-			continue
-		}
-		if ch == '\'' && !inDouble {
-			inSingle = !inSingle
-			continue
-		}
-		if ch == '"' && !inSingle {
-			inDouble = !inDouble
-			continue
-		}
-		if !inSingle && !inDouble && ch == '|' {
-			if i+1 < len(clause) && clause[i+1] == '|' {
-				i++
-				continue
-			}
-			tail := strings.TrimSpace(clause[i+1:])
-			if filterStageCmdRE.MatchString(tail) {
-				return true
-			}
-		}
-	}
-	return false
+	return checkid.PassIsEvidence(last)
 }
 
 func extractToolCallArgs(tc map[string]any) map[string]any {

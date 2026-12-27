@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -157,6 +156,7 @@ func (h stopHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[StopVerdict
 	}
 
 	var notifyWatermark string
+	watchdogPath := watchdogTranscriptPath(rt.Env, c.ID.Direct, txPath)
 	err := db.Update(rt.Ctx, func(tx *store.Tx) error {
 		blockedKey := store.KeyIdleBlockedTurn(c.ID.Direct)
 		if blocked, ok, _ := store.GetMeta(tx.Q, blockedKey); ok && blocked == "1" {
@@ -210,8 +210,13 @@ func (h stopHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[StopVerdict
 				return old, false
 			}
 			next, changed := lease.Transition(old, lease.Stop{
-				Reason: c.StopReason,
+				Reason:    c.StopReason,
+				FullyIdle: c.FullyIdle,
 			}, nowMs)
+			if watchdogPath != "" && next.TranscriptPath != watchdogPath {
+				next.TranscriptPath = watchdogPath
+				changed = true
+			}
 			if detectedSubagent && !next.IsSubagent {
 				next.IsSubagent = true
 				changed = true
@@ -336,11 +341,7 @@ func (h stopHandler) runMemoryAutoDistill(rt *Runtime, c Call, db *store.DB, exi
 		return
 	}
 
-	memDir := strings.TrimSpace(rt.Config.MemoryDir)
-	if memDir == "" {
-		memDir = filepath.Join(workDir, ".agy-dart", "memory")
-	}
-	bank, err := memorybank.New(memDir)
+	bank, err := memorybank.ForWorkspace(workDir, rt.Env.Home(), rt.Config.MemoryDir)
 	if err != nil {
 		rt.Diag.Err("stop_memory_bank", err)
 		return

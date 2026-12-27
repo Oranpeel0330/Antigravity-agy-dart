@@ -153,7 +153,7 @@ func (q Q) checkpoint(sess identity.SessionID, stripPrivate bool) (SessionCheckp
 	var wt, modJSON, updatedAt string
 	var testJSON, buildJSON sql.NullString
 	err := row.Scan(&sid, &wt, &modJSON, &testJSON, &buildJSON, &updatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && q.readWorkspace != "" && !q.matchesWorktree(wt, q.readWorkspace)) {
 		return SessionCheckpoint{ModifiedFiles: []string{}}, nil
 	}
 	if err != nil {
@@ -378,6 +378,15 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 		}
 		return q.Checkpoint(sess)
 	}
+	// Both the fast MCP tool and its subsequent PostToolUse receipt arrive
+	// here. A successful probe must not overwrite the last real test/build.
+	var verified []BatchCheckItem
+	for _, item := range v.PassedCommands {
+		if checkid.PassIsEvidence(item.Command) {
+			verified = append(verified, item)
+		}
+	}
+	v.PassedCommands = verified
 	groups := [2]Verification{v, v}
 	groups[0].Kind, groups[1].Kind = "test", "build"
 	groups[1].MissingDetails = false

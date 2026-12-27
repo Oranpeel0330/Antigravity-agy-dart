@@ -73,7 +73,7 @@ func (fx *v1225Fixture) reopen() {
 	fx.db = db
 	fx.deps = Deps{
 		Store:                    func() (*store.DB, error) { return fx.db, nil },
-		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": fx.dbPath}, HomeDir: fx.dir, CwdDir: fx.cwd},
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": fx.dbPath, "ANTIGRAVITY_WORKSPACE_ROOT": fx.cwd}, HomeDir: fx.dir, CwdDir: fx.cwd},
 		BrainRoots:               []pathutil.Abs{pathutil.Abs(fx.brain)},
 		DisableDefaultBrainRoots: true,
 	}

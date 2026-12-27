@@ -96,7 +96,7 @@ func newHistoryGapFixture(t *testing.T, convID string) (cwd string, brainRoot st
 	d = Deps{
 		Store: func() (*store.DB, error) { return db, nil },
 		Env: &config.MapEnv{
-			Vars:    map[string]string{"AGY_DART_DB_PATH": dbPath},
+			Vars:    map[string]string{"AGY_DART_DB_PATH": dbPath, "ANTIGRAVITY_WORKSPACE_ROOT": cwd},
 			HomeDir: cwd,
 			CwdDir:  cwd,
 		},

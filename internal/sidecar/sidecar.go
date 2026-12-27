@@ -391,25 +391,26 @@ func (d *memoryBankDistiller) Distill(_ context.Context, convID identity.ConvID,
 	if d == nil || d.cfgProv == nil || d.db == nil || strings.TrimSpace(summary) == "" {
 		return nil
 	}
-	snap := d.cfgProv.Current()
+	var cwd string
+	if sw, ok, _ := store.GetMeta(d.db.Q, store.KeySessionWorkspace(convID)); ok {
+		cwd = sw.Dir()
+	}
+	if cwd == "" {
+		if lease, ok, _ := store.GetMeta(d.db.Q, store.KeyWatchdogLease(convID)); ok {
+			cwd = lease.Cwd
+		}
+	}
+	if cwd == "" && d.env != nil {
+		cwd = d.env.Cwd()
+	}
+	if cwd == "" || d.env == nil {
+		return nil
+	}
+	snap := d.cfgProv.CurrentForWorkspace(cwd)
 	if !snap.MemoryBank || !snap.MemoryAutoDistill {
 		return nil
 	}
-	memDir := strings.TrimSpace(snap.MemoryDir)
-	if memDir == "" {
-		var cwd string
-		if lease, ok, err := store.GetMeta(d.db.Q, store.KeyWatchdogLease(convID)); err == nil && ok {
-			cwd = strings.TrimSpace(lease.Cwd)
-		}
-		if cwd == "" && d.env != nil {
-			cwd = strings.TrimSpace(d.env.Cwd())
-		}
-		if cwd == "" {
-			return nil
-		}
-		memDir = filepath.Join(cwd, ".agy-dart", "memory")
-	}
-	bank, err := memorybank.New(memDir)
+	bank, err := memorybank.ForWorkspace(cwd, d.env.Home(), snap.MemoryDir)
 	if err != nil {
 		return err
 	}

@@ -13,13 +13,13 @@ import (
 	"strings"
 	"time"
 
+	"agy-dart/internal/lockfile"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/proc"
 )
 
 const (
 	defaultFreshLockGrace = 2 * time.Second
-	defaultStaleLockAge   = 10 * time.Minute
 	defaultLockRetryDelay = 25 * time.Millisecond
 	defaultLockMaxRetries = 12
 )
@@ -37,7 +37,7 @@ type LockOptions struct {
 	Targets        []string
 	Now            func() time.Time
 	FreshLockGrace time.Duration
-	StaleLockAge   time.Duration
+	StaleLockAge   time.Duration // Deprecated: elapsed time never proves an owner is dead.
 	RetryDelay     time.Duration
 	MaxRetries     int
 	ProbePID       func(pid int) bool
@@ -47,7 +47,7 @@ type LockOptions struct {
 type LockHandle struct {
 	path  string
 	token string
-	file  *os.File
+	info  os.FileInfo
 }
 
 type lockStatus uint8
@@ -65,7 +65,7 @@ type lockInspection struct {
 	pid       int
 	startedAt int64
 	action    string
-	reason    string
+	snapshot  lockfile.Snapshot
 }
 
 func newUUIDv4() string {
@@ -131,18 +131,8 @@ func parseLockPayload(raw []byte) (lockPayload, string) {
 	return lockPayload{}, "corrupt"
 }
 
-func inspectLockFile(lockPath string, now func() time.Time, freshGrace, staleAge time.Duration, probePID func(int) bool) (lockInspection, error) {
-	st, err := os.Lstat(lockPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return lockInspection{status: lockMissing}, nil
-		}
-		return lockInspection{}, err
-	}
-	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
-		return lockInspection{}, fmt.Errorf("refusing non-regular lock path: %s", lockPath)
-	}
-	raw, err := os.ReadFile(lockPath)
+func inspectLockFile(path string, opts LockOptions) (lockInspection, error) {
+	snap, err := lockfile.Read(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return lockInspection{status: lockMissing}, nil
@@ -152,18 +142,14 @@ func inspectLockFile(lockPath string, now func() time.Time, freshGrace, staleAge
 		}
 		return lockInspection{}, err
 	}
-	age := now().Sub(st.ModTime())
-	if age < 0 {
-		age = 0
-	}
-	parsed, kind := parseLockPayload(raw)
-	if kind == "empty" || kind == "corrupt" {
-		if age < freshGrace {
+	parsed, kind := parseLockPayload(snap.Data)
+	if kind != "valid" {
+		if opts.Now().Sub(snap.Info.ModTime()) < opts.FreshLockGrace {
 			return lockInspection{status: lockInitializing}, nil
 		}
-		return lockInspection{status: lockStale, reason: kind}, nil
+		return lockInspection{}, fmt.Errorf("cannot determine owner of target lock at %s", path)
 	}
-	if parsed.PID == os.Getpid() {
+	if parsed.PID == os.Getpid() || opts.ProbePID(parsed.PID) {
 		return lockInspection{
 			status:    lockActive,
 			pid:       parsed.PID,
@@ -171,33 +157,7 @@ func inspectLockFile(lockPath string, now func() time.Time, freshGrace, staleAge
 			action:    parsed.Action,
 		}, nil
 	}
-	if probePID(parsed.PID) {
-		holderAge := age
-		if parsed.StartedAt > 0 {
-			holderAge = now().Sub(time.UnixMilli(parsed.StartedAt))
-			if holderAge < 0 {
-				holderAge = 0
-			}
-		}
-		if holderAge > staleAge {
-			return lockInspection{
-				status: lockStale,
-				pid:    parsed.PID,
-				reason: "expired",
-			}, nil
-		}
-		return lockInspection{
-			status:    lockActive,
-			pid:       parsed.PID,
-			startedAt: parsed.StartedAt,
-			action:    parsed.Action,
-		}, nil
-	}
-	return lockInspection{
-		status: lockStale,
-		pid:    parsed.PID,
-		reason: "dead_pid",
-	}, nil
+	return lockInspection{status: lockStale, snapshot: snap}, nil
 }
 
 func createLockExclusive(lockPath string, opts LockOptions) (*LockHandle, error) {
@@ -215,16 +175,11 @@ func createLockExclusive(lockPath string, opts LockOptions) (*LockHandle, error)
 	}
 	data = append(data, '\n')
 
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	info, err := lockfile.Publish(lockPath, data)
 	if err != nil {
 		return nil, err
 	}
-	if _, werr := f.Write(data); werr != nil {
-		_ = f.Close()
-		_ = os.Remove(lockPath)
-		return nil, werr
-	}
-	return &LockHandle{path: lockPath, token: token, file: f}, nil
+	return &LockHandle{path: lockPath, token: token, info: info}, nil
 }
 
 func AcquireTargetsLock(lockPath pathutil.Abs, opts LockOptions) (*LockHandle, error) {
@@ -233,9 +188,6 @@ func AcquireTargetsLock(lockPath pathutil.Abs, opts LockOptions) (*LockHandle, e
 	}
 	if opts.FreshLockGrace <= 0 {
 		opts.FreshLockGrace = defaultFreshLockGrace
-	}
-	if opts.StaleLockAge <= 0 {
-		opts.StaleLockAge = defaultStaleLockAge
 	}
 	if opts.RetryDelay <= 0 {
 		opts.RetryDelay = defaultLockRetryDelay
@@ -268,7 +220,7 @@ func AcquireTargetsLock(lockPath pathutil.Abs, opts LockOptions) (*LockHandle, e
 			return nil, err
 		}
 
-		info, ierr := inspectLockFile(lp, opts.Now, opts.FreshLockGrace, opts.StaleLockAge, opts.ProbePID)
+		info, ierr := inspectLockFile(lp, opts)
 		if ierr != nil {
 			return nil, ierr
 		}
@@ -297,69 +249,67 @@ func AcquireTargetsLock(lockPath pathutil.Abs, opts LockOptions) (*LockHandle, e
 			}
 			return nil, fmt.Errorf("target lock %s is currently being initialized by another process", lp)
 		case lockStale:
-			if err := guardNoSymlinkChain(reclaimPath); err != nil {
+			h, err := reclaimAndAcquire(lp, reclaimPath, info.snapshot, opts)
+			if h != nil {
+				return h, nil
+			}
+			if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrExist) {
 				return nil, err
 			}
-			reclaimOpts := opts
-			reclaimOpts.Action = "reclaim"
-			reclaimOpts.Targets = nil
-			reclaimHandle, rerr := createLockExclusive(reclaimPath, reclaimOpts)
-			if rerr != nil {
-				if !errors.Is(rerr, os.ErrExist) {
-					return nil, rerr
-				}
-				rinfo, _ := inspectLockFile(reclaimPath, opts.Now, opts.FreshLockGrace, opts.StaleLockAge, opts.ProbePID)
-				if rinfo.status == lockStale {
-					_ = os.Remove(reclaimPath)
-				}
-				if attempt < opts.MaxRetries {
-					opts.Sleep(opts.RetryDelay)
-					continue
-				}
-				return nil, fmt.Errorf("timed out waiting for stale target lock reclamation at %s", lp)
+			if attempt < opts.MaxRetries {
+				opts.Sleep(opts.RetryDelay)
 			}
-
-			confirmed, cerr := inspectLockFile(lp, opts.Now, opts.FreshLockGrace, opts.StaleLockAge, opts.ProbePID)
-			if cerr == nil && confirmed.status == lockStale {
-				if remErr := os.Remove(lp); remErr != nil && !errors.Is(remErr, os.ErrNotExist) {
-					reclaimHandle.Release()
-					return nil, remErr
-				}
-				h, createErr := createLockExclusive(lp, opts)
-				reclaimHandle.Release()
-				if createErr == nil {
-					return h, nil
-				}
-				if !errors.Is(createErr, os.ErrExist) {
-					return nil, createErr
-				}
-				continue
-			}
-			reclaimHandle.Release()
 		}
 	}
 
 	return nil, fmt.Errorf("unable to acquire target lock at %s after %d retries", lp, opts.MaxRetries)
 }
 
-func (h *LockHandle) Release() {
-	if h == nil {
-		return
+func reclaimAndAcquire(path, guardPath string, stale lockfile.Snapshot, opts LockOptions) (*LockHandle, error) {
+	if err := guardNoSymlinkChain(guardPath); err != nil {
+		return nil, err
 	}
-	if h.file != nil {
-		_ = h.file.Close()
-		h.file = nil
-	}
-	if h.path == "" {
-		return
-	}
-	if h.token != "" {
-		if raw, err := os.ReadFile(h.path); err == nil {
-			parsed, kind := parseLockPayload(raw)
-			if kind == "valid" && parsed.Token != "" && parsed.Token != h.token {
-				return
-			}
+	guardOpts := opts
+	guardOpts.Action = "reclaim"
+	guardOpts.Targets = nil
+	guard, err := createLockExclusive(guardPath, guardOpts)
+	if errors.Is(err, os.ErrExist) {
+		current, err := inspectLockFile(guardPath, opts)
+		if err == nil && current.status == lockStale {
+			_, err = current.snapshot.Reclaim(guardPath, newUUIDv4())
 		}
+		return nil, err
 	}
-	_ = os.Remove(h.path)
+	if err != nil {
+		return nil, err
+	}
+	defer guard.Release()
+
+	confirmed, err := inspectLockFile(path, opts)
+	if err != nil || confirmed.status != lockStale || !stale.Matches(confirmed.snapshot) || !guard.owns() {
+		return nil, err
+	}
+	if removed, err := stale.Reclaim(path, guard.token); err != nil || !removed {
+		return nil, err
+	}
+	return createLockExclusive(path, opts)
+}
+
+func (h *LockHandle) owns() bool {
+	if h == nil || h.token == "" || h.path == "" {
+		return false
+	}
+	cur, err := lockfile.Read(h.path)
+	if err != nil || !os.SameFile(h.info, cur.Info) {
+		return false
+	}
+	payload, kind := parseLockPayload(cur.Data)
+	return kind == "valid" && payload.PID == os.Getpid() && payload.Token == h.token
+}
+
+func (h *LockHandle) Release() {
+	if h.owns() {
+		_ = os.Remove(h.path)
+		h.token = ""
+	}
 }

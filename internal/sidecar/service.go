@@ -52,6 +52,7 @@ type ServiceDeps struct {
 type Service struct {
 	deps      ServiceDeps
 	stream    *IslandStreamHub
+	follow    islandFollow
 	startedTs int64
 }
 
@@ -71,6 +72,7 @@ func NewService(deps ServiceDeps) *Service {
 	}
 	s := &Service{
 		deps:      deps,
+		follow:    islandFollow{dir: islandAnnotationsDir(deps), views: hostapi.NewBurstTracker(0)},
 		startedTs: startedTs,
 	}
 	if deps.DB != nil {
@@ -105,6 +107,7 @@ func (s *Service) Routes() []Route {
 		s.jsonRoute("/api/search", KindMutate, s.handleSearch),
 		s.jsonRoute("/api/version", KindMutate, s.handleVersion),
 		s.jsonRoute("/api/quota", KindMutate, s.handleQuota),
+		s.jsonRoute("/api/memory-migrate", KindMutate, s.handleMemoryMigrate),
 		s.jsonRoute("/api/cutoff", KindMutate, s.handleCutoff),
 		s.jsonRoute("/api/exemptions", KindMutate, s.handleExemptions),
 		s.jsonRoute("/api/toggle-active", KindMutate, s.handleToggleActive),
@@ -787,70 +790,29 @@ func (s *Service) buildIslandSnapshot(ctx context.Context, convID string, autoFo
 		qSnap = s.deps.Quota.Snapshot(ctx)
 	}
 
-	sessions := make([]watchdog.SessionStatus, 0)
+	var byID map[identity.ConvID]watchdog.SessionStatus
 	if s.deps.Watchdog != nil {
-		snap := s.deps.Watchdog.Snapshot()
-		sessions = make([]watchdog.SessionStatus, 0, len(snap.Sessions))
-		for _, st := range snap.Sessions {
-			sessions = append(sessions, st)
-		}
-		sort.Slice(sessions, func(i, j int) bool {
-			if sessions[i].UpdatedTs != sessions[j].UpdatedTs {
-				return sessions[i].UpdatedTs > sessions[j].UpdatedTs
-			}
-			return sessions[i].ConversationID < sessions[j].ConversationID
-		})
+		byID = s.deps.Watchdog.Snapshot().Sessions
 	}
+	sessions := make([]watchdog.SessionStatus, 0, len(byID))
+	for _, st := range byID {
+		sessions = append(sessions, st)
+	}
+	sort.Slice(sessions, func(i, j int) bool {
+		if sessions[i].UpdatedTs != sessions[j].UpdatedTs {
+			return sessions[i].UpdatedTs > sessions[j].UpdatedTs
+		}
+		return sessions[i].ConversationID < sessions[j].ConversationID
+	})
 
-	resolvedConvID := ""
+	resolvedConvID := s.followedIslandConversation(sessions, byID)
 	if !isReservedIslandConvID(convID) && isSafeConvIDValue(convID) {
 		resolvedConvID = convID
-	} else if autoFollow {
-		var bestIdle string
-		for _, st := range sessions {
-			if st.IsSubagent || st.Subphase == "stale_cleanup" || st.Subphase == "disabled" {
-				continue
-			}
-			cid := string(st.ConversationID)
-			if isReservedIslandConvID(cid) {
-				continue
-			}
-			if st.Phase != lease.Idle {
-				resolvedConvID = cid
-				break
-			}
-			if bestIdle == "" {
-				bestIdle = cid
-			}
-		}
-		if resolvedConvID == "" {
-			resolvedConvID = bestIdle
-		}
-		if resolvedConvID == "" && s.deps.DB != nil {
-			if pt, ok, err := store.GetMeta(s.deps.DB.Q, store.KeyLastPrimaryTurn()); err == nil && ok {
-				if !isReservedIslandConvID(pt.ConversationID) && isSafeConvIDValue(pt.ConversationID) {
-					resolvedConvID = pt.ConversationID
-				}
-			}
-		}
+	} else if !autoFollow {
+		resolvedConvID = ""
 	}
 
-	var matchedSession *watchdog.SessionStatus
-	for i := range sessions {
-		if string(sessions[i].ConversationID) == resolvedConvID && !sessions[i].IsSubagent {
-			matchedSession = &sessions[i]
-			break
-		}
-	}
-	if matchedSession == nil && resolvedConvID != "" {
-		for i := range sessions {
-			if string(sessions[i].ConversationID) == resolvedConvID {
-				matchedSession = &sessions[i]
-				break
-			}
-		}
-	}
-
+	matchedSession, matched := byID[identity.ConvID(resolvedConvID)]
 	var l lease.Lease
 	var hasLease bool
 	if resolvedConvID != "" && s.deps.DB != nil {
@@ -860,9 +822,13 @@ func (s *Service) buildIslandSnapshot(ctx context.Context, convID string, autoFo
 		}
 	}
 
+	// The selected conversation may have changed since the last Watchdog tick.
+	if hasLease && l.UpdatedTs > matchedSession.UpdatedTs {
+		matched = false
+	}
 	activePhase := lease.Idle
 	activeTitle := ""
-	if matchedSession != nil {
+	if matched {
 		activePhase = matchedSession.Phase
 		activeTitle = strings.TrimSpace(matchedSession.ConvTitle)
 		if activeTitle == "" {
@@ -874,6 +840,9 @@ func (s *Service) buildIslandSnapshot(ctx context.Context, convID string, autoFo
 		if activeTitle == "" {
 			activeTitle = strings.TrimSpace(l.WorkspaceLabel)
 		}
+	}
+	if viewedTitle := strings.TrimSpace(s.follow.views.Title(identity.ConvID(resolvedConvID))); viewedTitle != "" {
+		activeTitle = viewedTitle
 	}
 	if activeTitle == "" && resolvedConvID != "" && s.deps.Host != nil {
 		if sum, ok := s.deps.Host.Summary(identity.ConvID(resolvedConvID)); ok && sum.Found {
@@ -916,7 +885,7 @@ func (s *Service) buildIslandSnapshot(ctx context.Context, convID string, autoFo
 	}
 
 	contextTokens := 0
-	if matchedSession != nil && matchedSession.ContextTokens > 0 {
+	if matched && matchedSession.ContextTokens > 0 {
 		contextTokens = matchedSession.ContextTokens
 	} else if hasLease && l.ContextTokens > 0 {
 		contextTokens = l.ContextTokens

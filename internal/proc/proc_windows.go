@@ -26,7 +26,7 @@ const (
 	threadSuspendResume       = 0x0002
 	jobObjectExtendedLimitCls = 9
 	jobObjectLimitKillOnClose = 0x00002000
-	errorAccessDenied         = syscall.Errno(5)
+	errorInvalidParameter     = syscall.Errno(87)
 )
 
 var (
@@ -84,22 +84,42 @@ type threadEntry32 struct {
 	Flags          uint32
 }
 
+type processState uint8
+
+const (
+	processUnknown processState = iota
+	processAlive
+	processDead
+)
+
+// Alive treats an inconclusive probe as busy. Only confirmed death permits
+// another process to reclaim a lock.
 func Alive(pid int) bool {
-	if pid <= 0 {
-		return false
+	return pid > 0 && processStatus(pid) != processDead
+}
+
+func processStatus(pid int) processState {
+	if pid <= 0 || uint64(pid) > 1<<32-1 {
+		return processUnknown
 	}
 	h, _, errno := procOpenProcess.Call(processQueryLimitedInfo, 0, uintptr(pid))
 	if h == 0 {
-		return errno == errorAccessDenied
+		if errno == errorInvalidParameter {
+			return processDead
+		}
+		return processUnknown
 	}
 	defer syscall.CloseHandle(syscall.Handle(h))
 
 	var exitCode uint32
 	r, _, _ := procGetExitCodeProcess.Call(h, uintptr(unsafe.Pointer(&exitCode)))
 	if r == 0 {
-		return false
+		return processUnknown
 	}
-	return exitCode == stillActive
+	if exitCode == stillActive {
+		return processAlive
+	}
+	return processDead
 }
 
 func SystemBinary(name string) (string, error) {

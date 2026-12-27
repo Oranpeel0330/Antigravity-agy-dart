@@ -994,6 +994,15 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       startIslandStream();
       await refreshAll(false);
     },
+    currentSessionId,
+    migrateMemory: async (plan) => {
+      if (plan.blocked || plan !== state.stats?.memoryMigration || currentSessionId() !== plan.sessionId) return false;
+      const { sessionId, source, destination } = plan;
+      const result = await api.request('/api/memory-migrate', {
+        sessionId, source, destination, confirm: true,
+      }).catch(() => null);
+      return result?.ok === true;
+    },
     refreshQuota: () => requestQuota(true),
     openPopoutWindow: async () => {
       patch({ popoutState: 'opening' });

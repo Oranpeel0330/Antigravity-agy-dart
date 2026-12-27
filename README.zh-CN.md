@@ -77,20 +77,20 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 
 采用 **100% 纯 Go（`CGO_ENABLED=0`）单一可执行文件** 架构，内置纯 Go SQLite FTS5（Porter + Trigram）搜索引擎，零 Node.js 运行期依赖。从源码编译需要 **Go 1.27.1+**（也可直接从 GitHub Releases 下载预编译二进制）。
 
-> **自愿试用**　[v2.0.0-beta.3 下载与回退说明](./RELEASE-BETA.md)适用于 Windows、macOS 和 Linux 的 x64 / ARM64。下方一键安装会替换本机全局同名插件，并可能同步到 GEMINI_HOME 和 T3。先退出宿主，备份插件目录及 `~/.agy-dart`。若只想试用，请下载二进制后在测试项目运行 `install --project`。正式版用户可继续使用 [v1.22.17](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v1.22.17)。
+> **自愿试用**　[v2.0.0-beta.5 下载与回退说明](./RELEASE-BETA.md)适用于 Windows、macOS 和 Linux 的 x64 / ARM64。下方一键安装会替换本机全局同名插件，并可能同步到 GEMINI_HOME 和 T3。先退出宿主，备份插件目录及 `~/.agy-dart`。若只想试用，请下载二进制后在测试项目运行 `install --project`。正式版用户可继续使用 [v1.22.17](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v1.22.17)。
 
 ### 方法一：终端一行命令直装（免手动克隆）
 
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.3/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.5/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.3/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.5/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -98,13 +98,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请从 https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.0-beta.3 下载适配当前系统架构的预编译文件，按 SHA256SUMS.txt 校验后，仅在当前项目运行 install --project，核对安装清单版本并报告。
+请从 https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.0-beta.5 下载适配当前系统架构的预编译文件，按 SHA256SUMS.txt 校验后，仅在当前项目运行 install --project，核对安装清单版本并报告。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v2.0.0-beta.3 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v2.0.0-beta.5 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell
@@ -173,6 +173,12 @@ agy-dart tool-loading lazy
 
 ---
 
+### 迁移旧版工作区记忆
+
+Go 版默认把记忆保存在工作区的 `.agy-dart/memory`。打开对应会话的仪表盘后，如果发现旧版目录 `~/.agy-dart/memory/<名称>-<哈希>`，先核对面板上的两个路径，再点“迁移记忆”。复制和校验成功后，旧目录会保留为备份。目标目录已有文件时，面板会提示你先检查并合并，避免覆盖笔记。
+
+显式设置 `memoryDir` 会使用指定目录，跳过默认路径迁移。相对路径以工作区为起点且须留在工作区内，`~/` 从用户主目录展开，也可指定本机绝对路径。迁移不会更改 `memoryBank` 开关，该功能默认关闭。
+
 ### 后台空闲唤醒
 
 默认 `idleWakeupGuard: "block"` 会在主会话推理前检查轨迹。上次模型响应之后只有宿主后台空闲通知时才拦截。用户输入、任务完工、未知通知和未写完整的轨迹均放行。设为 `observe` 可只统计，设为 `off` 可关闭。冷却期内重复命中会放行，`idleWakeupSpinCooldownSec` 默认 300 秒，范围 60–1800 秒。`idleWakeupDesktopNotify: true` 开启拦截后的本地提醒。
@@ -189,7 +195,7 @@ agy-dart tool-loading lazy
 
 ## 更新日志
 
-[v2.0.0-beta.3 预发布说明](./RELEASE-BETA.md) · 修复桌面版查询会话元数据时的 500 错误，保活前重新核对会话状态。
+[v2.0.0-beta.5 预发布说明](./RELEASE-BETA.md) · 灵动岛跟随当前对话，交接时保留独立禁令，面板支持一键迁移旧版工作区记忆。
 
 完整版本更新记录见 [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md)（英文版：[CHANGELOG.md](./CHANGELOG.md)）。
 

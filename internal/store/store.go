@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"agy-dart/internal/diag"
+	"agy-dart/internal/pathutil"
 )
 
 type queryExecer interface {
@@ -40,9 +41,25 @@ func (c connQE) Prepare(query string) (*sql.Stmt, error) {
 }
 
 type Q struct {
-	qe   queryExecer
-	path string
-	diag *diag.Log
+	qe                      queryExecer
+	path                    string
+	diag                    *diag.Log
+	readWorkspace, readReal string
+}
+
+// ForSessionReads scopes recovery (including the brief's independent reads)
+// and indexed material to the requested workspace without changing the DB handle.
+func (q Q) ForSessionReads(root pathutil.ConfirmedRoot) Q {
+	q.readWorkspace = normalizeWorktreeForMatch(string(root.Logical()))
+	q.readReal = normalizeWorktreeForMatch(string(root.Real()))
+	return q
+}
+
+// The host can open a workspace via a junction while the Hook records the real path.
+// Match only these two names, never resolve an arbitrary stored row as a new root.
+func (q Q) matchesWorktree(raw, normalized string) bool {
+	row := normalizeWorktreeForMatch(raw)
+	return row == normalized || (normalized == q.readWorkspace && q.readReal != "" && row == q.readReal)
 }
 
 type DB struct {

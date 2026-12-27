@@ -495,6 +495,7 @@ func IsHighReasoningModel(model string) bool {
 }
 
 type StepCost struct {
+	InputUSD        float64 // Uncached input plus cache reads and writes.
 	TotalUSD        float64
 	ThinkingUSD     float64
 	CacheSavingsUSD float64
@@ -513,7 +514,7 @@ func ComputeStepCostUSD(usage StepUsage, modelName string, atMs int64) StepCost 
 	thinkTok := float64(max(0, usage.ThinkingTokens))
 	outTok := float64(max(0, usage.OutputTokens))
 
-	inputUSD := (inTok / 1e6) * p.InputPer1M
+	uncachedUSD := (inTok / 1e6) * p.InputPer1M
 	cacheReadUSD := (readTok / 1e6) * p.CacheReadPer1M
 	cacheWriteUSD := (create5m/1e6)*p.InputPer1M*p.CacheWriteMultiplier +
 		(create1h/1e6)*p.InputPer1M*p.CacheWrite1hMultiplier
@@ -523,11 +524,12 @@ func ComputeStepCostUSD(usage StepUsage, modelName string, atMs int64) StepCost 
 		totalOut = math.Max(outTok, thinkTok)
 	}
 	outputUSD := (totalOut / 1e6) * p.OutputPer1M
-	totalUSD := inputUSD + cacheReadUSD + cacheWriteUSD + outputUSD
+	inputUSD := uncachedUSD + cacheReadUSD + cacheWriteUSD
 	savingsUSD := math.Max(0, (readTok/1e6)*(p.InputPer1M-p.CacheReadPer1M))
 
 	return StepCost{
-		TotalUSD:        totalUSD,
+		InputUSD:        inputUSD,
+		TotalUSD:        inputUSD + outputUSD,
 		ThinkingUSD:     thinkingUSD,
 		CacheSavingsUSD: savingsUSD,
 		InputPer1M:      p.InputPer1M,

@@ -95,7 +95,7 @@ func checkDSHUnmanaged(text string) error {
 		dshUnmanagedSrvRE.MatchString(text) {
 		return errors.New("conflicting agy-dart DSH patch block")
 	}
-	return nil
+	return assertDSHYAMLArrayOrEmpty(text)
 }
 
 func isCommentOrBlankOnlyYAML(text string) bool {
@@ -110,20 +110,29 @@ func isCommentOrBlankOnlyYAML(text string) bool {
 }
 
 func assertDSHYAMLArrayOrEmpty(text string) error {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	if strings.ContainsRune(text, '\r') {
+		return errors.New("invalid DSH cordis.patch.yml: unsupported line endings")
+	}
 	if isCommentOrBlankOnlyYAML(text) || emptyYAMLArrayIndex(text).found {
 		return nil
 	}
-	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
+	// spliceBlock appends at column zero. Validate the whole document on a
+	// scratch copy, keeping the user's comments and line endings on disk.
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if s := strings.TrimSpace(line); s == "" || strings.HasPrefix(s, "#") {
+			lines[i] = ""
 		}
-		if !strings.HasPrefix(trimmed, "-") {
-			return errors.New("invalid DSH cordis.patch.yml: expected a top-level YAML array")
-		}
-		return nil
 	}
-	return nil
+	body := strings.TrimLeft(strings.Join(lines, "\n"), "\n")
+	if strings.HasPrefix(body, "-") {
+		v, ok := ParseYAMLBlock(body)
+		if _, array := v.([]any); ok && array {
+			return nil
+		}
+	}
+	return errors.New("invalid DSH cordis.patch.yml: expected a single supported top-level YAML block array")
 }
 
 func dshExpectedEntries(binStr, runtimeDir string, mcpOnly, node bool) []any {
@@ -209,13 +218,18 @@ func removeDSHBlock(raw []byte, undo *BlockUndo) ([]byte, error) {
 		return raw, nil
 	}
 	offset := strings.LastIndex(s[:startIdx], "\n") + 1
-	if _, found, err := extractBlockBody(raw, managedBlockStart, managedBlockEnd); err != nil || !found {
-		if err != nil {
-			return nil, err
-		}
-		return nil, errors.New("conflicting agy-dart DSH patch block")
+	body, found, err := extractBlockBody(raw, managedBlockStart, managedBlockEnd)
+	if err != nil {
+		return nil, err
 	}
 	endIdx := strings.Index(s[startIdx:], managedBlockEnd) + startIdx
+	// A valid sequence nested inside a user mapping is not our top-level block.
+	if !found || offset != startIdx || s[endIdx-1] != '\n' || !strings.HasPrefix(strings.TrimLeft(string(body), "\r\n"), "-") {
+		return nil, errors.New("conflicting agy-dart DSH patch block")
+	}
+	if err := assertDSHYAMLArrayOrEmpty(s); err != nil {
+		return nil, err
+	}
 	after := endIdx + len(managedBlockEnd)
 	if strings.HasPrefix(s[after:], "\r\n") {
 		after += 2
@@ -302,16 +316,10 @@ func (dshTarget) Precondition(l Layout, o Options, readFile func(pathutil.Abs) (
 		if !ok || !DeepEqualYAML(parsed, expected) {
 			return errors.New("conflicting agy-dart DSH patch block")
 		}
-		rest, rerr := removeDSHBlock(raw, nil)
-		if rerr != nil {
-			return rerr
-		}
-		return assertDSHYAMLArrayOrEmpty(string(rest))
-	}
-	if err := checkDSHUnmanaged(string(raw)); err != nil {
+		_, err := removeDSHBlock(raw, nil)
 		return err
 	}
-	return assertDSHYAMLArrayOrEmpty(string(raw))
+	return checkDSHUnmanaged(string(raw))
 }
 
 func (d dshTarget) Desired(l Layout, o Options) []Artifact {
@@ -358,11 +366,8 @@ func (dshTarget) desiredChecked(l Layout, o Options) ([]Artifact, error) {
 			Body:   body,
 			Anchor: BlockAnchorReplaceEmptyArray,
 			Precondition: func(fileBytes []byte) error {
-				rest, rerr := removeDSHBlock(fileBytes, nil)
-				if rerr != nil {
-					return rerr
-				}
-				return assertDSHYAMLArrayOrEmpty(string(rest))
+				_, err := removeDSHBlock(fileBytes, nil)
+				return err
 			},
 			Verify: func(gotBody []byte) (bool, error) {
 				parsed, ok := ParseYAMLBlock(string(gotBody))

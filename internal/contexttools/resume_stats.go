@@ -49,19 +49,20 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_resume): %v", err)
 	}
-	cr, confirmed, err := d.resolveCwd(ctx, c, args.Cwd, false)
-	if err != nil {
-		return mcp.Errorf("Tool error (ctx_resume): %v", err)
-	}
-	sessionID, directConvID := d.resolveSession(c, cr, false, args.SessionID, "")
-
 	db, err := d.openStore()
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_resume): %v", err)
 	}
 
+	a, err := d.resolveRead(ctx, c, db.Q, args.Cwd, args.SessionID, "session", false)
+	if err != nil {
+		return mcp.Errorf("Tool error (ctx_resume): %v", err)
+	}
+	cr, sessionID, directConvID := a.root, a.target, a.owner
+	own := directConvID != ""
+	q := db.ForSessionReads(cr)
 	if args.Seq != nil {
-		ev, gErr := db.GetEventBySeq(*args.Seq, sessionID)
+		ev, gErr := q.GetEventBySeq(*args.Seq, sessionID)
 		if gErr != nil {
 			return mcp.Errorf("Tool error (ctx_resume): %v", gErr)
 		}
@@ -74,17 +75,19 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 
 	var snapshotHashes map[string]string
-	_ = db.Update(ctx, func(tx *store.Tx) error {
-		if h, hErr := tx.SnapshotHashes(sessionID); hErr == nil && len(h) > 0 {
-			snapshotHashes = h
-		}
-		return tx.ClearSessionReads(sessionID)
-	})
+	if own {
+		_ = db.Update(ctx, func(tx *store.Tx) error {
+			if h, hErr := tx.SnapshotHashes(sessionID); hErr == nil && len(h) > 0 {
+				snapshotHashes = h
+			}
+			return tx.ClearSessionReads(sessionID)
+		})
+	}
 
 	dbStats, _ := db.Stats(sessionID, 0)
-	cp, _ := db.Checkpoint(sessionID)
-	recentSources, _ := db.RecentSources(sessionID, 5)
-	recentEvents, _ := db.RecentEvents(sessionID, 5)
+	cp, _ := q.Checkpoint(sessionID)
+	recentSources, _ := q.RecentSources(sessionID, 5)
+	recentEvents, _ := q.RecentEvents(sessionID, 5)
 	if recentSources == nil {
 		recentSources = []store.SourceSummary{}
 	}
@@ -104,13 +107,13 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 		}
 	}
 	familyWorkspace := ""
-	if host := directHostID(c); confirmed && (host == "" || host == directConvID) {
+	if own {
 		familyWorkspace = string(cr.Logical())
 	}
 	rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
 		FamilyWorkspace:     familyWorkspace,
 		ConvID:              directConvID,
-		Store:               db.Q,
+		Store:               q,
 		Checkpoint:          cp,
 		CheckpointSessionID: string(sessionID),
 		TranscriptPath:      tPath,
@@ -172,17 +175,18 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 		}
 	}
 
-	brief := handoff.BuildBrief(ctx, db.Q, handoff.BriefOptions{
-		SessionID:          sessionID,
-		Workspace:          string(cr.Logical()),
-		TranscriptPath:     tPath,
-		OpenTasks:          openTasks,
-		MaxBytes:           4096,
-		RecentSourcesLimit: 5,
+	brief := handoff.BuildBrief(ctx, q, handoff.BriefOptions{
+		ConversationConfirmed: &own,
+		SessionID:             sessionID,
+		Workspace:             string(cr.Logical()),
+		TranscriptPath:        tPath,
+		OpenTasks:             openTasks,
+		MaxBytes:              4096,
+		RecentSourcesLimit:    5,
 	})
 
 	cp = store.RedactSessionCheckpoint(rec.Checkpoint)
-	if db != nil {
+	if own {
 		ensureUnresolvedFailuresSourceID(ctx, db, sessionID, string(cr.Logical()), &cp)
 	}
 	fullRules := rec.FullUserConstraints
@@ -206,6 +210,10 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 		{Key: "sessionCheckpoint", Value: &cp},
 		{Key: "recentSources", Value: recentSources},
 		{Key: "recentEvents", Value: recentEvents},
+	}
+	if !own {
+		fields = append(fields, stablejson.Field{Key: "readOnly", Value: true})
+		rhHint = "Only indexed workspace data is available. Verify user instructions and tasks in the original conversation."
 	}
 	if len(fullRules) > 0 || rec.UserConstraintsOmitted {
 		preview, previewOmitted := handoff.BuildInstructionPreview(fullRules, nil)

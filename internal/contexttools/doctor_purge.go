@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -128,10 +127,11 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 
 	memDir := snap.MemoryDir
-	if memDir == "" {
-		memDir = filepath.Join(string(cr.Logical()), ".agy-dart", "memory")
+	bank, memStatErr := memorybank.ForWorkspace(string(cr.Logical()), d.env().Home(), memDir)
+	if memStatErr == nil {
+		memDir = string(bank.Root())
+		_, memStatErr = os.Stat(memDir)
 	}
-	_, memStatErr := os.Stat(memDir)
 	memObj := map[string]any{
 		"enabled":     snap.MemoryBank,
 		"autoDistill": snap.MemoryAutoDistill,
@@ -140,10 +140,8 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 		"topicCount":  0,
 	}
 	if memStatErr == nil {
-		if bank, bErr := memorybank.New(memDir); bErr == nil {
-			if rep, aErr := bank.Audit(); aErr == nil {
-				memObj["topicCount"] = len(rep.Topics)
-			}
+		if rep, aErr := bank.Audit(); aErr == nil {
+			memObj["topicCount"] = len(rep.Topics)
 		}
 	}
 

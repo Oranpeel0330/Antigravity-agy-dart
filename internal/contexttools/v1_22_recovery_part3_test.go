@@ -163,7 +163,7 @@ func TestNodeV1224DirectDBUpgradeWithoutRebuildIntegerAndFloatMtime(t *testing.T
 
 			d := Deps{
 				Store:                    func() (*store.DB, error) { return db, nil },
-				Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+				Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath), "ANTIGRAVITY_WORKSPACE_ROOT": ws}, HomeDir: base, CwdDir: ws},
 				BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 				DisableDefaultBrainRoots: true,
 			}

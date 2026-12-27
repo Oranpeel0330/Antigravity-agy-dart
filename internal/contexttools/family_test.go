@@ -26,6 +26,9 @@ func TestFamilyWorkspaceRecovery(t *testing.T) {
 		{"root-session", f.cwd, false}, {"child-session", f.cwd, true}, {"foreign-session", other, true}, {"unrelated-session", f.cwd, false},
 	} {
 		cid, sid := identity.ConvID(rec.id), identity.SessionID(rec.id)
+		if err := store.SetMeta(f.db.Q, store.KeySessionWorkspace(cid), store.SessionWorkspace{Workspace: rec.dir}); err != nil {
+			t.Fatal(err)
+		}
 		if rec.linked {
 			if err := store.SetMeta(f.db.Q, store.KeyWatchdogLease(cid), lease.Lease{ConversationID: cid, RootSessionID: "root-session", IsSubagent: true}); err != nil {
 				t.Fatal(err)

@@ -81,7 +81,7 @@ func TestUpstreamV1224ReadHistoryRecovery(t *testing.T) {
 
 		d := Deps{
 			Store:                    func() (*store.DB, error) { return db, nil },
-			Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": dbPath}, HomeDir: temp, CwdDir: cwd},
+			Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": dbPath, "ANTIGRAVITY_WORKSPACE_ROOT": cwd}, HomeDir: temp, CwdDir: cwd},
 			BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 			DisableDefaultBrainRoots: true,
 		}
@@ -399,7 +399,7 @@ func TestUpstreamV1224ReadHistoryRecovery(t *testing.T) {
 		makeDeps := func() Deps {
 			return Deps{
 				Store:                    func() (*store.DB, error) { return db, nil },
-				Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": dbPath}, HomeDir: temp, CwdDir: cwd},
+				Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": dbPath, "ANTIGRAVITY_WORKSPACE_ROOT": cwd}, HomeDir: temp, CwdDir: cwd},
 				BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 				DisableDefaultBrainRoots: true,
 			}
@@ -639,7 +639,7 @@ func TestUpstreamV1224ReadHistoryRecovery(t *testing.T) {
 
 		d := Deps{
 			Store:                    func() (*store.DB, error) { return db, nil },
-			Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": dbPath}, HomeDir: root, CwdDir: cwd},
+			Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": dbPath, "ANTIGRAVITY_WORKSPACE_ROOT": cwd}, HomeDir: root, CwdDir: cwd},
 			BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
 			DisableDefaultBrainRoots: true,
 		}

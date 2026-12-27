@@ -5,6 +5,7 @@ import type {
   HandoffBriefDTO,
   Hit,
   IslandSnapshotResponse,
+  MemoryMigration,
   QuotaResponse,
   RemoteNotifyChannel,
   ResumeResponse,
@@ -372,6 +373,8 @@ export interface DashboardStore {
   dismissVersionBanner: () => void;
   setScope: (scope: SearchScope) => Promise<void>;
   toggleAutoFollow: () => Promise<void>;
+  currentSessionId: () => string;
+  migrateMemory: (plan: MemoryMigration) => Promise<boolean>;
   refreshQuota: () => Promise<void>;
   openPopoutWindow: () => Promise<void>;
   togglePopoutPin: () => Promise<void>;
