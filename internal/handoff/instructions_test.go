@@ -10,6 +10,86 @@ import (
 	"agy-dart/internal/transcript"
 )
 
+func TestIndependentRestrictionsSurviveFileUpdates(t *testing.T) {
+	for _, tc := range []struct {
+		before, update, keep string
+	}{
+		{"禁止修改 a.ts，禁止推送。", "现在可以修改 a.ts", "禁止推送"},
+		{"禁止修改 a.ts。禁止推送。", "现在可以修改 a.ts", "禁止推送"},
+		{"禁止推送，禁止修改 a.ts。", "现在可以修改 a.ts", "禁止推送"},
+		{"禁止修改 a.ts，禁止部署。", "现在可以修改 a.ts", "禁止部署"},
+		{"禁止修改 a.ts，未经确认不得发布。", "现在可以修改 a.ts", "未经确认不得发布"},
+		{"禁止修改 a.ts，b.ts，禁止推送。", "现在可以修改 a.ts", "禁止修改 b.ts"},
+		{"禁止读取 a.ts，禁止重试或执行其他命令。", "允许读取 a.ts", "禁止重试或执行其他命令"},
+		{`Do not edit "docs/a,b.ts", and do not push.`, `You may edit "docs/a,b.ts"`, "do not push"},
+	} {
+		for _, detail := range []bool{false, true} {
+			res := ExtractUserConstraintsWithMeta([]string{tc.before, tc.update}, detail)
+			got := strings.Join(res.Rules, "\n")
+			if res.Incomplete || !strings.Contains(got, tc.keep) || !strings.Contains(got, tc.update) ||
+				strings.Contains(got, "禁止修改 a.ts") || strings.Contains(got, "禁止读取 a.ts") || strings.Contains(got, "Do not edit") {
+				t.Errorf("%q (detail=%t): %+v", tc.before, detail, res)
+			}
+		}
+	}
+}
+
+func TestCommaDoesNotDetachGrantFromQualifier(t *testing.T) {
+	const ban = "禁止修改 a.ts"
+	for _, text := range []string{"可以修改 a.ts，但务必先征得我的同意", "You may edit a.ts, but not until tests pass"} {
+		res := ExtractUserConstraintsWithMeta([]string{ban, text}, true)
+		got := strings.Join(res.Rules, "\n")
+		if !res.Incomplete || res.HasUserDecision || !strings.Contains(got, ban) || !strings.Contains(got, text) {
+			t.Errorf("expected evidence without a new grant for %q: %+v", text, res)
+		}
+	}
+	res := ExtractUserConstraintsWithMeta([]string{
+		"允许修改 b.ts", "禁止修改 a.ts，等我确认后再修改 b.ts", "现在可以修改 a.ts",
+	}, true)
+	if !reflect.DeepEqual(res.Rules, []string{"现在可以修改 a.ts", "等我确认后再修改 b.ts"}) {
+		t.Errorf("file update dropped a different file's approval requirement: %+v", res)
+	}
+}
+
+func TestAppendScopeTargetPositionAndEvidence(t *testing.T) {
+	const ban = "禁止修改 record.txt"
+	const suffix = "末尾追加一行「海棠，禁止推送  🌸」，保留首行"
+	for _, text := range []string{"只允许在 record.txt " + suffix, "对 record.txt 只允许在" + suffix} {
+		d, ok := ClassifyRecoveryInstruction(text)
+		if !ok || !d.Append || !d.Exclusive || d.Uncertain || d.File != "record.txt" || d.Kind != transcript.InstructionScope {
+			t.Errorf("scope %q: %+v, ok=%t", text, d, ok)
+		}
+		got := ExtractUserConstraintsWithMeta([]string{ban, text}, true)
+		if got.Incomplete || !reflect.DeepEqual(got.Rules, []string{text}) {
+			t.Errorf("expected the entire bounded instruction: %+v", got)
+		}
+		for _, noise := range []string{"示例：" + text, text + "？", "如果审批通过：\n" + text} {
+			if res := ExtractUserConstraintsWithMeta([]string{ban, noise}, true); !reflect.DeepEqual(res.Rules, []string{ban}) {
+				t.Errorf("unexpected permission from %q: %+v", noise, res)
+			}
+		}
+		stopped := ExtractUserConstraintsWithMeta([]string{"允许读取 record.txt", text, "请勿再追加"}, false)
+		if !reflect.DeepEqual(stopped.Rules, []string{"请勿再追加", "允许读取 record.txt"}) {
+			t.Errorf("append withdrawal: %+v", stopped)
+		}
+	}
+	for _, ambiguous := range []string{
+		"对 record.txt 只允许在 other.txt " + suffix,
+		"对 record.txt 和 other.txt 只允许在" + suffix,
+		"对 record.txt 只允许在末尾追加一行「海棠」，保留首行，禁止推送",
+	} {
+		res := ExtractUserConstraintsWithMeta([]string{ban, ambiguous}, true)
+		got := strings.Join(res.Rules, "\n")
+		if !res.Incomplete || res.HasUserDecision || !strings.Contains(got, ban) || !strings.Contains(got, ambiguous) {
+			t.Errorf("unclear scope needs evidence, not permission: %+v", res)
+		}
+		withRead := ExtractUserConstraintsWithMeta([]string{"允许读取 guide.md", ambiguous}, true)
+		if !strings.Contains(strings.Join(withRead.Rules, "\n"), "允许读取 guide.md") {
+			t.Errorf("unrelated read permission lost: %+v", withRead)
+		}
+	}
+}
+
 func TestSpokenCorrectionsAndSuperseding(t *testing.T) {
 	texts := []string{
 		"允许修改 src/old.go",

@@ -149,8 +149,7 @@ export interface DashboardState {
   versionUpdateError: string;
   versionBannerDismissed: boolean;
   quotaRefreshing: boolean;
-  quotaStale: boolean;
-  quotaFetchedAtMs: number;
+  quotaRefreshFailed: boolean;
   popoutState: 'idle' | 'opening' | 'opened' | 'focused' | 'failed';
   popoutPinned: boolean;
   isPopoutWindow: boolean;

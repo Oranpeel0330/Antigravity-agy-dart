@@ -30,7 +30,7 @@ export function readMetaVersion(doc: Document | null = typeof document !== 'unde
 }
 
 export function formatQuotaAgo(fetchedAtMs: number, locale: UILocale, nowMs = Date.now()): string {
-  if (!fetchedAtMs || fetchedAtMs <= 0) return t(locale, 'quotaJustNow');
+  if (!Number.isFinite(fetchedAtMs) || fetchedAtMs <= 0) return '';
   const diffSec = Math.max(0, Math.floor((nowMs - fetchedAtMs) / 1000));
   if (diffSec < 60) return t(locale, 'quotaJustNow');
   const mins = Math.floor(diffSec / 60);

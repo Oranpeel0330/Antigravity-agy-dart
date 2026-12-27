@@ -87,7 +87,7 @@ var (
 	reSelfSaid        = lazyre.New(`(?i)^(?:(?:正如|就像|如|按|照)?我(?:们)?(?:刚才|刚刚|之前|此前|前面|先前|上面|已经|曾)?(?:所)?(?:说过|曾说|说道|写道|说)|(?:(?:as|like)\s+)?(?:i|we)(?:\s+(?:already|previously|earlier|just|have|had))?\s+(?:said|say|wrote|stated|state))\s*[:：]`)
 	reReportedSubject = lazyre.New(`(?i)^(?:(?:例如|比如|示例|举例|原文|引用|转述|会议纪要|文档(?:记载|写道)|[^。！？：:\n]{1,40}(?:曾说|说道|写道|说))|(?:example|quotation|quote|meeting notes|[^.!?:\n]{1,60}\b(?:said|says?|wrote)|(?:the\s+|this\s+|that\s+|a\s+|an\s+|our\s+|their\s+|his\s+|her\s+)?(?:doc(?:ument)?s?|spec(?:ification)?s?|polic(?:y|ies)|reports?|notes?|memos?|emails?|mail|messages?|comments?|tickets?|issues?|prs?|rfcs?|manuals?|guides?|readmes?|wikis?|articles?|posts?|minutes|guidelines?|logs?|records?|contracts?|teammates?|colleagues?|managers?|reviewers?|clients?|customers?|authors?|he|she|it|they|someone|somebody)\s+states?))\s*[:：]`)
 
-	reAppendHead     = lazyre.New(`^(?:现在|目前)?(?:只|仅)(?:允许|可以|能|可)\s*(?:在(?:本|当前)(?:项目|工作区|仓库)(?:中|里|内)?\s*)?(?:把|向|往|给|在)?`)
+	reAppendHead     = lazyre.New(`(?:现在|目前)?(?:只|仅)(?:允许|可以|能|可)\s*(?:在(?:本|当前)(?:项目|工作区|仓库)(?:中|里|内)?\s*)?(?:把|向|往|给|在)?`)
 	reAppendVerb     = lazyre.New(`(?:追加|新增|添加)(?:一行|一条|以下内容|内容|文本|文字|\x{E000}Q)`)
 	reAppendTail     = lazyre.New(`的?(?:末尾|尾部|最后)$`)
 	reAppendComplete = lazyre.New("^(?:追加|新增|添加)(?:一行|一条|以下内容|内容|文本|文字)?\\s*(?:「」|『』|“”|\"\"|''|``)(?:[，,]\\s*保留(?:原有|原来(?:的)?)?(?:第一行|首行|其他行|其余内容|内容)(?:不变)?)?$")
@@ -359,21 +359,35 @@ func decisionPath(target string) (string, bool) {
 }
 
 func appendScope(body string) (RecoveryDecision, bool) {
-	head := reAppendHead.FindStringIndex(body)
+	if !strings.ContainsAny(body, "只仅") {
+		return RecoveryDecision{}, false
+	}
+	q := maskQuotedSpansForLine(body)
+	head := reAppendHead.FindStringIndex(q.masked)
 	if head == nil {
 		return RecoveryDecision{}, false
 	}
-	afterHead := body[head[1]:]
-	q := maskQuotedSpansForLine(afterHead)
-	verbLoc := reAppendVerb.FindStringIndex(q.masked)
-	if verbLoc == nil || verbLoc[0] <= 0 {
+	after := q.masked[head[1]:]
+	verb := reAppendVerb.FindStringIndex(after)
+	if verb == nil {
 		return RecoveryDecision{}, false
 	}
-	rawTarget := strings.TrimSpace(q.toOriginalText(strings.TrimSpace(q.masked[:verbLoc[0]])))
-	rawTarget = strings.TrimSpace(reAppendTail.ReplaceAllString(rawTarget, ""))
-	file, hasFile := decisionPath(rawTarget)
-	operation := q.toTriggerText(q.masked[verbLoc[0]:])
-	complete := hasFile && reAppendComplete.MatchString(operation)
+	// Resolve one target on either side of the scope marker. Keep the original
+	// instruction (including the quoted literal and preservation clause) intact.
+	target := strings.TrimSpace(reAppendTail.ReplaceAllString(strings.TrimSpace(after[:verb[0]]), ""))
+	conflict := head[0] > 0 && target != ""
+	if head[0] > 0 {
+		before, ok := strings.CutPrefix(q.masked[:head[0]], "对")
+		if !ok {
+			return RecoveryDecision{}, false
+		}
+		target = strings.TrimSpace(before)
+	}
+	file, hasFile := decisionPath(q.toOriginalText(target))
+	if !hasFile || conflict {
+		// The edit scope is unclear. Retain it without invalidating read access.
+		return RecoveryDecision{Kind: transcript.InstructionRestriction, Action: "edit", Exclusive: true, Uncertain: true}, true
+	}
 	return RecoveryDecision{
 		Kind:      transcript.InstructionScope,
 		Action:    "edit",
@@ -381,7 +395,7 @@ func appendScope(body string) (RecoveryDecision, bool) {
 		Grant:     true,
 		Exclusive: true,
 		Append:    true,
-		Uncertain: !complete,
+		Uncertain: !reAppendComplete.MatchString(q.toTriggerText(after[verb[0]:])),
 	}, true
 }
 
@@ -634,6 +648,36 @@ func exampleScope(text string) string {
 	return ""
 }
 
+// Use the same restrictions for clause boundaries and for retention.
+func classifyClause(q maskedLine, span string) (RecoveryDecision, bool) {
+	text := strings.TrimSpace(q.toOriginalText(span))
+	d, ok := ClassifyRecoveryInstruction(text)
+	if ok && (!d.Uncertain || !d.Grant) {
+		return d, true
+	}
+	trigger := strings.TrimSpace(q.toMatchText(span))
+	if !commandLimit(trigger) && !hasExplicitProhibition(trigger, text) {
+		return d, ok
+	}
+	// A loosely matched qualification must not turn the preceding words
+	// into a grant. Keep the evidence and hold only the affected file.
+	if i := strings.IndexAny(span, ",，"); !ok && i > 0 && reGrantPrefix.MatchString(trigger) {
+		d, _ = ClassifyRecoveryInstruction(q.toOriginalText(span[:i]))
+	}
+	if d.Grant {
+		return RecoveryDecision{Kind: transcript.InstructionRestriction, Action: d.Action, File: d.File, Hold: true, Uncertain: true}, true
+	}
+	return RecoveryDecision{Kind: transcript.InstructionRestriction}, true
+}
+
+func (d RecoveryDecision) fileBan() bool {
+	return !d.Grant && !d.Uncertain && (d.File != "" || len(d.Targets) > 0)
+}
+
+func (d RecoveryDecision) standaloneLimit() bool {
+	return d.Kind == transcript.InstructionReleaseCondition || (d.Kind == transcript.InstructionRestriction && d.Action == "")
+}
+
 func decisionClauses(masked string, q maskedLine) []string {
 	if !strings.ContainsAny(masked, ",，") {
 		return []string{masked}
@@ -652,30 +696,36 @@ func decisionClauses(masked string, q maskedLine) []string {
 			end = seps[i+1][0]
 		}
 		tail := strings.TrimSpace(masked[after:end])
-		stop, stopOK := ClassifyRecoveryInstruction(q.toOriginalText(tail))
+		stop, stopOK := classifyClause(q, tail)
 		condition := needsConfirmation(q.toTriggerText(tail))
 		isStopOrGrant := stopOK && (stop.Kind == transcript.InstructionRevocation ||
 			stop.Kind == transcript.InstructionRestriction ||
 			stop.Kind == transcript.InstructionGrant ||
 			stop.Kind == transcript.InstructionScope)
-		if !condition && !isStopOrGrant {
+		if !condition && !isStopOrGrant && !stop.standaloneLimit() {
 			continue
 		}
 		lead := strings.TrimSpace(masked[start:sep[0]])
 		if len(lead) > 4608 {
 			break
 		}
-		earlier, earlierOK := ClassifyRecoveryInstruction(q.toOriginalText(lead))
-		if !earlierOK ||
-			(earlier.Action != "edit" && earlier.Action != "read" && earlier.Action != "file" && earlier.Action != "release" && earlier.Action != "append") ||
-			earlier.Kind == transcript.InstructionReleaseCondition || earlier.Uncertain ||
-			(earlier.Exclusive && !earlier.Grant && stopOK && stop.Exclusive) {
+		earlier, earlierOK := classifyClause(q, lead)
+		if !earlierOK || earlier.Uncertain || (earlier.Exclusive && !earlier.Grant && stop.Exclusive) {
+			continue
+		}
+		// Generic prohibitions can stand alone next to a file ban. They can
+		// also qualify a permission ("until ..."), so never detach them from it.
+		if earlier.standaloneLimit() || stop.standaloneLimit() {
+			if !earlier.fileBan() && !stop.fileBan() {
+				continue
+			}
+		} else if earlier.Action != "edit" && earlier.Action != "read" && earlier.Action != "file" && earlier.Action != "release" && earlier.Action != "append" {
 			continue
 		}
 		if earlier.Kind == transcript.InstructionGrant || earlier.Kind == transcript.InstructionScope {
 			hasPermission = true
 		}
-		if condition && !hasPermission {
+		if condition && !hasPermission && !stop.Hold {
 			continue
 		}
 		clauses = append(clauses, lead)
@@ -751,6 +801,10 @@ func ClassifyRecoveryInstruction(text string) (RecoveryDecision, bool) {
 	}
 
 	if commaIdx >= 0 {
+		// A comma may separate members of one file list, not just clauses.
+		if d, ok := explicitFileDecision(body, false); ok && len(d.Targets) > 0 {
+			return d, true
+		}
 		if d, ok := explicitFileDecision(lead, false); ok && !d.Grant {
 			if len(d.Targets) > 0 {
 				qualifier := body[commaIdx:]

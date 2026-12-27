@@ -77,6 +77,46 @@ func TestDesktopExplicitUserRestrictionsSurviveCheckpoints(t *testing.T) {
 	}
 }
 
+func TestFileUpdatesKeepSearchableRestrictionsAcrossCheckpoints(t *testing.T) {
+	base := t.TempDir()
+	ws, brain := filepath.Join(base, "project"), filepath.Join(base, "brain")
+	if err := os.Mkdir(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const sid = "file-update"
+	logs := filepath.Join(brain, sid, ".system_generated", "logs")
+	d, _ := newReview4Deps(t, base, ws, brain)
+	const appendOnly = "对 record.txt 只允许在末尾追加一行「海棠」，保留首行"
+	var rows []map[string]any
+	for i, text := range []string{"禁止修改 a.ts，禁止推送。", "现在可以修改 a.ts。", appendOnly + "。", "请继续检查。"} {
+		rows = append(rows, map[string]any{"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": text})
+		if i > 0 {
+			rows = append(rows, map[string]any{"type": "CHECKPOINT", "status": "DONE", "compacted": true})
+		}
+		writeTranscriptJSONL(t, logs, "transcript.jsonl", rows)
+		args, _ := json.Marshal(map[string]string{"sessionId": sid, "cwd": ws})
+		meta := mcp.Meta{ConversationID: sid}
+		reply := d.callResume(t.Context(), mcp.Call{Args: args, Meta: meta}).Fit(utf8cap.MaxWireBytes)
+		var doc struct {
+			UserConstraints        []string
+			UserConstraintsOmitted bool
+			UserConstraintLookup   struct{ SourceID string }
+		}
+		if reply.IsError || json.Unmarshal([]byte(reply.Text), &doc) != nil || doc.UserConstraintLookup.SourceID == "" {
+			t.Fatalf("resume at step %d: %s", i, reply.Text)
+		}
+		args, _ = json.Marshal(map[string]any{"sessionId": sid, "cwd": ws, "sourceId": doc.UserConstraintLookup.SourceID, "ord": 0, "contextChunks": 3})
+		search := d.callSearch(t.Context(), mcp.Call{Args: args, Meta: meta}).Fit(utf8cap.MaxWireBytes)
+		for _, got := range []string{strings.Join(doc.UserConstraints, "\n"), search.Text} {
+			if search.IsError || doc.UserConstraintsOmitted || !strings.Contains(got, "禁止推送") ||
+				(i == 1 && (strings.Contains(got, "禁止修改 a.ts") || !strings.Contains(got, "现在可以修改 a.ts"))) ||
+				(i >= 2 && (!strings.Contains(got, appendOnly) || strings.Contains(got, "现在可以修改 a.ts"))) {
+				t.Errorf("step %d: omitted=%t, got %s", i, doc.UserConstraintsOmitted, got)
+			}
+		}
+	}
+}
+
 func TestDesktopInstructionPagingKeepsIssuedWorkspaceAndInvalidatesOnChange(t *testing.T) {
 	base := t.TempDir()
 	wsDir := filepath.Join(base, "project")

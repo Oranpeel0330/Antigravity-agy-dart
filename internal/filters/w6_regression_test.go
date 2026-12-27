@@ -10,6 +10,17 @@ import (
 	"agy-dart/internal/utf8cap"
 )
 
+func TestPartialOutputHintsSurviveShortSuccessAndJSON(t *testing.T) {
+	for _, id := range []string{"test-runner", "build-lint", "generic"} {
+		for _, raw := range []string{"ok\n", "[" + strings.Repeat(`{"k":42},`, 2000) + "{}]"} {
+			out := ApplyStringWithOptions(Rule{ID: id}, raw, 0, 3000, FilterOptions{SourceID: "src-42", PartialOutput: true})
+			if !strings.Contains(out, "partial output indexed as src-42") || strings.Contains(out, "Full raw") || strings.Contains(out, "full output indexed") {
+				t.Errorf("%s (%d B) misleading index hint: %s", id, len(raw), out[:min(400, len(out))])
+			}
+		}
+	}
+}
+
 func TestPartialOutputOptionAndGradleCap(t *testing.T) {
 	raw := "full output indexed as literal-in-body\n" + strings.Repeat("error line detail\n", 120)
 	out := ApplyWithOptions(Rule{ID: "generic"}, []byte(raw), 1, utf8cap.Budget(1200), FilterOptions{

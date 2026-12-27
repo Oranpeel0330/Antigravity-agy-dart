@@ -535,7 +535,7 @@ func ApplyStringWithOptions(r Rule, rawCombined string, exitCode int, b utf8cap.
 	} else if r.ID == "test-runner" {
 		completePassing = rawBytes <= maxBytes && !startsLikeJSON(cleaned)
 	}
-	if exitCode == 0 && completePassing {
+	if exitCode == 0 && completePassing && !inOpts.PartialOutput && len(inOpts.Notes) == 0 {
 		return fitBudget(cleaned, utf8cap.Budget(maxBytes))
 	}
 
@@ -547,6 +547,8 @@ func ApplyStringWithOptions(r Rule, rawCombined string, exitCode int, b utf8cap.
 			adj = "partial"
 		}
 		sourceHint = fmt.Sprintf(" %s output indexed as %s (query via agy-dart_context ctx_search)", adj, sourceID)
+	} else if inOpts.PartialOutput {
+		sourceHint = " partial output, not indexed"
 	}
 
 	reserveFooter := 240
@@ -571,6 +573,12 @@ func ApplyStringWithOptions(r Rule, rawCombined string, exitCode int, b utf8cap.
 		SourceID: sourceID,
 		Notes:    append([]string(nil), inOpts.Notes...),
 	}
+	// The footer describes both head/tail gaps and cut pipes. The JSON
+	// compressor only knows how to describe a complete source or a prefix.
+	crushOpts := CrushOptions{MaxBytes: crushBudget}
+	if !inOpts.PartialOutput {
+		crushOpts.SourceID = sourceID
+	}
 
 	filtered := ""
 	crushedJSON := false
@@ -586,10 +594,7 @@ func ApplyStringWithOptions(r Rule, rawCombined string, exitCode int, b utf8cap.
 		return cleanedIsJSON
 	}
 	if !hasExplicitLineFilters && len(cleaned) > jsonCrushThreshold && checkCleanedJSON() {
-		if crushed, ok := CrushJSONWithOptions(cleaned, CrushOptions{
-			MaxBytes: crushBudget,
-			SourceID: sourceID,
-		}); ok && crushed.Crushed {
+		if crushed, ok := CrushJSONWithOptions(cleaned, crushOpts); ok && crushed.Crushed {
 			filtered = crushed.Text
 			crushedJSON = true
 			opts.Notes = append(opts.Notes, "json-crushed")
@@ -621,10 +626,7 @@ func ApplyStringWithOptions(r Rule, rawCombined string, exitCode int, b utf8cap.
 			filtered = cleaned
 		}
 		if len(filtered) > jsonCrushThreshold && checkFilteredJSON() {
-			if crushed, ok := CrushJSONWithOptions(filtered, CrushOptions{
-				MaxBytes: crushBudget,
-				SourceID: sourceID,
-			}); ok && crushed.Crushed {
+			if crushed, ok := CrushJSONWithOptions(filtered, crushOpts); ok && crushed.Crushed {
 				filtered = crushed.Text
 				crushedJSON = true
 				opts.Notes = append(opts.Notes, "json-crushed")
@@ -632,7 +634,7 @@ func ApplyStringWithOptions(r Rule, rawCombined string, exitCode int, b utf8cap.
 		}
 	}
 
-	if len(opts.Notes) == 0 && !crushedJSON && filtered == cleaned && cleanedBytes <= maxBytes {
+	if !inOpts.PartialOutput && len(opts.Notes) == 0 && !crushedJSON && filtered == cleaned && cleanedBytes <= maxBytes {
 		return fitBudget(cleaned, utf8cap.Budget(maxBytes))
 	}
 
@@ -746,7 +748,7 @@ func ApplyStringWithOptions(r Rule, rawCombined string, exitCode int, b utf8cap.
 	if savedBytes < 0 {
 		savedBytes = 0
 	}
-	wasFiltered := truncated || crushedJSON || templateFolded || savedBytes >= 256 || len(opts.Notes) > 0
+	wasFiltered := inOpts.PartialOutput || truncated || crushedJSON || templateFolded || savedBytes >= 256 || len(opts.Notes) > 0
 	if wasFiltered {
 		pct := 0
 		if rawBytes > 0 {

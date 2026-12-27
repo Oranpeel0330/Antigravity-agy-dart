@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"agy-dart/internal/config"
 	"agy-dart/internal/identity"
@@ -142,6 +144,152 @@ func TestMainPreservesExitCodeIndexesFTSAndCheckpoints(t *testing.T) {
 	}
 }
 
+func TestLargeLogCaptureAndSearch(t *testing.T) {
+	const secret = "AKIAIOSFODNN7EXAMPLE"
+	if size, _ := strconv.Atoi(os.Getenv("AGY_DART_TEST_LOG_BYTES")); size > 0 {
+		line := []byte("progress " + strings.Repeat("x", 118) + "\n")
+		log := bytes.Repeat(line, size/len(line))
+		copy(log, "startneedle\n")
+		copy(log[(size*4/5)/len(line)*len(line):], "ERROR: centerneedle 海棠 "+secret+"\n")
+		copy(log[len(log)-len(line):], "endneedle\n")
+		split, _ := strconv.Atoi(os.Getenv("AGY_DART_TEST_LOG_SPLIT"))
+		_, _ = os.Stdout.Write(log[:split])
+		_, _ = os.Stderr.Write(log[split:])
+		os.Exit(7)
+	}
+	const mb = 1 << 20
+	for _, tc := range []struct {
+		name           string
+		size, split    int
+		merge, partial bool
+	}{
+		{"control", mb, mb, false, false},
+		{"stdout", 3 * mb, 3 * mb, false, false},
+		{"merged-stderr", 3 * mb, 0, true, false},
+		{"overflow", 6 * mb, 6 * mb, false, true},
+		{"merged-overflow", 6 * mb, 3 * mb, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			dbPath := filepath.Join(tmp, "context.db")
+			t.Setenv("PATH", filepath.Dir(os.Args[0])+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("AGY_DART_TEST_LOG_BYTES", strconv.Itoa(tc.size))
+			t.Setenv("AGY_DART_TEST_LOG_SPLIT", strconv.Itoa(tc.split))
+			cmd := filepath.Base(os.Args[0]) + " '-test.run=TestLargeLogCaptureAndSearch'"
+			if tc.merge {
+				cmd += " 2>&1"
+			}
+			inv := Invocation{Rule: "test-runner", Command: cmd, Session: "log-test"}
+			env := config.MapEnv{HomeDir: tmp, CwdDir: tmp, Vars: map[string]string{"AGY_DART_DB_PATH": dbPath}}
+			var out bytes.Buffer
+			if code := Main(inv.Argv("agy-dart")[2:], proc.Stdio{Out: &out}, env); code != 7 {
+				t.Fatalf("exit %d, output %s", code, out.String())
+			}
+			body := out.String()
+			if !utf8.ValidString(body) || len(body) > utf8cap.MaxWireBytes || strings.Contains(body, secret) {
+				t.Fatalf("invalid, unredacted or oversized reply (%d B)", len(body))
+			}
+			db, err := store.Open(pathutil.Abs(dbPath), store.MustExist, store.HookProfile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			events, err := db.RecentEvents(inv.Session, 1)
+			if err != nil || len(events) != 1 || events[0].SourceID == "" {
+				t.Fatalf("missing log source: %+v, %v", events, err)
+			}
+			ev := events[0]
+			if ev.Bytes != tc.size || (ev.SandboxBytes == 0) != tc.partial {
+				t.Errorf("emitted=%d, recoverable=%d, want size=%d partial=%v", ev.Bytes, ev.SandboxBytes, tc.size, tc.partial)
+			}
+			if strings.Contains(body, "partial output indexed as "+ev.SourceID) != tc.partial ||
+				strings.Contains(body, "full output indexed as "+ev.SourceID) == tc.partial {
+				t.Errorf("wrong completeness: %s", body[max(0, len(body)-350):])
+			}
+			for _, marker := range []string{"startneedle", "centerneedle", "endneedle", secret} {
+				got, err := db.Search(store.SearchQuery{SessionID: inv.Session, SourceID: ev.SourceID, Queries: []string{marker}})
+				if err != nil || (len(got.Hits) > 0) != (marker != secret) {
+					t.Errorf("query %q got %d hits, err=%v", marker, len(got.Hits), err)
+				}
+			}
+			cp, err := db.Checkpoint(inv.Session)
+			if err != nil || cp.LastTest == nil || cp.LastTest.SourceID != ev.SourceID {
+				t.Fatalf("missing failure source, err=%v", err)
+			}
+			if evidence := cp.LastTest.Summary + cp.LastTest.FailureExcerpt; !strings.Contains(evidence, "centerneedle") || strings.Contains(evidence, secret) {
+				t.Errorf("missing or unredacted failure evidence: %q", cp.LastTest.Summary)
+			}
+		})
+	}
+}
+
+func TestContiguousCaptureRedactsBeforeSplitting(t *testing.T) {
+	const raw = "海棠 AKIAIOSFODNN7EXAMPLE\n"
+	for _, boundary := range []int{1, 14} {
+		buf := proc.NewCaptureBuffer(proc.Capture{HeadMax: boundary, TailMax: len(raw)})
+		_, _ = buf.Write([]byte(raw))
+		got := new(errorSample).render(buf.Snapshot(), false)
+		if got.redactions != 1 || got.gap || !strings.HasPrefix(got.text, "海棠 ") || strings.Contains(got.text, "7EXAMPLE") {
+			t.Errorf("contiguous capture split at %d: %+v", boundary, got)
+		}
+	}
+}
+
+func TestDiagnosticAtCaptureBoundaries(t *testing.T) {
+	const token = "abcdefghijklmnopqrstuvwxyz123456"
+	buf := proc.NewCaptureBuffer(proc.Capture{HeadMax: headCaptureMaxBytes, TailMax: tailCaptureMaxBytes})
+	var sample errorSample
+	for _, p := range []string{
+		strings.Repeat("x", headCaptureMaxBytes-5) + "\nERRO",
+		"R: nearhead\n" + strings.Repeat("z", 5000) + "\n\x1b[31mERR",
+		"OR\x1b[0m colormarker\r\nERROR: neartail Authorization: Bearer ",
+		token + "\n" + strings.Repeat("x", tailCaptureMaxBytes-len(token)-2) + "\n",
+	} {
+		_, _ = buf.Write([]byte(p))
+		sample.observe([]byte(p))
+	}
+	got := sample.render(buf.Snapshot(), false)
+	for _, key := range []string{"nearhead", "colormarker", "neartail"} {
+		if strings.Count(got.text, key) != 1 {
+			t.Errorf("expected one copy of diagnostic %q", key)
+		}
+	}
+	if !got.gap || got.redactions != 1 || strings.Contains(got.text, token) {
+		t.Errorf("gap=%v redactions=%d, expected a partial log without the token", got.gap, got.redactions)
+	}
+}
+
+func TestIndexFailureIsVisible(t *testing.T) {
+	tmp := t.TempDir()
+	env := config.MapEnv{HomeDir: tmp, CwdDir: tmp, Vars: map[string]string{"AGY_DART_DB_PATH": tmp}}
+	inv := Invocation{Rule: "generic", Command: "echo " + strings.Repeat("A", 2600)}
+	var out bytes.Buffer
+	code := Main(inv.Argv("agy-dart")[2:], proc.Stdio{Out: &out}, env)
+	if code != 0 || !strings.Contains(out.String(), "not indexed") || strings.Contains(out.String(), "indexed as") {
+		t.Fatalf("index failure, exit=%d: %s", code, out.String()[max(0, out.Len()-180):])
+	}
+}
+
+func TestVerificationSeparatesUnterminatedStdoutFromStderr(t *testing.T) {
+	tmp := t.TempDir()
+	db, err := store.Open(pathutil.Abs(filepath.Join(tmp, "context.db")), store.CreateIfMissing, store.HookProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	out, errText := strings.Repeat("x", 2500), "ERROR: stderrneedle\ncleanup\n"
+	res := proc.Result{ExitCode: 7,
+		Stdout: proc.Captured{Head: []byte(out), TotalBytes: int64(len(out))},
+		Stderr: proc.Captured{Head: []byte(errText), TotalBytes: int64(len(errText))},
+	}
+	inv := Invocation{Rule: "test-runner", Session: "merged"}
+	recordTelemetry(db, config.Snapshot{}, config.MapEnv{}, inv, "go test ./... 2>&1", tmp, out+errText, "", res, "", "", false)
+	cp, err := db.Checkpoint(inv.Session)
+	if err != nil || cp.LastTest == nil || !strings.Contains(cp.LastTest.Summary+cp.LastTest.FailureExcerpt, "stderrneedle") {
+		t.Errorf("stderr failure lost: %+v, %v", cp.LastTest, err)
+	}
+}
+
 func TestGradleVerificationClassificationAndCompactVerdict(t *testing.T) {
 	cases := []struct {
 		cmd      string
@@ -222,7 +370,7 @@ func TestResolveRuleProjectGlobalAndPatternPrecedence(t *testing.T) {
 
 func TestRedactCapturedTrimsCutUTF8AndStripsTruncatedLine(t *testing.T) {
 	raw := append([]byte("tail marker 末尾\nERROR: unfinished"), 0xe4, 0xb8)
-	got, _ := redactCaptured(proc.Captured{Head: raw, TotalBytes: int64(len(raw))}, true)
+	got := new(errorSample).render(proc.Captured{Head: raw, TotalBytes: int64(len(raw))}, true).text
 	if strings.ContainsRune(got, '\uFFFD') {
 		t.Fatalf("expected cut UTF-8 bytes trimmed without U+FFFD, got %q", got)
 	}

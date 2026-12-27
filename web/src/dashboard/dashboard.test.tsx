@@ -1226,6 +1226,105 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
     expect(prompt).toContain('ctx_resume({"sessionId":"sess-123"})');
   });
 
+  async function quotaHarness() {
+    const base = createMockBackend([]);
+    const snapshot = {
+      available: true, status: 'stale', manualOnly: false, refreshing: false,
+      fetchedAt: Date.now() - 180_000, stale: true,
+      gemini: { fiveHour: { remainingPct: 42 } },
+    };
+    const respond = vi.fn(async () => jsonResp({ ok: true, quota: snapshot }));
+    const api = new ApiClient({
+      doc: document,
+      fetchImpl: (input, init) => String(input).endsWith('/api/quota') ? respond() : base(input, init),
+    });
+    const stream = vi.spyOn(api, 'connectIslandStream').mockReturnValue({ stop() {} });
+    localStorage.setItem(LANG_STORAGE_KEY, 'zh');
+    const store = createDashboardStore({ api, doc: document, storage: localStorage, pollIntervalMs: 60_000 });
+    root = document.body.appendChild(document.createElement('div'));
+    activeStore = store;
+    render(<App store={store} />, root);
+    store.start();
+    await flushUi();
+    const card = document.getElementById('quota-header-card')!;
+    return { store, card, snapshot, respond, stream };
+  }
+
+  it.each(['automatic', 'manual'])('reports stale quota and the original cache age after %s refresh', async (mode) => {
+    const { store, card, snapshot, respond } = await quotaHarness();
+    if (mode === 'manual') {
+      await store.refreshQuota();
+      await flushUi();
+      expect(respond).toHaveBeenCalledTimes(2);
+    }
+    expect(card.textContent).toContain('42%');
+    expect(card.title).not.toContain('刚刚');
+    expect(card.title).toContain('3 分钟前');
+    expect(card.querySelector('.quota-dot.is-stale')).not.toBeNull();
+    snapshot.stale = false;
+    snapshot.status = 'ok';
+    await store.refreshQuota();
+    await flushUi();
+    expect(card.title).toBe('上次同步：3 分钟前 · 点击刷新');
+    expect(card.querySelector('.quota-dot.is-stale')).toBeNull();
+  });
+
+  it('keeps quota values on a timeout, recovers and follows stream freshness and busy state', async () => {
+    const { store, card, snapshot, respond, stream } = await quotaHarness();
+    respond.mockRejectedValueOnce(new Error('timeout'));
+    await store.refreshQuota();
+    await flushUi();
+    expect(card.textContent).toContain('42%');
+    expect(card.querySelector('.quota-dot.is-stale')).not.toBeNull();
+    const push = async (fields: Partial<typeof snapshot>) => {
+      stream.mock.calls[0]![0].onSnapshot({ quota: { ...snapshot, ...fields } } as IslandSnapshotResponse);
+      await flushUi();
+    };
+    await push({ refreshing: true });
+    expect(card.title).toBe(t('zh', 'quotaTipRefreshing'));
+    expect(card.querySelector('.quota-dot.is-busy')).not.toBeNull();
+    await push({ stale: false, status: 'ok', fetchedAt: Date.now() });
+    expect(card.title).toContain('刚刚');
+    expect(card.querySelector('.quota-dot.is-stale')).toBeNull();
+    await push({ stale: false, status: 'unavailable', available: false, fetchedAt: 0 });
+    expect(card.title).toBe(t('zh', 'quotaClickRefreshTip'));
+  });
+
+  it('keeps the manual quota result when an earlier poll completes late', async () => {
+    const { store, card, snapshot, respond } = await quotaHarness();
+    let completePoll!: (value: Response) => void;
+    respond.mockImplementationOnce(() => new Promise<Response>((resolve) => { completePoll = resolve; }));
+    await store.refreshAll(false);
+    respond.mockResolvedValueOnce(jsonResp({ ok: true, quota: { ...snapshot, stale: false, status: 'ok', fetchedAt: Date.now() } }));
+    await store.refreshQuota();
+    completePoll(jsonResp({ ok: true, quota: snapshot }));
+    await flushUi();
+    expect(store.getState().quota).toMatchObject({ quota: { stale: false } });
+    expect(card.querySelector('.quota-dot.is-stale')).toBeNull();
+  });
+
+  it('keeps a quota timeout visible on a repeated stream event and ignores older snapshots', async () => {
+    const { store, card, snapshot, respond, stream } = await quotaHarness();
+    const push = stream.mock.calls[0]![0].onSnapshot;
+    const cached = { ...snapshot, stale: false, status: 'ok' };
+    push({ quota: cached } as IslandSnapshotResponse);
+    respond.mockRejectedValueOnce(new Error('timeout'));
+    await store.refreshQuota();
+    push({ quota: cached } as IslandSnapshotResponse);
+    await flushUi();
+    expect(card.title).toBe(t('zh', 'quotaTipStale'));
+    const latest = { ...cached, fetchedAt: Date.now() };
+    respond.mockResolvedValueOnce(jsonResp({ ok: true, quota: latest }));
+    await store.refreshQuota();
+    push({ quota: { ...snapshot, refreshing: true } } as IslandSnapshotResponse);
+    await flushUi();
+    expect(card.title).toContain('刚刚');
+    expect(card.querySelector('.quota-dot.is-busy')).toBeNull();
+    await store.refreshAll(false);
+    await flushUi();
+    expect(card.title).toContain('刚刚');
+  });
+
   it('shows manual refresh button when quota is manualOnly and skips background refreshAll quota poke', async () => {
     let quotaCalls = 0;
     const baseFetch = createMockBackend([]);

@@ -206,12 +206,11 @@ func parseInstructions(rawText string) parsedInstructionMessage {
 
 				for _, span := range decisionClauses(part, q) {
 					spanTrig := strings.TrimSpace(q.toTriggerText(span))
-					spanMatchTrig := strings.TrimSpace(q.toMatchText(span))
 					text := strings.TrimSpace(q.toOriginalText(span))
 					if text == "" {
 						continue
 					}
-					dec, hasDec := ClassifyRecoveryInstruction(text)
+					dec, hasDec := classifyClause(q, span)
 					if hasDec && (dec.Kind == transcript.InstructionGrant || dec.Kind == transcript.InstructionScope) {
 						hasPermission = true
 					}
@@ -227,7 +226,7 @@ func parseInstructions(rawText string) parsedInstructionMessage {
 								conditional: conditional,
 							})
 						}
-					} else if hasDec || commandLimit(spanMatchTrig) || hasExplicitProhibition(spanMatchTrig, text) ||
+					} else if hasDec ||
 						(hasPermission && needsConfirmation(spanTrig)) ||
 						(reWaitApproval.MatchString(clause) && !strings.HasSuffix(clause, ":") && !strings.HasSuffix(clause, "：")) {
 						msg.rules = append(msg.rules, &parsedRule{
@@ -405,6 +404,9 @@ func extractUserConstraints(texts []string, detail bool, forceAuthorityUnverifie
 			d := rule.decision
 			rule.permission = d.Kind == transcript.InstructionGrant || d.Kind == transcript.InstructionScope
 
+			if d.Uncertain {
+				res.Incomplete = true
+			}
 			if d.Unresolved {
 				unresolvedWithdrawals[d.Action] = true
 				res.Incomplete = true

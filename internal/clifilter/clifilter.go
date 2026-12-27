@@ -28,7 +28,7 @@ import (
 )
 
 const (
-	headCaptureMaxBytes = 2 << 20
+	headCaptureMaxBytes = 4 << 20
 	tailCaptureMaxBytes = 64 << 10
 	ftsIndexMinBytes    = 2048
 	ftsIndexFailBytes   = 1024
@@ -224,7 +224,7 @@ func Main(args []string, ioStreams proc.Stdio, env config.Env) int {
 	ctx, lastSig, stopSignals := signalContext(context.Background())
 	defer stopSignals()
 
-	res, merged, sigCode, runErr := runChild(ctx, execCmd, execCwd, cfg.ExecTimeoutMs, mergeStderr, lastSig)
+	res, log, sigCode, runErr := runChild(ctx, execCmd, execCwd, cfg.ExecTimeoutMs, mergeStderr, lastSig)
 	if sigCode != 0 {
 		return sigCode
 	}
@@ -233,53 +233,25 @@ func Main(args []string, ioStreams proc.Stdio, env config.Env) int {
 		return 1
 	}
 
-	drainTimedOut := res.StdoutCut || res.StderrCut
-	var drainWarning, drainNote, capturePrefix string
-	if drainTimedOut {
-		drainWarning = "later output may be missing"
-		drainNote = "output pipe still open after command exit, " + drainWarning
-		capturePrefix = "[" + drainWarning + "] "
+	var drainNote, capturePrefix string
+	if res.StdoutCut || res.StderrCut {
+		drainNote = "output pipe still open after command exit, later output may be missing"
+		capturePrefix = "[later output may be missing] "
+	} else if log.gap {
+		capturePrefix = "[partial output] "
 	}
 
 	safeOrig, _ := security.Redact(inv.Original)
-	var safeOut, safeErr, rawCombined string
-	var totalRedacted int
-	var streamsRedacted bool
-	if mergeStderr {
-		rawCombined, totalRedacted = redactCaptured(merged, drainTimedOut)
-		if rawCombined == "" {
-			var redOut, redErr int
-			safeOut, redOut = redactCaptured(res.Stdout, res.StdoutCut)
-			safeErr, redErr = redactCaptured(res.Stderr, res.StderrCut)
-			streamsRedacted = true
-			rawCombined = combineStreams(safeOut, safeErr)
-			totalRedacted = redOut + redErr
-		} else if !hasCapturedData(res.Stderr) && res.StdoutCut == drainTimedOut && res.Stdout.Truncated == merged.Truncated {
-			safeOut = rawCombined
-			streamsRedacted = true
-		}
-	} else {
-		var redOut, redErr int
-		safeOut, redOut = redactCaptured(res.Stdout, res.StdoutCut)
-		safeErr, redErr = redactCaptured(res.Stderr, res.StderrCut)
-		streamsRedacted = true
-		rawCombined = combineStreams(safeOut, safeErr)
-		totalRedacted = redOut + redErr
-	}
-	rawBytes := len(rawCombined)
-
 	rule := resolveRule(inv.Rule, inv.Command, execCwd, callerCwd, env)
 
-	db, sourceID := indexRawBeforeFilter(cfg, env, inv, safeOrig, execCwd, rawCombined, rawBytes, res, capturePrefix, drainNote)
+	needFTS := len(log.text) >= ftsIndexMinBytes || (res.ExitCode != 0 && len(log.text) >= ftsIndexFailBytes)
+	db, sourceID := indexRawBeforeFilter(cfg, env, inv, safeOrig, execCwd, log.text, needFTS, capturePrefix, drainNote)
 	if db != nil {
 		defer func() { _ = db.Close() }()
 	}
 
-	truncatedCapture := res.Stdout.Truncated || (!mergeStderr && res.Stderr.Truncated)
-	missingTail := (res.Stdout.Truncated && len(res.Stdout.Tail) == 0) ||
-		(!mergeStderr && res.Stderr.Truncated && len(res.Stderr.Tail) == 0) ||
-		drainTimedOut
-
+	partial := log.gap || drainNote != ""
+	indexFailed := needFTS && sourceID == ""
 	var notes []string
 	if inv.Note != "" {
 		notes = append(notes, inv.Note)
@@ -287,37 +259,23 @@ func Main(args []string, ioStreams proc.Stdio, env config.Env) int {
 	if drainNote != "" {
 		notes = append(notes, drainNote)
 	}
-	if truncatedCapture {
+	if log.gap {
 		notes = append(notes, "capture incomplete; rerun with output to a file for the omitted bytes")
 	}
-	if totalRedacted > 0 {
-		notes = append(notes, fmt.Sprintf("redacted %d secret(s)", totalRedacted))
+	if indexFailed && !partial {
+		notes = append(notes, "output not indexed")
+	}
+	if log.redactions > 0 {
+		notes = append(notes, fmt.Sprintf("redacted %d secret(s)", log.redactions))
 	}
 
 	budget := utf8cap.Budget(utf8cap.MaxWireBytes - 1)
-	filtered := filters.ApplyStringWithOptions(rule, rawCombined, res.ExitCode, budget, filters.FilterOptions{
+	output := filters.ApplyStringWithOptions(rule, log.text, res.ExitCode, budget, filters.FilterOptions{
 		Command:       inv.Command,
 		SourceID:      sourceID,
-		PartialOutput: missingTail,
+		PartialOutput: partial,
 		Notes:         notes,
 	})
-	if drainNote != "" && !strings.Contains(filtered, drainNote) {
-		footer := "\n[agy-dart cli-filter: " + drainNote
-		if sourceID != "" && !strings.Contains(filtered, sourceID) {
-			footer += "; partial output indexed as " + sourceID
-		}
-		footer += "]"
-		filtered = appendFooterWithinBudget(filtered, footer, int(budget))
-	}
-	if totalRedacted > 0 && filtered != "" && len(filtered) > int(budget) {
-		filtered = utf8cap.Truncate(filtered, int(budget))
-	}
-
-	emittedBytes := res.Stdout.TotalBytes
-	if !mergeStderr {
-		emittedBytes += res.Stderr.TotalBytes
-	}
-	output := filtered
 	if output != "" && !strings.HasSuffix(output, "\n") {
 		output += "\n"
 	}
@@ -325,7 +283,7 @@ func Main(args []string, ioStreams proc.Stdio, env config.Env) int {
 		output = utf8cap.Truncate(output, utf8cap.MaxWireBytes-1) + "\n"
 	}
 
-	recordTelemetry(db, cfg, env, inv, safeOrig, execCwd, rawCombined, int(emittedBytes), output, safeOut, safeErr, streamsRedacted, res, sourceID, capturePrefix, truncatedCapture || drainTimedOut)
+	recordTelemetry(db, cfg, env, inv, safeOrig, execCwd, log.text, output, res, sourceID, capturePrefix, partial || indexFailed)
 
 	if output != "" {
 		_, _ = io.WriteString(ioStreams.Out, output)
@@ -359,7 +317,7 @@ func signalContext(parent context.Context) (context.Context, func() int, func())
 	}
 }
 
-func runChild(ctx context.Context, cmdStr, cwd string, timeoutMs int, mergeStderr bool, lastSig func() int) (proc.Result, proc.Captured, int, error) {
+func runChild(ctx context.Context, cmdStr, cwd string, timeoutMs int, mergeStderr bool, lastSig func() int) (proc.Result, capturedLog, int, error) {
 	capture := proc.Capture{
 		HeadMax: headCaptureMaxBytes,
 		TailMax: tailCaptureMaxBytes,
@@ -375,7 +333,7 @@ func runChild(ctx context.Context, cmdStr, cwd string, timeoutMs int, mergeStder
 	if runtime.GOOS == "windows" {
 		spec, cleanup, err = proc.StagePowerShellScript(cmdStr, nil, "")
 		if err != nil {
-			return proc.Result{ExitCode: 1}, proc.Captured{}, 0, err
+			return proc.Result{ExitCode: 1}, capturedLog{}, 0, err
 		}
 		defer cleanup()
 		spec.Dir = cwd
@@ -393,32 +351,41 @@ func runChild(ctx context.Context, cmdStr, cwd string, timeoutMs int, mergeStder
 	}
 
 	var mergedBuf *proc.CaptureBuffer
+	var outErrors, errErrors errorSample
 	if mergeStderr {
 		mergedBuf = proc.NewCaptureBuffer(capture)
 		var mergedMu sync.Mutex
 		appendMerged := func(p []byte) {
 			mergedMu.Lock()
 			_, _ = mergedBuf.Write(p)
+			outErrors.observe(p)
 			mergedMu.Unlock()
 		}
 		spec.OnStdout = appendMerged
 		spec.OnStderr = appendMerged
+	} else {
+		spec.OnStdout = outErrors.observe
+		spec.OnStderr = errErrors.observe
 	}
 
 	res, runErr := proc.Run(ctx, spec)
-	var merged proc.Captured
-	if mergedBuf != nil {
-		merged = mergedBuf.Snapshot()
-	}
 	if ctx.Err() != nil {
 		if lastSig != nil {
 			if code := lastSig(); code != 0 {
-				return res, merged, code, runErr
+				return res, capturedLog{}, code, runErr
 			}
 		}
-		return res, merged, 130, runErr
+		return res, capturedLog{}, 130, runErr
 	}
-	return res, merged, 0, runErr
+	if mergedBuf != nil {
+		return res, outErrors.render(mergedBuf.Snapshot(), res.StdoutCut || res.StderrCut), 0, runErr
+	}
+	out := outErrors.render(res.Stdout, res.StdoutCut)
+	stderr := errErrors.render(res.Stderr, res.StderrCut)
+	out.text = combineStreams(out.text, stderr.text)
+	out.redactions += stderr.redactions
+	out.gap = out.gap || stderr.gap
+	return res, out, 0, runErr
 }
 
 func combineStreams(outText, errText string) string {
@@ -442,60 +409,6 @@ func stripTrailingTruncatedLine(text string, truncated bool) string {
 		return text[:idx+1]
 	}
 	return ""
-}
-
-func appendFooterWithinBudget(body, footer string, limit int) string {
-	if footer == "" || limit <= 0 {
-		return body + footer
-	}
-	if len(footer) >= limit {
-		return utf8cap.Truncate(footer, limit)
-	}
-	if len(body)+len(footer) <= limit {
-		return body + footer
-	}
-	return utf8cap.Truncate(body, limit-len(footer)) + footer
-}
-
-func hasCapturedData(c proc.Captured) bool {
-	return c.TotalBytes != 0 || len(c.Head) != 0 || len(c.Tail) != 0
-}
-
-func redactCaptured(c proc.Captured, cut bool) (string, int) {
-	if !hasCapturedData(c) {
-		return "", 0
-	}
-	headBytes := c.Head
-	if cut || c.Truncated {
-		headBytes, _ = utf8cap.TrimIncompleteTail(headBytes)
-	}
-	headText, hitsHead := security.Redact(string(headBytes))
-	if !c.Truncated {
-		return headText, hitsHead
-	}
-	tailBytes := c.Tail
-	if cut {
-		tailBytes, _ = utf8cap.TrimIncompleteTail(tailBytes)
-	}
-	tailText, hitsTail := security.Redact(string(tailBytes))
-	if tailText == "" {
-		return headText + "\n[... capture incomplete; trailing window contained no complete line ...]\n", hitsHead + hitsTail
-	}
-	omitted := c.TotalBytes - int64(len(c.Head)) - int64(len(c.Tail))
-	sep := ""
-	if headText != "" && !strings.HasSuffix(headText, "\n") {
-		sep = "\n"
-	}
-	marker := fmt.Sprintf("%s[... agy-dart omitted ~%d bytes between captured 2 MiB head and trailing %d B tail (total stream %d B) ...]\n",
-		sep, maxInt64(0, omitted), len(c.Tail), c.TotalBytes)
-	return headText + marker + tailText, hitsHead + hitsTail
-}
-
-func maxInt64(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 func resolveRule(ruleID, cmd, execCwd, callerCwd string, env config.Env) filters.Rule {
@@ -579,14 +492,12 @@ func indexRawBeforeFilter(
 	safeOrig string,
 	cwd string,
 	rawCombined string,
-	rawBytes int,
-	res proc.Result,
+	needFTS bool,
 	capturePrefix string,
 	drainNote string,
 ) (*store.DB, string) {
-	needFTS := rawBytes >= ftsIndexMinBytes || (res.ExitCode != 0 && rawBytes >= ftsIndexFailBytes)
 	_, needVerify := isVerificationRule(inv.Rule, safeOrig)
-	if !needFTS && rawBytes == 0 && !needVerify {
+	if !needFTS && rawCombined == "" && !needVerify {
 		return nil, ""
 	}
 	rawDB := cfg.EffectiveDBPath(env)
@@ -629,7 +540,7 @@ func recordStartupFailure(cfg config.Snapshot, env config.Env, inv Invocation, c
 		ExitCode: 1,
 		Stderr:   proc.Captured{Head: []byte(msg)},
 	}
-	recordTelemetry(nil, cfg, env, inv, safeOrig, cwd, msg, 0, msg, "", msg, true, res, "", "", true)
+	recordTelemetry(nil, cfg, env, inv, safeOrig, cwd, msg, msg, res, "", "", true)
 }
 
 func recordTelemetry(
@@ -640,21 +551,13 @@ func recordTelemetry(
 	safeOrig string,
 	cwd string,
 	rawCombined string,
-	emittedBytes int,
 	filtered string,
-	safeOut string,
-	safeErr string,
-	streamsRedacted bool,
 	res proc.Result,
 	sourceID string,
 	capturePrefix string,
 	incomplete bool,
 ) {
-	needEvent := true
 	vKind, needVerify := isVerificationRule(inv.Rule, safeOrig)
-	if !needEvent && !needVerify {
-		return
-	}
 	if db == nil {
 		rawDB := cfg.EffectiveDBPath(env)
 		if rawDB == "" {
@@ -672,93 +575,82 @@ func recordTelemetry(
 		db = opened
 	}
 
-	var ev store.Event
-	if needEvent {
-		ec := res.ExitCode
-		sandboxBytes := emittedBytes
-		if incomplete {
-			// A missing middle, cut pipe, or startup error is not a recoverable reduction.
-			sandboxBytes = 0
-		}
-		ev = store.Event{
-			SessionID:     inv.Session,
-			Worktree:      cwd,
-			Agent:         "antigravity",
-			Kind:          "cli_filter",
-			Tool:          "run_command",
-			Key:           orDefault(inv.Rule, "generic"),
-			Path:          utf8cap.Truncate(safeOrig, 120),
-			OK:            res.ExitCode == 0,
-			ExitCode:      &ec,
-			Bytes:         emittedBytes,
-			Body:          utf8cap.Truncate(filtered, 500),
-			SandboxBytes:  sandboxBytes,
-			ReturnedBytes: len(filtered),
-			SourceID:      sourceID,
-		}
+	ec := res.ExitCode
+	emittedBytes := int(res.Stdout.TotalBytes + res.Stderr.TotalBytes)
+	sandboxBytes := emittedBytes
+	if incomplete {
+		// A missing middle, cut pipe, or startup error is not a recoverable reduction.
+		sandboxBytes = 0
+	}
+	ev := store.Event{
+		SessionID:     inv.Session,
+		Worktree:      cwd,
+		Agent:         "antigravity",
+		Kind:          "cli_filter",
+		Tool:          "run_command",
+		Key:           orDefault(inv.Rule, "generic"),
+		Path:          utf8cap.Truncate(safeOrig, 120),
+		OK:            res.ExitCode == 0,
+		ExitCode:      &ec,
+		Bytes:         emittedBytes,
+		Body:          utf8cap.Truncate(filtered, 500),
+		SandboxBytes:  sandboxBytes,
+		ReturnedBytes: len(filtered),
+		SourceID:      sourceID,
 	}
 
-	var ver store.Verification
-	if needVerify {
-		if !streamsRedacted {
-			safeOut, _ = redactCaptured(res.Stdout, res.StdoutCut)
-			safeErr, _ = redactCaptured(res.Stderr, res.StderrCut)
-		}
-		ec := res.ExitCode
-		passed := res.ExitCode == 0
-		outcome := "failed"
-		if passed {
-			outcome = "passed"
-		}
-		outTruncated := res.Stdout.Truncated || res.StdoutCut
-		errTruncated := res.Stderr.Truncated || res.StderrCut
-		completeOut := stripTrailingTruncatedLine(safeOut, outTruncated)
-		completeErr := stripTrailingTruncatedLine(safeErr, errTruncated)
-		verdictSource := filters.StripANSIAndProgress(combineStreams(completeOut, completeErr))
-		summary := compactVerdict(verdictSource, res.ExitCode)
-		if capturePrefix != "" {
-			summary = utf8cap.Truncate(capturePrefix+summary, 200)
-		}
-		var excerpt string
-		if !passed {
-			if anchored, ok := filters.CompactFailureWithErrorAnchors(verdictSource, 2000); ok {
-				excerpt = anchored
-			} else {
-				excerpt = utf8cap.Truncate(verdictSource, 1000)
-			}
-		}
-		ver = store.Verification{
-			Kind:           vKind,
-			Command:        safeOrig,
-			RuleID:         inv.Rule,
-			ExitCode:       &ec,
-			Passed:         &passed,
-			Outcome:        outcome,
-			TimedOut:       res.TimedOut,
-			Summary:        summary,
-			FailureExcerpt: excerpt,
-			SourceID:       sourceID,
-			Worktree:       cwd,
-		}
-	}
-
-	if needEvent && needVerify {
-		_ = db.Update(context.Background(), func(tx *store.Tx) error {
-			_, errEv := tx.RecordEvent(ev)
-			_, errVer := tx.RecordVerification(inv.Session, ver)
-			if errEv != nil {
-				return errEv
-			}
-			return errVer
-		})
+	if !needVerify {
+		_, _ = db.RecordEvent(ev)
 		return
 	}
-	if needEvent {
-		_, _ = db.RecordEvent(ev)
+	// A merged write can join an unterminated stdout line to a stderr
+	// diagnostic. Keep stream boundaries for verification and discard only
+	// unfinished lines from a cut pipe. Retain sampled errors on overflow.
+	if res.StdoutCut || res.StderrCut || (!incomplete && res.Stdout.TotalBytes > 0 && res.Stderr.TotalBytes > 0) {
+		var noSample errorSample
+		out := noSample.render(res.Stdout, res.StdoutCut)
+		stderr := noSample.render(res.Stderr, res.StderrCut)
+		rawCombined = combineStreams(stripTrailingTruncatedLine(out.text, res.StdoutCut), stripTrailingTruncatedLine(stderr.text, res.StderrCut))
 	}
-	if needVerify {
-		_, _ = db.RecordVerification(inv.Session, ver)
+	passed := res.ExitCode == 0
+	outcome := "failed"
+	if passed {
+		outcome = "passed"
 	}
+	verdictSource := filters.StripANSIAndProgress(rawCombined)
+	summary := compactVerdict(verdictSource, res.ExitCode)
+	if capturePrefix != "" {
+		summary = utf8cap.Truncate(capturePrefix+summary, 200)
+	}
+	var excerpt string
+	if !passed {
+		if anchored, ok := filters.CompactFailureWithErrorAnchors(verdictSource, 2000); ok {
+			excerpt = anchored
+		} else {
+			excerpt = utf8cap.Truncate(verdictSource, 1000)
+		}
+	}
+	ver := store.Verification{
+		Kind:           vKind,
+		Command:        safeOrig,
+		RuleID:         inv.Rule,
+		ExitCode:       &ec,
+		Passed:         &passed,
+		Outcome:        outcome,
+		TimedOut:       res.TimedOut,
+		Summary:        summary,
+		FailureExcerpt: excerpt,
+		SourceID:       sourceID,
+		Worktree:       cwd,
+	}
+	_ = db.Update(context.Background(), func(tx *store.Tx) error {
+		_, errEv := tx.RecordEvent(ev)
+		_, errVer := tx.RecordVerification(inv.Session, ver)
+		if errEv != nil {
+			return errEv
+		}
+		return errVer
+	})
 }
 
 func compactVerdict(filtered string, exitCode int) string {

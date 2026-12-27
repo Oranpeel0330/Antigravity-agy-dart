@@ -2,6 +2,7 @@ import type {
   CacheDiagResponse,
   HandoffBriefDTO,
   IslandSnapshotResponse,
+  QuotaResponse,
   SearchScope,
   UILocale,
   UIPalette,
@@ -184,8 +185,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     versionUpdateError: '',
     versionBannerDismissed: false,
     quotaRefreshing: false,
-    quotaStale: false,
-    quotaFetchedAtMs: 0,
+    quotaRefreshFailed: false,
     popoutState: 'idle',
     popoutPinned: false,
     isPopoutWindow: isPopout,
@@ -397,23 +397,28 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     ]);
   }
 
-  let quotaInFlight = false;
+  let quotaInFlight: Promise<QuotaResponse> | null = null;
 
-  async function refreshQuotaInBackground(): Promise<void> {
-    if (quotaInFlight) return;
-    quotaInFlight = true;
-    try {
-      const res = await api.request('/api/quota');
-      patch({
-        quota: res,
-        quotaStale: false,
-        quotaFetchedAtMs: Date.now(),
-      });
-    } catch {
-      // keep existing quota snapshot if background refresh fails
-    } finally {
-      quotaInFlight = false;
+  function quotaPatch(next: QuotaResponse, fromStream = false): Partial<DashboardState> {
+    const current = state.quota && 'quota' in state.quota ? state.quota.quota : null;
+    if (current?.available && 'quota' in next && next.quota.available) {
+      if (next.quota.fetchedAt < current.fetchedAt) return {};
+      // A repeated stream event updates backend flags but cannot confirm a failed request.
+      if (fromStream && next.quota.fetchedAt === current.fetchedAt) return { quota: next };
     }
+    return { quota: next, quotaRefreshFailed: false };
+  }
+
+  async function requestQuota(manual: boolean): Promise<void> {
+    if (state.quotaRefreshing || (!manual && quotaInFlight)) return;
+    if (manual) patch({ quotaRefreshing: true });
+    const request = api.request('/api/quota', manual ? { refresh: true } : undefined);
+    quotaInFlight = request;
+    const quota = await request.catch(() => null);
+    // A manual refresh can overtake a pending background poll.
+    if (quotaInFlight !== request) return;
+    quotaInFlight = null;
+    patch({ quotaRefreshing: false, ...(quota ? quotaPatch(quota) : { quotaRefreshFailed: true }) });
   }
 
   async function refreshAll(manual = false): Promise<void> {
@@ -426,7 +431,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     const curQuotaSnap =
       state.quota && 'quota' in state.quota ? state.quota.quota : state.island?.quota ?? null;
     if (!manual || !curQuotaSnap || (curQuotaSnap.available && !curQuotaSnap.manualOnly)) {
-      void refreshQuotaInBackground();
+      void requestQuota(false);
     }
 
     const statsReq = api.request('/api/stats', {
@@ -621,8 +626,10 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       }
       lastFocusSeq = nextFocusSeq;
     }
-    if (snap.quota && (!state.quota || ('ok' in state.quota && state.quota.ok))) {
-      patchState.quota = { ok: true, quota: snap.quota };
+    const quota = snap.quota;
+    // A status-only stream event has no pool to timestamp or display.
+    if (quota && (!quota.available || quota.gemini || quota.thirdParty) && state.quota?.ok !== false) {
+      Object.assign(patchState, quotaPatch({ ok: true, quota }, true));
     }
     return patchState;
   }
@@ -987,20 +994,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       startIslandStream();
       await refreshAll(false);
     },
-    refreshQuota: async () => {
-      patch({ quotaRefreshing: true });
-      try {
-        const res = await api.request('/api/quota', { refresh: true });
-        patch({
-          quota: res,
-          quotaRefreshing: false,
-          quotaStale: false,
-          quotaFetchedAtMs: Date.now(),
-        });
-      } catch {
-        patch({ quotaRefreshing: false, quotaStale: true });
-      }
-    },
+    refreshQuota: () => requestQuota(true),
     openPopoutWindow: async () => {
       patch({ popoutState: 'opening' });
       try {

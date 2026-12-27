@@ -78,6 +78,7 @@ export const EN_MESSAGES = {
     quotaTipSynced: 'Last synced: {ago} · Click to refresh',
     quotaTipRefreshing: 'Refreshing Gemini quota...',
     quotaTipStale: 'Last refresh failed · Click to retry',
+    quotaTipCached: 'Quota data is stale · Fetched {ago} · Click to retry',
     quotaResetSoon: 'Soon',
     quotaFullShort: 'Full',
     quotaJustNow: 'just now',

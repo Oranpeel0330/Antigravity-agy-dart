@@ -93,6 +93,17 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
   const quota5hReset = quotaPool?.fiveHour?.resetAtMs ?? 0;
   const quotaWkReset = quotaPool?.weekly?.resetAtMs ?? 0;
   const hasQuota = typeof quota5hPct === 'number' || typeof quotaWkPct === 'number';
+  const quotaBusy = state.quotaRefreshing || quotaSnap?.refreshing;
+  const quotaStale = state.quotaRefreshFailed || quotaSnap?.stale;
+  const ago = quotaSnap?.available ? formatQuotaAgo(quotaSnap.fetchedAt, locale) : '';
+  let quotaTitle = t(locale, 'quotaClickRefreshTip');
+  if (quotaBusy) {
+    quotaTitle = t(locale, 'quotaTipRefreshing');
+  } else if (quotaStale) {
+    quotaTitle = quotaSnap?.stale && ago ? t(locale, 'quotaTipCached', { ago }) : t(locale, 'quotaTipStale');
+  } else if (ago) {
+    quotaTitle = t(locale, 'quotaTipSynced', { ago });
+  }
 
   const keepaliveEnabled = Boolean(state.island?.keepalive?.enabled);
   const keepaliveUsed = state.island?.keepalive?.usedCount ?? 0;
@@ -255,21 +266,11 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
               id="quota-header-card"
               type="button"
               class="quota-header-card"
-              title={
-                state.quotaRefreshing
-                  ? t(locale, 'quotaTipRefreshing')
-                  : state.quotaStale
-                    ? t(locale, 'quotaTipStale')
-                    : t(locale, 'quotaTipSynced', {
-                        ago: formatQuotaAgo(state.quotaFetchedAtMs, locale),
-                      })
-              }
+              title={quotaTitle}
               onClick={() => void store.refreshQuota()}
             >
               <span
-                class={`quota-dot ${
-                  state.quotaRefreshing ? 'is-busy' : state.quotaStale ? 'is-stale' : ''
-                }`}
+                class={`quota-dot ${quotaBusy ? 'is-busy' : quotaStale ? 'is-stale' : ''}`}
                 aria-hidden="true"
               />
               {hasQuota ? (

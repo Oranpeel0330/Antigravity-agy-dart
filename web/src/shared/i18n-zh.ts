@@ -77,6 +77,7 @@ export const ZH_MESSAGES = {
     quotaTipSynced: '上次同步：{ago} · 点击刷新',
     quotaTipRefreshing: '正在刷新 Gemini 额度...',
     quotaTipStale: '上次刷新失败 · 点击重试',
+    quotaTipCached: '额度数据已过期 · {ago}获取 · 点击重试',
     quotaResetSoon: '即将重置',
     quotaFullShort: '满额',
     quotaJustNow: '刚刚',
