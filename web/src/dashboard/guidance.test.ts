@@ -298,4 +298,152 @@ describe('Dashboard guidance parity (v1.22.4-v1.22.7)', () => {
     );
     expect(container.querySelector('#kv-error-viewer')?.textContent).not.toContain('exit ');
   });
+
+  it('renders readable check name instead of cwd checkKey and isolates close button in error header', () => {
+    const store = createDashboardStore({ doc: document, storage: localStorage, pollIntervalMs: 60_000 });
+    activeStore = store;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    root = container;
+
+    const checkKey = 'cwd:281f571d3e56c0a092cfc29a47a8191e:test:node:scripts/release-pipeline.mjs|check|agy-cmd';
+    const displayName = 'node scripts/release-pipeline.mjs check agy-cmd --stage pre --allow-dirty';
+    const fullPreview =
+      '$iso = "E:\\tmp\\agyr1"; Remove-Item -Recurse -Force $iso; ' + displayName;
+    const failRec = {
+      outcome: 'fail' as const,
+      kind: 'test',
+      checkKey,
+      name: displayName + ' (1.2s)',
+      command: fullPreview,
+      exitCode: 1,
+      firstErrorLine: 'FAIL verify-all.mjs',
+      errorExcerpt: '=== agy-cmd v3.1.1 [PRE] => FAIL ===',
+      missingDetails: false,
+      missingFailureCount: 0,
+      files: ['scripts/native/verify-all.mjs'],
+      seq: 1,
+    };
+
+    render(
+      h(KvCacheBand, {
+        store,
+        state: {
+          ...store.getState(),
+          locale: 'zh',
+          scope: 'conversation',
+          errorViewerOpen: true,
+          cacheDiag: {
+            ok: true,
+            sessionId: 'conv-display-fix',
+            cacheTtlSec: 300,
+            estimatedTtlSec: 180,
+            watermark: 'ok',
+            modelProfile: { windowTokens: 200_000 },
+            transcriptFound: true,
+            turnsWithUsage: 3,
+            checkStatus: {
+              hasConfirmedResult: true,
+              unresolvedCount: 1,
+              checksByKind: {},
+              latestCheck: failRec,
+              latestRealFailure: failRec,
+              unresolvedFailures: [failRec],
+            },
+          },
+        },
+      }),
+      container
+    );
+
+    const viewer = container.querySelector('#kv-error-viewer');
+    expect(viewer).not.toBeNull();
+    expect(viewer?.textContent).not.toContain('cwd:281f571d');
+
+    const nameBadge = container.querySelector('#kv-error-check-name');
+    expect(nameBadge?.textContent).toBe(displayName);
+    expect(nameBadge?.getAttribute('title')).toBe(fullPreview);
+
+    const header = container.querySelector('.kv-error-header');
+    const metaGroup = header?.querySelector('.kv-error-meta-group');
+    const closeBtn = header?.querySelector('#kv-error-close-btn');
+    expect(header).not.toBeNull();
+    expect(metaGroup).not.toBeNull();
+    expect(closeBtn).not.toBeNull();
+    expect(metaGroup?.contains(closeBtn as Node)).toBe(false);
+    expect(closeBtn?.parentElement).toBe(header);
+
+    const fileBadge = header?.querySelector('.kv-error-file-badge');
+    expect(fileBadge?.getAttribute('title')).toBe('scripts/native/verify-all.mjs');
+  });
+
+  it('uses summaryHeader when name and command are empty, and prefers non-placeholder slot.name in checkpoint fallback', () => {
+    const withSummary = resolvePanelGuidanceState({
+      kv: {
+        transcriptFound: true,
+        turnsWithUsage: 1,
+        checkStatus: {
+          hasConfirmedResult: true,
+          latestCheck: {
+            outcome: 'fail',
+            kind: 'test',
+            name: '',
+            command: '',
+            summaryHeader: 'Checks: 1/2 passed, 1 failed',
+            exitCode: 1,
+            errorExcerpt: 'boom',
+            missingDetails: false,
+            missingFailureCount: 0,
+            seq: 1,
+          },
+          latestRealFailure: null,
+          unresolvedFailures: [],
+        },
+      },
+      resume: null,
+      scope: 'conversation',
+      isConfirmed: true,
+      locale: 'en',
+    });
+    expect(withSummary.errorDetail?.name).toBe('Checks: 1/2 passed, 1 failed');
+
+    const namedSlot = resolvePanelGuidanceState({
+      kv: null,
+      resume: {
+        sessionCheckpoint: {
+          lastTest: {
+            ok: false,
+            name: 'release-check (34280ms)',
+            command: '$iso = "E:\\tmp"; npm test',
+            exitCode: 1,
+            failureExcerpt: 'FAIL',
+          },
+        },
+      },
+      scope: 'conversation',
+      isConfirmed: true,
+      locale: 'en',
+    });
+    expect(namedSlot.errorDetail?.name).toBe('release-check');
+
+    const placeholderSlot = resolvePanelGuidanceState({
+      kv: null,
+      resume: {
+        sessionCheckpoint: {
+          lastTest: {
+            ok: true,
+            name: 'check-1',
+            command: 'npm test',
+            exitCode: 0,
+          },
+        },
+      },
+      scope: 'conversation',
+      isConfirmed: true,
+      locale: 'en',
+    });
+    expect(placeholderSlot.kind).toBe('pass');
+    expect(placeholderSlot.text).toContain('npm test');
+    expect(placeholderSlot.text).not.toContain('check-1');
+  });
 });

@@ -1286,7 +1286,7 @@ func formatCheckDisplayName(name, cmd string) string {
 		redacted, _ := security.Redact(clean)
 		return utf8cap.Truncate(redacted, 80)
 	}
-	flat := strings.Join(strings.Fields(cmd), " ")
+	flat := checkid.SelectDisplayCommand(cmd)
 	if flat != "" {
 		redacted, _ := security.Redact(flat)
 		return utf8cap.Truncate(redacted, 80)

@@ -112,6 +112,7 @@ interface TimestampedCheckItem extends GuidanceCheckItem {
 }
 
 const GENERIC_CHECK_NAME_RE = /^(?:check|checks|verify|run_checks)$/i;
+const AUTO_CHECK_NAME_RE = /^check-\d+$/i;
 const DURATION_SUFFIX_RE = /\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)$/i;
 const LEGACY_TIMEOUT_SUMMARY_RE = /(?:Verify \[TIMEOUT\b|\(timed out\)|## \[TIMEOUT\b)/i;
 const LEGACY_TIMEOUT_EXCERPT_RE = /^\s*(?:TIMED OUT|Command timed out\b)/i;
@@ -187,7 +188,7 @@ function normalizeCheckRecord(rec: GuidanceCheckRecordInput): GuidanceCheckItem 
     outcome,
     kind: rec.kind || 'test',
     checkKey: rec.checkKey || '',
-    name: rec.name || rec.command || (rec.kind === 'build' ? 'build' : 'test'),
+    name: rec.name || rec.command || rec.summaryHeader || (rec.kind === 'build' ? 'build' : 'test'),
     command: rec.command || '',
     ...(batchNames ? { batchNames } : {}),
     exitCode: normalizeExitCode(rec.exitCode),
@@ -207,10 +208,12 @@ function toTimestampedFailure(fallbackKind: string, pf: GuidanceFailureInput): T
   const pfExcerpt = String(pf.failureExcerpt ?? '');
   const pfMissing = Boolean(pf.missingDetails);
   const command = pf.command || '';
+  const rawName = stripCheckDurationSuffix(pf.name || '');
+  const usableName = rawName && !AUTO_CHECK_NAME_RE.test(rawName) ? rawName : '';
   const name =
     pfMissing && !command
       ? pfSummary || 'run_checks'
-      : stripCheckDurationSuffix(pf.name || '') || command || (pfKind === 'build' ? 'build' : 'test');
+      : usableName || command || rawName || (pfKind === 'build' ? 'build' : 'test');
   return {
     outcome: 'fail',
     kind: pfKind,
@@ -274,11 +277,16 @@ export function buildCheckpointCheckFallback(
           : null
         : (normalizeExitCode(slot.exitCode) ?? (slot.ok ? 0 : null));
 
+    const slotName = stripCheckDurationSuffix(slot.name || '');
+    const usableSlotName = slotName && !AUTO_CHECK_NAME_RE.test(slotName) ? slotName : '';
     items.push({
       outcome,
       kind,
       checkKey: slot.checkKey || '',
-      name: missingDetails && !command ? summaryStr || 'run_checks' : command || kind,
+      name:
+        missingDetails && !command
+          ? summaryStr || 'run_checks'
+          : usableSlotName || command || slotName || kind,
       command,
       ...(batchNames ? { batchNames } : {}),
       exitCode,

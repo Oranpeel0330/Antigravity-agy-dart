@@ -557,3 +557,57 @@ func TestCheckStatusOversizedCompactionAndMiddleWindowExtraction(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckDisplayNameSelectionAndBgIdentityStability(t *testing.T) {
+	cwd := t.TempDir()
+	psCmd := `$iso = "E:\tmp\agyr1"; Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $iso; node scripts/release-pipeline.mjs check agy-cmd --stage pre --allow-dirty`
+	st := AnalyzeCheckStatus([]json.RawMessage{
+		makeTurnStep(1, 1, []map[string]any{
+			{"id": "ps1", "name": "run_command", "args": map[string]any{"CommandLine": psCmd}},
+		}, cwd),
+		makeRawStep(map[string]any{"type": "TOOL_RESULT", "tool_call_id": "ps1", "exit_code": 1, "content": "FAIL: verify failed"}),
+	}, cwd)
+	if st.LatestRealFailure == nil {
+		t.Fatalf("expected LatestRealFailure, got %+v", st)
+	}
+	wantName := "node scripts/release-pipeline.mjs check agy-cmd --stage pre --allow-dirty"
+	if st.LatestRealFailure.Name != wantName {
+		t.Fatalf("expected display name %q, got %q", wantName, st.LatestRealFailure.Name)
+	}
+
+	// Background and synchronous multi-clause checks with double spaces must produce identical CheckKey and converge.
+	multiCmd := "cd " + strings.Repeat("a", 50) + " && npm  test"
+	syncSt := AnalyzeCheckStatus([]json.RawMessage{
+		makeTurnStep(1, 1, []map[string]any{
+			{"id": "s1", "name": "run_command", "args": map[string]any{"CommandLine": multiCmd}},
+		}, cwd),
+		makeRawStep(map[string]any{"type": "TOOL_RESULT", "tool_call_id": "s1", "exit_code": 1, "content": "AssertionError: fail"}),
+	}, cwd)
+	bgSt := AnalyzeCheckStatus([]json.RawMessage{
+		makeTurnStep(1, 1, []map[string]any{
+			{"id": "bg1", "name": "run_command", "args": map[string]any{"CommandLine": multiCmd, "WaitMsBeforeAsync": 150}},
+		}, cwd),
+		makeRawStep(map[string]any{"type": "GENERIC", "status": "RUNNING", "tool_call_id": "bg1", "content": "Tool is running as a background task with task id: proj/task-bg1"}),
+		makeRawStep(map[string]any{
+			"type":    "SYSTEM_MESSAGE",
+			"source":  "SYSTEM",
+			"content": "<SYSTEM_MESSAGE>\n[Message] sender=proj/task-bg1 content=Task id \"proj/task-bg1\" finished with result:\nCommand exited with code 1.\n\nCommand output:\nAssertionError: fail\n</SYSTEM_MESSAGE>",
+		}),
+	}, cwd)
+	if syncSt.LatestRealFailure == nil || bgSt.LatestRealFailure == nil {
+		t.Fatalf("expected both sync and bg failures, sync=%+v bg=%+v", syncSt.LatestRealFailure, bgSt.LatestRealFailure)
+	}
+	if syncSt.LatestRealFailure.CheckKey != bgSt.LatestRealFailure.CheckKey {
+		t.Fatalf("bg checkKey drifted from sync: bg=%q sync=%q", bgSt.LatestRealFailure.CheckKey, syncSt.LatestRealFailure.CheckKey)
+	}
+	if bgSt.LatestRealFailure.Name != "npm test" {
+		t.Fatalf("expected bg display name %q, got %q", "npm test", bgSt.LatestRealFailure.Name)
+	}
+
+	// UTF-8 safe 80-byte truncation on non-ASCII verify command.
+	utf8Cmd := "cd pkg && node --test " + strings.Repeat("测", 35) + ".test.js"
+	gotUTF8 := formatCheckDisplayName("", utf8Cmd)
+	if len(gotUTF8) > 80 || !strings.HasPrefix(gotUTF8, "node --test ") {
+		t.Fatalf("unexpected UTF-8 truncated display name: %q (%d bytes)", gotUTF8, len(gotUTF8))
+	}
+}

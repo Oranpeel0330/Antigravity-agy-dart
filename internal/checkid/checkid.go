@@ -1299,6 +1299,39 @@ func selectCheckClauseIndex(clauses []string) int {
 	return lastNonSetupIdx
 }
 
+// SelectDisplayCommand extracts the single verification clause from a multi-clause
+// shell command for human-readable display, falling back to the full collapsed
+// command when single-clause, ambiguous, unbalanced, or using || fallback semantics.
+func SelectDisplayCommand(cmd string) string {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return ""
+	}
+	clauses, hasOr := SplitShellClauses(trimmed)
+	if len(clauses) > 1 && !hasOr {
+		matched := ""
+		for _, c := range clauses {
+			if !IsRealVerifyCommand(c) {
+				continue
+			}
+			if matched != "" {
+				matched = ""
+				break
+			}
+			open, closeCount := countOuterParens(c)
+			if open != closeCount {
+				matched = ""
+				break
+			}
+			matched = c
+		}
+		if flat := strings.Join(strings.Fields(matched), " "); flat != "" {
+			return flat
+		}
+	}
+	return strings.Join(strings.Fields(trimmed), " ")
+}
+
 // ClauseWithCwd pairs a shell clause with its normalized stage and the effective
 // working directory in which that clause executes.
 type ClauseWithCwd struct {

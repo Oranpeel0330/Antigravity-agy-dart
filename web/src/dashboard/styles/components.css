@@ -1136,6 +1136,11 @@
     color: var(--danger-text);
   }
 
+  .kv-guidance-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
   .kv-error-viewer {
     padding: 9px 11px;
     border-radius: var(--radius-md);
@@ -1144,6 +1149,41 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+  }
+
+  .kv-error-header {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .kv-error-meta-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .kv-error-check-name,
+  .kv-error-file-badge {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .kv-error-check-name {
+    font-family: var(--font-mono);
+  }
+
+  .kv-error-close-btn {
+    flex: 0 0 auto;
   }
 
   .kv-error-excerpt {

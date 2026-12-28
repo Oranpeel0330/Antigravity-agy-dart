@@ -364,20 +364,19 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 			return
 		}
 		kind := checkid.ClassifyVerificationKind(task.cmdStr)
-		name := formatCheckDisplayName("", task.cmdStr)
 		redactedTaskCmd, _ := security.Redact(task.cmdStr)
-		taskIDObj := checkid.ExtractCheckIdentityWithCwd(kind, name, redactedTaskCmd, task.cwdKey)
+		taskIDObj := checkid.ExtractCheckIdentityWithCwd(kind, "", redactedTaskCmd, task.cwdKey)
 		if findCoveringNewerSlot(taskIDObj, task.launchEditEpoch, task.launchStep) {
 			return
 		}
 		switch outcome {
 		case "timeout":
-			recordOutcome("timeout", task.cwdKey, kind, name, task.cmdStr, exitCode, bodyText, nil, task.launchEditEpoch, curStepIdx, task.launchStep, stepAt, nil, false, 0, "")
+			recordOutcome("timeout", task.cwdKey, kind, "", task.cmdStr, exitCode, bodyText, nil, task.launchEditEpoch, curStepIdx, task.launchStep, stepAt, nil, false, 0, "")
 		case "pass":
 			if !task.canConverge {
 				return
 			}
-			recordOutcome("pass", task.cwdKey, kind, name, task.cmdStr, exitCode, bodyText, nil, task.launchEditEpoch, task.launchStep, task.launchStep, stepAt, nil, false, 0, "")
+			recordOutcome("pass", task.cwdKey, kind, "", task.cmdStr, exitCode, bodyText, nil, task.launchEditEpoch, task.launchStep, task.launchStep, stepAt, nil, false, 0, "")
 		case "fail":
 			stepForZero := map[string]any{}
 			if exitCode != nil {
@@ -386,7 +385,7 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 			if isZeroMatchFilterExit(task.cmdStr, bodyText, stepForZero) {
 				return
 			}
-			recordOutcome("fail", task.cwdKey, kind, name, task.cmdStr, exitCode, bodyText, nil, task.launchEditEpoch, curStepIdx, task.launchStep, stepAt, nil, false, 0, "")
+			recordOutcome("fail", task.cwdKey, kind, "", task.cmdStr, exitCode, bodyText, nil, task.launchEditEpoch, curStepIdx, task.launchStep, stepAt, nil, false, 0, "")
 		}
 	}
 

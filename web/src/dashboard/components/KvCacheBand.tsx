@@ -8,7 +8,11 @@ import {
   resolveQuotaBucketLevel,
   resolveQuotaBucketPct,
 } from '../format';
-import { isConfirmedConversation, resolvePanelGuidanceState } from '../guidance';
+import {
+  isConfirmedConversation,
+  resolvePanelGuidanceState,
+  stripCheckDurationSuffix,
+} from '../guidance';
 import type { HandoffGreetingMode } from '../handoff-prompt';
 import type { DashboardState, DashboardStore } from '../store';
 import { CloseIcon, RefreshIcon, SparkleIcon } from './Icons';
@@ -170,6 +174,11 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
     locale,
   });
   const inspectedError = guidance.errorDetail;
+  const inspectedErrorLabel = inspectedError
+    ? stripCheckDurationSuffix(inspectedError.name) ||
+      inspectedError.command ||
+      inspectedError.summaryHeader
+    : '';
   const inspectedErrorExitCode =
     inspectedError &&
     typeof inspectedError.exitCode === 'number' &&
@@ -349,7 +358,7 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
 
       {/* Guidance Bar */}
       <div id="kv-guidance-bar" class={`kv-guidance-bar ${guidance.tone}`} data-popout-hide="true">
-        <span>{guidance.text}</span>
+        <span class="kv-guidance-text">{guidance.text}</span>
         <div class="card-actions">
           {inspectedError && (
             <button
@@ -376,28 +385,22 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
       {/* Error Viewer */}
       {state.errorViewerOpen && inspectedError && (
         <div id="kv-error-viewer" class="kv-error-viewer">
-          <div class="kv-handoff-header">
-            <div class="kv-badges-row">
+          <div class="kv-error-header">
+            <div class="kv-error-meta-group">
               <span class={`badge ${guidance.errorIsPrevious ? 'is-warn' : 'is-danger'}`}>
                 {t(locale, guidance.errorIsPrevious ? 'errorBadgePrevious' : 'errorBadgeLatest')}
               </span>
-              {(inspectedError.checkKey ||
-                inspectedError.name ||
-                inspectedError.command ||
-                inspectedError.summaryHeader) && (
+              {inspectedErrorLabel && (
                 <span
-                  class="badge"
+                  id="kv-error-check-name"
+                  class="badge kv-error-check-name"
                   title={
                     inspectedError.command ||
                     inspectedError.summaryHeader ||
-                    inspectedError.name ||
-                    ''
+                    inspectedErrorLabel
                   }
                 >
-                  {inspectedError.checkKey ||
-                    inspectedError.name ||
-                    inspectedError.command ||
-                    inspectedError.summaryHeader}
+                  {inspectedErrorLabel}
                 </span>
               )}
               {inspectedErrorExitCode !== null && (
@@ -406,7 +409,10 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
                 </span>
               )}
               {inspectedError.files.length > 0 && (
-                <span class="badge">
+                <span
+                  class="badge kv-error-file-badge"
+                  title={inspectedError.files.join(', ')}
+                >
                   {t(locale, 'errorMetaFile', { file: inspectedError.files.join(', ') })}
                 </span>
               )}
@@ -414,7 +420,7 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
             <button
               id="kv-error-close-btn"
               type="button"
-              class="btn btn-sm btn-ghost"
+              class="btn btn-sm btn-ghost kv-error-close-btn"
               title={t(locale, 'errorViewerCloseTip')}
               onClick={() => store.setErrorViewerOpen(false)}
             >

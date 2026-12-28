@@ -503,3 +503,62 @@ func TestGoDoubleDashFlagsStayNarrowAndVitestRunStaysBroad(t *testing.T) {
 		t.Fatalf("expected vitest --run to stay broad (IsBroad=true), got %+v", vitestRun)
 	}
 }
+
+func TestSelectDisplayCommand(t *testing.T) {
+	cases := []struct {
+		name string
+		cmd  string
+		want string
+	}{
+		{
+			name: "powershell cleanup prefix before verify script",
+			cmd:  `$iso = "E:\tmp\agyr1"; Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $iso; node scripts/release-pipeline.mjs check agy-cmd --stage pre --allow-dirty`,
+			want: "node scripts/release-pipeline.mjs check agy-cmd --stage pre --allow-dirty",
+		},
+		{
+			name: "trailing cleanup after verify script",
+			cmd:  `$iso = "E:\tmp\agyr1"; node scripts/release-pipeline.mjs check agy-cmd --stage pre --allow-dirty; Remove-Item -Recurse -Force $iso`,
+			want: "node scripts/release-pipeline.mjs check agy-cmd --stage pre --allow-dirty",
+		},
+		{
+			name: "newline clause split preserved before collapsing whitespace",
+			cmd:  "cd web\nnpm   test",
+			want: "npm test",
+		},
+		{
+			name: "cd prefix before npm test",
+			cmd:  "cd pkg && npm test",
+			want: "npm test",
+		},
+		{
+			name: "multiple verify clauses fall back to full command",
+			cmd:  "go vet ./... && go test ./...",
+			want: "go vet ./... && go test ./...",
+		},
+		{
+			name: "or fallback preserves full command",
+			cmd:  "npm test || true",
+			want: "npm test || true",
+		},
+		{
+			name: "unbalanced subshell clause falls back to full command",
+			cmd:  "(cd pkg && go test ./...)",
+			want: "(cd pkg && go test ./...)",
+		},
+		{
+			name: "non-verify multi-clause falls back to full command",
+			cmd:  "foo; bar",
+			want: "foo; bar",
+		},
+		{
+			name: "single clause passes through collapsed",
+			cmd:  "go   test   ./...",
+			want: "go test ./...",
+		},
+	}
+	for _, tc := range cases {
+		if got := SelectDisplayCommand(tc.cmd); got != tc.want {
+			t.Errorf("%s: SelectDisplayCommand(%q) = %q, want %q", tc.name, tc.cmd, got, tc.want)
+		}
+	}
+}
