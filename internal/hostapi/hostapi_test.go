@@ -60,6 +60,86 @@ func TestLocalhostMetadataIPv4Listener(t *testing.T) {
 	}
 }
 
+func TestOrderLoopbackIPs(t *testing.T) {
+	v6 := net.IPAddr{IP: net.ParseIP("::1")}
+	v4 := net.IPAddr{IP: net.ParseIP("127.0.0.1")}
+	v4Mapped := net.IPAddr{IP: net.ParseIP("::ffff:127.0.0.1")}
+
+	got := orderLoopbackIPs("localhost", []net.IPAddr{v6, v4, v4Mapped, v6})
+	if len(got) != 2 || got[0].String() != "127.0.0.1" || got[1].String() != "::1" {
+		t.Fatalf("localhost ordering/dedup: got %v, want [127.0.0.1 ::1]", got)
+	}
+
+	gotExplicitV6 := orderLoopbackIPs("::1", []net.IPAddr{v6, v4})
+	if len(gotExplicitV6) != 2 || gotExplicitV6[0].String() != "::1" || gotExplicitV6[1].String() != "127.0.0.1" {
+		t.Fatalf("explicit ::1 must preserve order, got %v", gotExplicitV6)
+	}
+
+	gotSingleV6 := orderLoopbackIPs("localhost", []net.IPAddr{v6})
+	if len(gotSingleV6) != 1 || gotSingleV6[0].String() != "::1" {
+		t.Fatalf("single ::1: got %v", gotSingleV6)
+	}
+}
+
+func TestLocalhostMetadataIPv6Listener(t *testing.T) {
+	ips, err := net.DefaultResolver.LookupIPAddr(context.Background(), "localhost")
+	if err != nil {
+		t.Skipf("localhost lookup unavailable: %v", err)
+	}
+	hasV6 := false
+	for _, ip := range ips {
+		if ip.IP.Equal(net.IPv6loopback) {
+			hasV6 = true
+			break
+		}
+	}
+	if !hasV6 {
+		t.Skip("localhost does not resolve ::1 in this environment")
+	}
+
+	ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback listener unavailable: %v", err)
+	}
+	srv := &httptest.Server{
+		Listener: ln,
+		Config: &http.Server{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasPrefix(r.Host, "localhost:") || r.Header.Get("x-antigravity-csrf-token") != "fixture" {
+					t.Error("host or authentication header changed")
+				}
+				fmt.Fprint(w, `{"conversation":{"id":"conv-v6","metadata":{"projectId":"project-v6"}}}`)
+			}),
+		},
+	}
+	srv.Start()
+	defer srv.Close()
+
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := New(Options{CSRFToken: "fixture"}).(*client)
+	meta, err := c.getViaHTTP(context.Background(), "localhost:"+port, "conv-v6")
+	if err != nil || meta.ProjectID != "project-v6" {
+		t.Fatalf("localhost IPv6 fallback metadata: %+v err=%v", meta, err)
+	}
+}
+
+func TestLoopbackDialContextCanceledNotNonLoopback(t *testing.T) {
+	hc := newLoopbackHTTPClient(100 * time.Millisecond)
+	tr := hc.Transport.(*http.Transport)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := tr.DialContext(ctx, "tcp", "localhost:1")
+	if err == nil {
+		t.Fatal("expected canceled dial to fail")
+	}
+	if strings.Contains(err.Error(), ErrNonLoopback.Error()) {
+		t.Fatalf("canceled dial must not report ErrNonLoopback, got %v", err)
+	}
+}
+
 func TestConversationMetadataFormats(t *testing.T) {
 	for _, tc := range []struct {
 		fields string

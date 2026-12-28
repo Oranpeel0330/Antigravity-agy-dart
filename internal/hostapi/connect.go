@@ -158,16 +158,56 @@ func ParseLoopbackLSAddress(raw string) (hostHeader string, hostname string, ok 
 	return fmt.Sprintf("%s:%d", lowerHost, port), lowerHost, true
 }
 
+func orderLoopbackIPs(host string, ips []net.IPAddr) []net.IP {
+	seen := make(map[string]struct{}, len(ips))
+	dedup := make([]net.IP, 0, len(ips))
+	for _, entry := range ips {
+		key := entry.IP.String()
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		dedup = append(dedup, entry.IP)
+	}
+	if !strings.EqualFold(host, "localhost") || len(dedup) < 2 {
+		return dedup
+	}
+	ordered := make([]net.IP, 0, len(dedup))
+	for _, ip := range dedup {
+		if ip.To4() != nil {
+			ordered = append(ordered, ip)
+		}
+	}
+	for _, ip := range dedup {
+		if ip.To4() == nil {
+			ordered = append(ordered, ip)
+		}
+	}
+	return ordered
+}
+
 func newLoopbackHTTPClient(timeout time.Duration) *http.Client {
 	dialer := &net.Dialer{Timeout: timeout}
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialCtx := ctx
+			var cancel context.CancelFunc
+			if timeout > 0 {
+				dialCtx, cancel = context.WithTimeout(ctx, timeout)
+				defer cancel()
+			}
 			host, port, err := net.SplitHostPort(addr)
 			if err != nil {
 				return nil, ErrNonLoopback
 			}
-			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-			if err != nil || len(ips) == 0 {
+			ips, err := net.DefaultResolver.LookupIPAddr(dialCtx, host)
+			if err != nil {
+				if dialCtx.Err() != nil {
+					return nil, dialCtx.Err()
+				}
+				return nil, ErrNonLoopback
+			}
+			if len(ips) == 0 {
 				return nil, ErrNonLoopback
 			}
 			for _, ip := range ips {
@@ -175,10 +215,10 @@ func newLoopbackHTTPClient(timeout time.Duration) *http.Client {
 					return nil, ErrNonLoopback
 				}
 			}
-			// The desktop may listen only on IPv4 even when localhost lists ::1 first.
-			// Dial only the addresses validated above, under the same request deadline.
-			for _, ip := range ips {
-				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+			// Prefer IPv4 loopback on localhost while keeping all validated fallback targets
+			// under one shared dial deadline (Transport.getConn strips request ctx deadline).
+			for _, ip := range orderLoopbackIPs(host, ips) {
+				conn, dialErr := dialer.DialContext(dialCtx, network, net.JoinHostPort(ip.String(), port))
 				if dialErr == nil {
 					return conn, nil
 				}
