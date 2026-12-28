@@ -77,20 +77,20 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 
 采用 **100% 纯 Go（`CGO_ENABLED=0`）单一可执行文件** 架构，内置纯 Go SQLite FTS5（Porter + Trigram）搜索引擎，零 Node.js 运行期依赖。从源码编译需要 **Go 1.27.1+**（也可直接从 GitHub Releases 下载预编译二进制）。
 
-> **自愿试用**　[v2.0.0-beta.6 下载与回退说明](./RELEASE-BETA.md)适用于 Windows、macOS 和 Linux 的 x64 / ARM64。下方一键安装会替换本机全局同名插件，并可能同步到 GEMINI_HOME 和 T3。先退出宿主，备份插件目录及 `~/.agy-dart`。若只想试用，请下载二进制后在测试项目运行 `install --project`。正式版用户可继续使用 [v1.22.17](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v1.22.17)。
+> **自愿试用**　[v2.0.0-beta.7 下载与回退说明](./RELEASE-BETA.md)适用于 Windows、macOS 和 Linux 的 x64 / ARM64。下方一键安装会替换本机全局同名插件，并可能同步到 GEMINI_HOME 和 T3。先退出宿主，备份插件目录及 `~/.agy-dart`。若只想试用，请下载二进制后在测试项目运行 `install --project`。正式版用户可继续使用 [v1.22.17](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v1.22.17)。
 
 ### 方法一：终端一行命令直装（免手动克隆）
 
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.6/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.7/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.6/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.7/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -98,13 +98,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请从 https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.0-beta.6 下载适配当前系统架构的预编译文件，按 SHA256SUMS.txt 校验后，仅在当前项目运行 install --project，核对安装清单版本并报告。
+请从 https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.0-beta.7 下载适配当前系统架构的预编译文件，按 SHA256SUMS.txt 校验后，仅在当前项目运行 install --project，核对安装清单版本并报告。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v2.0.0-beta.6 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v2.0.0-beta.7 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell
@@ -195,7 +195,7 @@ Go 版默认把记忆保存在工作区的 `.agy-dart/memory`。打开对应会�
 
 ## 更新日志
 
-[v2.0.0-beta.6 预发布说明](./RELEASE-BETA.md) · 统一上下文窗口水位策略与经验提示词缓存 TTL 校准，并将 Go 侧栏面板 1:1 对齐旧版 v1.22.17 布局、8 套主题配色与额度/水位显示。
+[v2.0.0-beta.7 预发布说明](./RELEASE-BETA.md) · 优化 Windows 本机回环连接优先走 IPv4 并统一超时控制，修复侧栏报错区泄露内部去重键、误显前置清理语句及窄栏关闭按钮掉行问题。
 
 完整版本更新记录见 [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md)（英文版：[CHANGELOG.md](./CHANGELOG.md)）。
 
