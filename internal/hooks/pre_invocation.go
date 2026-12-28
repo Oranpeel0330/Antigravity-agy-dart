@@ -23,13 +23,11 @@ import (
 )
 
 const (
-	defaultContextWarnTokens     = 130000
-	defaultContextCriticalTokens = 160000
-	defaultAnchorMaxBytes        = config.DefaultPostCompactAnchorMaxBytes
-	maxAnchorMaxBytes            = 4000
-	maxCompactEpisodeHistory     = 64
-	maxAnchorActiveSkills        = 4
-	maxAnchorHotFiles            = 6
+	defaultAnchorMaxBytes    = config.DefaultPostCompactAnchorMaxBytes
+	maxAnchorMaxBytes        = 4000
+	maxCompactEpisodeHistory = 64
+	maxAnchorActiveSkills    = 4
+	maxAnchorHotFiles        = 6
 )
 
 var errAnchorAlreadyInjected = errors.New("compact anchor already injected for episode")
@@ -159,19 +157,31 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 		isKeepaliveTurn = transcript.DetectKeepaliveTurn(tail.Steps, c.Turn.LastUserInput)
 	}
 	isCompactCmd := !isKeepaliveTurn && transcript.IsSlashCompactText(c.Turn.LastUserInput)
+	compactedAfterLastPlanner := hasTail && transcript.InspectLatestTurn(tail.Steps).HasCompactionAfterLastPlanner
 	ctxTokens := c.Turn.ContextTokens
-	if !c.Turn.HasContextTokens && hasTail && tail.Usage.ContextTokens > 0 {
-		ctxTokens = int64(tail.Usage.ContextTokens)
+	if !c.Turn.HasContextTokens && hasTail && !compactedAfterLastPlanner {
+		if c.ID.Role == identity.Primary {
+			if tail.PrimaryUsage.ContextTokens > 0 {
+				ctxTokens = int64(tail.PrimaryUsage.ContextTokens)
+			}
+		} else if tail.Usage.ContextTokens > 0 {
+			ctxTokens = int64(tail.Usage.ContextTokens)
+		}
 	}
 	modelName := c.Turn.Model
 	if modelName == "" && hasTail {
-		modelName = tail.Model
+		if c.ID.Role == identity.Primary {
+			modelName = tail.PrimaryModel
+		} else {
+			modelName = tail.Model
+		}
 	}
 
 	var watchdogPath string
 	if rt.Config.StallWatchdog {
 		watchdogPath = watchdogTranscriptPath(rt.Env, convID, txPath)
 	}
+	alertModel := modelName
 	_ = db.Update(rt.Ctx, func(tx *store.Tx) error {
 		if !isKeepaliveTurn {
 			_, _ = store.BumpTurnSeq(tx, convID)
@@ -206,20 +216,40 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 					v := c.Turn.StepIdx
 					stepPtr = &v
 				}
-				subphase := lease.DeriveLLMSubphase(int(ctxTokens), 0, isCompactCmd, modelName)
+				effModel := modelName
+				if effModel == "" {
+					effModel = old.Model
+				}
+				if effModel != "" {
+					alertModel = effModel
+				}
+				effCtx := int(ctxTokens)
+				if effCtx <= 0 && !compactedAfterLastPlanner {
+					effCtx = old.ContextTokens
+				}
+				ctxPol, ttlSec, ttlSrc := resolveHookContextPolicy(rt.Config, tx.Q, effModel, effCtx, nowMs)
+				subphase := lease.DeriveLLMSubphase(effCtx, 0, isCompactCmd, effModel)
 				if isKeepaliveTurn {
 					subphase = "ttl_keepalive"
 				}
 				next, changed := lease.Transition(old, lease.PreInvocation{
-					InvocationNum: invPtr,
-					InitialSteps:  stepPtr,
-					UserInput:     c.Turn.LastUserInput,
-					IsCompactCmd:  isCompactCmd,
-					Synthetic:     isKeepaliveTurn,
-					Subphase:      subphase,
-					Model:         modelName,
-					ContextTokens: int(ctxTokens),
+					InvocationNum:  invPtr,
+					InitialSteps:   stepPtr,
+					UserInput:      c.Turn.LastUserInput,
+					IsCompactCmd:   isCompactCmd,
+					Synthetic:      isKeepaliveTurn,
+					Subphase:       subphase,
+					Model:          effModel,
+					ContextTokens:  int(ctxTokens),
+					WindowTokens:   ctxPol.WindowTokens,
+					WarnTokens:     ctxPol.WarnTokens,
+					CriticalTokens: ctxPol.CriticalTokens,
+					CacheTtlSec:    ttlSec,
+					TtlSource:      ttlSrc,
 				}, nowMs)
+				if compactedAfterLastPlanner && !c.Turn.HasContextTokens {
+					next.ContextTokens = 0
+				}
 				if watchdogPath != "" {
 					next.TranscriptPath = watchdogPath
 				}
@@ -310,14 +340,21 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 	}
 
 	if rt.Config.CacheWatch && rt.Config.CacheWatchInlineAlerts && ctxTokens > 0 {
-		warnTok := int64(defaultContextWarnTokens)
-		if rt.Config.WarnTokens != nil && *rt.Config.WarnTokens > 0 {
-			warnTok = int64(*rt.Config.WarnTokens)
+		if alertModel == "" && convID != "default" {
+			if existingLease, ok, _ := store.GetMeta(db.Q, store.KeyWatchdogLease(convID)); ok && existingLease.Model != "" {
+				alertModel = existingLease.Model
+			}
 		}
-		critTok := int64(defaultContextCriticalTokens)
-		if rt.Config.CriticalTokens != nil && *rt.Config.CriticalTokens > 0 {
-			critTok = int64(*rt.Config.CriticalTokens)
-		}
+		alertPol := transcript.ResolveContextPolicy(transcript.ContextPolicyInput{
+			Model:                alertModel,
+			ContextTokens:        int(ctxTokens),
+			ConfigWindowTokens:   ptrPositiveInt(rt.Config.WindowTokens),
+			ConfigWarnTokens:     ptrPositiveInt(rt.Config.WarnTokens),
+			ConfigCriticalTokens: ptrPositiveInt(rt.Config.CriticalTokens),
+			AtMs:                 nowMs,
+		})
+		warnTok := int64(alertPol.WarnTokens)
+		critTok := int64(alertPol.CriticalTokens)
 		if ctxTokens >= critTok {
 			return Emit(UIAlert(fmt.Sprintf("> **[agy-dart KV-Cache Watch]** Context at %dk tokens (critical threshold %dk). Consider compacting or handoff.", ctxTokens/1000, critTok/1000)))
 		}
@@ -327,6 +364,54 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 	}
 
 	return Emit(NoOp())
+}
+
+func ptrPositiveInt(p *float64) int {
+	if p == nil || *p <= 0 {
+		return 0
+	}
+	return int(*p)
+}
+
+func ttlHistoryFromStore(q store.Q, profileID string) *transcript.TTLCalibrationHistory {
+	if strings.TrimSpace(profileID) == "" {
+		return nil
+	}
+	rec, ok, err := store.GetMeta(q, store.KeyTTLCalibration(profileID))
+	if err != nil || !ok {
+		return nil
+	}
+	convSamples := func(in []store.TTLSample) []transcript.TTLSample {
+		out := make([]transcript.TTLSample, len(in))
+		for i, s := range in {
+			out[i] = transcript.TTLSample{GapSec: s.GapSec, AtMs: s.AtMs, Conv: s.Conv}
+		}
+		return out
+	}
+	return &transcript.TTLCalibrationHistory{
+		Warm:        convSamples(rec.Warm),
+		Cold:        convSamples(rec.Cold),
+		Seen1hWrite: rec.Seen1hWrite,
+		UpdatedTs:   rec.UpdatedTs,
+	}
+}
+
+func resolveHookContextPolicy(cfg config.Snapshot, q store.Q, model string, ctxTokens int, nowMs int64) (transcript.ContextPolicyResult, int, string) {
+	pol := transcript.ResolveContextPolicy(transcript.ContextPolicyInput{
+		Model:                model,
+		ContextTokens:        ctxTokens,
+		ConfigWindowTokens:   ptrPositiveInt(cfg.WindowTokens),
+		ConfigWarnTokens:     ptrPositiveInt(cfg.WarnTokens),
+		ConfigCriticalTokens: ptrPositiveInt(cfg.CriticalTokens),
+		AtMs:                 nowMs,
+	})
+	explicitTTL := ptrPositiveInt(cfg.CacheTTLSec)
+	var hist *transcript.TTLCalibrationHistory
+	if explicitTTL <= 0 {
+		hist = ttlHistoryFromStore(q, pol.Profile.ID)
+	}
+	ttlSec, ttlSrc := transcript.EstimateCalibratedTTL(pol.Profile, explicitTTL, hist, nowMs)
+	return pol, ttlSec, ttlSrc
 }
 
 func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, inlineMaxTokens int, snapshotHashes map[string]string) string {

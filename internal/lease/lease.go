@@ -146,16 +146,21 @@ type ToolClass struct {
 type Event interface{ isEvent() }
 
 type PreInvocation struct {
-	InvocationNum *int
-	InitialSteps  *int
-	UserInput     string
-	IsCompactCmd  bool
-	Synthetic     bool
-	Subphase      string
-	CacheOriginTs int64
-	Model         string
-	ContextTokens int
-	MediaCount    int
+	InvocationNum  *int
+	InitialSteps   *int
+	UserInput      string
+	IsCompactCmd   bool
+	Synthetic      bool
+	Subphase       string
+	CacheOriginTs  int64
+	Model          string
+	ContextTokens  int
+	WindowTokens   int
+	WarnTokens     int
+	CriticalTokens int
+	CacheTtlSec    int
+	TtlSource      string
+	MediaCount     int
 }
 
 type PreToolUse struct {
@@ -474,6 +479,21 @@ func transitionPreInvocation(old, next Lease, ev PreInvocation, nowMs int64) (Le
 	}
 	if m := strings.TrimSpace(ev.Model); m != "" {
 		next.Model = truncStr(m, 96)
+	}
+	if ev.WindowTokens > 0 {
+		next.WindowTokens = ev.WindowTokens
+	}
+	if ev.WarnTokens > 0 {
+		next.WarnTokens = ev.WarnTokens
+	}
+	if ev.CriticalTokens > 0 {
+		next.CriticalTokens = ev.CriticalTokens
+	}
+	if ev.CacheTtlSec > 0 {
+		next.CacheTtlSec = ev.CacheTtlSec
+	}
+	if ts := strings.TrimSpace(ev.TtlSource); ts != "" {
+		next.TtlSource = truncStr(ts, 32)
 	}
 	if ev.InvocationNum != nil {
 		v := *ev.InvocationNum

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -365,6 +366,21 @@ type JITSourceMeta struct {
 	Redacted    bool   `json:"redacted"`
 }
 
+type TTLSample struct {
+	GapSec int    `json:"gapSec"`
+	AtMs   int64  `json:"atMs"`
+	Conv   string `json:"conv"`
+}
+
+type TTLCalibrationRecord struct {
+	V           int         `json:"v"`
+	ProfileID   string      `json:"profileId"`
+	Warm        []TTLSample `json:"warm"`
+	Cold        []TTLSample `json:"cold"`
+	Seen1hWrite bool        `json:"seen1hWrite"`
+	UpdatedTs   int64       `json:"updatedTs"`
+}
+
 func KeySchemaVersion() MetaKey[string] {
 	return raw("schema_version")
 }
@@ -461,6 +477,111 @@ func KeyKeepaliveGlobalMax() MetaKey[int64] {
 
 func KeyKeepaliveLastNonZeroMax() MetaKey[int64] {
 	return int64Str("cache:ttl_keepalive_last_nonzero_max")
+}
+
+func KeyTTLCalibration(profileID string) MetaKey[TTLCalibrationRecord] {
+	return jsonOf[TTLCalibrationRecord]("ttl_calibration:v1:" + strings.TrimSpace(profileID))
+}
+
+const (
+	ttlCalMaxSamples       = 20
+	ttlCalMaxAgeMs   int64 = 14 * 24 * 3600 * 1000
+	ttlCalWarmMinSec       = 180
+	ttlCalMaxSec           = 14400
+)
+
+// MergeTTLCalibration merges one incremental warm/cold or 1h-write observation
+// into a bounded 20-entry per-profile ring buffer. Returns changed=false when
+// no new evidence was added so callers avoid redundant SQLite writes.
+func MergeTTLCalibration(
+	existing TTLCalibrationRecord,
+	profileID string,
+	warmIn, coldIn *TTLSample,
+	seen1h bool,
+	coldFloorSec int,
+	nowMs int64,
+) (TTLCalibrationRecord, bool) {
+	pid := strings.TrimSpace(profileID)
+	if pid == "" {
+		return existing, false
+	}
+	if coldFloorSec <= 0 {
+		coldFloorSec = 300
+	}
+	if nowMs <= 0 {
+		nowMs = time.Now().UnixMilli()
+	}
+	if existing.UpdatedTs > 0 && nowMs-existing.UpdatedTs > ttlCalMaxAgeMs {
+		existing = TTLCalibrationRecord{}
+	}
+
+	mergeRing := func(prev []TTLSample, inc *TTLSample, minSec int) ([]TTLSample, bool) {
+		type key struct {
+			conv   string
+			atMs   int64
+			gapSec int
+		}
+		seen := make(map[key]struct{}, len(prev)+1)
+		out := make([]TTLSample, 0, len(prev)+1)
+		add := func(s TTLSample) bool {
+			if s.GapSec < minSec || s.GapSec > ttlCalMaxSec {
+				return false
+			}
+			if s.AtMs > 0 && nowMs-s.AtMs > ttlCalMaxAgeMs {
+				return false
+			}
+			if len(s.Conv) > 96 {
+				s.Conv = s.Conv[:96]
+			}
+			k := key{conv: s.Conv, atMs: s.AtMs, gapSec: s.GapSec}
+			if _, dup := seen[k]; dup {
+				return false
+			}
+			seen[k] = struct{}{}
+			out = append(out, s)
+			return true
+		}
+		for _, s := range prev {
+			add(s)
+		}
+		added := false
+		if inc != nil {
+			s := *inc
+			if s.AtMs <= 0 {
+				s.AtMs = nowMs
+			}
+			added = add(s)
+		}
+		slices.SortStableFunc(out, func(a, b TTLSample) int {
+			switch {
+			case a.AtMs < b.AtMs:
+				return -1
+			case a.AtMs > b.AtMs:
+				return 1
+			default:
+				return 0
+			}
+		})
+		if len(out) > ttlCalMaxSamples {
+			out = out[len(out)-ttlCalMaxSamples:]
+		}
+		return out, added
+	}
+
+	warmOut, warmAdded := mergeRing(existing.Warm, warmIn, ttlCalWarmMinSec)
+	coldOut, coldAdded := mergeRing(existing.Cold, coldIn, coldFloorSec)
+	next1h := existing.Seen1hWrite || seen1h
+	if !warmAdded && !coldAdded && next1h == existing.Seen1hWrite {
+		return existing, false
+	}
+	return TTLCalibrationRecord{
+		V:           1,
+		ProfileID:   pid,
+		Warm:        warmOut,
+		Cold:        coldOut,
+		Seen1hWrite: next1h,
+		UpdatedTs:   nowMs,
+	}, true
 }
 
 func KeyIslandShowQuota() MetaKey[string] {

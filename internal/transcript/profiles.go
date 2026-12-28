@@ -483,6 +483,72 @@ func ResolveModelProfile(modelName string, opts ...ModelProfileOptions) ModelPro
 	}
 }
 
+type ContextPolicyInput struct {
+	Model                string
+	ContextTokens        int
+	ConfigWindowTokens   int
+	ConfigWarnTokens     int
+	ConfigCriticalTokens int
+	FallbackWindowTokens int // Used only when Model is empty and ConfigWindowTokens <= 0.
+	MaxOutputTokens      int
+	AtMs                 int64
+}
+
+type ContextPolicyResult struct {
+	Profile        ModelProfile
+	WindowTokens   int
+	WarnTokens     int
+	CriticalTokens int
+	ContextPct     int
+	Watermark      string
+}
+
+// ResolveContextPolicy computes the effective window, thresholds, utilization
+// percentage, and watermark from one shared precedence rule across hooks,
+// sidecar snapshots, and cache diagnostics.
+func ResolveContextPolicy(in ContextPolicyInput) ContextPolicyResult {
+	winOverride := in.ConfigWindowTokens
+	if winOverride <= 0 && strings.TrimSpace(in.Model) == "" && in.FallbackWindowTokens > 0 {
+		winOverride = in.FallbackWindowTokens
+	}
+	prof := ResolveModelProfile(in.Model, ModelProfileOptions{
+		WindowTokens:    winOverride,
+		MaxOutputTokens: in.MaxOutputTokens,
+		AtMs:            in.AtMs,
+	})
+	warnTok := prof.WarnTokens
+	if in.ConfigWarnTokens > 0 {
+		warnTok = in.ConfigWarnTokens
+	}
+	critTok := prof.CriticalTokens
+	if in.ConfigCriticalTokens > 0 {
+		critTok = in.ConfigCriticalTokens
+	}
+	ctxTok := max(0, in.ContextTokens)
+	pct := 0
+	wm := "ok"
+	if ctxTok > 0 {
+		if prof.WindowTokens > 0 {
+			pct = int(math.Round(float64(ctxTok*100) / float64(prof.WindowTokens)))
+			pct = max(0, min(100, pct))
+		}
+		switch {
+		case ctxTok >= critTok:
+			wm = "critical"
+		case ctxTok >= warnTok:
+			wm = "warn"
+		}
+	}
+	return ContextPolicyResult{
+		Profile:        prof,
+		WindowTokens:   prof.WindowTokens,
+		WarnTokens:     warnTok,
+		CriticalTokens: critTok,
+		ContextPct:     pct,
+		Watermark:      wm,
+	}
+}
+
 func IsHighReasoningModel(model string) bool {
 	trimmed := strings.TrimSpace(model)
 	if trimmed == "" {

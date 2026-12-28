@@ -470,31 +470,47 @@ func (s *Service) handleCacheDiag(_ context.Context, _ *http.Request, data map[s
 	if err != nil {
 		return nil, err
 	}
-	ttlSec := 300
-	windowTokens := 200000
-	hasWindowOverride := false
+	nowMs := time.Now().UnixMilli()
+	var cfgTTL, cfgWin, cfgWarn, cfgCrit int
 	if s.deps.Config != nil {
 		snap := s.deps.Config.Current()
-		if snap.CacheTTLSec != nil && *snap.CacheTTLSec > 0 {
-			ttlSec = int(*snap.CacheTTLSec)
-		}
-		if snap.WindowTokens != nil && *snap.WindowTokens > 0 {
-			windowTokens = int(*snap.WindowTokens)
-			hasWindowOverride = true
-		}
+		cfgTTL = positiveFloatPtrInt(snap.CacheTTLSec)
+		cfgWin = positiveFloatPtrInt(snap.WindowTokens)
+		cfgWarn = positiveFloatPtrInt(snap.WarnTokens)
+		cfgCrit = positiveFloatPtrInt(snap.CriticalTokens)
+	}
+	initTTL := 300
+	if cfgTTL > 0 {
+		initTTL = cfgTTL
+	}
+	initWin := 200000
+	if cfgWin > 0 {
+		initWin = cfgWin
 	}
 	resp := CacheDiagResponse{
 		OK:              true,
 		SessionID:       string(sess),
-		CacheTTLSec:     ttlSec,
-		EstimatedTTLSec: ttlSec,
+		CacheTTLSec:     initTTL,
+		EstimatedTTLSec: initTTL,
 		Watermark:       "ok",
 		ModelProfile: CacheDiagModelProfile{
-			WindowTokens: windowTokens,
+			WindowTokens: initWin,
 		},
 	}
 	if scope != "conversation" || isReservedIslandConvID(string(sess)) || !isSafeConvIDValue(string(sess)) {
 		return resp, nil
+	}
+	var leaseModel string
+	var leaseCtx int
+	var hasLease bool
+	var l lease.Lease
+	if s.deps.DB != nil {
+		if loadedLease, ok, err := store.GetMeta(s.deps.DB.Q, store.KeyWatchdogLease(identity.ConvID(sess))); err == nil && ok {
+			l = loadedLease
+			hasLease = true
+			leaseModel = strings.TrimSpace(l.Model)
+			leaseCtx = l.ContextTokens
+		}
 	}
 	var home, geminiDir string
 	if s.deps.Env != nil {
@@ -503,6 +519,23 @@ func (s *Service) handleCacheDiag(_ context.Context, _ *http.Request, data map[s
 	}
 	txPath, sibCompact, err := transcript.LocateTranscriptForCacheDiagWithEnv(identity.ConvID(sess), home, geminiDir)
 	if err != nil {
+		if leaseModel != "" {
+			pol := transcript.ResolveContextPolicy(transcript.ContextPolicyInput{
+				Model:                leaseModel,
+				ContextTokens:        leaseCtx,
+				ConfigWindowTokens:   cfgWin,
+				ConfigWarnTokens:     cfgWarn,
+				ConfigCriticalTokens: cfgCrit,
+				AtMs:                 nowMs,
+			})
+			resp.ModelProfile.WindowTokens = pol.WindowTokens
+			if leaseCtx > 0 {
+				resp.Watermark = pol.Watermark
+			}
+			effTTL := s.resolveEffectiveTTLSec(pol.Profile, cfgTTL, hasLease, l, nowMs, false)
+			resp.CacheTTLSec = effTTL
+			resp.EstimatedTTLSec = effTTL
+		}
 		return resp, nil
 	}
 	loaded, err := transcript.LoadTranscriptStepsForCacheDiag(txPath, sibCompact)
@@ -513,17 +546,34 @@ func (s *Service) handleCacheDiag(_ context.Context, _ *http.Request, data map[s
 	if s.deps.DB != nil {
 		wsCwd = workspace.InferWorkspaceFromStore(s.deps.DB.Q, string(sess), nil, home)
 	}
-	diag := transcript.AnalyzeSteps(loaded.RawSteps, transcript.AnalyzeOptions{})
+	diag := transcript.AnalyzeSteps(loaded.RawSteps, transcript.AnalyzeOptions{
+		ConversationID: string(sess),
+		IsTailSlice:    loaded.Sampling.IsTailSampled,
+	})
 	cs := transcript.AnalyzeCheckStatusRecords(loaded.Records, transcript.CheckStatusOptions{
 		WorkspaceCwd: wsCwd,
 	})
 	resp.TranscriptFound = true
 	resp.TurnsWithUsage = diag.TurnsWithUsage
-	if diag.TurnsWithUsage > 0 && diag.Watermark != "" {
-		resp.Watermark = diag.Watermark
-	}
-	if !hasWindowOverride && diag.TurnsWithUsage > 0 && diag.ModelProfile.WindowTokens > 0 {
-		resp.ModelProfile.WindowTokens = diag.ModelProfile.WindowTokens
+	if diag.TurnsWithUsage > 0 {
+		winOverride := cfgWin
+		if winOverride <= 0 && diag.ModelProfile.WindowTokens > 0 {
+			winOverride = diag.ModelProfile.WindowTokens
+		}
+		pol := transcript.ResolveContextPolicy(transcript.ContextPolicyInput{
+			Model:                diag.CurrentModel,
+			ContextTokens:        diag.CurrentContextTokens,
+			ConfigWindowTokens:   winOverride,
+			ConfigWarnTokens:     cfgWarn,
+			ConfigCriticalTokens: cfgCrit,
+			MaxOutputTokens:      diag.ModelProfile.ReservedOutputTokens,
+			AtMs:                 nowMs,
+		})
+		resp.ModelProfile.WindowTokens = pol.WindowTokens
+		resp.Watermark = pol.Watermark
+		effTTL := s.resolveEffectiveTTLSec(pol.Profile, cfgTTL, hasLease, l, nowMs, false)
+		resp.CacheTTLSec = effTTL
+		resp.EstimatedTTLSec = effTTL
 	}
 	resp.CheckStatus = &cs
 	resp.TranscriptSampling = &TranscriptSamplingDTO{
@@ -770,6 +820,53 @@ func isSafeConvIDValue(id string) bool {
 	return true
 }
 
+func positiveFloatPtrInt(p *float64) int {
+	if p == nil || *p <= 0 {
+		return 0
+	}
+	return int(*p)
+}
+
+func (s *Service) resolveEffectiveTTLSec(prof transcript.ModelProfile, cfgTTL int, hasLease bool, l lease.Lease, nowMs int64, minIslandFloor bool) int {
+	minAllowed := 1
+	if minIslandFloor {
+		minAllowed = 30
+	}
+	if cfgTTL >= minAllowed {
+		return cfgTTL
+	}
+	var hist *transcript.TTLCalibrationHistory
+	if s.deps.DB != nil && prof.ID != "" {
+		if rec, ok, err := store.GetMeta(s.deps.DB.Q, store.KeyTTLCalibration(prof.ID)); err == nil && ok {
+			toSamples := func(in []store.TTLSample) []transcript.TTLSample {
+				out := make([]transcript.TTLSample, len(in))
+				for i, item := range in {
+					out[i] = transcript.TTLSample{GapSec: item.GapSec, AtMs: item.AtMs, Conv: item.Conv}
+				}
+				return out
+			}
+			hist = &transcript.TTLCalibrationHistory{
+				Warm:        toSamples(rec.Warm),
+				Cold:        toSamples(rec.Cold),
+				Seen1hWrite: rec.Seen1hWrite,
+				UpdatedTs:   rec.UpdatedTs,
+			}
+		}
+	}
+	if calTTL, src := transcript.EstimateCalibratedTTL(prof, 0, hist, nowMs); src == "empirical" && calTTL >= minAllowed {
+		return calTTL
+	}
+	if hasLease && l.CacheTtlSec >= minAllowed && hist == nil {
+		if strings.TrimSpace(l.Model) == "" || transcript.ResolveModelProfile(l.Model).ID == prof.ID {
+			return l.CacheTtlSec
+		}
+	}
+	if prof.TTLSec >= minAllowed {
+		return prof.TTLSec
+	}
+	return 300
+}
+
 func (s *Service) buildIslandSnapshot(ctx context.Context, convID string, autoFollow bool) IslandSnapshotResponse {
 	var popSt PopoutStatus
 	if s.deps.Popout != nil {
@@ -822,20 +919,23 @@ func (s *Service) buildIslandSnapshot(ctx context.Context, convID string, autoFo
 		}
 	}
 
-	// The selected conversation may have changed since the last Watchdog tick.
-	if hasLease && l.UpdatedTs > matchedSession.UpdatedTs {
+	// The selected conversation may have changed (or had compacted context zeroed) since the last Watchdog tick.
+	if hasLease && l.UpdatedTs >= matchedSession.UpdatedTs {
 		matched = false
 	}
 	activePhase := lease.Idle
 	activeTitle := ""
+	activeModel := ""
 	if matched {
 		activePhase = matchedSession.Phase
+		activeModel = strings.TrimSpace(matchedSession.Model)
 		activeTitle = strings.TrimSpace(matchedSession.ConvTitle)
 		if activeTitle == "" {
 			activeTitle = strings.TrimSpace(matchedSession.WorkspaceLabel)
 		}
 	} else if hasLease {
 		activePhase = l.Phase
+		activeModel = strings.TrimSpace(l.Model)
 		activeTitle = strings.TrimSpace(l.ConvTitle)
 		if activeTitle == "" {
 			activeTitle = strings.TrimSpace(l.WorkspaceLabel)
@@ -851,78 +951,54 @@ func (s *Service) buildIslandSnapshot(ctx context.Context, convID string, autoFo
 	}
 	isBusy := activePhase == lease.LLMInflight || activePhase == lease.ToolRunning || activePhase == lease.SubagentBG
 
-	windowTokens := 200000
-	ttlMaxSec := 300
-	var warnTokens, critTokens int
+	nowMs := time.Now().UnixMilli()
+	var cfgWin, cfgWarn, cfgCrit, cfgTTL int
 	if s.deps.Config != nil {
 		cfg := s.deps.Config.Current()
-		if cfg.WindowTokens != nil && *cfg.WindowTokens > 0 {
-			windowTokens = int(*cfg.WindowTokens)
-		}
-		if cfg.CacheTTLSec != nil && *cfg.CacheTTLSec >= 30 {
-			ttlMaxSec = int(*cfg.CacheTTLSec)
-		}
-		if cfg.WarnTokens != nil && *cfg.WarnTokens > 0 {
-			warnTokens = int(*cfg.WarnTokens)
-		}
-		if cfg.CriticalTokens != nil && *cfg.CriticalTokens > 0 {
-			critTokens = int(*cfg.CriticalTokens)
-		}
-	}
-	if hasLease {
-		if l.WindowTokens > 0 {
-			windowTokens = l.WindowTokens
-		}
-		if l.CacheTtlSec >= 30 {
-			ttlMaxSec = l.CacheTtlSec
-		}
-		if l.WarnTokens > 0 {
-			warnTokens = l.WarnTokens
-		}
-		if l.CriticalTokens > 0 {
-			critTokens = l.CriticalTokens
-		}
+		cfgWin = positiveFloatPtrInt(cfg.WindowTokens)
+		cfgWarn = positiveFloatPtrInt(cfg.WarnTokens)
+		cfgCrit = positiveFloatPtrInt(cfg.CriticalTokens)
+		cfgTTL = positiveFloatPtrInt(cfg.CacheTTLSec)
 	}
 
 	contextTokens := 0
 	if matched && matchedSession.ContextTokens > 0 {
 		contextTokens = matchedSession.ContextTokens
-	} else if hasLease && l.ContextTokens > 0 {
-		contextTokens = l.ContextTokens
+	} else if hasLease {
+		if l.ContextTokens > 0 {
+			contextTokens = l.ContextTokens
+		}
 	} else if resolvedConvID != "" && s.deps.DB != nil {
 		if timedTok, ok, err := store.GetMeta(s.deps.DB.Q, store.KeyCtxTokens(identity.ConvID(resolvedConvID))); err == nil && ok && timedTok.V > 0 {
 			contextTokens = int(timedTok.V)
 		}
 	}
 
+	fallbackWin := 0
+	if hasLease && l.WindowTokens > 0 {
+		fallbackWin = l.WindowTokens
+	}
+	pol := transcript.ResolveContextPolicy(transcript.ContextPolicyInput{
+		Model:                activeModel,
+		ContextTokens:        contextTokens,
+		ConfigWindowTokens:   cfgWin,
+		ConfigWarnTokens:     cfgWarn,
+		ConfigCriticalTokens: cfgCrit,
+		FallbackWindowTokens: fallbackWin,
+		AtMs:                 nowMs,
+	})
+	windowTokens := pol.WindowTokens
+	ttlMaxSec := s.resolveEffectiveTTLSec(pol.Profile, cfgTTL, hasLease, l, nowMs, true)
+
 	hasUsage := contextTokens > 0
 	contextPct := 0
 	watermark := "ok"
 	ttlRemainingSec := -1
 	if hasUsage {
-		if windowTokens > 0 {
-			contextPct = int(math.Round(float64(contextTokens*100) / float64(windowTokens)))
-			if contextPct < 0 {
-				contextPct = 0
-			} else if contextPct > 100 {
-				contextPct = 100
-			}
-		}
-		if critTokens <= 0 {
-			critTokens = (windowTokens * 80) / 100
-		}
-		if warnTokens <= 0 {
-			warnTokens = (windowTokens * 65) / 100
-		}
-		if hasLease && (l.Watermark == "critical" || l.Watermark == "warn") {
-			watermark = l.Watermark
-		} else if contextTokens >= critTokens {
-			watermark = "critical"
-		} else if contextTokens >= warnTokens {
-			watermark = "warn"
-		}
+		contextPct = pol.ContextPct
+		watermark = pol.Watermark
 		if hasLease {
-			timing := keepalive.ComputeTiming(l, ttlMaxSec, time.Now().UnixMilli())
+			timing := keepalive.ComputeTiming(l, ttlMaxSec, nowMs)
 			if timing.Valid {
 				if timing.RemSec > 0 {
 					ttlRemainingSec = timing.RemSec

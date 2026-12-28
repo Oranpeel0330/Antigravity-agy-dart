@@ -79,7 +79,7 @@ func (h stopHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[StopVerdict
 	}
 	allowDefaultSummaryDB := strings.TrimSpace(sumDBEnv) != "" || rt.Config.SourceOf("dbPath") == config.SourceDefault
 
-	if txPath == "" && !detectedSubagent && (!hasExisting || existing.ConvTitle == "") && allowDefaultSummaryDB {
+	if txPath == "" && !detectedSubagent && allowDefaultSummaryDB {
 		if loc, err := transcript.LocateTranscript(c.ID.Direct); err == nil {
 			txPath = loc
 		}
@@ -114,48 +114,24 @@ func (h stopHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[StopVerdict
 	watermarkNotifyActive := (rt.Config.WatermarkDesktopNotify != nil && *rt.Config.WatermarkDesktopNotify) ||
 		(rt.Config.WatermarkDesktopNotify == nil && rt.Config.TTLDesktopNotify)
 
-	var ctxTokens int
-	var modelName string
+	var tail transcript.Tail
+	var hasTail bool
 	if !detectedSubagent && txPath != "" {
-		if tail, err := transcript.ReadTail(txPath, 256<<10); err == nil {
-			if tail.Usage.ContextTokens > 0 {
-				ctxTokens = tail.Usage.ContextTokens
-			}
-			if tail.Model != "" {
-				modelName = tail.Model
-			}
+		if t, err := transcript.ReadTail(txPath, 256<<10); err == nil {
+			tail = t
+			hasTail = true
 		}
 	}
-	if ctxTokens <= 0 && hasExisting && existing.ContextTokens > 0 {
-		ctxTokens = existing.ContextTokens
-	}
-	if ctxTokens <= 0 {
-		if timedTok, ok, _ := store.GetMeta(db.Q, store.KeyCtxTokens(c.ID.Direct)); ok && timedTok.V > 0 {
-			ctxTokens = int(timedTok.V)
-		}
-	}
-
-	wm := ""
-	if !detectedSubagent && ctxTokens > 0 {
-		warnTok := defaultContextWarnTokens
-		if rt.Config.WarnTokens != nil && *rt.Config.WarnTokens > 0 {
-			warnTok = int(*rt.Config.WarnTokens)
-		}
-		critTok := defaultContextCriticalTokens
-		if rt.Config.CriticalTokens != nil && *rt.Config.CriticalTokens > 0 {
-			critTok = int(*rt.Config.CriticalTokens)
-		}
-		switch {
-		case ctxTokens >= critTok:
-			wm = "critical"
-		case ctxTokens >= warnTok:
-			wm = "warn"
-		default:
-			wm = "ok"
-		}
+	compactedAfterLastPlanner := hasTail && transcript.InspectLatestTurn(tail.Steps).HasCompactionAfterLastPlanner
+	var ttlObs transcript.TTLObservation
+	var hasTTLObs bool
+	if hasTail && !detectedSubagent {
+		ttlObs, hasTTLObs = transcript.ExtractLatestTTLObservation(tail.Steps, string(c.ID.Direct))
 	}
 
 	var notifyWatermark string
+	var notifyCtxTokens int
+	var notifyWindowTokens int
 	watchdogPath := watchdogTranscriptPath(rt.Env, c.ID.Direct, txPath)
 	err := db.Update(rt.Ctx, func(tx *store.Tx) error {
 		blockedKey := store.KeyIdleBlockedTurn(c.ID.Direct)
@@ -164,6 +140,21 @@ func (h stopHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[StopVerdict
 				return nil
 			}
 			_ = store.DelMeta(tx.Q, blockedKey)
+		}
+
+		if hasTTLObs {
+			calKey := store.KeyTTLCalibration(ttlObs.ProfileID)
+			curCal, _, _ := store.GetMeta(tx.Q, calKey)
+			var wIn, cIn *store.TTLSample
+			if ttlObs.Warm != nil {
+				wIn = &store.TTLSample{GapSec: ttlObs.Warm.GapSec, AtMs: ttlObs.Warm.AtMs, Conv: ttlObs.Warm.Conv}
+			}
+			if ttlObs.Cold != nil {
+				cIn = &store.TTLSample{GapSec: ttlObs.Cold.GapSec, AtMs: ttlObs.Cold.AtMs, Conv: ttlObs.Cold.Conv}
+			}
+			if merged, changed := store.MergeTTLCalibration(curCal, ttlObs.ProfileID, wIn, cIn, ttlObs.Seen1hWrite, ttlObs.ColdFloorSec, nowMs); changed {
+				_ = store.SetMeta(tx.Q, calKey, merged)
+			}
 		}
 
 		var convEnabled *bool
@@ -229,22 +220,81 @@ func (h stopHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[StopVerdict
 				next.ConvTitle = resolvedSummaryTitle
 				changed = true
 			}
-			if !detectedSubagent && wm != "" {
-				if ctxTokens > 0 && next.ContextTokens != ctxTokens {
-					next.ContextTokens = ctxTokens
+			if !detectedSubagent {
+				tailFreshForModel := hasTail && tail.PrimaryModel != "" &&
+					(old.Model == "" || strings.EqualFold(tail.PrimaryModel, old.Model) ||
+						(!tail.PrimaryPlannerAt.IsZero() && (old.StartedTs <= 0 || tail.PrimaryPlannerAt.UnixMilli() >= old.StartedTs-5000)))
+				resolvedModel := strings.TrimSpace(c.Turn.Model)
+				if resolvedModel == "" && tailFreshForModel {
+					resolvedModel = tail.PrimaryModel
+				}
+				if resolvedModel == "" {
+					resolvedModel = old.Model
+				}
+
+				resolvedCtx := 0
+				if c.Turn.HasContextTokens {
+					resolvedCtx = int(c.Turn.ContextTokens)
+				} else if !compactedAfterLastPlanner {
+					if hasTail && tail.PrimaryUsage.ContextTokens > 0 && (tailFreshForModel || old.Model == "" || strings.EqualFold(tail.PrimaryModel, resolvedModel)) {
+						resolvedCtx = tail.PrimaryUsage.ContextTokens
+					} else if old.ContextTokens > 0 {
+						resolvedCtx = old.ContextTokens
+					} else if timedTok, ok, _ := store.GetMeta(tx.Q, store.KeyCtxTokens(c.ID.Direct)); ok && timedTok.V > 0 {
+						resolvedCtx = int(timedTok.V)
+					}
+				}
+
+				ctxPol, ttlSec, ttlSrc := resolveHookContextPolicy(rt.Config, tx.Q, resolvedModel, resolvedCtx, nowMs)
+				if resolvedModel != "" && next.Model != resolvedModel {
+					next.Model = resolvedModel
 					changed = true
 				}
-				if modelName != "" && next.Model == "" {
-					next.Model = modelName
+				if next.WindowTokens != ctxPol.WindowTokens {
+					next.WindowTokens = ctxPol.WindowTokens
 					changed = true
 				}
-				if (wm == "critical" && old.Watermark != "critical") || (wm == "warn" && old.Watermark != "warn" && old.Watermark != "critical") {
-					notifyWatermark = wm
-					next.Watermark = wm
+				if next.WarnTokens != ctxPol.WarnTokens {
+					next.WarnTokens = ctxPol.WarnTokens
 					changed = true
-				} else if wm == "ok" && old.Watermark != "" && old.Watermark != "ok" {
-					next.Watermark = "ok"
+				}
+				if next.CriticalTokens != ctxPol.CriticalTokens {
+					next.CriticalTokens = ctxPol.CriticalTokens
 					changed = true
+				}
+				if ttlSec > 0 && next.CacheTtlSec != ttlSec {
+					next.CacheTtlSec = ttlSec
+					changed = true
+				}
+				if ttlSrc != "" && next.TtlSource != ttlSrc {
+					next.TtlSource = ttlSrc
+					changed = true
+				}
+
+				if compactedAfterLastPlanner && !c.Turn.HasContextTokens {
+					if next.ContextTokens != 0 {
+						next.ContextTokens = 0
+						changed = true
+					}
+					if next.Watermark != "" && next.Watermark != "ok" {
+						next.Watermark = "ok"
+						changed = true
+					}
+				} else if resolvedCtx > 0 {
+					if next.ContextTokens != resolvedCtx {
+						next.ContextTokens = resolvedCtx
+						changed = true
+					}
+					wm := ctxPol.Watermark
+					if (wm == "critical" && old.Watermark != "critical") || (wm == "warn" && old.Watermark != "warn" && old.Watermark != "critical") {
+						notifyWatermark = wm
+						notifyCtxTokens = resolvedCtx
+						notifyWindowTokens = ctxPol.WindowTokens
+					}
+					if next.Watermark != wm {
+						next.Watermark = wm
+						changed = true
+					}
 				}
 			}
 			return next, changed
@@ -253,7 +303,7 @@ func (h stopHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[StopVerdict
 	rt.Diag.Err("stop", err)
 
 	if !detectedSubagent && notifyWatermark != "" && (watermarkNotifyActive || rt.Config.RemoteNotifyEnabled) {
-		h.sendWatermarkNotification(rt, c, existing, resolvedSummaryTitle, notifyWatermark, ctxTokens)
+		h.sendWatermarkNotification(rt, c, existing, resolvedSummaryTitle, notifyWatermark, notifyCtxTokens, notifyWindowTokens)
 	}
 
 	if rt.Config.MemoryBank && rt.Config.MemoryAutoDistill && !detectedSubagent {
@@ -263,7 +313,7 @@ func (h stopHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[StopVerdict
 	return Emit(StopAllow)
 }
 
-func (h stopHandler) sendWatermarkNotification(rt *Runtime, c Call, existing lease.Lease, summaryTitle, wm string, ctxTokens int) {
+func (h stopHandler) sendWatermarkNotification(rt *Runtime, c Call, existing lease.Lease, summaryTitle, wm string, ctxTokens, windowTokens int) {
 	title := summaryTitle
 	if title == "" {
 		title = existing.ConvTitle
@@ -284,6 +334,10 @@ func (h stopHandler) sendWatermarkNotification(rt *Runtime, c Call, existing lea
 		Cwd:       cwd,
 		Title:     fmt.Sprintf("agy-dart Context Watermark (%s)", strings.ToUpper(wm)),
 		Body:      fmt.Sprintf("Context reached %dk tokens (%s watermark).", ctxTokens/1000, wm),
+		Metrics: map[string]any{
+			"contextTokens": ctxTokens,
+			"windowTokens":  windowTokens,
+		},
 	}
 
 	nCtx, cancel := context.WithTimeout(rt.Ctx, 2*time.Second)

@@ -9,6 +9,7 @@ import (
 	"agy-dart/internal/lease"
 	"agy-dart/internal/notify"
 	"agy-dart/internal/store"
+	"agy-dart/internal/transcript"
 )
 
 const (
@@ -373,9 +374,15 @@ func decideKeepalive(cid identity.ConvID, l lease.Lease, obs convObservation, me
 		shortCliff = mem.ShortCliffBlocked
 	}
 
-	effectiveTTLSec := l.CacheTtlSec
-	if effectiveTTLSec <= 0 && in.Config.CacheTTLSec != nil {
+	effectiveTTLSec := 0
+	if in.Config.CacheTTLSec != nil && *in.Config.CacheTTLSec > 0 {
 		effectiveTTLSec = int(*in.Config.CacheTTLSec)
+	}
+	if effectiveTTLSec <= 0 && l.CacheTtlSec > 0 {
+		effectiveTTLSec = l.CacheTtlSec
+	}
+	if effectiveTTLSec <= 0 {
+		effectiveTTLSec = transcript.ResolveModelProfile(l.Model).TTLSec
 	}
 	if effectiveTTLSec <= 0 {
 		effectiveTTLSec = 300

@@ -38,6 +38,9 @@ type Tail struct {
 	LastGrowth        time.Time
 	Usage             StepUsage
 	Model             string
+	PrimaryModel      string
+	PrimaryUsage      StepUsage
+	PrimaryPlannerAt  time.Time // Explicit created_at from the latest primary planner step only.
 	Truncated         bool
 }
 
@@ -241,6 +244,18 @@ func populateTailSummary(t *Tail, hasPrimaryUsage bool) {
 			t.HasAssistantSteps = true
 			t.LastAssistantAt = t.LastGrowth
 			lastAssistantAt = extractStepCreatedAt(m)
+			if pm := firstNonEmptyStr(strField(m, "model"), strField(m, "model_name"), strField(mapField(m, "message"), "model")); pm != "" {
+				t.PrimaryModel = pm
+			}
+			if pu := extractStepUsageMap(m, t.PrimaryModel); pu.ContextTokens > 0 || pu.OutputTokens > 0 {
+				t.PrimaryUsage = pu
+			}
+			t.PrimaryPlannerAt = time.Time{}
+			if lastAssistantAt != "" {
+				if parsed, err := time.Parse(time.RFC3339Nano, lastAssistantAt); err == nil {
+					t.PrimaryPlannerAt = parsed
+				}
+			}
 		}
 		if calls, ok := m["tool_calls"].([]any); ok {
 			for _, c := range calls {
