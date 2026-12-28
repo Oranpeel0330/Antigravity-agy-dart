@@ -1068,11 +1068,12 @@ func TestFallbackExistingDirScanOnCapAndDepth(t *testing.T) {
 	}
 
 	space530Slash := filepath.ToSlash(space530)
+	symDirSlash := filepath.ToSlash(symDir)
 	uncappedEnvSDenyCases := []struct {
 		name string
 		cmd  string
 	}{
-		{"env_3x_nested_split", threeEnvS(`-C ` + symDir + ` cat sym.txt`)},
+		{"env_3x_nested_split", threeEnvS(`-C ` + symDirSlash + ` cat sym.txt`)},
 		{"uncap_envS_1x_530", `env -S '-C "` + space530Slash + `" cat sym.txt'`},
 		{"uncap_envS_2x_530_dquote", `env -S 'env -S "-C \"` + space530Slash + `\" cat sym.txt"'`},
 		{"uncap_envS_2x_530_squote", `env -S 'env -S "-C '\''` + space530Slash + `'\'' cat sym.txt"'`},
@@ -1515,10 +1516,11 @@ func TestPipelineStage2NestedShellAndEnvWrappers(t *testing.T) {
 	sh6EchoAlt := wrapSh(`echo alt`, 6)
 	sh6EnvCSym := wrapSh(`env -C "`+symDir+`" cat sym.txt`, 6)
 	sh6EnvCSymAlt := wrapSh(`echo alt`, 6)
+	space530Slash := filepath.ToSlash(space530)
 	envSSh6Echo := `env -S '` + strings.ReplaceAll(sh6Echo, `'`, `'\''`) + `'`
 	envSSh6EchoAlt := `env -S '` + strings.ReplaceAll(sh6EchoAlt, `'`, `'\''`) + `'`
-	envSEnvCSym530 := `env -S 'env -C "` + space530 + `" cat sym.txt'`
-	envSSh1EnvCSym := `env -S 'sh -c "env -C \"` + space530 + `\" cat sym.txt"'`
+	envSEnvCSym530 := `env -S 'env -C "` + space530Slash + `" cat sym.txt'`
+	envSSh1EnvCSym := `env -S 'sh -c "env -C \"` + space530Slash + `\" cat sym.txt"'`
 
 	denyCases := []struct {
 		name         string
@@ -1590,7 +1592,7 @@ func TestPipelineStage2NestedShellAndEnvWrappers(t *testing.T) {
 			name:         "pipe_envS_envC_sym_530",
 			cwd:          benignCwd,
 			cmd:          `echo ok | ` + envSEnvCSym530,
-			altCmd:       `echo ok | env -S 'env -C "` + space530 + `" cat .env'`,
+			altCmd:       `echo ok | env -S 'env -C "` + space530Slash + `" cat .env'`,
 			wantWarn:     true,
 			wantContains: "sensitive file 'sym.txt'",
 		},
@@ -1598,7 +1600,7 @@ func TestPipelineStage2NestedShellAndEnvWrappers(t *testing.T) {
 			name:         "standalone_envS_envC_sym_530",
 			cwd:          benignCwd,
 			cmd:          envSEnvCSym530,
-			altCmd:       `env -S 'env -C "` + space530 + `" cat .env'`,
+			altCmd:       `env -S 'env -C "` + space530Slash + `" cat .env'`,
 			wantWarn:     true,
 			wantContains: "sensitive file 'sym.txt'",
 		},
