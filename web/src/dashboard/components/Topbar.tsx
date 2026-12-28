@@ -1,14 +1,23 @@
 import type { JSX } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
 import type { SearchScope, UIPalette, UIThemeMode } from '../../generated/api-contract';
 import { t, type I18nKey } from '../../shared/i18n';
 import { PALETTE_ORDER, THEME_MODES } from '../../shared/theme';
 import {
+  combineQuotaLevels,
   formatQuotaAgo,
   formatQuotaCountdownShort,
+  resolveQuotaBucketLevel,
+  resolveQuotaBucketPct,
+  type QuotaLevel,
 } from '../format';
 import type { DashboardState, DashboardStore, SectionId, UpdateSourceMode } from '../store';
-import { PaletteGlyph, RefreshIcon, StarIcon, WindowPopoutIcon } from './Icons';
+import {
+  CaretDownIcon,
+  PaletteGlyph,
+  RefreshIcon,
+  ThemeModeIcon,
+  WindowPopoutIcon,
+} from './Icons';
 
 interface TopbarProps {
   state: DashboardState;
@@ -63,38 +72,37 @@ const UPDATE_SOURCES: ReadonlyArray<{ id: UpdateSourceMode; key: I18nKey }> = [
   { id: 'cn', key: 'updateSourceCn' },
 ];
 
-function quotaFillClass(pct: number): string {
-  if (pct <= 15) return 'quota-mini-fill is-danger';
-  if (pct <= 35) return 'quota-mini-fill is-warn';
+function quotaFillClass(level: QuotaLevel): string {
+  if (level === 'critical') return 'quota-mini-fill is-danger';
+  if (level === 'warn') return 'quota-mini-fill is-warn';
   return 'quota-mini-fill';
 }
 
 export function Topbar({ state, store }: TopbarProps): JSX.Element {
   const { locale } = state;
-  const jumpStripRef = useRef<HTMLElement | null>(null);
-  const [compactNav, setCompactNav] = useState(false);
-
-  useEffect(() => {
-    const el = jumpStripRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect?.width ?? 800;
-      setCompactNav(width < 560);
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
 
   const quotaSnap =
     state.quota && 'quota' in state.quota ? state.quota.quota : state.island?.quota;
   const quotaPool = quotaSnap?.gemini ?? quotaSnap?.thirdParty ?? null;
-  const quota5hPct = quotaPool?.fiveHour?.remainingPct;
-  const quotaWkPct = quotaPool?.weekly?.remainingPct;
-  const quota5hReset = quotaPool?.fiveHour?.resetAtMs ?? 0;
-  const quotaWkReset = quotaPool?.weekly?.resetAtMs ?? 0;
-  const hasQuota = typeof quota5hPct === 'number' || typeof quotaWkPct === 'number';
+  const quota5hBucket = quotaPool?.fiveHour ?? null;
+  const quotaWkBucket = quotaPool?.weekly ?? null;
+  const quota5hPct = resolveQuotaBucketPct(quota5hBucket);
+  const quotaWkPct = resolveQuotaBucketPct(quotaWkBucket);
+  const quota5hLevel = resolveQuotaBucketLevel(quota5hBucket);
+  const quotaWkLevel = resolveQuotaBucketLevel(quotaWkBucket);
+  const quotaCardLevel = combineQuotaLevels(quota5hLevel, quotaWkLevel);
+  const quota5hReset = quota5hBucket?.resetAtMs ?? 0;
+  const quotaWkReset = quotaWkBucket?.resetAtMs ?? 0;
+  const hasQuota = quota5hPct !== null || quotaWkPct !== null;
   const quotaBusy = state.quotaRefreshing || quotaSnap?.refreshing;
   const quotaStale = state.quotaRefreshFailed || quotaSnap?.stale;
+  const showQuotaCard = hasQuota || Boolean(quotaBusy) || Boolean(quotaStale);
+  const inHostedSidecar =
+    typeof window !== 'undefined' &&
+    (Boolean((window as unknown as { sidecar?: unknown }).sidecar) ||
+      new URLSearchParams(window.location?.search ?? '').has('token'));
+  const showAutoFollowChip = !inHostedSidecar || !state.autoFollow || state.isPopoutWindow;
+  const showTelemetryStrip = state.disconnected || Boolean(state.lastError);
   const ago = quotaSnap?.available ? formatQuotaAgo(quotaSnap.fetchedAt, locale) : '';
   let quotaTitle = t(locale, 'quotaClickRefreshTip');
   if (quotaBusy) {
@@ -150,12 +158,10 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
             : '--',
         });
 
-  const scopeBannerText =
-    state.scope === 'app'
-      ? t(locale, 'scopeBannerApp')
-      : state.scope === 'lifetime'
-        ? t(locale, 'scopeBannerLifetime')
-        : t(locale, 'scopeBannerConv');
+  const currentSourceLabel = t(
+    locale,
+    UPDATE_SOURCES.find((s) => s.id === state.updateSource)?.key ?? 'updateSourceAuto'
+  );
 
   const popoutLabel =
     state.popoutState === 'opening'
@@ -173,12 +179,11 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
       <div class="topbar-row">
         <div class="topbar-left">
           <h1 class="brand-title">
-            <span class="brand-dot" aria-hidden="true" />
             <span data-i18n="appTitle">{t(locale, 'appTitle')}</span>
           </h1>
           <span
             id="dashboard-version"
-            class="version-pill"
+            class="version-pill tabular"
             title={t(locale, 'versionTip')}
           >
             {state.version}
@@ -187,7 +192,7 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
           <button
             id="version-check-btn"
             type="button"
-            class="btn btn-sm"
+            class={`version-check-btn ${updateAvailable ? 'has-update' : ''}`}
             disabled={state.versionChecking}
             title={t(locale, 'versionCheckTip')}
             onClick={() => void store.checkForUpdates()}
@@ -215,23 +220,21 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
             {t(locale, !state.autoUpdateAvailable ? 'autoUpdatePaused' : state.autoUpdateEnabled ? 'stateOn' : 'stateOff')}
           </button>
 
-          <div class="fold-wrap" id="update-source-fold" data-popout-hide="true">
+          <div class="fold-wrap update-source-fold" id="update-source-fold" data-popout-hide="true">
             <button
               id="update-source-btn"
               type="button"
-              class="btn btn-sm"
+              class="update-source-btn"
               aria-expanded={state.updateSourceMenuOpen}
+              aria-label={t(locale, 'updateSourceTip')}
               title={t(locale, 'updateSourceTip')}
               onClick={() => store.setUpdateSourceMenuOpen(!state.updateSourceMenuOpen)}
             >
-              {t(locale, 'updateSourceTip')}:{' '}
-              {t(
-                locale,
-                UPDATE_SOURCES.find((s) => s.id === state.updateSource)?.key ?? 'updateSourceAuto'
-              )}
+              <span aria-hidden="true">▾</span>
+              <span>{currentSourceLabel}</span>
             </button>
             {state.updateSourceMenuOpen && (
-              <div class="fold-menu" id="update-source-menu" role="menu">
+              <div class="fold-menu update-source-menu" id="update-source-menu" role="menu">
                 <div class="fold-section-title">{t(locale, 'updateSourceTip')}</div>
                 {UPDATE_SOURCES.map((src) => (
                   <button
@@ -250,14 +253,47 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
           </div>
         </div>
 
-        <div class="topbar-right">
-          {quotaSnap?.manualOnly && !quotaSnap?.available ? (
+        <nav
+          class="section-jump-strip"
+          data-section-jump-strip="true"
+          aria-label={t(locale, 'sectionNavTip')}
+          data-popout-hide="true"
+        >
+          {SECTION_ITEMS.map((item) => {
+            const isCurrent = state.activeSection === item.id;
+            const fullLabel = t(locale, item.fullKey);
+            return (
+              <a
+                key={item.id}
+                href={`#${item.id}`}
+                data-nav-target={item.id}
+                class={`section-jump-chip ${isCurrent ? 'is-active' : ''}`}
+                aria-current={isCurrent ? 'true' : undefined}
+                aria-label={fullLabel}
+                title={fullLabel}
+                onClick={(ev) => {
+                  ev.preventDefault();
+                  store.jumpToSection(item.id);
+                }}
+              >
+                <span class="section-nav-dot" aria-hidden="true" />
+                <span class="section-jump-label">{t(locale, item.shortKey)}</span>
+              </a>
+            );
+          })}
+        </nav>
+      </div>
+
+      <div class="topbar-row topbar-controls-row">
+        {!state.isPopoutWindow &&
+          (quotaSnap?.manualOnly && !quotaSnap?.available ? (
             <button
               id="quota-manual-refresh"
               type="button"
               class="toggle-chip"
               title={t(locale, 'quotaClickRefreshTip')}
               onClick={() => void store.refreshQuota()}
+              data-popout-hide="true"
             >
               {t(locale, 'quotaClickRefreshTip')}
             </button>
@@ -265,253 +301,274 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
             <button
               id="quota-header-card"
               type="button"
-              class="quota-header-card"
+              class={`quota-header-card ${showQuotaCard ? '' : 'hidden'} ${quotaBusy ? 'is-refreshing' : ''} ${quotaStale ? 'is-stale' : ''}`}
+              data-level={quotaCardLevel}
               title={quotaTitle}
               onClick={() => void store.refreshQuota()}
+              data-popout-hide="true"
             >
               <span
                 class={`quota-dot ${quotaBusy ? 'is-busy' : quotaStale ? 'is-stale' : ''}`}
                 aria-hidden="true"
               />
               {hasQuota ? (
-                <>
-                  <span class="quota-window-item tabular">
-                    <span>{t(locale, 'quota5hShort')}</span>
-                    <span class="quota-mini-bar">
+                <span class="quota-rows">
+                  <span class="quota-mini-row tabular" data-level={quota5hLevel}>
+                    <span class="quota-mini-label">{t(locale, 'quota5hShort')}</span>
+                    <span class="quota-mini-bar" aria-hidden="true">
                       <span
-                        class={quotaFillClass(quota5hPct ?? 100)}
-                        style={{ width: `${Math.max(0, Math.min(100, quota5hPct ?? 100))}%` }}
+                        class={quotaFillClass(quota5hLevel)}
+                        style={{ width: `${quota5hPct ?? 0}%` }}
                       />
                     </span>
-                    <span>{quota5hPct ?? '--'}%</span>
-                    <span>
-                      {formatQuotaCountdownShort(quota5hReset, quota5hPct ?? 100, locale)}
+                    <span class="quota-mini-pct">
+                      {quota5hPct !== null ? `${quota5hPct}%` : '--%'}
+                    </span>
+                    <span class="quota-mini-reset">
+                      {quota5hPct !== null
+                        ? formatQuotaCountdownShort(quota5hReset, quota5hPct, locale)
+                        : '--'}
                     </span>
                   </span>
-                  <span class="quota-window-item tabular" data-popout-hide="true">
-                    <span>{t(locale, 'quotaWkShort')}</span>
-                    <span class="quota-mini-bar">
+                  <span class="quota-mini-row tabular" data-level={quotaWkLevel} data-popout-hide="true">
+                    <span class="quota-mini-label">{t(locale, 'quotaWkShort')}</span>
+                    <span class="quota-mini-bar" aria-hidden="true">
                       <span
-                        class={quotaFillClass(quotaWkPct ?? 100)}
-                        style={{ width: `${Math.max(0, Math.min(100, quotaWkPct ?? 100))}%` }}
+                        class={quotaFillClass(quotaWkLevel)}
+                        style={{ width: `${quotaWkPct ?? 0}%` }}
                       />
                     </span>
-                    <span>{quotaWkPct ?? '--'}%</span>
-                    <span>
-                      {formatQuotaCountdownShort(quotaWkReset, quotaWkPct ?? 100, locale)}
+                    <span class="quota-mini-pct">
+                      {quotaWkPct !== null ? `${quotaWkPct}%` : '--%'}
+                    </span>
+                    <span class="quota-mini-reset">
+                      {quotaWkPct !== null
+                        ? formatQuotaCountdownShort(quotaWkReset, quotaWkPct, locale)
+                        : '--'}
                     </span>
                   </span>
-                </>
+                </span>
               ) : (
-                <span>{t(locale, 'quotaClickRefreshTip')}</span>
+                <span class="quota-empty-label">{t(locale, 'quotaClickRefreshTip')}</span>
               )}
             </button>
-          )}
+          ))}
 
-          <button
-            id="auto-follow-chip"
-            type="button"
-            class={`toggle-chip ${state.autoFollow ? 'is-on' : ''}`}
-            aria-pressed={state.autoFollow}
-            title={t(locale, state.autoFollow ? 'autoFollowOnTip' : 'autoFollowLockedTip')}
-            onClick={() => void store.toggleAutoFollow()}
-          >
-            {autoFollowLabel}
-          </button>
+        <div class="topbar-controls-stack">
+          <div class="topbar-pills">
+            <button
+              id="auto-follow-chip"
+              type="button"
+              class={`toggle-chip auto-follow-chip ${state.autoFollow ? 'is-on' : 'is-locked'} ${showAutoFollowChip ? '' : 'hidden'}`}
+              aria-pressed={state.autoFollow}
+              title={t(locale, state.autoFollow ? 'autoFollowOnTip' : 'autoFollowLockedTip')}
+              onClick={() => void store.toggleAutoFollow()}
+            >
+              <span class="truncate">{autoFollowLabel}</span>
+            </button>
 
-          <div
-            id="kv-keepalive-group"
-            class={`keepalive-group ${keepaliveEnabled ? 'is-on' : ''}`}
-          >
-            <button
-              id="kv-keepalive-toggle-btn"
-              type="button"
-              class="keepalive-pill-btn"
-              title={t(locale, 'kvKeepaliveTip')}
-              onClick={() =>
-                void store.setTtlKeepalive({
-                  enabled: !keepaliveEnabled,
-                  maxCount: Math.max(1, keepaliveMax || 3),
-                })
-              }
+            <div
+              id="kv-keepalive-group"
+              class={`keepalive-group ${keepaliveEnabled ? 'is-on' : ''}`}
             >
-              <span class="keepalive-dot" aria-hidden="true" />
-              <span>
-                {t(locale, 'kvKeepaliveLabel')} ({keepaliveUsed}/{keepaliveMax})
-              </span>
-            </button>
-            <button
-              id="kv-keepalive-menu-btn"
-              type="button"
-              class="keepalive-action-btn"
-              aria-expanded={state.keepaliveMenuOpen}
-              onClick={() => store.setKeepaliveMenuOpen(!state.keepaliveMenuOpen)}
-            >
-              ▾
-            </button>
-            {state.keepaliveMenuOpen && (
-              <div class="fold-menu" id="kv-keepalive-popover" role="menu">
-                <div class="fold-section-title">{t(locale, 'kvKeepaliveMaxTip')}</div>
-                <div class="theme-mode-row">
-                  {[1, 3, 5, 10].map((count) => (
+              <button
+                id="kv-keepalive-toggle-btn"
+                type="button"
+                class="keepalive-pill-btn"
+                title={t(locale, 'kvKeepaliveTip')}
+                onClick={() =>
+                  void store.setTtlKeepalive({
+                    enabled: !keepaliveEnabled,
+                    maxCount: Math.max(1, keepaliveMax || 3),
+                  })
+                }
+              >
+                <span class="keepalive-dot" aria-hidden="true" />
+                <span class="tabular">
+                  {t(locale, 'kvKeepaliveLabel')} ({keepaliveUsed}/{keepaliveMax})
+                </span>
+              </button>
+              <button
+                id="kv-keepalive-menu-btn"
+                type="button"
+                class="keepalive-action-btn"
+                aria-expanded={state.keepaliveMenuOpen}
+                onClick={() => store.setKeepaliveMenuOpen(!state.keepaliveMenuOpen)}
+              >
+                ▾
+              </button>
+              {state.keepaliveMenuOpen && (
+                <div class="fold-menu" id="kv-keepalive-popover" role="menu">
+                  <div class="fold-section-title">{t(locale, 'kvKeepaliveMaxTip')}</div>
+                  <div class="theme-mode-row">
+                    {[1, 3, 5, 10].map((count) => (
+                      <button
+                        key={count}
+                        type="button"
+                        class={`appearance-option ${keepaliveMax === count ? 'is-active' : ''}`}
+                        onClick={() => {
+                          store.setKeepaliveMenuOpen(false);
+                          void store.setTtlKeepalive({ enabled: true, maxCount: count });
+                        }}
+                      >
+                        {count}×
+                      </button>
+                    ))}
+                  </div>
+                  <div class="theme-mode-row">
                     <button
-                      key={count}
                       type="button"
-                      class={`appearance-option ${keepaliveMax === count ? 'is-active' : ''}`}
+                      class="appearance-option"
                       onClick={() => {
                         store.setKeepaliveMenuOpen(false);
-                        void store.setTtlKeepalive({ enabled: true, maxCount: count });
+                        void store.setTtlKeepalive({ resetCount: true });
                       }}
                     >
-                      {count}×
+                      {t(locale, 'kvKeepaliveResetTip')}
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      class="appearance-option"
+                      onClick={() => {
+                        store.setKeepaliveMenuOpen(false);
+                        void store.setTtlKeepalive({ followGlobal: true });
+                      }}
+                    >
+                      {t(locale, 'kvKeepaliveFollowBtn')}
+                    </button>
+                  </div>
                 </div>
-                <div class="theme-mode-row">
-                  <button
-                    type="button"
-                    class="appearance-option"
-                    onClick={() => {
-                      store.setKeepaliveMenuOpen(false);
-                      void store.setTtlKeepalive({ resetCount: true });
-                    }}
-                  >
-                    {t(locale, 'kvKeepaliveResetTip')}
-                  </button>
-                  <button
-                    type="button"
-                    class="appearance-option"
-                    onClick={() => {
-                      store.setKeepaliveMenuOpen(false);
-                      void store.setTtlKeepalive({ followGlobal: true });
-                    }}
-                  >
-                    {t(locale, 'kvKeepaliveFollowBtn')}
-                  </button>
-                </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
-          {state.isPopoutWindow ? (
-            <button
-              id="popout-pin-btn"
-              type="button"
-              class={`toggle-chip ${state.popoutPinned ? 'is-on' : ''}`}
-              aria-pressed={state.popoutPinned}
-              title={t(locale, state.popoutPinned ? 'popoutPinOnTip' : 'popoutPinOffTip')}
-              onClick={() => void store.togglePopoutPin()}
-            >
-              {state.popoutPinned ? 'Pinned' : 'Pin'}
-            </button>
-          ) : (
-            <button
-              id="popout-window-btn"
-              type="button"
-              class="btn btn-sm"
-              title={t(locale, 'popoutOpenTip')}
-              onClick={() => void store.openPopoutWindow()}
+          <div class="header-actions">
+            {state.isPopoutWindow ? (
+              <button
+                id="popout-pin-btn"
+                type="button"
+                class={`toggle-chip ${state.popoutPinned ? 'is-on' : ''}`}
+                aria-pressed={state.popoutPinned}
+                title={t(locale, state.popoutPinned ? 'popoutPinOnTip' : 'popoutPinOffTip')}
+                onClick={() => void store.togglePopoutPin()}
+              >
+                {state.popoutPinned ? 'Pinned' : 'Pin'}
+              </button>
+            ) : (
+              <button
+                id="popout-window-btn"
+                type="button"
+                class={`popout-launch-btn ${state.popoutState === 'opening' ? 'is-busy' : ''}`}
+                title={t(locale, 'popoutOpenTip')}
+                onClick={() => void store.openPopoutWindow()}
+                data-popout-hide="true"
+              >
+                <WindowPopoutIcon />
+                <span>{popoutLabel}</span>
+              </button>
+            )}
+
+            <a
+              id="github-star-link"
+              class="star-link-tag"
+              href="https://github.com/zou172866/Antigravity-agy-dart"
+              target="_blank"
+              rel="noopener noreferrer"
+              title={t(locale, 'starHeaderTip')}
               data-popout-hide="true"
             >
-              <WindowPopoutIcon />
-              <span>{popoutLabel}</span>
-            </button>
-          )}
+              <span class="star-link-glyph" aria-hidden="true">★</span>
+              <span>{t(locale, 'starHeaderLabel')}</span>
+            </a>
 
-          <a
-            id="github-star-link"
-            class="btn btn-sm"
-            href="https://github.com/zou172866/Antigravity-agy-dart"
-            target="_blank"
-            rel="noopener noreferrer"
-            title={t(locale, 'starHeaderTip')}
-            data-popout-hide="true"
-          >
-            <StarIcon />
-            <span>{t(locale, 'starHeaderLabel')}</span>
-          </a>
+            <div class="seg-toggle" role="group" aria-label="Language">
+              <button
+                id="lang-zh-btn"
+                type="button"
+                class={`seg-btn ${locale === 'zh' ? 'is-active' : ''}`}
+                aria-pressed={locale === 'zh'}
+                onClick={() => void store.setLocale('zh')}
+              >
+                中文
+              </button>
+              <button
+                id="lang-en-btn"
+                type="button"
+                class={`seg-btn ${locale === 'en' ? 'is-active' : ''}`}
+                aria-pressed={locale === 'en'}
+                onClick={() => void store.setLocale('en')}
+              >
+                EN
+              </button>
+            </div>
 
-          <div class="seg-toggle" role="group" aria-label="Language">
-            <button
-              id="lang-zh-btn"
-              type="button"
-              class={`seg-btn ${locale === 'zh' ? 'is-active' : ''}`}
-              aria-pressed={locale === 'zh'}
-              onClick={() => void store.setLocale('zh')}
-            >
-              中文
-            </button>
-            <button
-              id="lang-en-btn"
-              type="button"
-              class={`seg-btn ${locale === 'en' ? 'is-active' : ''}`}
-              aria-pressed={locale === 'en'}
-              onClick={() => void store.setLocale('en')}
-            >
-              EN
-            </button>
-          </div>
+            <div class="fold-wrap" id="appearance-menu-fold">
+              <button
+                id="appearance-menu-btn"
+                type="button"
+                class={`btn btn-sm appearance-menu-btn is-${state.palette}`}
+                data-palette={state.palette}
+                data-theme-mode={state.themeMode}
+                aria-expanded={state.appearanceMenuOpen}
+                aria-label={t(locale, 'appearanceMenuLabel')}
+                title={t(locale, 'appearanceMenuTip', {
+                  palette: t(locale, PALETTE_LABEL_KEYS[state.palette]),
+                  mode: t(locale, THEME_LABEL_KEYS[state.themeMode]),
+                })}
+                onClick={() => store.setAppearanceMenuOpen(!state.appearanceMenuOpen)}
+              >
+                <span class="appearance-btn-icons" aria-hidden="true">
+                  <PaletteGlyph palette={state.palette} />
+                  <ThemeModeIcon mode={state.themeMode} />
+                </span>
+                <CaretDownIcon />
+              </button>
 
-          <div class="fold-wrap" id="appearance-menu-fold">
-            <button
-              id="appearance-menu-btn"
-              type="button"
-              class="btn btn-sm"
-              aria-expanded={state.appearanceMenuOpen}
-              aria-label={t(locale, 'appearanceMenuLabel')}
-              title={t(locale, 'appearanceMenuTip', {
-                palette: t(locale, PALETTE_LABEL_KEYS[state.palette]),
-                mode: t(locale, THEME_LABEL_KEYS[state.themeMode]),
-              })}
-              onClick={() => store.setAppearanceMenuOpen(!state.appearanceMenuOpen)}
-            >
-              <PaletteGlyph palette={state.palette} />
-              <span>{t(locale, PALETTE_LABEL_KEYS[state.palette])}</span>
-            </button>
+              {state.appearanceMenuOpen && (
+                <div class="fold-menu" id="appearance-menu" role="dialog">
+                  <div>
+                    <div class="fold-section-title">{t(locale, 'appearancePaletteSection')}</div>
+                    <div class="appearance-grid">
+                      {PALETTE_ORDER.map((pal) => (
+                        <button
+                          key={pal}
+                          id={`appearance-palette-${pal}`}
+                          type="button"
+                          class={`appearance-option ${state.palette === pal ? 'is-active' : ''}`}
+                          aria-pressed={state.palette === pal}
+                          onClick={() => void store.selectPalette(pal)}
+                        >
+                          <span class="appearance-swatch" aria-hidden="true">
+                            <PaletteGlyph palette={pal} />
+                          </span>
+                          <span class="appearance-option-label">{t(locale, PALETTE_LABEL_KEYS[pal])}</span>
+                          <span class="appearance-option-check" aria-hidden="true">{state.palette === pal ? '✓' : ''}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-            {state.appearanceMenuOpen && (
-              <div class="fold-menu" id="appearance-menu" role="dialog">
-                <div>
-                  <div class="fold-section-title">{t(locale, 'appearancePaletteSection')}</div>
-                  <div class="appearance-grid">
-                    {PALETTE_ORDER.map((pal) => (
-                      <button
-                        key={pal}
-                        id={`appearance-palette-${pal}`}
-                        type="button"
-                        class={`appearance-option ${state.palette === pal ? 'is-active' : ''}`}
-                        aria-pressed={state.palette === pal}
-                        onClick={() => void store.selectPalette(pal)}
-                      >
-                        <span class="appearance-swatch" aria-hidden="true">
-                          <PaletteGlyph palette={pal} />
-                        </span>
-                        <span class="appearance-option-label">{t(locale, PALETTE_LABEL_KEYS[pal])}</span>
-                        <span class="appearance-option-check" aria-hidden="true">{state.palette === pal ? '✓' : ''}</span>
-                      </button>
-                    ))}
+                  <div>
+                    <div class="fold-section-title">{t(locale, 'appearanceThemeSection')}</div>
+                    <div class="theme-mode-row">
+                      {THEME_MODES.map((mode) => (
+                        <button
+                          key={mode}
+                          id={`appearance-theme-${mode}`}
+                          type="button"
+                          class={`appearance-option appearance-mode-btn ${state.themeMode === mode ? 'is-active' : ''}`}
+                          aria-pressed={state.themeMode === mode}
+                          onClick={() => void store.selectThemeMode(mode)}
+                        >
+                          <ThemeModeIcon mode={mode} />
+                          <span>{t(locale, THEME_LABEL_KEYS[mode])}</span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
-
-                <div>
-                  <div class="fold-section-title">{t(locale, 'appearanceThemeSection')}</div>
-                  <div class="theme-mode-row">
-                    {THEME_MODES.map((mode) => (
-                      <button
-                        key={mode}
-                        id={`appearance-theme-${mode}`}
-                        type="button"
-                        class={`appearance-option ${state.themeMode === mode ? 'is-active' : ''}`}
-                        aria-pressed={state.themeMode === mode}
-                        onClick={() => void store.selectThemeMode(mode)}
-                      >
-                        {t(locale, THEME_LABEL_KEYS[mode])}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -569,88 +626,61 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
         </div>
       )}
 
-      <div class="topbar-subrow">
-        <nav
-          ref={jumpStripRef}
-          class={`section-jump-strip ${compactNav ? 'is-compact' : ''}`}
-          data-section-jump-strip="true"
-          aria-label={t(locale, 'sectionNavTip')}
-          data-popout-hide="true"
-        >
-          {SECTION_ITEMS.map((item) => {
-            const isCurrent = state.activeSection === item.id;
-            return (
-              <a
-                key={item.id}
-                href={`#${item.id}`}
-                data-nav-target={item.id}
-                class={`section-jump-chip ${isCurrent ? 'is-active' : ''}`}
-                aria-current={isCurrent ? 'true' : undefined}
-                onClick={(ev) => {
-                  ev.preventDefault();
-                  store.jumpToSection(item.id);
-                }}
+      <div
+        id="scope-switcher-row"
+        class={`scope-switcher-row ${showTelemetryStrip ? '' : 'hidden'}`}
+        data-popout-hide="true"
+      >
+        <div class="scope-label-group hidden">
+          <span class="scope-label">{t(locale, 'showingStatsFor')}</span>
+          <div class="seg-toggle" role="group" aria-label={t(locale, 'showingStatsFor')}>
+            {(
+              [
+                ['conversation', 'scopeConv', 'scopeConvTip'],
+                ['app', 'scopeApp', 'scopeAppTip'],
+                ['lifetime', 'scopeLifetime', 'scopeLifetimeTip'],
+              ] as ReadonlyArray<[SearchScope, I18nKey, I18nKey]>
+            ).map(([sc, labelKey, tipKey]) => (
+              <button
+                key={sc}
+                id={`scope-${sc}-btn`}
+                type="button"
+                class={`seg-btn ${state.scope === sc ? 'is-active' : ''}`}
+                aria-pressed={state.scope === sc}
+                title={t(locale, tipKey)}
+                onClick={() => void store.setScope(sc)}
               >
-                <span class="jump-label-full">{t(locale, item.fullKey)}</span>
-                <span class="jump-label-short">{t(locale, item.shortKey)}</span>
-              </a>
-            );
-          })}
-        </nav>
-
-        <div id="scope-switcher-row" class="scope-switcher-row" data-popout-hide="true">
-          <div class="scope-label-group">
-            <span class="scope-label">{t(locale, 'showingStatsFor')}</span>
-            <div class="seg-toggle" role="group" aria-label={t(locale, 'showingStatsFor')}>
-              {(
-                [
-                  ['conversation', 'scopeConv', 'scopeConvTip'],
-                  ['app', 'scopeApp', 'scopeAppTip'],
-                  ['lifetime', 'scopeLifetime', 'scopeLifetimeTip'],
-                ] as ReadonlyArray<[SearchScope, I18nKey, I18nKey]>
-              ).map(([sc, labelKey, tipKey]) => (
-                <button
-                  key={sc}
-                  id={`scope-${sc}-btn`}
-                  type="button"
-                  class={`seg-btn ${state.scope === sc ? 'is-active' : ''}`}
-                  aria-pressed={state.scope === sc}
-                  title={t(locale, tipKey)}
-                  onClick={() => void store.setScope(sc)}
-                >
-                  {t(locale, labelKey)}
-                </button>
-              ))}
-            </div>
-            <span class="scope-banner-badge">{scopeBannerText}</span>
+                {t(locale, labelKey)}
+              </button>
+            ))}
           </div>
+        </div>
 
-          <div class="freshness-bar">
-            <span
-              class={`freshness-dot ${
-                state.disconnected ? 'is-disconnected' : state.refreshing ? 'is-busy' : ''
-              }`}
-              aria-hidden="true"
-            />
-            <span id="last-updated-text" class="tabular">
-              {freshnessText}
+        <div class="freshness-bar">
+          <span
+            class={`freshness-dot ${
+              state.disconnected ? 'is-disconnected' : state.refreshing ? 'is-busy' : ''
+            }`}
+            aria-hidden="true"
+          />
+          <span id="last-updated-text" class="tabular">
+            {freshnessText}
+          </span>
+          {!state.disconnected && state.lastError && (
+            <span id="refresh-error-text" class="refresh-error-text" role="status" title={state.lastError}>
+              {state.lastError}
             </span>
-            {!state.disconnected && state.lastError && (
-              <span id="refresh-error-text" class="refresh-error-text" role="status" title={state.lastError}>
-                {state.lastError}
-              </span>
-            )}
-            <button
-              id="refresh-now-btn"
-              type="button"
-              class="btn btn-sm btn-ghost"
-              disabled={state.refreshing}
-              onClick={() => void store.refreshAll(true)}
-            >
-              <RefreshIcon />
-              <span>{t(locale, state.refreshing ? 'refreshingBtn' : 'refreshBtn')}</span>
-            </button>
-          </div>
+          )}
+          <button
+            id="refresh-now-btn"
+            type="button"
+            class="btn btn-sm btn-ghost"
+            disabled={state.refreshing}
+            onClick={() => void store.refreshAll(true)}
+          >
+            <RefreshIcon />
+            <span>{t(locale, state.refreshing ? 'refreshingBtn' : 'refreshBtn')}</span>
+          </button>
         </div>
       </div>
     </header>

@@ -1,6 +1,13 @@
 import type { JSX } from 'preact';
 import { t } from '../../shared/i18n';
-import { fmtSec, formatBytes, formatQuotaCountdownShort, formatTokensCompact } from '../format';
+import {
+  fmtSec,
+  formatBytes,
+  formatQuotaCountdownShort,
+  formatTokensCompact,
+  resolveQuotaBucketLevel,
+  resolveQuotaBucketPct,
+} from '../format';
 import { isConfirmedConversation, resolvePanelGuidanceState } from '../guidance';
 import type { HandoffGreetingMode } from '../handoff-prompt';
 import type { DashboardState, DashboardStore } from '../store';
@@ -54,19 +61,27 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
         ? (ctxTokens / windowTokens) * 100
         : 0;
   const ctxPct = Math.max(0, Math.min(100, Math.round(rawPct)));
-  const ghostPct = Math.max(ctxPct, Math.min(100, Math.round(diagExtra?.estimatedGhostPct ?? ctxPct)));
+  const ghostPct = ctxPct;
 
   const watermark = island?.watermark ?? diag?.watermark ?? 'ok';
   const wmIsCritical = watermark === 'critical';
   const wmIsHigh = watermark === 'warn' || watermark === 'high';
   const wmClass = wmIsCritical ? 'is-critical' : wmIsHigh ? 'is-warn' : '';
-  const wmHighK = Math.round((windowTokens * 0.7) / 1000);
-  const wmCritK = Math.round((windowTokens * 0.9) / 1000);
   const wmBadgeText = wmIsCritical
-    ? t(locale, 'wmCritical', { k: wmCritK })
+    ? locale === 'zh'
+      ? '告急'
+      : 'CRITICAL'
     : wmIsHigh
-      ? t(locale, 'wmHigh', { k: wmHighK })
+      ? locale === 'zh'
+        ? '偏高'
+        : 'HIGH'
       : t(locale, 'wmOk');
+
+  const activeConvId = island?.activeConversationId?.trim() ?? '';
+  const activeModel =
+    (activeConvId
+      ? island?.sessions?.find((s) => s.conversationId === activeConvId)?.model?.trim()
+      : '') || '';
 
   const ttlMax = island?.ttlMaxSec ?? diag?.cacheTtlSec ?? 300;
   const ttlRem = island?.ttlRemainingSec ?? diag?.estimatedTtlSec ?? 0;
@@ -100,7 +115,9 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
   const cacheHitRate =
     typeof diagExtra?.cacheHitRatePct === 'number'
       ? `${Math.round(diagExtra.cacheHitRatePct)}%`
-      : '--';
+      : '--%';
+  const showTtlBar =
+    isTurnActive || ttlRem > 0 || ctxTokens > 0 || Boolean(island?.hasUsage);
   const cacheBustCount = diagExtra?.bustCount ?? 0;
   const rePrefillWaste = diagExtra?.rePrefillWasteTokens
     ? formatTokensCompact(diagExtra.rePrefillWasteTokens)
@@ -109,23 +126,15 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
   const quotaSnap =
     state.quota && 'quota' in state.quota ? state.quota.quota : state.island?.quota;
   const quotaPool = quotaSnap?.gemini ?? quotaSnap?.thirdParty ?? null;
-  const quota5hPct =
-    typeof quotaPool?.fiveHour?.remainingPct === 'number'
-      ? Math.max(0, Math.min(100, Math.round(quotaPool.fiveHour.remainingPct)))
-      : null;
-  const quotaWkPct =
-    typeof quotaPool?.weekly?.remainingPct === 'number'
-      ? Math.max(0, Math.min(100, Math.round(quotaPool.weekly.remainingPct)))
-      : null;
-  const quota5hReset = quotaPool?.fiveHour?.resetAtMs ?? 0;
-  const quotaWkReset = quotaPool?.weekly?.resetAtMs ?? 0;
+  const quota5hBucket = quotaPool?.fiveHour ?? null;
+  const quotaWkBucket = quotaPool?.weekly ?? null;
+  const quota5hPct = resolveQuotaBucketPct(quota5hBucket);
+  const quotaWkPct = resolveQuotaBucketPct(quotaWkBucket);
+  const quota5hLevel = resolveQuotaBucketLevel(quota5hBucket);
+  const quotaWkLevel = resolveQuotaBucketLevel(quotaWkBucket);
+  const quota5hReset = quota5hBucket?.resetAtMs ?? 0;
+  const quotaWkReset = quotaWkBucket?.resetAtMs ?? 0;
   const hasPopoutQuota = quota5hPct !== null || quotaWkPct !== null;
-  const quotaLevel = (pct: number | null): string => {
-    if (pct === null) return 'ok';
-    if (pct <= 15) return 'critical';
-    if (pct <= 35) return 'warn';
-    return 'ok';
-  };
   const popoutQuickStatusText =
     state.popoutQuickBusyKind
       ? t(locale, 'popoutHandoffBusy')
@@ -226,11 +235,15 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
         </div>
 
         <div class="card-actions">
-          <label class="badge" title={t(locale, 'kvGlobalKeepaliveTip')} data-popout-hide="true">
-            <span>{t(locale, 'kvGlobalKeepaliveLabel')}</span>
+          <label
+            class={`keepalive-group keepalive-global-group ${state.globalKeepaliveMax > 0 ? 'is-on' : ''}`}
+            title={t(locale, 'kvGlobalKeepaliveTip')}
+            data-popout-hide="true"
+          >
+            <span class="keepalive-global-label">{t(locale, 'kvGlobalKeepaliveLabel')}</span>
             <select
               id="kv-global-keepalive-select"
-              class="kv-handoff-select"
+              class="keepalive-global-select"
               disabled={!state.globalKeepaliveHydrated}
               value={state.globalKeepaliveHydrated ? String(state.globalKeepaliveMax) : ''}
               title={t(locale, 'kvGlobalKeepaliveMaxTip')}
@@ -286,36 +299,17 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
             <span id="kv-ctx-tokens" class="kv-hero-tokens tabular">
               {formatTokensCompact(ctxTokens)} / {formatTokensCompact(windowTokens)}
             </span>
-            <span id="kv-ctx-pct" class="kv-ctx-pct tabular">
-              {ctxPct}%
-            </span>
           </div>
 
-          <div class="kv-badges-row">
+          <div class="kv-spotlight-status">
+            <span id="kv-ctx-pct" class={`kv-ctx-pct tabular ${wmClass}`}>
+              {ctxPct}%
+            </span>
             <span
               id="kv-watermark-badge"
               class={`badge ${wmIsCritical ? 'is-danger' : wmIsHigh ? 'is-warn' : 'is-ok'}`}
             >
               {wmBadgeText}
-            </span>
-            {diagExtra?.model && (
-              <span id="kv-model-badge" class="badge">
-                {diagExtra.model}
-              </span>
-            )}
-            <span
-              id="kv-temp-badge"
-              class={`badge ${
-                ttlTemp === 'hot' ? 'is-ok' : ttlTemp === 'warm' ? 'is-warn' : ''
-              }`}
-            >
-              {t(
-                locale,
-                ttlTemp === 'hot' ? 'tempHot' : ttlTemp === 'warm' ? 'tempWarm' : 'tempCold'
-              )}
-            </span>
-            <span id="kv-ttl-badge" class="badge tabular">
-              {ttlBadgeText}
             </span>
           </div>
         </div>
@@ -328,7 +322,29 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
           />
         </div>
 
-        <div class="kv-synth-note">{synthNote}</div>
+        <div class="kv-synth-note" data-popout-hide="true">{synthNote}</div>
+
+        <div class="ctx-meta-row kv-badges-row" data-popout-hide="true">
+          {activeModel && (
+            <span id="kv-model-badge" class="badge">
+              {activeModel}
+            </span>
+          )}
+          <span
+            id="kv-temp-badge"
+            class={`badge ${
+              ttlTemp === 'hot' ? 'is-ok' : ttlTemp === 'warm' ? 'is-warn' : ''
+            }`}
+          >
+            {t(
+              locale,
+              ttlTemp === 'hot' ? 'tempHot' : ttlTemp === 'warm' ? 'tempWarm' : 'tempCold'
+            )}
+          </span>
+          <span id="kv-ttl-badge" class="badge tabular">
+            {ttlBadgeText}
+          </span>
+        </div>
       </div>
 
       {/* Guidance Bar */}
@@ -525,25 +541,42 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
         </pre>
       </div>
 
-      {/* Prompt Cache TTL Bar */}
-      <div id="kv-ttl-bar" class="kv-ttl-box">
+      {/* Prompt Cache TTL Bar (borderless v1.22.17 .ttl-row, hidden when idle) */}
+      <div id="kv-ttl-bar" class={`kv-ttl-row ${showTtlBar ? '' : 'hidden'}`}>
         <div class="kv-ttl-head">
-          <span>
-            <strong>{t(locale, 'ttlBarLabel')}</strong> · <span class="tabular">{ttlBarText}</span>
-          </span>
-          <button
-            id="kv-warm-now-btn"
-            type="button"
-            class="btn btn-sm"
-            disabled={state.warmPending}
-            onClick={() => void store.warmCacheNow()}
-          >
-            {t(locale, state.warmPending ? 'kvWarmPendingBtn' : 'kvWarmNowBtn')}
-          </button>
+          <span class="kv-ttl-label">{t(locale, 'ttlBarLabel')}</span>
+          <div class="kv-ttl-head-right">
+            <span
+              class={`tabular ${
+                isTurnActive
+                  ? 'ttl-text-info'
+                  : ttlRem <= 0
+                    ? 'ttl-text-danger'
+                    : ttlRem < 60
+                      ? 'ttl-text-warn'
+                      : 'ttl-text-ok'
+              }`}
+            >
+              {ttlBarText}
+            </span>
+            <button
+              id="kv-warm-now-btn"
+              type="button"
+              class={`warm-now-btn ${state.warmPending ? 'is-pending' : ''}`}
+              disabled={state.warmPending}
+              onClick={() => void store.warmCacheNow()}
+            >
+              {t(locale, state.warmPending ? 'kvWarmPendingBtn' : 'kvWarmNowBtn')}
+            </button>
+          </div>
         </div>
-        <div class="kv-ttl-track">
+        <div
+          class={`kv-ttl-track ${
+            isTurnActive ? 'is-active' : ttlRem <= 0 ? 'is-expired' : ttlRem < 60 ? 'is-expiring' : ''
+          }`}
+        >
           <div
-            class={`kv-ttl-fill ${ttlRem <= 0 ? 'is-cold' : ttlRem < 60 ? 'is-warn' : ''}`}
+            class={`kv-ttl-fill ${isTurnActive ? 'is-active' : ttlRem <= 0 ? 'is-cold' : ttlRem < 60 ? 'is-warn' : ''}`}
             style={{ width: `${ttlPct}%` }}
           />
         </div>
@@ -559,24 +592,28 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
           title={t(locale, 'quotaClickRefreshTip')}
           onClick={() => void store.refreshQuota()}
         >
-          <div class="popout-quota-col" data-level={quotaLevel(quota5hPct)}>
+          <div class="popout-quota-col" data-level={quota5hLevel}>
             <div class="popout-quota-head">
               <span class="popout-quota-label">{t(locale, 'quota5hShort')}</span>
               <span class="popout-quota-val tabular">
                 {quota5hPct !== null ? `${quota5hPct}%` : '--'}
-                {quota5hReset > 0 ? ` · ${formatQuotaCountdownShort(quota5hReset, quota5hPct ?? 0, locale)}` : ''}
+                {quota5hPct !== null && quota5hReset > 0
+                  ? ` · ${formatQuotaCountdownShort(quota5hReset, quota5hPct, locale)}`
+                  : ''}
               </span>
             </div>
             <span class="popout-quota-track">
               <span class="popout-quota-fill" style={{ width: `${quota5hPct ?? 0}%` }} />
             </span>
           </div>
-          <div class="popout-quota-col" data-level={quotaLevel(quotaWkPct)}>
+          <div class="popout-quota-col" data-level={quotaWkLevel}>
             <div class="popout-quota-head">
               <span class="popout-quota-label">{t(locale, 'quotaWkShort')}</span>
               <span class="popout-quota-val tabular">
                 {quotaWkPct !== null ? `${quotaWkPct}%` : '--'}
-                {quotaWkReset > 0 ? ` · ${formatQuotaCountdownShort(quotaWkReset, quotaWkPct ?? 0, locale)}` : ''}
+                {quotaWkPct !== null && quotaWkReset > 0
+                  ? ` · ${formatQuotaCountdownShort(quotaWkReset, quotaWkPct, locale)}`
+                  : ''}
               </span>
             </div>
             <span class="popout-quota-track">
@@ -640,35 +677,28 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
         </div>
       )}
 
-      {/* 4 KPI Strip */}
+      {/* 4 KPI Strip (v1.22.17 compact cells + separate bust-causes footer) */}
       <div class="kv-kpi-grid">
         <div class="kv-kpi-cell">
           <span class="kv-kpi-label">{t(locale, 'kpiCacheHit')}</span>
           <span id="kv-kpi-hit" class="kv-kpi-value tabular">
             {cacheHitRate}
           </span>
-          <span class="kv-kpi-sub tabular">
-            {turns.length > 0 ? `${turns.length} turns` : t(locale, 'noTranscriptUsage')}
-          </span>
+          {turns.length > 0 && <span class="kv-kpi-sub tabular">{turns.length} turns</span>}
         </div>
 
-        <div class="kv-kpi-cell">
+        <div class="kv-kpi-cell" title={`${t(locale, 'guardSavedSub', { rate: `${savingsPct}%` })} · ${formatBytes(savedBytes)}`}>
           <span class="kv-kpi-label">{t(locale, 'kpiGuardSaved')}</span>
-          <span id="kv-kpi-saved" class="kv-kpi-value tabular">
-            {formatTokensCompact(savedTokens)}
+          <span id="kv-kpi-saved" class="kv-kpi-value val-ok tabular">
+            ~{formatTokensCompact(savedTokens)} tok
           </span>
-          <span class="kv-kpi-sub tabular">
-            {t(locale, 'guardSavedSub', { rate: `${savingsPct}%` })} · {formatBytes(savedBytes)}
-          </span>
+          <span class="kv-kpi-sub tabular">{savingsPct}%</span>
         </div>
 
         <div class="kv-kpi-cell">
           <span class="kv-kpi-label">{t(locale, 'kpiCacheBusts')}</span>
           <span id="kv-kpi-busts" class="kv-kpi-value tabular">
             {cacheBustCount}
-          </span>
-          <span class="kv-kpi-sub">
-            {diagExtra?.latestBustReason || t(locale, 'bustAwaiting')}
           </span>
         </div>
 
@@ -677,8 +707,11 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
           <span id="kv-kpi-waste" class="kv-kpi-value tabular">
             {rePrefillWaste}
           </span>
-          <span class="kv-kpi-sub">{t(locale, 'ttlBarLabel')}</span>
         </div>
+      </div>
+
+      <div class="bust-causes" data-popout-hide="true">
+        {diagExtra?.latestBustReason || t(locale, 'bustAwaiting')}
       </div>
 
       {/* Composition & Recent Turns */}

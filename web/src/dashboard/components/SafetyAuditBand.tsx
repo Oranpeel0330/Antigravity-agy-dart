@@ -2,7 +2,6 @@ import type { JSX } from 'preact';
 import { t } from '../../shared/i18n';
 import { formatBytes } from '../format';
 import type { DashboardState, DashboardStore } from '../store';
-import { RefreshIcon } from './Icons';
 
 interface SafetyAuditBandProps {
   state: DashboardState;
@@ -27,6 +26,7 @@ export function SafetyAuditBand({ state, store }: SafetyAuditBandProps): JSX.Ele
   const prePct = Math.min(100, Math.round((pre / PRECHECK_RATE_LIMIT) * 100));
 
   let badgeClass = 'badge';
+  let cardStateClass = '';
   let badgeText = t(locale, 'safetyBadgeNotDetected');
   let inlineText = t(locale, 'safetyInlineNotDetected');
 
@@ -47,6 +47,7 @@ export function SafetyAuditBand({ state, store }: SafetyAuditBandProps): JSX.Ele
     });
   } else if (status === 'warn' || status === 'near_limit') {
     badgeClass = 'badge is-warn';
+    cardStateClass = 'is-warn';
     badgeText = t(locale, 'safetyBadgeWarn');
     inlineText = t(locale, 'safetyInlineWarn', {
       pre,
@@ -55,10 +56,12 @@ export function SafetyAuditBand({ state, store }: SafetyAuditBandProps): JSX.Ele
     });
   } else if (status === 'heavy_burst' || status === 'burst') {
     badgeClass = 'badge is-warn';
+    cardStateClass = 'is-warn';
     badgeText = t(locale, 'safetyBadgeBurst');
     inlineText = t(locale, 'safetyInlineBurst', { heavy });
   } else if (status === '429_avalanche' || status === 'avalanche') {
     badgeClass = 'badge is-danger';
+    cardStateClass = 'is-critical';
     badgeText = t(locale, 'safetyBadgeAvalanche');
     inlineText = t(locale, 'safetyInlineAvalanche', {
       c429: c429 + esc,
@@ -70,43 +73,44 @@ export function SafetyAuditBand({ state, store }: SafetyAuditBandProps): JSX.Ele
     <section
       id="safety-audit-card"
       data-band="safety"
-      class="card"
+      class={`card safety-strip ${cardStateClass}`}
       aria-label={t(locale, 'safetyCardRegionLabel')}
       data-popout-hide="true"
     >
       <div class="safety-summary-strip">
-        <div class="card-title-group">
+        <div class="safety-head-left">
           <h2 class="card-title">{t(locale, 'safetyCardTitle')}</h2>
           <span id="safety-status-badge" class={badgeClass}>
             {badgeText}
-          </span>
-          <span id="safety-inline-msg" class="safety-inline-msg">
-            {inlineText}
           </span>
         </div>
 
         <div class="card-actions">
           <button
-            id="safety-refresh-btn"
-            type="button"
-            class="btn btn-sm"
-            disabled={state.safetyRefreshing}
-            title={t(locale, 'safetyRefreshTip')}
-            onClick={() => void store.refreshSafetyAudit()}
-          >
-            <RefreshIcon />
-          </button>
-          <button
             id="safety-details-toggle-btn"
             type="button"
-            class="btn btn-sm"
+            class="btn btn-ghost btn-sm"
             aria-expanded={state.safetyDetailsOpen}
             onClick={() => store.toggleSafetyDetails()}
           >
             {t(locale, state.safetyDetailsOpen ? 'safetyHideBtn' : 'safetyDetailsBtn')}
           </button>
+          <button
+            id="safety-refresh-btn"
+            type="button"
+            class="btn btn-ghost btn-sm"
+            disabled={state.safetyRefreshing}
+            title={t(locale, 'safetyRefreshTip')}
+            onClick={() => void store.refreshSafetyAudit()}
+          >
+            {t(locale, 'refreshBtn')}
+          </button>
         </div>
       </div>
+
+      <p id="safety-inline-msg" class="safety-inline-msg">
+        {inlineText}
+      </p>
 
       <div
         id="safety-details-body"

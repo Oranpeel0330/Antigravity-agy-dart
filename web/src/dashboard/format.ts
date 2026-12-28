@@ -1,5 +1,34 @@
-import type { UILocale } from '../generated/api-contract';
+import type { QuotaBucket, UILocale } from '../generated/api-contract';
 import { t } from '../shared/i18n';
+
+export type QuotaLevel = 'ok' | 'warn' | 'critical';
+
+export function resolveQuotaBucketPct(bucket: QuotaBucket | null | undefined): number | null {
+  if (!bucket || bucket.disabled) return null;
+  if (typeof bucket.remainingPct !== 'number' || !Number.isFinite(bucket.remainingPct)) {
+    return null;
+  }
+  return Math.max(0, Math.min(100, Math.round(bucket.remainingPct)));
+}
+
+export function resolveQuotaBucketLevel(bucket: QuotaBucket | null | undefined): QuotaLevel {
+  if (!bucket || bucket.disabled) return 'ok';
+  const raw = String(bucket.level ?? '').trim().toLowerCase();
+  if (raw === 'critical' || raw === 'danger') return 'critical';
+  if (raw === 'warn' || raw === 'warning') return 'warn';
+  if (raw === 'ok') return 'ok';
+  const pct = resolveQuotaBucketPct(bucket);
+  if (pct === null) return 'ok';
+  if (pct <= 5) return 'critical';
+  if (pct <= 20) return 'warn';
+  return 'ok';
+}
+
+export function combineQuotaLevels(a: QuotaLevel, b: QuotaLevel): QuotaLevel {
+  if (a === 'critical' || b === 'critical') return 'critical';
+  if (a === 'warn' || b === 'warn') return 'warn';
+  return 'ok';
+}
 
 export function formatBytes(bytes: number): string {
   const b = Number(bytes || 0);

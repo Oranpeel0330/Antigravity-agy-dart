@@ -1,6 +1,8 @@
 @layer popout {
   html[data-popout="1"] .shell {
     max-width: 100%;
+    border-left: none;
+    border-right: none;
     padding: 0 8px 14px;
     gap: 8px;
   }
@@ -11,7 +13,9 @@
     gap: 5px;
   }
 
-  html[data-popout="1"] [data-popout-hide="true"] {
+  html[data-popout="1"] [data-popout-hide="true"],
+  html[data-popout="1"] #quota-header-card,
+  html[data-popout="1"] #quota-manual-refresh {
     display: none !important;
   }
 
@@ -306,5 +310,23 @@
     color: #ffffff;
     background: var(--danger);
     border-color: var(--danger);
+  }
+
+  /* Borderlands frameless Dynamic Island 45deg chamfer HUD (in popout layer so it wins cascade) */
+  :is([data-palette="kairos"], [data-palette="pandora"], [data-palette="echo3"])[data-popout="1"][data-frameless="1"] .shell {
+    border-radius: 0;
+    border-width: 2px;
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+  }
+
+  :is([data-palette="kairos"], [data-palette="pandora"], [data-palette="echo3"])[data-popout="1"][data-frameless="1"] .island-capsule-dot {
+    border-radius: 1px;
+    transform: rotate(45deg);
+  }
+
+  :is([data-palette="kairos"], [data-palette="pandora"], [data-palette="echo3"])[data-popout="1"][data-frameless="1"] .island-capsule-track,
+  :is([data-palette="kairos"], [data-palette="pandora"], [data-palette="echo3"])[data-popout="1"][data-frameless="1"] .island-capsule-fill,
+  :is([data-palette="kairos"], [data-palette="pandora"], [data-palette="echo3"])[data-popout="1"][data-frameless="1"] .island-micro-btn {
+    border-radius: 2px;
   }
 }

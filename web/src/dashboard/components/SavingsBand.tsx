@@ -39,24 +39,13 @@ export function SavingsBand({ state }: SavingsBandProps): JSX.Element {
       aria-labelledby="savings-heading"
       data-popout-hide="true"
     >
-      <div class="card-head">
-        <div class="card-title-group">
-          <h2 id="savings-heading" class="card-title">
-            {t(locale, 'navSavings')}
-          </h2>
-          <span id="savings-pct-badge" class="badge is-ok tabular">
-            {t(locale, 'pctSaved', { rate: `${savingsPct}%` })}
-          </span>
-        </div>
-      </div>
-
       <div class="savings-progress-wrap" title={t(locale, 'savingsBarTip')}>
-        <div class="savings-progress-labels">
-          <span>
-            {t(locale, 'contextSaved')}: <strong>{formatBytes(keptBytes)}</strong>
-          </span>
-          <span>
-            {t(locale, 'returnedTip')}: <strong>{formatBytes(retBytes)}</strong>
+        <div class="savings-progress-head">
+          <h2 id="savings-heading" class="card-title">
+            {t(locale, 'contextSaved')}
+          </h2>
+          <span id="savings-pct-badge" class="savings-progress-val tabular">
+            {t(locale, 'pctSaved', { rate: `${savingsPct}%` })}
           </span>
         </div>
 
@@ -79,7 +68,7 @@ export function SavingsBand({ state }: SavingsBandProps): JSX.Element {
       <div class="metrics-grid">
         <div class="metric-tile" title={t(locale, 'metricReductionTip')}>
           <span class="metric-tile-title">{t(locale, 'metricReductionTitle')}</span>
-          <span id="metric-reduction-rate" class="metric-tile-val tabular">
+          <span id="metric-reduction-rate" class="metric-tile-val val-ok tabular">
             {savingsPct}%
           </span>
           <span class="metric-tile-desc">{t(locale, 'metricReductionDesc')}</span>

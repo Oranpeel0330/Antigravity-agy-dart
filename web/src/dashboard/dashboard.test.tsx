@@ -2183,4 +2183,218 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
       });
     }
   });
+
+  it('renders backend watermark status without fabricated threshold numbers and matches active session model', async () => {
+    const baseFetch = createMockBackend([]);
+    const customFetch: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const path = new URL(url, 'http://127.0.0.1').pathname;
+      if (path === '/api/island-state' || path === '/api/island-stream') {
+        const snap = {
+          ok: true,
+          status: { open: false, alwaysOnTop: true, hostOnly: true, autoLaunch: false, showQuota: true },
+          autoFollow: true,
+          activeConversationId: 'conv-512k',
+          activeConversationTitle: '512k Context Session',
+          activePhase: 'IDLE',
+          isBusy: false,
+          hasUsage: true,
+          contextTokens: 332800,
+          windowTokens: 512000,
+          contextPct: 65,
+          watermark: 'warn',
+          ttlRemainingSec: 180,
+          ttlMaxSec: 300,
+          keepalive: { enabled: false, usedCount: 0, maxCount: 3 },
+          quota: { available: false, status: 'unavailable', manualOnly: false, refreshing: false, fetchedAt: 0, stale: false },
+          sessions: [
+            {
+              conversationId: 'conv-other',
+              phase: 'IDLE',
+              subphase: '',
+              severity: 'idle',
+              rawSeverity: 'idle',
+              silentSec: 0,
+              stalledSec: 0,
+              suspectSec: 0,
+              progressPct: 0,
+              causeId: '',
+              incidentKey: '',
+              updatedTs: 0,
+              ackedUntilTs: 0,
+              isSubagent: false,
+              selfHealed: false,
+              convTitle: 'Other',
+              cwd: '/ws',
+              workspaceLabel: 'ws',
+              activeTool: '',
+              activeToolSummary: '',
+              contextTokens: 12000,
+              model: 'wrong-model',
+            },
+            {
+              conversationId: 'conv-512k',
+              phase: 'IDLE',
+              subphase: '',
+              severity: 'idle',
+              rawSeverity: 'idle',
+              silentSec: 0,
+              stalledSec: 0,
+              suspectSec: 0,
+              progressPct: 0,
+              causeId: '',
+              incidentKey: '',
+              updatedTs: 0,
+              ackedUntilTs: 0,
+              isSubagent: false,
+              selfHealed: false,
+              convTitle: '512k Context Session',
+              cwd: '/ws',
+              workspaceLabel: 'ws',
+              activeTool: '',
+              activeToolSummary: '',
+              contextTokens: 332800,
+              model: 'gemini-3-pro',
+            },
+          ],
+        };
+        if (path === '/api/island-stream') {
+          return new Response(`event: snapshot\ndata: ${JSON.stringify(snap)}\n\n`, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          });
+        }
+        return jsonResp(snap);
+      }
+      if (path === '/api/cache-diag') {
+        return jsonResp({
+          ok: true,
+          sessionId: 'conv-512k',
+          cacheTtlSec: 300,
+          estimatedTtlSec: 180,
+          watermark: 'warn',
+          modelProfile: { windowTokens: 512000 },
+        });
+      }
+      return baseFetch(input, init);
+    };
+
+    localStorage.setItem(LANG_STORAGE_KEY, 'zh');
+    const api = new ApiClient({ fetchImpl: customFetch, doc: document });
+    const store = createDashboardStore({ api, doc: document, storage: localStorage, pollIntervalMs: 60_000 });
+    const container = document.createElement('div');
+    container.id = 'app';
+    document.body.appendChild(container);
+    root = container;
+    activeStore = store;
+    render(<App store={store} />, container);
+    store.start();
+    await flushUi();
+
+    const wmBadge = document.getElementById('kv-watermark-badge')!;
+    expect(wmBadge.className).toContain('is-warn');
+    expect(wmBadge.textContent).toBe('偏高');
+    expect(wmBadge.textContent).not.toContain('358k');
+    expect(wmBadge.textContent).not.toMatch(/\d+k/);
+    expect(document.getElementById('kv-model-badge')?.textContent).toBe('gemini-3-pro');
+  });
+
+  it('fills missing quota window at 0%, applies <=5%/<=20% levels, and avoids duplicate topbar quota in ?popout=1', async () => {
+    const baseFetch = createMockBackend([]);
+    let currentQuota: Record<string, unknown> = {
+      available: true,
+      status: 'ok',
+      manualOnly: false,
+      refreshing: false,
+      fetchedAt: Date.now(),
+      stale: false,
+      gemini: {
+        fiveHour: { remainingPct: 20, resetAtMs: 0 },
+      },
+    };
+    const customFetch: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const path = new URL(url, 'http://127.0.0.1').pathname;
+      if (path === '/api/quota') {
+        return jsonResp({ ok: true, quota: currentQuota });
+      }
+      if (path === '/api/island-state' || path === '/api/island-stream') {
+        const res = await baseFetch(new URL('/api/island-state', 'http://127.0.0.1:8765').toString(), init);
+        const body = (await res.json()) as Record<string, unknown>;
+        body.quota = currentQuota;
+        if (path === '/api/island-stream') {
+          return new Response(`event: snapshot\ndata: ${JSON.stringify(body)}\n\n`, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          });
+        }
+        return jsonResp(body);
+      }
+      return baseFetch(input, init);
+    };
+
+    const api = new ApiClient({ fetchImpl: customFetch, doc: document });
+    const store = createDashboardStore({ api, doc: document, storage: localStorage, pollIntervalMs: 60_000 });
+    const container = document.createElement('div');
+    container.id = 'app';
+    document.body.appendChild(container);
+    root = container;
+    activeStore = store;
+    render(<App store={store} />, container);
+    store.start();
+    await flushUi();
+
+    const card = document.getElementById('quota-header-card')!;
+    expect(card.getAttribute('data-level')).toBe('warn');
+    const rows = card.querySelectorAll('.quota-mini-row');
+    expect(rows.length).toBe(2);
+    const fill5h = rows[0]!.querySelector('.quota-mini-fill') as HTMLElement;
+    const fillWk = rows[1]!.querySelector('.quota-mini-fill') as HTMLElement;
+    expect(fill5h.style.width).toBe('20%');
+    expect(fill5h.classList.contains('is-warn')).toBe(true);
+    expect(fillWk.style.width).toBe('0%');
+    expect(rows[1]!.textContent).toContain('--%');
+
+    // <=5% triggers critical, while >20% (e.g. 25%) is ok (not warn like old <=35% threshold).
+    currentQuota = {
+      ...currentQuota,
+      gemini: {
+        fiveHour: { remainingPct: 5, resetAtMs: 0 },
+        weekly: { remainingPct: 25, resetAtMs: 0 },
+      },
+    };
+    await store.refreshQuota();
+    await flushUi();
+    const updatedRows = card.querySelectorAll('.quota-mini-row');
+    expect(card.getAttribute('data-level')).toBe('critical');
+    expect(updatedRows[0]!.getAttribute('data-level')).toBe('critical');
+    expect((updatedRows[0]!.querySelector('.quota-mini-fill') as HTMLElement).classList.contains('is-danger')).toBe(true);
+    expect(updatedRows[1]!.getAttribute('data-level')).toBe('ok');
+    expect((updatedRows[1]!.querySelector('.quota-mini-fill') as HTMLElement).classList.contains('is-warn')).toBe(false);
+
+    // ?popout=1 renders #popout-quota-strip without duplicating #quota-header-card.
+    store.stop();
+    render(null, container);
+    const popoutApi = new ApiClient({ fetchImpl: customFetch, doc: document, locationSearch: '?popout=1' });
+    const popoutStore = createDashboardStore({
+      api: popoutApi,
+      doc: document,
+      storage: localStorage,
+      locationSearch: '?popout=1',
+      pollIntervalMs: 60_000,
+    });
+    activeStore = popoutStore;
+    render(<App store={popoutStore} />, container);
+    popoutStore.start();
+    await flushUi();
+
+    expect(document.getElementById('quota-header-card')).toBeNull();
+    const strip = document.getElementById('popout-quota-strip')!;
+    expect(strip).not.toBeNull();
+    expect(strip.classList.contains('hidden')).toBe(false);
+    const cols = strip.querySelectorAll('.popout-quota-col');
+    expect(cols[0]!.getAttribute('data-level')).toBe('critical');
+    expect(cols[1]!.getAttribute('data-level')).toBe('ok');
+    document.documentElement.removeAttribute('data-popout');
+  });
 });

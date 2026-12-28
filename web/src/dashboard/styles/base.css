@@ -99,10 +99,11 @@
   code,
   .mono {
     font-family: var(--font-mono);
+    font-variant-numeric: lining-nums tabular-nums;
   }
 
   .tabular {
-    font-variant-numeric: tabular-nums;
+    font-variant-numeric: lining-nums tabular-nums;
   }
 
   .hidden {

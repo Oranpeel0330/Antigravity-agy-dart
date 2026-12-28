@@ -133,7 +133,10 @@ export function SearchInspectorBand({ state, store }: SearchInspectorBandProps):
         )}
       </div>
 
-      <div id="recent-sources-section" class="health-divider">
+      <div
+        id="recent-sources-section"
+        class={`health-divider ${guardEvents.length === 0 && recentSources.length === 0 && !state.purgeError ? 'hidden' : ''}`}
+      >
         <div class="card-head">
           <span class="card-title">{t(locale, 'recentSourcesTitle')}</span>
           <button

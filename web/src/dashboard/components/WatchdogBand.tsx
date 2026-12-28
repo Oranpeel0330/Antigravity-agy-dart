@@ -322,7 +322,7 @@ export function WatchdogBand({ state, store }: WatchdogBandProps): JSX.Element {
             <div
               id="wd-bar-fill"
               class={`kv-ttl-fill ${
-                severity === 'stalled' ? 'is-cold' : severity === 'suspect' ? 'is-warn' : ''
+                severity === 'stalled' ? 'is-danger' : severity === 'suspect' ? 'is-warn' : ''
               }`}
               style={{ width: `${timerPct.toFixed(1)}%` }}
             />

@@ -1,5 +1,5 @@
 import type { JSX } from 'preact';
-import type { UIPalette } from '../../generated/api-contract';
+import type { UIPalette, UIThemeMode } from '../../generated/api-contract';
 
 export function SparkleIcon(): JSX.Element {
   return (
@@ -58,9 +58,106 @@ export function StarIcon(): JSX.Element {
 
 export function WindowPopoutIcon(): JSX.Element {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.3" />
-      <path d="M2 6h12" stroke="currentColor" stroke-width="1.3" />
+    <svg
+      class="popout-launch-icon"
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      aria-hidden="true"
+    >
+      <path
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        d="M14 4h6m0 0v6m0-6L10 14M19 13v5a2 2 0 01-2 2H6a2 2 0 01-2-2V7a2 2 0 012-2h5"
+      />
+    </svg>
+  );
+}
+
+export function ThemeModeIcon({
+  mode,
+  className = 'appearance-theme-icon',
+}: {
+  mode: UIThemeMode;
+  className?: string;
+}): JSX.Element {
+  if (mode === 'light') {
+    return (
+      <svg
+        class={className}
+        width="12"
+        height="12"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        aria-hidden="true"
+      >
+        <circle cx="12" cy="12" r="4" />
+        <path
+          stroke-linecap="round"
+          d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"
+        />
+      </svg>
+    );
+  }
+  if (mode === 'mocha') {
+    return (
+      <svg
+        class={className}
+        width="12"
+        height="12"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        aria-hidden="true"
+      >
+        <path
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      class={className}
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function CaretDownIcon({
+  className = 'appearance-caret',
+}: {
+  className?: string;
+}): JSX.Element {
+  return (
+    <svg
+      class={className}
+      width="10"
+      height="10"
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      aria-hidden="true"
+    >
+      <path stroke-linecap="round" stroke-linejoin="round" d="M3 4.5L6 7.5L9 4.5" />
     </svg>
   );
 }
