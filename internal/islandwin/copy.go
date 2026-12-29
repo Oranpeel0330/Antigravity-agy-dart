@@ -225,6 +225,7 @@ func (c *CopyActionController) Trigger(btn FlashButtonID, state *IslandState, ha
 		"scope":                 "conversation",
 		"conversationId":        cid,
 		"conversationConfirmed": true,
+		"forCopy":               true,
 	}
 	switch btn {
 	case FlashButtonCopyPrompt:
