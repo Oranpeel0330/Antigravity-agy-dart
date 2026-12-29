@@ -458,6 +458,9 @@ func TestCopyControllerAndTooltips(t *testing.T) {
 		t.Errorf("prompt trigger timing/text: %+v", e1)
 	}
 	p := e1.Request.Payload
+	if p["forCopy"] != true {
+		t.Errorf("prompt missing forCopy: %#v", p)
+	}
 	if p["mode"] != "agent" || p["includeHandoffPrompt"] != true || p["conversationId"] != "conv-A" ||
 		p["conversationConfirmed"] != true || p["scope"] != "conversation" {
 		t.Errorf("prompt payload: %#v", p)
@@ -482,6 +485,9 @@ func TestCopyControllerAndTooltips(t *testing.T) {
 
 	// 3. CopyBrief copies markdown; empty markdown preserves the clipboard.
 	eBrief := ctrl.Trigger(FlashButtonCopyBrief, st, true, writeClip)
+	if eBrief.Request.Payload["forCopy"] != true {
+		t.Errorf("brief missing forCopy: %#v", eBrief.Request.Payload)
+	}
 	if !eBrief.StartRequest || eBrief.Request.Payload["mode"] != "full" {
 		t.Errorf("brief payload: %#v", eBrief.Request.Payload)
 	}
@@ -585,6 +591,9 @@ func TestCopyControllerAndTooltips(t *testing.T) {
 	// Compact timeout copies the generic fallback; the late response is dropped.
 	clipBuf = "KEEP_COMPACT"
 	eCmpTo := ctrl.Trigger(FlashButtonCopyCompact, st, true, writeClip)
+	if eCmpTo.Request.Payload["forCopy"] != true {
+		t.Errorf("compact missing forCopy: %#v", eCmpTo.Request.Payload)
+	}
 	if eCmpTo.Request.Payload["mode"] != "agent" {
 		t.Errorf("compact payload: %#v", eCmpTo.Request.Payload)
 	}
