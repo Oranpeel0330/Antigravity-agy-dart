@@ -14,25 +14,44 @@ import (
 )
 
 type CLIAuditOptions struct {
-	Days      int
-	Scope     string
-	SessionID string
-	JSON      bool
-	NowMs     int64
+	Days           int
+	Scope          string
+	SessionID      string
+	JSON           bool
+	NowMs          int64
+	Discover       bool
+	SuggestFilters bool
+	Recent         int
+	Workspace      string
+	BrainRoots     []string
+	MaxBudgetMs    int
 }
 
 func CLIAuditHelp() string {
 	return `Usage: agy-dart audit cli [options]
 
-Read-only signed net-savings ledger for cli_filter events stored in SQLite.
-Negative net savings (output inflation) are preserved verbatim; legacy rows missing
-output_bytes and incomplete captures (bytes > 0, sandbox_bytes = 0) are isolated.
+Default mode (without --discover):
+  Read-only signed net-savings ledger for cli_filter events stored in SQLite.
+  Performs zero transcript scanning. Negative net savings (output inflation) are
+  preserved verbatim; legacy rows missing output_bytes and incomplete captures
+  (bytes > 0, sandbox_bytes = 0) are isolated.
+
+Discover mode (--discover):
+  Read-only bounded offline transcript scan that classifies shell tool calls into
+  filtered, exempt, missed (paired complete output ranked by redacted command family),
+  and insufficient (unpaired, ambiguous, or truncated/spilled output). Never re-runs
+  commands and never modifies filters.json.
 
 Options:
   --days <N>                   Lookback window in days (default: 14, max: 365)
   --scope <all|app|conversation>
-                               Aggregation scope (default: all)
+                               Aggregation scope for ledger mode (default: all)
   --session <ID>               Conversation/session ID when --scope conversation
+  --discover                   Run bounded offline transcript discovery audit
+  --recent <N>                 Max recent sessions to scan in --discover mode (default: 40, max: 200)
+  --workspace, -w <dir>        Filter discovered sessions by workspace path (--discover)
+  --brain-root <dir>           Override transcript brain root directory (--discover, repeatable)
+  --suggest-filters            Emit read-only validated filters.json draft for top missed families (requires --discover)
   --json                       Emit JSON report
   -h, --help                   Show this help`
 }
@@ -80,6 +99,9 @@ func AuditCLI(_ context.Context, env config.Env, opts CLIAuditOptions) (store.CL
 }
 
 func RunCLIAudit(ctx context.Context, env config.Env, opts CLIAuditOptions) (string, error) {
+	if opts.Discover {
+		return RunCLIDiscover(ctx, env, opts)
+	}
 	rep, err := AuditCLI(ctx, env, opts)
 	if err != nil {
 		return "", err

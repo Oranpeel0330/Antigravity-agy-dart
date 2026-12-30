@@ -414,6 +414,58 @@ func TestE2EAuditAndBenchmark(t *testing.T) {
 		}
 	})
 
+	t.Run("audit_cli_discover_and_suggest_readonly", func(t *testing.T) {
+		helpOut := string(runCLI("audit", "cli", "--help"))
+		if !strings.Contains(helpOut, "--discover") || !strings.Contains(helpOut, "--suggest-filters") {
+			t.Fatalf("audit cli --help missing discover flags:\n%s", helpOut)
+		}
+		brainRoot := filepath.Join(t.TempDir(), "brain")
+		logDir := filepath.Join(brainRoot, "e2e-conv-1", ".system_generated", "logs")
+		if err := os.MkdirAll(logDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		payload := strings.Repeat("container line ok\n", 260) // > 4 KB
+		quotedPayload, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := []string{
+			`{"type":"PLANNER_RESPONSE","tool_calls":[{"id":"e1","name":"run_command","args":{"CommandLine":"docker logs web-prod"}}]}`,
+			`{"type":"TOOL_RESULT","tool_call_id":"e1","exit_code":0,"content":` + string(quotedPayload) + `}`,
+		}
+		if err := os.WriteFile(filepath.Join(logDir, "transcript_full.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		raw := runCLI("audit", "cli", "--discover", "--suggest-filters", "--days", "14", "--recent", "10", "--brain-root", brainRoot, "--json")
+		var rep struct {
+			Mode    string `json:"mode"`
+			Summary struct {
+				Missed int `json:"missed"`
+			} `json:"summary"`
+			Missed []struct {
+				Family             string `json:"family"`
+				TotalObservedBytes int64  `json:"totalObservedBytes"`
+			} `json:"missed"`
+			SuggestedFilters *struct {
+				ReadOnly bool `json:"readOnly"`
+				Rules    []struct {
+					ID    string `json:"id"`
+					Match string `json:"match"`
+				} `json:"rules"`
+			} `json:"suggestedFilters"`
+		}
+		if err := json.Unmarshal(raw, &rep); err != nil {
+			t.Fatalf("invalid JSON from audit cli --discover: %v\n%s", err, string(raw))
+		}
+		if rep.Mode != "discover" || rep.Summary.Missed != 1 || len(rep.Missed) != 1 || rep.Missed[0].Family != "docker logs" {
+			t.Fatalf("unexpected discover e2e report: %+v", rep)
+		}
+		if rep.SuggestedFilters == nil || !rep.SuggestedFilters.ReadOnly || len(rep.SuggestedFilters.Rules) != 1 {
+			t.Fatalf("unexpected discover e2e suggestedFilters: %+v", rep.SuggestedFilters)
+		}
+	})
+
 	t.Run("benchmark_cli_isolated_json", func(t *testing.T) {
 		helpOut := string(runCLI("benchmark", "cli", "--help"))
 		if !strings.Contains(helpOut, "agy-dart benchmark cli") {

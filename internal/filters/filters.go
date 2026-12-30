@@ -28,6 +28,32 @@ const (
 
 var customRuleIDRE = lazyre.New(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$`)
 
+// IsValidCustomRuleID reports whether id conforms to the filters.json rule ID schema.
+func IsValidCustomRuleID(id string) bool {
+	return customRuleIDRE.MatchString(id)
+}
+
+type CommandEvalStatus string
+
+const (
+	EvalEmpty          CommandEvalStatus = "empty"
+	EvalSelfInvocation CommandEvalStatus = "self_invocation"
+	EvalMatched        CommandEvalStatus = "matched"
+	EvalUnsafeShell    CommandEvalStatus = "unsafe_shell"
+	EvalCoreSkipFlag   CommandEvalStatus = "core_skip_flag"
+	EvalShortIS        CommandEvalStatus = "short_is_flag"
+	EvalRuleSkipFlag   CommandEvalStatus = "rule_skip_flag"
+	EvalCommandTooLong CommandEvalStatus = "command_too_long"
+	EvalUnmatched      CommandEvalStatus = "unmatched"
+)
+
+type CommandEvaluation struct {
+	Status CommandEvalStatus
+	Rule   Rule
+	Inner  string
+	CDDir  string
+}
+
 type FilterOptions struct {
 	Command       string
 	MaxBytes      int
@@ -354,21 +380,22 @@ func ResolveRulesForCommand(cmd string, opts MatchOptions) []Rule {
 	return out
 }
 
-// MatchWithConfig matches cmd enforcing strict precedence: Built-in FIRST, then
-// Project `.agy-dart/filters.json` (unwrapped `cd`/`Set-Location` target dir first,
-// then caller cwd), then Global `~/.agy-dart/filters.json` (deduped, with valid
-// project rules overriding global rules by RawID).
-func MatchWithConfig(cmd string, opts MatchOptions) (Rule, bool) {
+// EvaluateCommand classifies cmd using the exact same unwrapping, safety checks,
+// skip flags, and rule precedence (Built-in -> Project -> Global) as MatchWithConfig.
+func EvaluateCommand(cmd string, opts MatchOptions) CommandEvaluation {
 	trimmed := strings.TrimSpace(cmd)
-	if trimmed == "" || IsSelfInvocation(trimmed) {
-		return Rule{}, false
+	if trimmed == "" {
+		return CommandEvaluation{Status: EvalEmpty}
 	}
-	_, inner, _, ok := security.UnwrapSafeCompoundCommand(trimmed)
+	if IsSelfInvocation(trimmed) {
+		return CommandEvaluation{Status: EvalSelfInvocation}
+	}
+	cdDir, inner, _, ok := security.UnwrapSafeCompoundCommand(trimmed)
 	if !ok || !security.ShellSafe(inner, opts.Shell) {
-		return Rule{}, false
+		return CommandEvaluation{Status: EvalUnsafeShell}
 	}
 	if hasCoreSkipFlag(inner) {
-		return Rule{}, false
+		return CommandEvaluation{Status: EvalCoreSkipFlag, Inner: inner, CDDir: cdDir}
 	}
 	shortIS := hasShortISFlag(inner)
 
@@ -384,16 +411,22 @@ func MatchWithConfig(cmd string, opts MatchOptions) (Rule, bool) {
 			continue
 		}
 		if shortIS && !r.AllowShortIS {
-			return Rule{}, false
+			return CommandEvaluation{Status: EvalShortIS, Rule: r, Inner: inner, CDDir: cdDir}
 		}
 		if r.skipFn != nil && r.skipFn(skipTarget) {
-			return Rule{}, false
+			return CommandEvaluation{Status: EvalRuleSkipFlag, Rule: r, Inner: inner, CDDir: cdDir}
 		}
-		return r, true
+		return CommandEvaluation{Status: EvalMatched, Rule: r, Inner: inner, CDDir: cdDir}
 	}
 
-	if opts.BuiltinOnly || shortIS || len(inner) > maxCustomCmdChars {
-		return Rule{}, false
+	if shortIS {
+		return CommandEvaluation{Status: EvalShortIS, Inner: inner, CDDir: cdDir}
+	}
+	if len(inner) > maxCustomCmdChars {
+		return CommandEvaluation{Status: EvalCommandTooLong, Inner: inner, CDDir: cdDir}
+	}
+	if opts.BuiltinOnly {
+		return CommandEvaluation{Status: EvalUnmatched, Inner: inner, CDDir: cdDir}
 	}
 
 	searchDirs := resolveSearchDirs(trimmed, opts)
@@ -407,7 +440,7 @@ func MatchWithConfig(cmd string, opts MatchOptions) (Rule, bool) {
 		for _, r := range projRules {
 			projectIDs[r.RawID] = true
 			if r.MatchPattern != nil && r.MatchPattern.MatchString(inner) {
-				return r, true
+				return CommandEvaluation{Status: EvalMatched, Rule: r, Inner: inner, CDDir: cdDir}
 			}
 		}
 	}
@@ -421,12 +454,24 @@ func MatchWithConfig(cmd string, opts MatchOptions) (Rule, bool) {
 					continue
 				}
 				if r.MatchPattern != nil && r.MatchPattern.MatchString(inner) {
-					return r, true
+					return CommandEvaluation{Status: EvalMatched, Rule: r, Inner: inner, CDDir: cdDir}
 				}
 			}
 		}
 	}
 
+	return CommandEvaluation{Status: EvalUnmatched, Inner: inner, CDDir: cdDir}
+}
+
+// MatchWithConfig matches cmd enforcing strict precedence: Built-in FIRST, then
+// Project `.agy-dart/filters.json` (unwrapped `cd`/`Set-Location` target dir first,
+// then caller cwd), then Global `~/.agy-dart/filters.json` (deduped, with valid
+// project rules overriding global rules by RawID).
+func MatchWithConfig(cmd string, opts MatchOptions) (Rule, bool) {
+	ev := EvaluateCommand(cmd, opts)
+	if ev.Status == EvalMatched {
+		return ev.Rule, true
+	}
 	return Rule{}, false
 }
 
@@ -1416,19 +1461,16 @@ var getBuiltinRules = sync.OnceValue(func() []Rule {
 		{
 			ID:           "git-diff",
 			MatchPattern: gitDiffRE.Get(),
-			matchFn: func(cmd string) (bool, string) {
-				if !gitDiffRE.MatchString(cmd) {
-					return false, ""
-				}
+			skipFn: func(cmd string) bool {
 				for _, tok := range strings.Fields(cmd) {
 					if tok == "--" {
 						break
 					}
 					if tok == "--color-words" || strings.HasPrefix(tok, "--color-words=") {
-						return false, ""
+						return true
 					}
 				}
-				return true, cmd
+				return false
 			},
 			filterFn: func(combined string, exitCode int, opts *FilterOptions) string {
 				return FilterGitDiff(combined, exitCode, opts)

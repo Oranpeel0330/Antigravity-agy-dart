@@ -553,10 +553,15 @@ func runAudit(cmd cli.Command, io proc.Stdio, env config.Env) int {
 		})
 	case "cli":
 		out, err = devtools.RunCLIAudit(context.Background(), env, devtools.CLIAuditOptions{
-			Days:      cmd.Days,
-			Scope:     cmd.Scope,
-			SessionID: cmd.Session,
-			JSON:      cmd.JSON,
+			Days:           cmd.Days,
+			Scope:          cmd.Scope,
+			SessionID:      cmd.Session,
+			JSON:           cmd.JSON,
+			Discover:       cmd.Discover,
+			SuggestFilters: cmd.SuggestFilters,
+			Recent:         cmd.Recent,
+			Workspace:      cmd.Workspace,
+			BrainRoots:     cmd.BrainRoots,
 		})
 	case "quota":
 		out, err = devtools.RunQuotaAudit(context.Background(), env, devtools.QuotaAuditOptions{

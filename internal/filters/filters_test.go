@@ -372,3 +372,49 @@ func TestApplyStringWithOptionsDiagGroupingPipeline(t *testing.T) {
 		t.Fatalf("expected custom rule kept diagnostics to group, got:\n%s", outCustom)
 	}
 }
+
+func TestEvaluateCommandReasons(t *testing.T) {
+	dir := t.TempDir()
+	cfgDir := filepath.Join(dir, ".agy-dart")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "filters.json"), []byte(`{"rules":[{"id":"my-tool","match":"^mytool\\s+run(?:\\s|$)"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opts := MatchOptions{Cwd: dir, ExcludeGlobal: true, Shell: security.ShellAuto}
+
+	cases := []struct {
+		cmd        string
+		wantStatus CommandEvalStatus
+		wantRuleID string
+	}{
+		{"", EvalEmpty, ""},
+		{"agy-dart cli-filter --rule git-status --b64 abc", EvalSelfInvocation, ""},
+		{"echo hi | grep hi", EvalUnsafeShell, ""},
+		{"docker logs web && echo done", EvalUnsafeShell, ""},
+		{"docker logs --json web", EvalCoreSkipFlag, ""},
+		{"docker logs --help", EvalCoreSkipFlag, ""},
+		{"git status -s", EvalShortIS, "git-status"},
+		{"docker logs -i web", EvalShortIS, ""},
+		{"./gradlew build -i -s", EvalMatched, "gradle"},
+		{"./gradlew --continuous test", EvalRuleSkipFlag, "gradle"},
+		{"kubectl logs pod -f", EvalRuleSkipFlag, "kubectl"},
+		{"git diff --color-words", EvalRuleSkipFlag, "git-diff"},
+		{"git log -p", EvalRuleSkipFlag, "git-log"},
+		{"terraform plan -json", EvalRuleSkipFlag, "terraform"},
+		{"gh pr view 1 --web", EvalRuleSkipFlag, "gh-cli"},
+		{"go test ./...", EvalMatched, "test-runner"},
+		{"mytool run --fast", EvalMatched, "custom:my-tool"},
+		{"docker logs web", EvalUnmatched, ""},
+		{"docker " + strings.Repeat("a", maxCustomCmdChars+5), EvalCommandTooLong, ""},
+	}
+
+	for _, tc := range cases {
+		got := EvaluateCommand(tc.cmd, opts)
+		if got.Status != tc.wantStatus || got.Rule.ID != tc.wantRuleID {
+			t.Fatalf("EvaluateCommand(%q) = (status=%s, rule=%q), want (status=%s, rule=%q)",
+				tc.cmd, got.Status, got.Rule.ID, tc.wantStatus, tc.wantRuleID)
+		}
+	}
+}

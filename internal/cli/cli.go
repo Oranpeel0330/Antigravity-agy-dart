@@ -183,6 +183,8 @@ type Command struct {
 
 	AuditTarget     string
 	BenchmarkTarget string
+	Discover        bool
+	SuggestFilters  bool
 	Scope           string
 	Iterations      int
 	Workspace       string
@@ -558,6 +560,10 @@ func Parse(args []string) (Command, error) {
 			cmd.Consolidate = true
 		case "--local":
 			cmd.Local = true
+		case "--discover":
+			cmd.Discover = true
+		case "--suggest-filters":
+			cmd.SuggestFilters = true
 		case "--recent":
 			v, err := nextVal()
 			if err != nil {
@@ -713,6 +719,14 @@ func Parse(args []string) (Command, error) {
 			cmd.AuditTarget = "harness"
 		default:
 			return cmd, fmt.Errorf("unknown audit target %q", target)
+		}
+		if !cmd.Help {
+			if cmd.Discover && cmd.AuditTarget != "cli" {
+				return cmd, fmt.Errorf("flag --discover is only supported with audit cli")
+			}
+			if cmd.SuggestFilters && (!cmd.Discover || cmd.AuditTarget != "cli") {
+				return cmd, fmt.Errorf("flag --suggest-filters requires audit cli --discover")
+			}
 		}
 	case RoleBenchmark:
 		if len(cmd.Positionals) > 0 {

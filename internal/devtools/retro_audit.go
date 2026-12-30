@@ -5,6 +5,7 @@ import (
 	"agy-dart/internal/identity"
 	"agy-dart/internal/lazyre"
 	"agy-dart/internal/memorybank"
+	"agy-dart/internal/pathutil"
 	"agy-dart/internal/security"
 	"agy-dart/internal/transcript"
 	"agy-dart/internal/utf8cap"
@@ -254,20 +255,21 @@ func isUNCPath(p string) bool {
 }
 
 func resolveCanonicalLocal(p string) (string, error) {
-	real, err := filepath.EvalSymlinks(p)
+	resolved, err := pathutil.Resolve("", p)
 	if err != nil {
 		return "", err
 	}
-	abs, err := filepath.Abs(real)
+	real, err := pathutil.Real(resolved)
 	if err != nil {
 		return "", err
 	}
+	out := string(real)
 	if runtime.GOOS == "windows" {
-		if m := retroWinExtDriveRE.FindStringSubmatch(abs); m != nil {
+		if m := retroWinExtDriveRE.FindStringSubmatch(out); m != nil {
 			return m[1], nil
 		}
 	}
-	return abs, nil
+	return out, nil
 }
 
 func isStrictPathInside(childPath, parentPath string) bool {
@@ -959,7 +961,7 @@ func inferRetroSessionWorkspaces(steps []map[string]any) retroWorkspaceInfo {
 			}
 		}
 		for _, tc := range extractRetroToolCalls(step) {
-			cwd := unquoteArg(tc.args["cwd"])
+			cwd := unquoteArg(firstNonNil(tc.args["Cwd"], tc.args["cwd"]))
 			if cwd != "" && filepath.IsAbs(cwd) {
 				bump(toolCwdCounts, cwd, 4)
 				addTouched(cwd)
@@ -1026,6 +1028,10 @@ type retroTranscriptCandidate struct {
 }
 
 func findSafeRetroTranscriptInConvDir(realRoot, convID string) (filePath string, mtimeMs int64, size int64, ok bool) {
+	return findSafeTranscriptInConvDirWithSubpaths(realRoot, convID, retroPreferredSubpaths)
+}
+
+func findSafeTranscriptInConvDirWithSubpaths(realRoot, convID string, preferredSubpaths [][]string) (filePath string, mtimeMs int64, size int64, ok bool) {
 	if identity.SanitizeConvID(convID) == "" {
 		return "", 0, 0, false
 	}
@@ -1038,7 +1044,7 @@ func findSafeRetroTranscriptInConvDir(realRoot, convID string) (filePath string,
 	if err != nil || isUNCPath(realConvDir) || !isStrictPathInside(realConvDir, realRoot) {
 		return "", 0, 0, false
 	}
-	for _, segs := range retroPreferredSubpaths {
+	for _, segs := range preferredSubpaths {
 		cand := filepath.Join(append([]string{realConvDir}, segs...)...)
 		clst, cErr := os.Lstat(cand)
 		if cErr != nil || clst.Mode()&os.ModeSymlink != 0 || !clst.Mode().IsRegular() || clst.Size() == 0 {
@@ -1058,6 +1064,10 @@ func findSafeRetroTranscriptInConvDir(realRoot, convID string) (filePath string,
 }
 
 func discoverRetroTranscripts(brainRoots []string, windowStartMs int64, recent int, deadline time.Time, extraBuffer int) ([]retroTranscriptCandidate, int, bool) {
+	return discoverTranscriptsWithSubpaths(brainRoots, windowStartMs, recent, deadline, extraBuffer, retroPreferredSubpaths)
+}
+
+func discoverTranscriptsWithSubpaths(brainRoots []string, windowStartMs int64, recent int, deadline time.Time, extraBuffer int, preferredSubpaths [][]string) ([]retroTranscriptCandidate, int, bool) {
 	var candidates []retroTranscriptCandidate
 	seenConvIDs := make(map[string]struct{})
 	const mtimeSlackMs = int64(120000)
@@ -1092,7 +1102,7 @@ func discoverRetroTranscripts(brainRoots []string, windowStartMs int64, recent i
 			if _, dup := seenConvIDs[name]; dup {
 				continue
 			}
-			fp, mtimeMs, size, found := findSafeRetroTranscriptInConvDir(realRoot, name)
+			fp, mtimeMs, size, found := findSafeTranscriptInConvDirWithSubpaths(realRoot, name, preferredSubpaths)
 			if !found {
 				continue
 			}

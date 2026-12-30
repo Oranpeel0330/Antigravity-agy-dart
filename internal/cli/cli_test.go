@@ -363,6 +363,25 @@ func TestParseRolesAndFlags(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name: "audit cli --discover with flags",
+			args: []string{"audit", "cli", "--discover", "--days", "7", "--recent", "25", "--workspace", "/repo", "--suggest-filters", "--json"},
+			check: func(t *testing.T, c Command) {
+				if c.Role != RoleAudit || c.AuditTarget != "cli" || !c.Discover || !c.SuggestFilters || c.Days != 7 || c.Recent != 25 || c.Workspace != "/repo" || !c.JSON {
+					t.Fatalf("unexpected audit cli --discover cmd: %+v", c)
+				}
+			},
+		},
+		{
+			name:    "audit cli rejects --suggest-filters without --discover",
+			args:    []string{"audit", "cli", "--suggest-filters"},
+			wantErr: true,
+		},
+		{
+			name:    "audit retro rejects --discover",
+			args:    []string{"audit", "retro", "--discover"},
+			wantErr: true,
+		},
+		{
 			name: "benchmark cli with flags",
 			args: []string{"benchmark", "cli", "--iterations", "5", "--json"},
 			check: func(t *testing.T, c Command) {
