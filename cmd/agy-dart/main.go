@@ -38,8 +38,20 @@ import (
 	"agy-dart/internal/workspace"
 )
 
+func isMCPDaemonServerArgs(args []string) bool {
+	if len(args) == 0 || args[0] != "mcp-daemon" {
+		return false
+	}
+	for _, a := range args[1:] {
+		if a == "status" || a == "stop" || a == "reload" {
+			return false
+		}
+	}
+	return true
+}
+
 func main() {
-	if len(os.Args) > 1 && (os.Args[1] == "mcp" || os.Args[1] == "mcp-daemon" || os.Args[1] == "hook") {
+	if len(os.Args) > 1 && (os.Args[1] == "mcp" || isMCPDaemonServerArgs(os.Args[1:]) || os.Args[1] == "hook") {
 		proc.SilenceStderr()
 	}
 	os.Exit(run(os.Args[1:], proc.Std()))
@@ -50,7 +62,7 @@ func run(args []string, io proc.Stdio) int {
 }
 
 func runWithEnv(args []string, io proc.Stdio, env config.Env) int {
-	if len(args) > 0 && (args[0] == "mcp" || args[0] == "mcp-daemon" || args[0] == "hook") {
+	if len(args) > 0 && (args[0] == "mcp" || isMCPDaemonServerArgs(args) || args[0] == "hook") {
 		isOSSerr := io.Err == os.Stderr
 		proc.SilenceStderr()
 		if isOSSerr {
@@ -58,7 +70,7 @@ func runWithEnv(args []string, io proc.Stdio, env config.Env) int {
 		}
 	}
 	cmd, err := cli.Parse(args)
-	if cmd.Role.SilentStderr() {
+	if cmd.Role.SilentStderr() && !(cmd.Role == cli.RoleMCPDaemon && cmd.DaemonAction != "") {
 		isOSSerr := io.Err == os.Stderr
 		proc.SilenceStderr()
 		if isOSSerr {
@@ -345,11 +357,8 @@ func (e daemonOverlayEnv) Cwd() string {
 	return e.base.Cwd()
 }
 
-func runMCPDaemon(cmd cli.Command, _ proc.Stdio, env config.Env) int {
+func runMCPDaemon(cmd cli.Command, io proc.Stdio, env config.Env) int {
 	baseEnv := config.WithSandboxTmp(env, cmd.SandboxTmp)
-	rt := newFastRuntime(baseEnv)
-	defer rt.close()
-	host := hostapi.New(hostapi.Options{})
 
 	stateDir := strings.TrimSpace(cmd.StateDir)
 	if stateDir == "" {
@@ -362,6 +371,64 @@ func runMCPDaemon(cmd cli.Command, _ proc.Stdio, env config.Env) int {
 		cfgPath, _ := baseEnv.Lookup("AGY_DART_CONFIG_PATH")
 		stateKey = mcpipc.StateKey(baseEnv.Home(), dbPath, cfgPath, cmd.SandboxTmp, binPath)
 	}
+
+	switch cmd.DaemonAction {
+	case "status":
+		st := mcpdaemon.QueryStatus(stateDir, stateKey)
+		if cmd.JSON {
+			b, _ := json.MarshalIndent(st, "", "  ")
+			_, _ = fmt.Fprintln(io.Out, string(b))
+		} else if st.Running {
+			_, _ = fmt.Fprintf(io.Out, "running pid=%d addr=%s version=%s activeConns=%d\n", st.PID, st.Addr, st.Version, st.ActiveConns)
+		} else {
+			_, _ = fmt.Fprintf(io.Out, "stopped stateFile=%s\n", st.StateFile)
+		}
+		return 0
+	case "stop":
+		oldPID, prevConns, stopped, err := mcpdaemon.StopDaemon(stateDir, stateKey, 0)
+		if err != nil {
+			_, _ = fmt.Fprintf(io.Err, "agy-dart mcp-daemon stop: %v\n", err)
+			return 1
+		}
+		if cmd.JSON {
+			b, _ := json.MarshalIndent(map[string]any{
+				"ok":                  true,
+				"stopped":             stopped,
+				"oldPid":              oldPID,
+				"previousActiveConns": prevConns,
+			}, "", "  ")
+			_, _ = fmt.Fprintln(io.Out, string(b))
+		} else if stopped {
+			_, _ = fmt.Fprintf(io.Out, "stopped pid=%d previousActiveConns=%d\n", oldPID, prevConns)
+		} else {
+			_, _ = fmt.Fprintln(io.Out, "not running")
+		}
+		return 0
+	case "reload":
+		res, err := mcpdaemon.Reload(mcpdaemon.ReloadOptions{
+			StateDir:    stateDir,
+			StateKey:    stateKey,
+			BinaryPath:  binPath,
+			IdleTimeout: cmd.IdleTimeout,
+			SandboxTmp:  cmd.SandboxTmp,
+		})
+		if err != nil {
+			_, _ = fmt.Fprintf(io.Err, "agy-dart mcp-daemon reload: %v\n", err)
+			return 1
+		}
+		if cmd.JSON {
+			b, _ := json.MarshalIndent(res, "", "  ")
+			_, _ = fmt.Fprintln(io.Out, string(b))
+		} else {
+			_, _ = fmt.Fprintf(io.Out, "reloaded oldPid=%d newPid=%d addr=%s version=%s previousActiveConns=%d\n",
+				res.OldPID, res.NewPID, res.Addr, res.Version, res.PreviousActiveConns)
+		}
+		return 0
+	}
+
+	rt := newFastRuntime(baseEnv)
+	defer rt.close()
+	host := hostapi.New(hostapi.Options{})
 	idleTimeout := mcpdaemon.ResolveIdleTimeout(cmd.IdleTimeout, baseEnv.Lookup)
 
 	err := mcpdaemon.Serve(context.Background(), mcpdaemon.Options{

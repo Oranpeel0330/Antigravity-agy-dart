@@ -183,7 +183,7 @@ func BuildAgyUnifiedMCPConfigJSON(binPath string, loading ToolLoading) ([]byte, 
 
 	entry := map[string]any{
 		"command":        binPath,
-		"args":           []string{"mcp", "unified"},
+		"args":           []string{"mcp", "unified", "--schema-profile", "compact"},
 		"timeoutSeconds": 310,
 	}
 	switch norm {

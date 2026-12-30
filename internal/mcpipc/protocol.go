@@ -35,6 +35,7 @@ type DaemonState struct {
 type HandshakeRequest struct {
 	Protocol         int               `json:"protocol"`
 	Token            string            `json:"token"`
+	Control          string            `json:"control,omitempty"`
 	Server           string            `json:"server"`
 	Profile          string            `json:"profile,omitempty"`
 	Tools            string            `json:"tools,omitempty"`
@@ -49,10 +50,11 @@ type HandshakeRequest struct {
 }
 
 type HandshakeResponse struct {
-	OK      bool   `json:"ok"`
-	Version string `json:"version,omitempty"`
-	PID     int    `json:"pid,omitempty"`
-	Error   string `json:"error,omitempty"`
+	OK          bool   `json:"ok"`
+	Version     string `json:"version,omitempty"`
+	PID         int    `json:"pid,omitempty"`
+	ActiveConns int64  `json:"activeConns,omitempty"`
+	Error       string `json:"error,omitempty"`
 }
 
 func DefaultStateDir(home string) string {

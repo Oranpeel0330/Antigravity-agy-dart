@@ -165,17 +165,13 @@ func Serve(ctx context.Context, opts Options) error {
 			}
 			continue
 		}
-		activeConns.Add(1)
-		lastActivityNano.Store(time.Now().UnixNano())
 		wg.Add(1)
 		go func(c net.Conn) {
 			defer func() {
 				_ = c.Close()
-				lastActivityNano.Store(time.Now().UnixNano())
-				activeConns.Add(-1)
 				wg.Done()
 			}()
-			handleConn(serveCtx, c, token, opts.Version, pid, opts.BuildServer)
+			handleConn(serveCtx, c, token, opts.Version, pid, &activeConns, &lastActivityNano, cancelServe, opts.BuildServer)
 		}(conn)
 	}
 
@@ -194,7 +190,16 @@ func Serve(ctx context.Context, opts Options) error {
 	return nil
 }
 
-func handleConn(ctx context.Context, conn net.Conn, token, version string, pid int, buildServer func(mcpipc.HandshakeRequest) (*mcp.Server, error)) {
+func handleConn(
+	ctx context.Context,
+	conn net.Conn,
+	token, version string,
+	pid int,
+	activeConns *atomic.Int64,
+	lastActivityNano *atomic.Int64,
+	cancelServe context.CancelFunc,
+	buildServer func(mcpipc.HandshakeRequest) (*mcp.Server, error),
+) {
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	br := bufio.NewReaderSize(conn, 64*1024)
 
@@ -211,6 +216,35 @@ func handleConn(ctx context.Context, conn net.Conn, token, version string, pid i
 		return
 	}
 
+	switch strings.ToLower(strings.TrimSpace(req.Control)) {
+	case "status":
+		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		_ = mcpipc.WriteLine(conn, mcpipc.HandshakeResponse{
+			OK:          true,
+			Version:     version,
+			PID:         pid,
+			ActiveConns: activeConns.Load(),
+		})
+		return
+	case "shutdown":
+		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		_ = mcpipc.WriteLine(conn, mcpipc.HandshakeResponse{
+			OK:          true,
+			Version:     version,
+			PID:         pid,
+			ActiveConns: activeConns.Load(),
+		})
+		if cancelServe != nil {
+			cancelServe()
+		}
+		return
+	case "":
+	default:
+		_ = conn.SetWriteDeadline(time.Now().Add(1 * time.Second))
+		_ = mcpipc.WriteLine(conn, mcpipc.HandshakeResponse{OK: false, Error: "unknown control action"})
+		return
+	}
+
 	srv, err := buildServer(req)
 	if err != nil {
 		_ = conn.SetWriteDeadline(time.Now().Add(1 * time.Second))
@@ -221,13 +255,21 @@ func handleConn(ctx context.Context, conn net.Conn, token, version string, pid i
 	_ = conn.SetReadDeadline(time.Time{})
 	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	if err := mcpipc.WriteLine(conn, mcpipc.HandshakeResponse{
-		OK:      true,
-		Version: version,
-		PID:     pid,
+		OK:          true,
+		Version:     version,
+		PID:         pid,
+		ActiveConns: activeConns.Load(),
 	}); err != nil {
 		return
 	}
 	_ = conn.SetWriteDeadline(time.Time{})
+
+	activeConns.Add(1)
+	lastActivityNano.Store(time.Now().UnixNano())
+	defer func() {
+		lastActivityNano.Store(time.Now().UnixNano())
+		activeConns.Add(-1)
+	}()
 
 	srv.ServeStream(ctx, br, conn)
 }

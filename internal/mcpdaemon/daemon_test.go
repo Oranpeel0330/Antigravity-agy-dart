@@ -97,7 +97,13 @@ func TestDaemonRejectsUnauthorizedAndHTTPAndReclaimsIdle(t *testing.T) {
 		t.Fatalf("second Serve should exit nil when first daemon is live, got %v", err)
 	}
 
-	// 4. Idle timeout exits cleanly and cleans up state file.
+	// 4. Control status & graceful shutdown work cleanly.
+	stResp, _, err := Control(stateFile, "status")
+	if err != nil || !stResp.OK || stResp.PID == 0 {
+		t.Fatalf("Control(status) failed: resp=%+v err=%v", stResp, err)
+	}
+
+	// 5. Idle timeout exits cleanly and cleans up state file.
 	select {
 	case err := <-done:
 		if err != nil {

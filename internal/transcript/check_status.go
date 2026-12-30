@@ -1057,7 +1057,20 @@ func analyzeCheckStatusRecords(records []StepRecord, maps []map[string]any, opts
 
 func stripTXHostNamespace(name string) string {
 	n := strings.TrimSpace(name)
-	for _, p := range []string{"default_api:", "default_api.", "mcp_agy-dart_fast_", "mcp_agy-dart_context_", "mcp__agy-dart_fast__", "mcp__agy-dart_context__"} {
+	for _, p := range []string{
+		"default_api:",
+		"default_api.",
+		"mcp_agy-dart_fast_",
+		"mcp_agy-dart_context_",
+		"mcp_agy-dart_unified_",
+		"mcp_agy-dart_agy-dart_",
+		"mcp_agy-dart_",
+		"mcp__agy-dart_fast__",
+		"mcp__agy-dart_context__",
+		"mcp__agy-dart_unified__",
+		"mcp__agy-dart_agy-dart__",
+		"mcp__agy-dart__",
+	} {
 		n = strings.TrimPrefix(n, p)
 	}
 	return n

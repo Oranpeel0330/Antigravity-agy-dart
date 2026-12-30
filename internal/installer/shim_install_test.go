@@ -76,8 +76,9 @@ func TestInstallerDeploysShimAndSupportsUnifiedTopology(t *testing.T) {
 	if normFileKey(pathutil.Abs(uni.Command)) != normFileKey(pathutil.Abs(installedShim)) {
 		t.Fatalf("expected unified command %s, got %s", installedShim, uni.Command)
 	}
-	if !strings.Contains(strings.Join(uni.Args, " "), "unified") {
-		t.Fatalf("expected unified args, got %v", uni.Args)
+	if !strings.Contains(strings.Join(uni.Args, " "), "unified") ||
+		!strings.Contains(strings.Join(uni.Args, " "), "--schema-profile compact") {
+		t.Fatalf("expected unified compact args, got %v", uni.Args)
 	}
 	mode, ok := coexist.DetectToolLoadingFromMCPConfigs([]string{filepath.Dir(res.PluginRoot)})
 	if !ok || mode != "fast-eager" {

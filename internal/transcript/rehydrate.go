@@ -1158,7 +1158,7 @@ func extractOpsFromDecodedCall(callID, normName string, args map[string]any, wsR
 	if normName == "call_mcp_tool" {
 		srv := unpackStringArg(args["ServerName"])
 		tname := unpackStringArg(args["ToolName"])
-		if srv == "agy-dart_fast" && tname != "" {
+		if (srv == "agy-dart_fast" || srv == "agy-dart" || srv == "agy-dart_unified" || srv == "agy-dart_agy-dart") && tname != "" {
 			normName = normalizeToolName(tname)
 			if inner := unpackMapArg(args["Arguments"]); inner != nil {
 				args = inner
@@ -1293,7 +1293,19 @@ func normalizeToolName(name string) string {
 	if idx := strings.LastIndex(s, ":"); idx >= 0 {
 		s = s[idx+1:]
 	}
-	for _, pref := range []string{"mcp_agy-dart_fast_", "mcp__agy-dart_fast__", "agy-dart_fast_"} {
+	for _, pref := range []string{
+		"mcp_agy-dart_fast_",
+		"mcp__agy-dart_fast__",
+		"mcp_agy-dart_unified_",
+		"mcp__agy-dart_unified__",
+		"mcp_agy-dart_agy-dart_",
+		"mcp__agy-dart_agy-dart__",
+		"mcp_agy-dart_",
+		"mcp__agy-dart__",
+		"agy-dart_fast_",
+		"agy-dart_unified_",
+		"agy-dart_",
+	} {
 		if strings.HasPrefix(s, pref) {
 			return strings.TrimPrefix(s, pref)
 		}

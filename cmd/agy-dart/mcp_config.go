@@ -215,6 +215,8 @@ func runMCPConfig(cmd cli.Command, stdio proc.Stdio, env config.Env) int {
 	}
 	if cmd.SchemaProfileSet && cmd.SchemaProfile != "" && cmd.SchemaProfile != defaultSchemaProfile {
 		args = append(args, "--schema-profile", cmd.SchemaProfile)
+	} else if !cmd.SchemaProfileSet && cmd.Host == "agy" && cmd.MCPConfigServer == "unified" {
+		args = append(args, "--schema-profile", "compact")
 	}
 
 	if !cmd.RulesOnly {

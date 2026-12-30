@@ -110,10 +110,11 @@ type Command struct {
 	RulesOnly       bool
 	Direct          bool
 
-	StateDir    string
-	StateKey    string
-	IdleTimeout string
-	MCPTopology string
+	StateDir     string
+	StateKey     string
+	IdleTimeout  string
+	DaemonAction string
+	MCPTopology  string
 
 	NoSyncHosts bool
 	BinShim     bool
@@ -710,6 +711,18 @@ func Parse(args []string) (Command, error) {
 				return cmd, fmt.Errorf("invalid --profile %q (want full|readonly|minimal)", cmd.Profile)
 			}
 			cmd.Profile = p
+		}
+	case RoleMCPDaemon:
+		if len(cmd.Positionals) > 0 {
+			action := strings.ToLower(strings.TrimSpace(cmd.Positionals[0]))
+			switch action {
+			case "serve", "status", "stop", "reload":
+				if action != "serve" {
+					cmd.DaemonAction = action
+				}
+			default:
+				return cmd, fmt.Errorf("unknown mcp-daemon action %q (want serve|status|stop|reload)", cmd.Positionals[0])
+			}
 		}
 	case RoleSwarmBrief:
 		if len(cmd.Positionals) > 0 {

@@ -52,26 +52,59 @@ type shimClient struct {
 	nextID int
 }
 
+var (
+	sharedBuildOnce sync.Once
+	sharedMainBin   string
+	sharedShimBin   string
+	sharedBuildErr  error
+	sharedBuildDir  string
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if sharedBuildDir != "" {
+		_ = os.RemoveAll(sharedBuildDir)
+	}
+	os.Exit(code)
+}
+
 func buildTestBinaries(t *testing.T) (mainBin, shimBin string) {
 	t.Helper()
-	dir := t.TempDir()
-	ext := ""
-	if runtime.GOOS == "windows" {
-		ext = ".exe"
-	}
-	mainBin = filepath.Join(dir, "agy-dart"+ext)
-	shimBin = filepath.Join(dir, "agy-dart-shim"+ext)
-
-	build := func(out, pkg string) {
-		cmd := exec.Command("go", "build", "-ldflags=-s -w", "-o", out, pkg)
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-		if raw, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("go build %s failed: %v\n%s", pkg, err, string(raw))
+	sharedBuildOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "agy-dart-shim-testbin-*")
+		if err != nil {
+			sharedBuildErr = err
+			return
 		}
+		sharedBuildDir = dir
+		ext := ""
+		if runtime.GOOS == "windows" {
+			ext = ".exe"
+		}
+		sharedMainBin = filepath.Join(dir, "agy-dart"+ext)
+		sharedShimBin = filepath.Join(dir, "agy-dart-shim"+ext)
+
+		build := func(out, pkg string) error {
+			cmd := exec.Command("go", "build", "-ldflags=-s -w", "-o", out, pkg)
+			cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+			if raw, err := cmd.CombinedOutput(); err != nil {
+				return fmt.Errorf("go build %s failed: %v\n%s", pkg, err, string(raw))
+			}
+			return nil
+		}
+		if err := build(sharedMainBin, "agy-dart/cmd/agy-dart"); err != nil {
+			sharedBuildErr = err
+			return
+		}
+		if err := build(sharedShimBin, "agy-dart/cmd/agy-dart-shim"); err != nil {
+			sharedBuildErr = err
+			return
+		}
+	})
+	if sharedBuildErr != nil {
+		t.Fatal(sharedBuildErr)
 	}
-	build(mainBin, "agy-dart/cmd/agy-dart")
-	build(shimBin, "agy-dart/cmd/agy-dart-shim")
-	return mainBin, shimBin
+	return sharedMainBin, sharedShimBin
 }
 
 func isolatedShimEnv(homeDir, dbPath, cfgPath, stateDir string, extra ...string) []string {
@@ -525,5 +558,98 @@ func TestShimDirectFallbackAndFailOpenUnavailable(t *testing.T) {
 	}
 	if cFail.errBuf.Len() != 0 {
 		t.Fatalf("fail-open mode wrote stderr: %q", cFail.errBuf.String())
+	}
+}
+
+func TestShimLiveZeroDowntimeDaemonReloadAndCompactUnified(t *testing.T) {
+	mainBin, shimBin := buildTestBinaries(t)
+	home := t.TempDir()
+	ws := t.TempDir()
+	stateDir := filepath.Join(home, ".agy-dart", "mcp-daemon")
+	t.Cleanup(func() { killDaemonInStateDir(stateDir) })
+
+	if err := os.WriteFile(filepath.Join(ws, "reload.go"), []byte("package reload\nconst LiveHotSwapOK = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := isolatedShimEnv(
+		home,
+		filepath.Join(home, ".agy-dart", "context.db"),
+		filepath.Join(home, ".agy-dart", "config.json"),
+		stateDir,
+	)
+
+	cUni := startShimClient(t, shimBin, env, ws, false, "mcp", "unified", "--schema-profile", "compact")
+	cFast := startShimClient(t, shimBin, env, ws, false, "mcp", "fast")
+	cCtx := startShimClient(t, shimBin, env, ws, false, "mcp", "context")
+
+	for _, c := range []*shimClient{cUni, cFast, cCtx} {
+		resp := c.call("initialize", map[string]any{"protocolVersion": "2025-03-26", "capabilities": map[string]any{}})
+		if _, ok := resp["result"]; !ok {
+			t.Fatalf("initialize failed: %+v", resp)
+		}
+	}
+
+	// Verify unified --schema-profile compact stays compact (<7 KB wire vs ~24 KB full).
+	uniList := cUni.call("tools/list", nil)
+	uniRaw, _ := json.Marshal(uniList)
+	if len(uniRaw) > 7000 {
+		t.Fatalf("unified compact tools/list bloated to %d B (want <= 7000 B)", len(uniRaw))
+	}
+
+	// Verify status reports 3 active connections.
+	statusCmd := exec.Command(mainBin, "mcp-daemon", "status", "--json")
+	statusCmd.Env = env
+	statusOut, err := statusCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("mcp-daemon status failed: %v\n%s", err, string(statusOut))
+	}
+	var stBefore struct {
+		Running     bool  `json:"running"`
+		PID         int   `json:"pid"`
+		ActiveConns int64 `json:"activeConns"`
+	}
+	if err := json.Unmarshal(statusOut, &stBefore); err != nil || !stBefore.Running || stBefore.ActiveConns != 3 {
+		t.Fatalf("unexpected daemon status before reload: err=%v raw=%s", err, string(statusOut))
+	}
+
+	// Trigger live zero-downtime reload while all 3 shim clients remain open.
+	reloadCmd := exec.Command(mainBin, "mcp-daemon", "reload", "--json")
+	reloadCmd.Env = env
+	reloadOut, err := reloadCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("mcp-daemon reload failed: %v\n%s", err, string(reloadOut))
+	}
+	var relRes struct {
+		OK                  bool  `json:"ok"`
+		OldPID              int   `json:"oldPid"`
+		NewPID              int   `json:"newPid"`
+		PreviousActiveConns int64 `json:"previousActiveConns"`
+	}
+	if err := json.Unmarshal(reloadOut, &relRes); err != nil || !relRes.OK || relRes.OldPID != stBefore.PID || relRes.NewPID == 0 || relRes.NewPID == stBefore.PID {
+		t.Fatalf("unexpected reload output: err=%v raw=%s", err, string(reloadOut))
+	}
+
+	// All 3 already-open shim sessions must seamlessly reconnect to NewPID and continue working.
+	for _, c := range []*shimClient{cUni, cFast} {
+		r := c.call("tools/call", map[string]any{
+			"name": "batch_search",
+			"arguments": map[string]any{
+				"cwd":     ws,
+				"queries": []any{map[string]any{"pattern": "LiveHotSwapOK"}},
+			},
+		})
+		raw, _ := json.Marshal(r)
+		if !strings.Contains(string(raw), "reload.go") {
+			t.Fatalf("post-reload batch_search failed: %s", string(raw))
+		}
+	}
+	ctxResp := cCtx.call("tools/call", map[string]any{"name": "ctx_stats", "arguments": map[string]any{}})
+	if _, hasErr := ctxResp["error"]; hasErr {
+		t.Fatalf("post-reload ctx_stats failed: %+v", ctxResp)
+	}
+	for _, c := range []*shimClient{cUni, cFast, cCtx} {
+		if c.errBuf.Len() != 0 {
+			t.Fatalf("expected 0B stderr across live daemon reload, got %q", c.errBuf.String())
+		}
 	}
 }
