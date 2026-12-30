@@ -531,6 +531,7 @@ func (q Q) Purge(p PurgeSpec) (PurgeResult, error) {
 			   OR key LIKE 'ctx\_tx\_stat:%' ESCAPE '\'
 			   OR key LIKE 'session\_workspace:%' ESCAPE '\'
 			   OR key LIKE 'watchdog\_lease:%' ESCAPE '\'
+			   OR key LIKE 'cache:ttl\_keepalive\_sent\_ts:%' ESCAPE '\'
 			   OR key LIKE 'memory\_distill\_fp:%' ESCAPE '\'
 			   OR key LIKE 'memory\_archived:%' ESCAPE '\'
 			   OR key LIKE 'jit\_idx:%' ESCAPE '\'
@@ -803,6 +804,7 @@ func (q Q) pruneStaleMeta(cutoffMs int64) (int64, error) {
 		   OR key LIKE 'sensitive\_read\_confirm:%' ESCAPE '\'
 		   OR key LIKE 'claude\_read\_pending:%' ESCAPE '\'
 		   OR key LIKE 'cache:ttl\_keepalive\_state:%' ESCAPE '\'
+		   OR key LIKE 'cache:ttl\_keepalive\_sent\_ts:%' ESCAPE '\'
 		   OR key LIKE 'cutoff:session:%' ESCAPE '\'
 		   OR key LIKE 'memory\_distill\_fp:%' ESCAPE '\'
 		   OR key LIKE 'memory\_archived:%' ESCAPE '\'
@@ -915,6 +917,7 @@ func extractConvIDFromMetaKey(k string) string {
 		"watchdog_lease:",
 		"session_workspace:",
 		"cache:ttl_keepalive_state:",
+		"cache:ttl_keepalive_sent_ts:",
 		"idle_wakeup:session:",
 		"read_history:",
 		"ctx_tx_stat:",

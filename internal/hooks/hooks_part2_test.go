@@ -460,6 +460,24 @@ func TestPostCompactAnchorRehydrationAndZeroHotPollution(t *testing.T) {
 		t.Fatalf("pending /compact Turn-0 must emit {}, got %v", mSlash)
 	}
 
+	// Background wakeup Turn-0 carrying a trailing SYSTEM_MESSAGE MUST NOT consume the pending anchor.
+	bgTxPath := filepath.Join(ws, "transcript-bg-wakeup.jsonl")
+	bgLines := append(append([]string(nil), lines...), `{"type":"SYSTEM_MESSAGE","step_index":8,"content":"[Message] timestamp=2026-01-01T00:06:00Z sender=worker-1 content=done"}`)
+	if err := os.WriteFile(bgTxPath, []byte(strings.Join(bgLines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errStr = runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": "conv-rehyd",
+		"cwd":            ws,
+		"transcriptPath": bgTxPath,
+		"invocationNum":  0,
+		"lastUserInput":  "",
+	}, env)
+	mBg := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	if len(mBg) != 0 {
+		t.Fatalf("background wakeup Turn-0 must not consume recovery anchor, got %v", mBg)
+	}
+
 	// Mid-turn cold-boundary invocationNum=1 (v1.21.17 #30/#31) emits Anchor once with Provenance, Guidance, Redlines, Active skills, Hot files (deleted worktree pruned), Open tasks, exact sessionId, and 0 metadata.
 	code, out, errStr = runHookJSON(t, PreInvocation, map[string]any{
 		"conversationId": "conv-rehyd",

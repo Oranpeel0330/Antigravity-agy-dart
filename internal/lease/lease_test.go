@@ -145,8 +145,33 @@ func TestTransitionsAndTLAInvariants(t *testing.T) {
 			t.Fatalf("unexpected Turn0 state: changed=%v %+v", changed, l)
 		}
 		l, changed = Transition(l, PreInvocation{InvocationNum: intPtr(1), ContextTokens: 300_000}, 2000)
-		if !changed || l.StartedTs != 1000 || l.Subphase != "reasoning_compound" || l.UpdatedTs != 2000 {
+		if !changed || l.StartedTs != 1000 || l.LastUserTurnTs != 1000 || l.Subphase != "reasoning_compound" || l.UpdatedTs != 2000 {
 			t.Fatalf("unexpected mid-turn state: changed=%v %+v", changed, l)
+		}
+
+		// After Idle (SidecarHeal or stopped_bg_pending), mid-turn inv>=1 resets StartedTs
+		// for stall timing without overwriting LastUserTurnTs.
+		healed := Lease{Phase: Idle, Subphase: "self_healed", StartedTs: 1000, LastUserTurnTs: 1000, UpdatedTs: 3000}
+		resumed, changed := Transition(healed, PreInvocation{InvocationNum: intPtr(6)}, 9000)
+		if !changed || resumed.StartedTs != 9000 || resumed.LastUserTurnTs != 1000 {
+			t.Fatalf("mid-turn after Idle overwrote LastUserTurnTs: %+v", resumed)
+		}
+
+		// Zero-backfill on mid-turn uses historical old.StartedTs, never freshly reset nowMs.
+		legacy := Lease{Phase: Idle, StartedTs: 1000, LastUserTurnTs: 0}
+		backfilled, _ := Transition(legacy, PreInvocation{InvocationNum: intPtr(1)}, 9000)
+		if backfilled.StartedTs != 9000 || backfilled.LastUserTurnTs != 1000 {
+			t.Fatalf("mid-turn zero-backfill leaked nowMs: %+v", backfilled)
+		}
+		noHist, _ := Transition(Lease{Phase: Idle}, PreInvocation{InvocationNum: intPtr(1)}, 9000)
+		if noHist.StartedTs != 9000 || noHist.LastUserTurnTs != 0 {
+			t.Fatalf("mid-turn without historical StartedTs must leave LastUserTurnTs=0: %+v", noHist)
+		}
+
+		longInput := "line1\n" + strings.Repeat("a", 260)
+		saved := flattenText(longInput, 240)
+		if !SameUserInput(longInput, saved) || SameUserInput("other", saved) || SameUserInput("", "") {
+			t.Fatalf("SameUserInput mismatch for saved=%q", saved)
 		}
 	})
 

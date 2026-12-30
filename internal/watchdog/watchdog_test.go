@@ -1065,3 +1065,63 @@ func TestObserveSkipsSummaryForSubagentsAndIneligibleIdleLeases(t *testing.T) {
 		t.Fatalf("expected Summary called for primary (1) and skipped for subagent (0), got %+v", host.calls)
 	}
 }
+
+func TestApplyKeepalivePersistsAndCleansSentMarker(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	const cid identity.ConvID = "conv-ka-marker"
+	now := int64(1_798_100_000_000)
+
+	var seenDuringSend int64
+	var okDuringSend bool
+	host := &fakeHost{
+		sendHook: func() {
+			seenDuringSend, okDuringSend, _ = store.GetMeta(db.Q, store.KeyKeepaliveSentTs(cid))
+		},
+	}
+	m := New(Deps{
+		DB:     db,
+		Host:   host,
+		Config: newTestConfigProvider(t, nil),
+	})
+	if err := m.applyKeepalive(ctx, fireKeepalive{Conv: cid, Anchor: 1000, Manual: true}, now); err != nil {
+		t.Fatalf("applyKeepalive failed: %v", err)
+	}
+	if !okDuringSend || seenDuringSend != now {
+		t.Fatalf("expected KeyKeepaliveSentTs=%d committed before Host.Send, got ok=%v val=%d", now, okDuringSend, seenDuringSend)
+	}
+
+	host.sendErr = errors.New("send failed")
+	if err := m.applyKeepalive(ctx, fireKeepalive{Conv: cid, Anchor: 2000, Manual: true}, now+5000); err == nil {
+		t.Fatal("expected send failure")
+	}
+	if _, ok, _ := store.GetMeta(db.Q, store.KeyKeepaliveSentTs(cid)); ok {
+		t.Fatal("failed keepalive send must remove KeyKeepaliveSentTs marker")
+	}
+
+	// PurgeAll and PurgeStale both remove orphaned KeyKeepaliveSentTs markers.
+	if err := store.SetMeta(db.Q, store.KeyKeepaliveSentTs(cid), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Update(ctx, func(tx *store.Tx) error {
+		_, err := tx.Purge(store.PurgeSpec{Scope: store.PurgeStale, OlderThanDays: 14, NowMs: now + 20*24*3600*1000})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := store.GetMeta(db.Q, store.KeyKeepaliveSentTs(cid)); ok {
+		t.Fatal("PurgeStale must prune orphaned KeyKeepaliveSentTs")
+	}
+	if err := store.SetMeta(db.Q, store.KeyKeepaliveSentTs(cid), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Update(ctx, func(tx *store.Tx) error {
+		_, err := tx.Purge(store.PurgeSpec{Scope: store.PurgeAll})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := store.GetMeta(db.Q, store.KeyKeepaliveSentTs(cid)); ok {
+		t.Fatal("PurgeAll must remove KeyKeepaliveSentTs")
+	}
+}

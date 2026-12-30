@@ -358,8 +358,13 @@ func readAnnotationArchived(agRoot string, safeID identity.ConvID) *bool {
 }
 
 func ParseAnnotationViewMetadata(rawText string) (archived *bool, title string, viewMs int64) {
+	archived, title, viewMs, _ = parseAnnotationViewMetadata(rawText)
+	return archived, title, viewMs
+}
+
+func parseAnnotationViewMetadata(rawText string) (archived *bool, title string, viewMs int64, sideQuestions []identity.ConvID) {
 	if rawText == "" {
-		return nil, "", 0
+		return nil, "", 0, nil
 	}
 	var topLevel strings.Builder
 	var depth int
@@ -369,8 +374,8 @@ func ParseAnnotationViewMetadata(rawText string) (archived *bool, title string, 
 	var token strings.Builder
 	var lastTopKey string
 	var expectColon bool
-	var captureTitle bool
-	var titleBuf strings.Builder
+	var captureStrKey string
+	var strBuf strings.Builder
 	var captureView bool
 	var viewBuf strings.Builder
 
@@ -381,7 +386,7 @@ func ParseAnnotationViewMetadata(rawText string) (archived *bool, title string, 
 		t := token.String()
 		token.Reset()
 		if depth == 0 {
-			if t == "title" || t == "last_user_view_time" {
+			if t == "title" || t == "last_user_view_time" || t == "side_question_cascade_ids" {
 				lastTopKey = t
 				expectColon = true
 			} else {
@@ -404,26 +409,33 @@ func ParseAnnotationViewMetadata(rawText string) (archived *bool, title string, 
 		}
 		if quote != 0 {
 			if escaped {
-				if captureTitle {
-					titleBuf.WriteByte('\\')
-					titleBuf.WriteByte(ch)
+				if captureStrKey != "" {
+					strBuf.WriteByte('\\')
+					strBuf.WriteByte(ch)
 				}
 				escaped = false
 			} else if ch == '\\' {
 				escaped = true
 			} else if ch == quote {
 				quote = 0
-				if captureTitle {
-					title = unescapePbtxtString(titleBuf.String())
-					captureTitle = false
-					titleBuf.Reset()
+				if captureStrKey != "" {
+					val := unescapePbtxtString(strBuf.String())
+					if captureStrKey == "title" {
+						title = val
+					} else if captureStrKey == "side_question_cascade_ids" {
+						if sid := identity.SanitizeConvID(val); sid != "" {
+							sideQuestions = append(sideQuestions, sid)
+						}
+					}
+					captureStrKey = ""
+					strBuf.Reset()
 					lastTopKey = ""
 				}
 				if depth == 0 {
 					topLevel.WriteByte(' ')
 				}
-			} else if captureTitle {
-				titleBuf.WriteByte(ch)
+			} else if captureStrKey != "" {
+				strBuf.WriteByte(ch)
 			}
 			continue
 		}
@@ -435,9 +447,9 @@ func ParseAnnotationViewMetadata(rawText string) (archived *bool, title string, 
 		if ch == '"' || ch == '\'' {
 			flushToken()
 			quote = ch
-			if depth == 0 && lastTopKey == "title" && !expectColon {
-				captureTitle = true
-				titleBuf.Reset()
+			if depth == 0 && (lastTopKey == "title" || lastTopKey == "side_question_cascade_ids") && !expectColon {
+				captureStrKey = lastTopKey
+				strBuf.Reset()
 			} else if depth == 0 {
 				lastTopKey = ""
 				expectColon = false
@@ -520,7 +532,7 @@ func ParseAnnotationViewMetadata(rawText string) (archived *bool, title string, 
 		v := last == "true" || last == "1"
 		archived = &v
 	}
-	return archived, title, viewMs
+	return archived, title, viewMs, sideQuestions
 }
 
 func unescapePbtxtString(raw string) string {
@@ -584,12 +596,14 @@ type BurstTracker struct {
 	departing     identity.ConvID
 	dir           pathutil.Abs
 	files         map[identity.ConvID]cachedAnnotation
+	sideQuestions map[identity.ConvID]struct{}
 }
 
 type cachedAnnotation struct {
-	modTime time.Time
-	size    int64
-	entry   AnnotationEntry
+	modTime       time.Time
+	size          int64
+	entry         AnnotationEntry
+	sideQuestions []identity.ConvID
 }
 
 func NewBurstTracker(burstWindowMs int64) *BurstTracker {
@@ -620,6 +634,9 @@ func (b *BurstTracker) selectView(entries []AnnotationEntry, prevConvID identity
 			break
 		}
 		if e.Archived || e.ConvID == "" {
+			continue
+		}
+		if _, isSideQ := b.sideQuestions[e.ConvID]; isSideQ {
 			continue
 		}
 		// Only probe identity near the latest eligible view.
@@ -664,6 +681,7 @@ func (b *BurstTracker) ActiveView(annotationsDir pathutil.Abs, prevConvID identi
 	}
 	files := make(map[identity.ConvID]cachedAnnotation, len(dirEntries))
 	entries := make([]AnnotationEntry, 0, len(dirEntries))
+	sideQuestions := make(map[identity.ConvID]struct{})
 	for _, de := range dirEntries {
 		if de.IsDir() || !strings.HasSuffix(strings.ToLower(de.Name()), ".pbtxt") {
 			continue
@@ -683,17 +701,34 @@ func (b *BurstTracker) ActiveView(annotationsDir pathutil.Abs, prevConvID identi
 			if err != nil {
 				continue
 			}
-			arch, title, viewMs := ParseAnnotationViewMetadata(string(data))
-			cached = cachedAnnotation{info.ModTime(), info.Size(), AnnotationEntry{
-				ConvID: cid, Title: title, Archived: arch != nil && *arch,
-				ViewMs: viewMs, MtimeMs: info.ModTime().UnixMilli(),
-			}}
+			arch, title, viewMs, sideQs := parseAnnotationViewMetadata(string(data))
+			cached = cachedAnnotation{
+				modTime: info.ModTime(),
+				size:    info.Size(),
+				entry: AnnotationEntry{
+					ConvID: cid, Title: title, Archived: arch != nil && *arch,
+					ViewMs: viewMs, MtimeMs: info.ModTime().UnixMilli(),
+				},
+				sideQuestions: sideQs,
+			}
 		}
 		files[cid] = cached
 		entries = append(entries, cached.entry)
+		for _, sid := range cached.sideQuestions {
+			sideQuestions[sid] = struct{}{}
+		}
 	}
-	b.dir, b.files = annotationsDir, files
+	b.dir, b.files, b.sideQuestions = annotationsDir, files, sideQuestions
 	return b.selectView(entries, prevConvID, eligible)
+}
+
+// IsSideQuestion reports whether id was listed under a parent conversation's
+// side_question_cascade_ids in the latest scanned annotations snapshot.
+func (b *BurstTracker) IsSideQuestion(id identity.ConvID) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, ok := b.sideQuestions[id]
+	return ok
 }
 
 // Title returns the observed title for a target, including a pinned one.

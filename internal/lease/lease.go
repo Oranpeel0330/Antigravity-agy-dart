@@ -520,18 +520,16 @@ func transitionPreInvocation(old, next Lease, ev PreInvocation, nowMs int64) (Le
 
 	if !isMidTurn || old.StartedTs == 0 || old.Phase == Idle {
 		next.StartedTs = nowMs
+	}
+	if !isMidTurn {
 		if ev.Synthetic {
 			next.LastTurnSynthetic = true
 		} else {
 			next.LastTurnSynthetic = false
 			next.LastUserTurnTs = nowMs
 		}
-	} else if !ev.Synthetic && next.LastUserTurnTs == 0 && !next.LastTurnSynthetic {
-		if next.StartedTs > 0 {
-			next.LastUserTurnTs = next.StartedTs
-		} else {
-			next.LastUserTurnTs = nowMs
-		}
+	} else if !ev.Synthetic && next.LastUserTurnTs == 0 && !next.LastTurnSynthetic && old.StartedTs > 0 {
+		next.LastUserTurnTs = old.StartedTs
 	}
 
 	next.PhaseChangedTs = nowMs
@@ -1124,6 +1122,14 @@ func formatCommandsSummary(v any) string {
 		}
 	}
 	return strings.Join(parts, ", ")
+}
+
+// SameUserInput reports whether raw normalizes to the stored LastUserInput.
+func SameUserInput(raw, saved string) bool {
+	if saved == "" {
+		return false
+	}
+	return flattenText(raw, 240) == saved
 }
 
 func flattenText(raw string, maxBytes int) string {

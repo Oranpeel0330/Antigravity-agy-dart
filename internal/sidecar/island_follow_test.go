@@ -310,3 +310,47 @@ func TestIslandFollowNextStreamSnapshot(t *testing.T) {
 		t.Fatalf("stream still shows %q after selecting B", got)
 	}
 }
+
+func TestIslandFollowIgnoresSideQuestionsAndFollowsPrimaryTurnWithoutTick(t *testing.T) {
+	s, dir, base := islandFollowFixture(t)
+	parentBody := fmt.Sprintf(
+		"title: %q\nlast_user_view_time: { seconds: %d nanos: 0 }\nside_question_cascade_ids: %q\n",
+		"Parent A", (base+2000)/1000, "side-q-1",
+	)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	parentPath := filepath.Join(dir, "a.pbtxt")
+	if err := os.WriteFile(parentPath, []byte(parentBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Side question with newer lease, newer KeyLastPrimaryTurn, and even its own newer .pbtxt must never win.
+	writeIslandView(t, dir, "side-q-1", "", base+6000, base+6000, false)
+	if err := store.SetMeta(s.deps.DB.Q, store.KeyWatchdogLease("side-q-1"), lease.Lease{
+		ConversationID: "side-q-1", Phase: lease.LLMInflight,
+		LastUserTurnTs: base + 7000, UpdatedTs: base + 7000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetMeta(s.deps.DB.Q, store.KeyLastPrimaryTurn(), store.LastPrimaryTurn{
+		ConversationID: "side-q-1", UpdatedTs: base + 7000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.deps.Watchdog.Tick(t.Context())
+	for range 3 {
+		if got := s.buildIslandSnapshot(t.Context(), "", true); got.ActiveConversationID != "a" {
+			t.Fatalf("side question hijacked island across polls: %q", got.ActiveConversationID)
+		}
+	}
+
+	// Genuine primary follow-up written to KeyLastPrimaryTurn switches immediately without another Watchdog tick.
+	if err := store.SetMeta(s.deps.DB.Q, store.KeyLastPrimaryTurn(), store.LastPrimaryTurn{
+		ConversationID: "b", UpdatedTs: base + 8000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.buildIslandSnapshot(t.Context(), "", true); got.ActiveConversationID != "b" {
+		t.Fatalf("genuine follow-up via KeyLastPrimaryTurn did not win without tick: %q", got.ActiveConversationID)
+	}
+}

@@ -471,6 +471,10 @@ func KeyKeepaliveConv(c identity.ConvID) MetaKey[KeepaliveConvState] {
 	return jsonOf[KeepaliveConvState]("cache:ttl_keepalive_state:" + string(c))
 }
 
+func KeyKeepaliveSentTs(c identity.ConvID) MetaKey[int64] {
+	return int64Str("cache:ttl_keepalive_sent_ts:" + string(c))
+}
+
 func KeyKeepaliveGlobalMax() MetaKey[int64] {
 	return int64Str("cache:ttl_keepalive_global_max_count")
 }
@@ -657,6 +661,7 @@ var convScopedExact = []func(identity.ConvID) string{
 	func(c identity.ConvID) string { return "ctx_tx_stat:" + string(c) },
 	func(c identity.ConvID) string { return "session_workspace:" + string(c) },
 	func(c identity.ConvID) string { return "watchdog_lease:" + string(c) },
+	func(c identity.ConvID) string { return "cache:ttl_keepalive_sent_ts:" + string(c) },
 	func(c identity.ConvID) string { return "memory_distill_fp:" + string(c) },
 	func(c identity.ConvID) string { return "memory_archived:" + string(c) },
 }

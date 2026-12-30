@@ -94,8 +94,11 @@ func (s *Service) followedIslandConversation(sessions []watchdog.SessionStatus, 
 	db := s.deps.DB
 	if db != nil {
 		if pt, ok, _ := store.GetMeta(db.Q, store.KeyLastPrimaryTurn()); ok && pt.UpdatedTs > ts {
-			if _, primary := s.islandPrimary(identity.ConvID(pt.ConversationID), byID); primary {
-				best, ts = identity.ConvID(pt.ConversationID), pt.UpdatedTs
+			ptID := identity.ConvID(pt.ConversationID)
+			if !f.views.IsSideQuestion(ptID) {
+				if _, primary := s.islandPrimary(ptID, byID); primary {
+					best, ts = ptID, pt.UpdatedTs
+				}
 			}
 		}
 	}
@@ -105,7 +108,7 @@ func (s *Service) followedIslandConversation(sessions []watchdog.SessionStatus, 
 		if best != "" && st.UpdatedTs <= ts {
 			break
 		}
-		if st.IsSubagent || st.Subphase == "stale_cleanup" || st.Subphase == "disabled" {
+		if st.IsSubagent || st.Subphase == "stale_cleanup" || st.Subphase == "disabled" || f.views.IsSideQuestion(st.ConversationID) {
 			continue
 		}
 		l, primary := s.islandPrimary(st.ConversationID, byID)

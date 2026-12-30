@@ -343,31 +343,40 @@ const idleNoticePreamble = "The following is a <SYSTEM_MESSAGE> not actually sen
 
 var (
 	reIdleHeader      = lazyre.New(`^\[Message\]\s+timestamp=\S+\s+sender=system\s+(?:priority=\S+\s+)?content=`)
+	reSystemMsgHeader = lazyre.New(`^\[Message\]\s+timestamp=\S+\s+sender=\S+\s+(?:priority=\S+\s+)?content=`)
 	reIdleNotice      = lazyre.New(`^\[Notice\]\s+The conversation has been idle for (\d+)m with background tasks or subagents still running\.(?: You can check their status or stop anything that is stuck or no longer needed\.)?$`)
 	reUUID            = lazyre.New(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 	reKeepalivePrompt = lazyre.New(`(?i)\[agy-dart TTL(?:保活| Keepalive)(?:\s|\])|^Keepalive ping\s*\(ignore;\s*reply with a single dot\)\.?$`)
 )
 
+func stripSystemMessageEnvelope(text string) string {
+	body := strings.TrimSpace(text)
+	if body == "" {
+		return ""
+	}
+	if strings.HasPrefix(body, idleNoticePreamble) {
+		body = strings.TrimSpace(strings.TrimPrefix(body, idleNoticePreamble))
+	}
+	if strings.HasPrefix(body, "<SYSTEM_MESSAGE>") && strings.HasSuffix(body, "</SYSTEM_MESSAGE>") {
+		body = strings.TrimSpace(body[len("<SYSTEM_MESSAGE>") : len(body)-len("</SYSTEM_MESSAGE>")])
+	}
+	return strings.TrimSpace(reSystemMsgHeader.ReplaceAllString(body, ""))
+}
+
 // IsKeepalivePrompt reports whether text matches an agy-dart Node or Go TTL keepalive prompt.
 func IsKeepalivePrompt(text string) bool {
-	body := strings.TrimSpace(UnwrapUserRequestText(text))
+	body := stripSystemMessageEnvelope(UnwrapUserRequestText(text))
 	if body == "" {
 		return false
 	}
 	return reKeepalivePrompt.MatchString(body)
 }
 
-// DetectKeepaliveTurn mirrors hooks/pre-invocation.mjs keepalive detection across lastUserInput
-// and trailing transcript steps after the last PLANNER_RESPONSE.
-func DetectKeepaliveTurn(steps []json.RawMessage, lastUserInput string) bool {
-	if IsKeepalivePrompt(lastUserInput) {
-		return true
-	}
-	if len(steps) == 0 {
-		return false
-	}
-	matchedKeepalive := false
-	sawUserStep := false
+// ClassifyTrailingTurn inspects lastUserInput and trailing non-worker steps
+// after the last PLANNER_RESPONSE in a single pass.
+func ClassifyTrailingTurn(steps []json.RawMessage, lastUserInput string) (isKeepalive, sawUserInput, sawSystemMessage bool) {
+	directKeepalive := IsKeepalivePrompt(lastUserInput)
+	matchedKeepalive := directKeepalive
 	for i := len(steps) - 1; i >= 0; i-- {
 		var st map[string]any
 		if json.Unmarshal(steps[i], &st) != nil || st == nil || IsContextWorker(st) {
@@ -390,10 +399,20 @@ func DetectKeepaliveTurn(steps []json.RawMessage, lastUserInput string) bool {
 		if IsKeepalivePrompt(txt) {
 			matchedKeepalive = true
 		} else if t == "USER_INPUT" {
-			sawUserStep = true
+			sawUserInput = true
+		} else {
+			sawSystemMessage = true
 		}
 	}
-	return matchedKeepalive && !sawUserStep
+	isKeepalive = directKeepalive || (matchedKeepalive && !sawUserInput)
+	return isKeepalive, sawUserInput, sawSystemMessage
+}
+
+// DetectKeepaliveTurn mirrors hooks/pre-invocation.mjs keepalive detection across lastUserInput
+// and trailing transcript steps after the last PLANNER_RESPONSE.
+func DetectKeepaliveTurn(steps []json.RawMessage, lastUserInput string) bool {
+	isKeepalive, _, _ := ClassifyTrailingTurn(steps, lastUserInput)
+	return isKeepalive
 }
 
 func isUIOnlySystemStep(st map[string]any) bool {

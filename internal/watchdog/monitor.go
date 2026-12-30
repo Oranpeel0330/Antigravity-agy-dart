@@ -1156,16 +1156,30 @@ func (m *Monitor) applyKeepalive(ctx context.Context, a fireKeepalive, nowWall i
 		return errors.New("watchdog: keepalive deferred because conversation identity is unavailable")
 	}
 
-	if !a.Manual && m.deps.DB != nil {
-		cur, ok, err := store.GetMeta(m.deps.DB.Q, store.KeyWatchdogLease(a.Conv))
-		if err != nil || !ok || cur.Phase != lease.Idle || cur.Subphase != "stopped" || cur.IsSubagent ||
-			keepalive.ComputeTiming(cur, a.EffectiveTTLSec, nowWall).IdleAnchorTs != a.Anchor {
+	if m.deps.DB != nil {
+		if err := m.deps.DB.Update(ctx, func(tx *store.Tx) error {
+			if !a.Manual {
+				cur, ok, err := store.GetMeta(tx.Q, store.KeyWatchdogLease(a.Conv))
+				if err != nil || !ok || cur.Phase != lease.Idle || cur.Subphase != "stopped" || cur.IsSubagent ||
+					keepalive.ComputeTiming(cur, a.EffectiveTTLSec, nowWall).IdleAnchorTs != a.Anchor {
+					return errors.New("watchdog: keepalive aborted because lease changed before send")
+				}
+			}
+			return store.SetMeta(tx.Q, store.KeyKeepaliveSentTs(a.Conv), nowWall)
+		}); err != nil {
 			rollback(false)
-			return errors.New("watchdog: keepalive aborted because lease changed before send")
+			return err
 		}
 	}
 
 	if err := m.deps.Host.Send(ctx, a.Conv, keepalivePingPrompt, hostapi.SendOptions{ProjectID: meta.ProjectID}); err != nil {
+		if m.deps.DB != nil {
+			delCtx, cancelDel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = m.deps.DB.Update(delCtx, func(tx *store.Tx) error {
+				return store.DelMeta(tx.Q, store.KeyKeepaliveSentTs(a.Conv))
+			})
+			cancelDel()
+		}
 		if m.deps.Log != nil {
 			m.deps.Log.Err("watchdog.keepaliveSend", err)
 		}

@@ -48,3 +48,29 @@ func TestInspectLatestTurnCompactionAfterLastPlanner(t *testing.T) {
 		t.Fatalf("subsequent planner turn must clear post-compact flags, got %+v", r4)
 	}
 }
+
+func TestClassifyTrailingTurnWrappedKeepaliveAndSystemWakeup(t *testing.T) {
+	wrappedSystem := idleNoticePreamble + "\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-30T19:19:12Z sender=agentapi priority=MESSAGE_PRIORITY_HIGH content=Keepalive ping (ignore; reply with a single dot).\n</SYSTEM_MESSAGE>"
+	if !IsKeepalivePrompt(wrappedSystem) {
+		t.Fatalf("expected wrapped SYSTEM_MESSAGE keepalive ping to match")
+	}
+	if IsKeepalivePrompt("Please mention Keepalive ping (ignore; reply with a single dot). in docs") {
+		t.Fatalf("ordinary prose must not match IsKeepalivePrompt")
+	}
+
+	planner := json.RawMessage(`{"type":"PLANNER_RESPONSE","content":"done"}`)
+	kaStep, _ := json.Marshal(map[string]any{"type": "SYSTEM_MESSAGE", "content": wrappedSystem})
+	if ka, sawUser, sawSys := ClassifyTrailingTurn([]json.RawMessage{planner, kaStep}, "old prompt"); !ka || sawUser || sawSys {
+		t.Fatalf("wrapped keepalive step = (%v,%v,%v), want (true,false,false)", ka, sawUser, sawSys)
+	}
+
+	userStep := json.RawMessage(`{"type":"USER_INPUT","content":"real follow-up"}`)
+	if ka, sawUser, _ := ClassifyTrailingTurn([]json.RawMessage{planner, kaStep, userStep}, "real follow-up"); ka || !sawUser {
+		t.Fatalf("real user input alongside keepalive = (%v,%v), want (false,true)", ka, sawUser)
+	}
+
+	bgStep := json.RawMessage(`{"type":"SYSTEM_MESSAGE","content":"[Message] timestamp=2026-12-30T19:20:00Z sender=worker-1 content=finished"}`)
+	if ka, sawUser, sawSys := ClassifyTrailingTurn([]json.RawMessage{planner, bgStep}, "old prompt"); ka || sawUser || !sawSys {
+		t.Fatalf("background system wakeup = (%v,%v,%v), want (false,false,true)", ka, sawUser, sawSys)
+	}
+}

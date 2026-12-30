@@ -147,11 +147,14 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 			})
 		}
 	}
-	isKeepaliveTurn := false
+	isMidTurnContinuation := c.Turn.HasInvocationNum && c.Turn.InvocationNum >= 1
+	isPrimaryConv := c.ID.Role == identity.Primary &&
+		!convID.IsDefaultOrEmpty() &&
+		!strings.HasPrefix(strings.ToLower(string(convID)), "workspace:")
+	var isKeepaliveTurn, sawUserInput, sawSystemMessage bool
 	if c.ID.Role == identity.Primary && convID != "default" {
-		isKeepaliveTurn = transcript.DetectKeepaliveTurn(tail.Steps, c.Turn.LastUserInput)
+		isKeepaliveTurn, sawUserInput, sawSystemMessage = transcript.ClassifyTrailingTurn(tail.Steps, c.Turn.LastUserInput)
 	}
-	isCompactCmd := !isKeepaliveTurn && transcript.IsSlashCompactText(c.Turn.LastUserInput)
 	compactedAfterLastPlanner := transcript.InspectLatestTurn(tail.Steps).HasCompactionAfterLastPlanner
 	tailTokens, tailModel := tail.Usage.ContextTokens, tail.Model
 	if c.ID.Role == identity.Primary {
@@ -171,7 +174,39 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 		watchdogPath = watchdogTranscriptPath(rt.Env, convID, txPath)
 	}
 	alertModel := modelName
+	isSlashCompact := transcript.IsSlashCompactText(c.Turn.LastUserInput)
+	baseKeepaliveTurn := isKeepaliveTurn
+	syntheticTurn := baseKeepaliveTurn
+	isCompactCmd := !syntheticTurn && isSlashCompact
 	_ = db.Update(rt.Ctx, func(tx *store.Tx) error {
+		kaTurn := baseKeepaliveTurn
+		bgWakeup := false
+		var oldLease lease.Lease
+		loadedOldLease := false
+		if c.ID.Role == identity.Primary && convID != "default" && !isMidTurnContinuation {
+			if l, ok, err := store.GetMeta(tx.Q, store.KeyWatchdogLease(convID)); err == nil && ok {
+				oldLease = l
+			} else {
+				oldLease = lease.Lease{V: 1, ConversationID: convID}
+			}
+			loadedOldLease = true
+			isStaleCarryOver := strings.TrimSpace(c.Turn.LastUserInput) == "" ||
+				lease.SameUserInput(c.Turn.LastUserInput, oldLease.LastUserInput)
+			if sentTs, ok, err := store.GetMeta(tx.Q, store.KeyKeepaliveSentTs(convID)); err == nil && ok {
+				_ = store.DelMeta(tx.Q, store.KeyKeepaliveSentTs(convID))
+				age := nowMs - sentTs
+				if !kaTurn && !sawUserInput && isStaleCarryOver && age >= 0 && age <= 90_000 {
+					kaTurn = true
+				}
+			}
+			if !kaTurn && !sawUserInput && isStaleCarryOver && (sawSystemMessage || oldLease.Subphase == "stopped_bg_pending") {
+				bgWakeup = true
+			}
+		}
+		isKeepaliveTurn = kaTurn
+		syntheticTurn = kaTurn || bgWakeup
+		isCompactCmd = !syntheticTurn && isSlashCompact
+
 		if !isKeepaliveTurn {
 			_, _ = store.BumpTurnSeq(tx, convID)
 			if ctxTokens > 0 {
@@ -194,8 +229,24 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 				})
 			}
 		}
+		if isPrimaryConv && !isMidTurnContinuation && !syntheticTurn {
+			wt := string(c.Cwd)
+			if wt == "" {
+				wt = oldLease.Cwd
+			}
+			if wt == "" {
+				if sw, ok, err := store.GetMeta(tx.Q, store.KeySessionWorkspace(convID)); err == nil && ok {
+					wt = sw.Dir()
+				}
+			}
+			_ = store.SetMeta(tx.Q, store.KeyLastPrimaryTurn(), store.LastPrimaryTurn{
+				ConversationID: string(convID),
+				Worktree:       wt,
+				UpdatedTs:      nowMs,
+			})
+		}
 		if rt.Config.StallWatchdog && convID != "default" {
-			_ = store.UpdateLease(tx, convID, func(old lease.Lease) (lease.Lease, bool) {
+			applyLease := func(old lease.Lease) (lease.Lease, bool) {
 				var invPtr, stepPtr *int
 				if c.Turn.HasInvocationNum {
 					v := c.Turn.InvocationNum
@@ -226,7 +277,7 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 					InitialSteps:   stepPtr,
 					UserInput:      c.Turn.LastUserInput,
 					IsCompactCmd:   isCompactCmd,
-					Synthetic:      isKeepaliveTurn,
+					Synthetic:      syntheticTurn,
 					Subphase:       subphase,
 					Model:          effModel,
 					ContextTokens:  int(ctxTokens),
@@ -243,7 +294,20 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 					next.TranscriptPath = watchdogPath
 				}
 				return next, changed
-			})
+			}
+			if loadedOldLease {
+				if oldLease.ConversationID == "" {
+					oldLease.ConversationID = convID
+				}
+				if oldLease.V == 0 {
+					oldLease.V = 1
+				}
+				if next, changed := applyLease(oldLease); changed {
+					_ = store.SetMeta(tx.Q, store.KeyWatchdogLease(convID), next)
+				}
+			} else {
+				_ = store.UpdateLease(tx, convID, applyLease)
+			}
 		}
 		return nil
 	})
@@ -276,13 +340,9 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 			return store.SetMeta(tx.Q, invKey, hist.encode())
 		})
 
-		isMidTurnContinuation := c.Turn.HasInvocationNum && c.Turn.InvocationNum >= 1
 		isValidAnchorInvocation := !c.Turn.HasInvocationNum || c.Turn.InvocationNum >= 0
 		isPendingSlashCompact := !isMidTurnContinuation && isCompactCmd
-		isPrimaryConv := c.ID.Role == identity.Primary &&
-			!convID.IsDefaultOrEmpty() &&
-			!strings.HasPrefix(strings.ToLower(string(convID)), "workspace:")
-		if rt.Config.PostCompactAutoInject && isValidAnchorInvocation && isPrimaryConv && !isKeepaliveTurn && !isPendingSlashCompact {
+		if rt.Config.PostCompactAutoInject && isValidAnchorInvocation && isPrimaryConv && !syntheticTurn && !isPendingSlashCompact {
 			anchorKey := store.KeyCompactAnchorInjected(convID)
 			alreadyDone := false
 			if rawPrev, hasPrev, err := store.GetMeta(db.Q, anchorKey); err == nil && hasPrev {
