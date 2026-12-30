@@ -249,6 +249,27 @@ func TestSearchSnippetExpansionReverseAndLegacyOmit(t *testing.T) {
 	if hit.StartLine != 1 || hit.EndLine < 4 || hit.Context != "func BigMethod" {
 		t.Fatalf("expected chunk_meta populated on Hit, got %+v", hit)
 	}
+	// Ignore unsearchable punctuation and map case-folded offsets back to the original.
+	terms := prepareSnippetTerms([]string{"--", "targetdiagnostic"})
+	for _, pad := range []string{"K", "Ⱥ", "--"} {
+		line := strings.Repeat(pad, 1200) + " targetdiagnostic"
+		snippet, truncated := extractMatchCenteredSnippet(line, terms, SnippetMaxBytes)
+		if !truncated || len(snippet) > SnippetMaxBytes || !strings.Contains(snippet, "targetdiagnostic") {
+			t.Errorf("snippet after %q prefix lost the matching term or exceeded budget (%d bytes)", pad, len(snippet))
+		}
+	}
+	// Porter can select a different spelling from the one in the query.
+	_, err = db.IndexContent(IndexInput{
+		SessionID: "sess-snip", Worktree: "/repo", Kind: "file", Label: "result.log",
+		Content: strings.Repeat("\x1f", 2700) + "tests completed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stemmed, err := db.Search(SearchQuery{SessionID: "sess-snip", Queries: []string{"testing"}})
+	if err != nil || len(stemmed.Hits) != 1 || !strings.Contains(stemmed.Hits[0].Snippet, "tests completed") {
+		t.Fatalf("lost the stemmed match in the excerpt: hits=%d err=%v", len(stemmed.Hits), err)
+	}
 
 	// 2. Legacy Node-style chunk without chunk_meta omits startLine/endLine/context cleanly.
 	now := time.Now().UnixMilli()
@@ -259,15 +280,18 @@ func TestSearchSnippetExpansionReverseAndLegacyOmit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Legacy indexes may assign the same rowid to chunks from different sources.
 	_, err = db.raw.Exec(
-		"INSERT INTO chunks(source_id, session_id, worktree, agent, ord, body, title) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		`INSERT INTO chunks(rowid, source_id, session_id, worktree, agent, ord, body, title) VALUES
+		 (101, 'other', 'other', '/other', 'node', 0, 'other payload', 'Other Doc'),
+		 (102, ?, ?, ?, ?, ?, ?, ?)`,
 		"node-legacy-1", "sess-legacy", "/repo", "node", 0, "legacy_node_payload_marker", "Legacy Doc",
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = db.raw.Exec(
-		"INSERT INTO chunks_tri(source_id, session_id, ord, body) VALUES (?, ?, ?, ?)",
+		"INSERT INTO chunks_tri(rowid, source_id, session_id, ord, body) VALUES (101, ?, ?, ?, ?)",
 		"node-legacy-1", "sess-legacy", 0, "legacy_node_payload_marker",
 	)
 	if err != nil {
@@ -284,6 +308,11 @@ func TestSearchSnippetExpansionReverseAndLegacyOmit(t *testing.T) {
 	rawJSON, _ := json.Marshal(legRes.Hits[0])
 	if strings.Contains(string(rawJSON), "startLine") || strings.Contains(string(rawJSON), "endLine") || strings.Contains(string(rawJSON), "context") {
 		t.Fatalf("expected legacy chunk Hit to omit startLine/endLine/context, got %s", string(rawJSON))
+	}
+	tri, err := db.Search(SearchQuery{Queries: []string{"gacy_node_pay"}, SessionID: "sess-legacy", Reverse: true})
+	if err != nil || len(tri.Hits) != 1 || tri.Hits[0].Matches != 1 || tri.Hits[0].Title != "Legacy Doc" ||
+		!strings.Contains(tri.Hits[0].Snippet, "legacy_node_payload_marker") {
+		t.Fatalf("legacy trigram-only hit with mismatched rowids=%+v err=%v", tri, err)
 	}
 
 	// 3. Reverse chronological/document order for logs.

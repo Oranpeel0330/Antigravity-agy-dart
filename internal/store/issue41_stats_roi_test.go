@@ -1,12 +1,25 @@
 package store
 
 import (
+	"database/sql"
 	"strings"
 	"testing"
 	"time"
 
 	"agy-dart/internal/identity"
 )
+
+type eventQueryCounter struct {
+	queryExecer
+	reads int
+}
+
+func (c *eventQueryCounter) Query(query string, args ...any) (*sql.Rows, error) {
+	if strings.Contains(query, "FROM events") {
+		c.reads++
+	}
+	return c.queryExecer.Query(query, args...)
+}
 
 func TestIssue41StatsAndROICapHistoricalReadEventsOnly(t *testing.T) {
 	db := openTestDB(t)
@@ -38,9 +51,15 @@ func TestIssue41StatsAndROICapHistoricalReadEventsOnly(t *testing.T) {
 	)
 
 	for _, target := range []identity.SessionID{sess, "all", "lifetime"} {
-		st, err := db.Stats(target, 0)
+		counter := &eventQueryCounter{queryExecer: db.qe}
+		q := db.Q
+		q.qe = counter
+		st, roi, err := q.StatsAndFeatureROI(target, 0)
 		if err != nil {
-			t.Fatalf("Stats(%q): %v", target, err)
+			t.Fatalf("StatsAndFeatureROI(%q): %v", target, err)
+		}
+		if counter.reads != 1 {
+			t.Fatalf("summary and feature totals must share one event scan for %q, got %d", target, counter.reads)
 		}
 		if st.Calls != wantCalls || st.TotalRawBytes != wantRawBytes || st.TotalReturnedBytes != wantRetBytes || st.KeptOutBytes != wantKept {
 			t.Fatalf("Stats(%q) got calls=%d raw=%d ret=%d kept=%d, want %d %d %d %d",
@@ -54,10 +73,6 @@ func TestIssue41StatsAndROICapHistoricalReadEventsOnly(t *testing.T) {
 			t.Fatalf("Stats(%q) CLIFilterSavedBytes=%d, want %d", target, st.Breakdown.CLIFilterSavedBytes, 200000-500)
 		}
 
-		roi, err := db.FeatureROI(target, 0)
-		if err != nil {
-			t.Fatalf("FeatureROI(%q): %v", target, err)
-		}
 		if got := roi.Features["large_file_guard"]; got.Calls != 1 || got.SavedBytes != 0 {
 			t.Fatalf("ROI(%q) large_file_guard=%+v", target, got)
 		}
@@ -107,6 +122,10 @@ func TestIssue41FastReadAndFastEditCountedInFastTools(t *testing.T) {
 	ft := roi.Features["fast_tools"]
 	if ft.Calls != 5 || ft.SavedBytes != wantSaved {
 		t.Fatalf("ROI fast_tools=%+v, want calls=5 saved=%d", ft, wantSaved)
+	}
+	net, err := db.NetROI(sess, 0, 0)
+	if err != nil || net.HonestTokensSaved != wantSaved/4 {
+		t.Fatalf("NetROI saved=%d, want %d tokens after all five replies, err=%v", net.HonestTokensSaved, wantSaved/4, err)
 	}
 }
 
@@ -247,6 +266,23 @@ func TestIssue41NetROIHighActiveRecommendsFastEager(t *testing.T) {
 	if rep.RecommendedToolLoading != "fast-eager" || rep.Recommendation == "" {
 		t.Fatalf("expected fast-eager recommendation, got %+v", rep)
 	}
+
+	// Later reads can outweigh a filter's savings without undoing its trigger.
+	for _, sid := range []identity.SessionID{"hot-a", "hot-b", "hot-c"} {
+		if _, err := db.RecordEvent(Event{SessionID: sid, Kind: "fast_slice", Tool: "read_slices", ReturnedBytes: 20000}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const netTokens = (6*(20000-400) - 3*20000) / 4
+	for _, tc := range []struct {
+		target           identity.SessionID
+		saved, breakEven int64
+	}{{"hot-a", 0, 0}, {"all", netTokens, 3}, {"app", netTokens, 3}} {
+		rep, err := db.NetROI(tc.target, 1, 0)
+		if err != nil || rep.ZeroTriggerSessions != 0 || rep.HonestTokensSaved != tc.saved || rep.BreakEvenSessions != tc.breakEven || rep.RecommendedToolLoading != "fast-eager" {
+			t.Errorf("NetROI(%q) should retain all triggers and charge reads, got %+v, err=%v", tc.target, rep, err)
+		}
+	}
 }
 
 func TestIssue41NetROIWithOptionsToolLoadingRates(t *testing.T) {
@@ -342,9 +378,15 @@ func TestIssue41NetROIAppWindowIncludesZeroTriggerMeta(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rep, err := db.NetROIWithOptions("app", sinceTs, NetROIOptions{CurrentToolLoading: "fast-eager"})
+	counter := &eventQueryCounter{queryExecer: db.qe}
+	q := db.Q
+	q.qe = counter
+	rep, err := q.NetROIWithOptions("app", sinceTs, NetROIOptions{CurrentToolLoading: "fast-eager"})
 	if err != nil {
 		t.Fatalf("NetROIWithOptions(app): %v", err)
+	}
+	if counter.reads != 1 {
+		t.Fatalf("tracked and active sessions must share one event scan, got %d", counter.reads)
 	}
 	if rep.TrackedSessions != 4 || rep.ActiveSessions != 1 || rep.ZeroTriggerSessions != 3 {
 		t.Fatalf("expected 4 tracked (3 meta + 1 event), 1 active, 3 zero-trigger; got %+v", rep)

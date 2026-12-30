@@ -3,7 +3,6 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -158,6 +157,18 @@ func (q Q) NetROI(sess identity.SessionID, sinceTs int64, standingTaxPerSession 
 	})
 }
 
+// Follow outputLedger's comparable streams and delivered replies. NetROI also
+// credits guarded reads up to the host cutoff. Keep signed costs until summed.
+var netSavedBytesSQL = fmt.Sprintf(`CASE
+	WHEN output_bytes IS NULL OR key = 'dedup_bypass' THEN 0
+	WHEN kind IN ('execution', 'batch', 'cli_filter', 'fast_search', 'fast_check')
+		THEN sandbox_bytes - output_bytes
+	WHEN kind IN ('index', 'retrieval', 'fast_slice', 'fast_read', 'fast_edit')
+		THEN -output_bytes
+	WHEN tool IN ('read_file', 'view_file') AND kind IN ('interception', 'dedup')
+		THEN MAX(0, MIN(%d, MAX(sandbox_bytes, bytes)) - output_bytes)
+	ELSE 0 END`, DefaultCutoffBytes)
+
 func (q Q) NetROIWithOptions(sess identity.SessionID, sinceTs int64, opts NetROIOptions) (NetROIReport, error) {
 	sid := normSessionID(sess)
 	isAll := sid == "all" || sid == "lifetime"
@@ -172,199 +183,119 @@ func (q Q) NetROIWithOptions(sess identity.SessionID, sinceTs int64, opts NetROI
 		lazyTax = standingTaxPerSession
 	}
 
-	var sinceFloor string
-	if isApp {
-		sinceFloor = sinceFloorISO(sinceTs)
-	}
-
-	metaPrefixes := []string{"conv_turn_seq:", "watchdog_lease:", "session_workspace:"}
-	var trackedSessions int64
-	switch {
-	case isAll:
-		tracked := make(map[string]struct{})
-		evRows, err := q.qe.Query("SELECT DISTINCT session_id FROM events")
-		if err != nil {
-			return NetROIReport{}, err
+	var trackedSessions, activeSessions, breakEvenSessions, totalHonestSavedBytes int64
+	// A later cost can offset the savings but cannot undo an earlier trigger.
+	type savings struct{ net, peak int64 }
+	addSavings := func(s savings) {
+		if s.peak > 0 {
+			activeSessions++
 		}
-		for evRows.Next() {
-			var id string
-			if sErr := evRows.Scan(&id); sErr != nil {
-				_ = evRows.Close()
-				return NetROIReport{}, sErr
-			}
-			id = strings.TrimSpace(id)
-			if id != "" && id != "default" {
-				tracked[id] = struct{}{}
-			}
-		}
-		if rErr := evRows.Err(); rErr != nil {
-			_ = evRows.Close()
-			return NetROIReport{}, rErr
-		}
-		_ = evRows.Close()
-
-		for _, prefix := range metaPrefixes {
-			upper := prefix[:len(prefix)-1] + ";"
-			mRows, err := q.qe.Query("SELECT key FROM meta WHERE key >= ? AND key < ?", prefix, upper)
-			if err != nil {
-				return NetROIReport{}, err
-			}
-			for mRows.Next() {
-				var k string
-				if sErr := mRows.Scan(&k); sErr != nil {
-					_ = mRows.Close()
-					return NetROIReport{}, sErr
-				}
-				id := strings.TrimSpace(strings.TrimPrefix(k, prefix))
-				if id != "" && id != "default" {
-					tracked[id] = struct{}{}
-				}
-			}
-			if rErr := mRows.Err(); rErr != nil {
-				_ = mRows.Close()
-				return NetROIReport{}, rErr
-			}
-			_ = mRows.Close()
-		}
-		trackedSessions = int64(len(tracked))
-
-	case isApp:
-		evRows, err := q.qe.Query("SELECT session_id, created_at FROM events WHERE created_at >= ?", sinceFloor)
-		if err != nil {
-			return NetROIReport{}, err
-		}
-		tracked := make(map[string]struct{})
-		for evRows.Next() {
-			var id, createdAt string
-			if sErr := evRows.Scan(&id, &createdAt); sErr != nil {
-				_ = evRows.Close()
-				return NetROIReport{}, sErr
-			}
-			if !createdAtOnOrAfter(createdAt, sinceTs) {
-				continue
-			}
-			id = strings.TrimSpace(id)
-			if id != "" && id != "default" {
-				tracked[id] = struct{}{}
-			}
-		}
-		if rErr := evRows.Err(); rErr != nil {
-			_ = evRows.Close()
-			return NetROIReport{}, rErr
-		}
-		_ = evRows.Close()
-
-		for _, prefix := range metaPrefixes {
-			upper := prefix[:len(prefix)-1] + ";"
-			mRows, err := q.qe.Query("SELECT key, value FROM meta WHERE key >= ? AND key < ?", prefix, upper)
-			if err != nil {
-				return NetROIReport{}, err
-			}
-			for mRows.Next() {
-				var k, v string
-				if sErr := mRows.Scan(&k, &v); sErr != nil {
-					_ = mRows.Close()
-					return NetROIReport{}, sErr
-				}
-				ts, ok := parseMetaTimestampMs(v)
-				if !ok || ts < sinceTs {
-					continue
-				}
-				id := strings.TrimSpace(strings.TrimPrefix(k, prefix))
-				if id != "" && id != "default" {
-					tracked[id] = struct{}{}
-				}
-			}
-			if rErr := mRows.Err(); rErr != nil {
-				_ = mRows.Close()
-				return NetROIReport{}, rErr
-			}
-			_ = mRows.Close()
-		}
-		trackedSessions = int64(len(tracked))
-
-	default:
-		var exists int
-		err := q.qe.QueryRow(
-			`SELECT 1 WHERE EXISTS (SELECT 1 FROM events WHERE session_id = ?)
-			 OR EXISTS (SELECT 1 FROM meta WHERE key IN (?, ?, ?))`,
-			sid, "conv_turn_seq:"+sid, "watchdog_lease:"+sid, "session_workspace:"+sid,
-		).Scan(&exists)
-		if err == nil && exists == 1 {
-			trackedSessions = 1
-		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return NetROIReport{}, err
+		totalHonestSavedBytes += s.net
+		if int64(math.Round(float64(s.net)/4.0)) >= standingTaxPerSession {
+			breakEvenSessions++
 		}
 	}
 
-	var activeSessions, breakEvenSessions, totalHonestSavedBytes int64
-	if isApp {
-		aRows, aErr := q.qe.Query(
-			fmt.Sprintf("SELECT TRIM(session_id), %s, created_at FROM events WHERE COALESCE(key, '') != 'dedup_bypass' AND created_at >= ? AND TRIM(session_id) != '' AND TRIM(session_id) != 'default'", effectiveSavedBytesSQL),
-			sinceFloor,
-		)
-		if aErr != nil {
-			return NetROIReport{}, aErr
+	// Derive both counts from one event scan, even during concurrent writes.
+	// Index order lets SQLite stream the per-event calculation to SUM and MAX.
+	if !isAll && !isApp {
+		var s savings
+		err := q.qe.QueryRow(`
+			SELECT COUNT(*) > 0 OR EXISTS (SELECT 1 FROM meta WHERE key IN (?, ?, ?)),
+			       COALESCE(SUM(saved), 0), COALESCE(MAX(saved), 0)
+			FROM (SELECT `+netSavedBytesSQL+` AS saved FROM events WHERE session_id = ? ORDER BY session_id)`,
+			"conv_turn_seq:"+sid, "watchdog_lease:"+sid, "session_workspace:"+sid, sid,
+		).Scan(&trackedSessions, &s.net, &s.peak)
+		if err != nil {
+			return NetROIReport{}, err
 		}
-		defer aRows.Close()
-		perSession := make(map[string]int64)
-		for aRows.Next() {
-			var rowSID, createdAt string
-			var savedBytes int64
-			if sErr := aRows.Scan(&rowSID, &savedBytes, &createdAt); sErr != nil {
-				return NetROIReport{}, sErr
-			}
-			if !createdAtOnOrAfter(createdAt, sinceTs) {
-				continue
-			}
-			perSession[rowSID] += savedBytes
-		}
-		if rErr := aRows.Err(); rErr != nil {
-			return NetROIReport{}, rErr
-		}
-		for _, savedBytes := range perSession {
-			if savedBytes > 0 {
-				activeSessions++
-			}
-			totalHonestSavedBytes += savedBytes
-			if int64(math.Round(float64(savedBytes)/4.0)) >= standingTaxPerSession {
-				breakEvenSessions++
-			}
-		}
+		addSavings(s)
 	} else {
+		tracked := make(map[string]struct{})
+		track := func(id string) {
+			id = strings.TrimSpace(id)
+			if id != "" && id != "default" {
+				tracked[id] = struct{}{}
+			}
+		}
+
 		var rows *sql.Rows
 		var err error
-		savedBase := fmt.Sprintf(
-			"SELECT session_id, COALESCE(SUM(%s), 0) FROM events WHERE COALESCE(key, '') != 'dedup_bypass'",
-			effectiveSavedBytesSQL,
-		)
-		if isAll {
-			rows, err = q.qe.Query(savedBase + " AND TRIM(session_id) != '' AND TRIM(session_id) != 'default' GROUP BY TRIM(session_id)")
+		var bySession map[string]savings
+		const eligible = "TRIM(session_id) NOT IN ('', 'default')"
+		if isApp {
+			bySession = make(map[string]savings)
+			rows, err = q.qe.Query("SELECT TRIM(session_id), "+netSavedBytesSQL+", 0, created_at FROM events WHERE created_at >= ? AND "+eligible, sinceFloorISO(sinceTs))
 		} else {
-			rows, err = q.qe.Query(savedBase+" AND session_id = ? GROUP BY session_id", sid)
+			// Use the session index first, then merge IDs differing only by spaces.
+			rows, err = q.qe.Query(`
+				SELECT id, SUM(net), MAX(peak), '' FROM (
+					SELECT TRIM(session_id) AS id, SUM(saved) AS net, MAX(saved) AS peak
+					FROM (SELECT session_id, ` + netSavedBytesSQL + ` AS saved FROM events WHERE ` + eligible + ` ORDER BY session_id)
+					GROUP BY session_id
+				) GROUP BY id`)
 		}
 		if err != nil {
 			return NetROIReport{}, err
 		}
-		defer rows.Close()
-
+		var id, createdAt string
+		var s savings
 		for rows.Next() {
-			var rowSID string
-			var savedBytes int64
-			if sErr := rows.Scan(&rowSID, &savedBytes); sErr != nil {
-				return NetROIReport{}, sErr
+			if err := rows.Scan(&id, &s.net, &s.peak, &createdAt); err != nil {
+				_ = rows.Close()
+				return NetROIReport{}, err
 			}
-			if savedBytes > 0 {
-				activeSessions++
+			if isApp && !createdAtOnOrAfter(createdAt, sinceTs) {
+				continue
 			}
-			totalHonestSavedBytes += savedBytes
-			if int64(math.Round(float64(savedBytes)/4.0)) >= standingTaxPerSession {
-				breakEvenSessions++
+			if isApp {
+				total := bySession[id]
+				total.net += s.net
+				total.peak = max(total.peak, s.net)
+				bySession[id] = total
+			} else {
+				track(id)
+				addSavings(s)
 			}
 		}
-		if rErr := rows.Err(); rErr != nil {
-			return NetROIReport{}, rErr
+		if err := rows.Err(); err != nil {
+			return NetROIReport{}, err
 		}
+		for id, saved := range bySession {
+			track(id)
+			addSavings(saved)
+		}
+
+		// Lifetime queries only need keys and can use the covering index.
+		metaValue := "''"
+		if isApp {
+			metaValue = "value"
+		}
+		for _, prefix := range []string{"conv_turn_seq:", "watchdog_lease:", "session_workspace:"} {
+			upper := prefix[:len(prefix)-1] + ";"
+			rows, err := q.qe.Query("SELECT key, "+metaValue+" FROM meta WHERE key >= ? AND key < ?", prefix, upper)
+			if err != nil {
+				return NetROIReport{}, err
+			}
+			for rows.Next() {
+				var k, v string
+				if err := rows.Scan(&k, &v); err != nil {
+					_ = rows.Close()
+					return NetROIReport{}, err
+				}
+				if isApp {
+					ts, ok := parseMetaTimestampMs(v)
+					if !ok || ts < sinceTs {
+						continue
+					}
+				}
+				track(strings.TrimPrefix(k, prefix))
+			}
+			if err := rows.Err(); err != nil {
+				return NetROIReport{}, err
+			}
+		}
+		trackedSessions = int64(len(tracked))
 	}
 
 	zeroTriggerSessions := trackedSessions - activeSessions
@@ -376,7 +307,7 @@ func (q Q) NetROIWithOptions(sess identity.SessionID, sinceTs int64, opts NetROI
 		zeroTriggerPct = math.Round((float64(zeroTriggerSessions)/float64(trackedSessions))*1000) / 10
 	}
 	totalStandingTaxTokens := trackedSessions * standingTaxPerSession
-	honestTokensSaved := int64(math.Round(float64(totalHonestSavedBytes) / 4.0))
+	honestTokensSaved := int64(math.Round(float64(max(0, totalHonestSavedBytes)) / 4.0))
 	netTokensSingleTurn := honestTokensSaved - totalStandingTaxTokens
 
 	recToolLoading := currentMode

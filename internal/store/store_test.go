@@ -282,6 +282,20 @@ func TestReadsDedupDecayBypassSnapshotsAndGhost(t *testing.T) {
 		t.Fatalf("expected too_large rejection, got %+v err=%v", resBig, err)
 	}
 
+	body := strings.Repeat("锚点\n", 1024)
+	for _, snapshot := range []FileSnapshot{
+		{SessionID: sess, FilePath: fp, Content: "older full file", UpdatedTs: 1},
+		{SessionID: sess, FilePath: fp, StartLine: 5, EndLine: 40, Content: body, UpdatedTs: 2},
+	} {
+		if _, err := db.PutSnapshot(snapshot); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap, err := db.GetSnapshot(ReadKey{SessionID: sess, FilePath: fp, StartLine: 10, EndLine: 20}, 0)
+	if err != nil || snap == nil || snap.Content != body {
+		t.Fatalf("expected the complete latest covering snapshot, err=%v", err)
+	}
+
 	for i := 0; i < 5; i++ {
 		p := pathutil.Abs(filepath.Join(t.TempDir(), "f", string(rune('a'+i))+".go"))
 		res, err := db.PutSnapshot(FileSnapshot{

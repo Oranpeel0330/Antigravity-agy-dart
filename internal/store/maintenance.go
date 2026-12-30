@@ -137,14 +137,6 @@ type DoctorInfo struct {
 	Health        StorageHealth `json:"health"`
 }
 
-var (
-	effectiveRawBytesSQL = fmt.Sprintf(
-		"CASE WHEN tool IN ('read_file', 'view_file') AND kind IN ('interception', 'dedup') THEN MIN(%d, MAX(sandbox_bytes, bytes, returned_bytes)) ELSE MAX(sandbox_bytes, bytes, returned_bytes) END",
-		DefaultCutoffBytes,
-	)
-	effectiveSavedBytesSQL = fmt.Sprintf("MAX(0, (%s) - returned_bytes)", effectiveRawBytesSQL)
-)
-
 // Only paired output streams and pre-budget search results supply a baseline.
 // Index sizes and denied requests are volume indicators, never avoided output.
 var outputFeatures = map[string]string{
@@ -356,15 +348,33 @@ func (q Q) outputLedger(sess identity.SessionID, sinceTs int64) (ledgerResult, e
 	return res, nil
 }
 
-func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
-	sid := normSessionID(sess)
-	isAll := sid == "all" || sid == "lifetime"
-	isApp := sid == "app" && sinceTs > 0
+// StatsAndFeatureROI derives both views from the same event rows, even when
+// another session records a call while we read sources and ghost statistics.
+func (q Q) StatsAndFeatureROI(sess identity.SessionID, sinceTs int64) (DBStats, ROIReport, error) {
+	ledger, err := q.outputLedger(sess, sinceTs)
+	if err != nil {
+		return DBStats{}, ROIReport{}, err
+	}
+	stats, err := q.statsFromLedger(sess, sinceTs, ledger)
+	if err != nil {
+		return DBStats{}, ROIReport{}, err
+	}
+	roi, err := q.featureROIFromLedger(sess, sinceTs, ledger)
+	return stats, roi, err
+}
 
+func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
 	ledger, err := q.outputLedger(sess, sinceTs)
 	if err != nil {
 		return DBStats{}, err
 	}
+	return q.statsFromLedger(sess, sinceTs, ledger)
+}
+
+func (q Q) statsFromLedger(sess identity.SessionID, sinceTs int64, ledger ledgerResult) (DBStats, error) {
+	sid := normSessionID(sess)
+	isAll := sid == "all" || sid == "lifetime"
+	isApp := sid == "app" && sinceTs > 0
 
 	var sourcesCount, chunksCount int64
 	switch {
@@ -396,11 +406,11 @@ func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
 		}
 		_ = sRows.Close()
 	case isAll:
-		if err = q.qe.QueryRow("SELECT COUNT(*), COALESCE(SUM(chunk_count), 0) FROM sources").Scan(&sourcesCount, &chunksCount); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if err := q.qe.QueryRow("SELECT COUNT(*), COALESCE(SUM(chunk_count), 0) FROM sources").Scan(&sourcesCount, &chunksCount); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return DBStats{}, err
 		}
 	default:
-		if err = q.qe.QueryRow("SELECT COUNT(*), COALESCE(SUM(chunk_count), 0) FROM sources WHERE session_id = ?", sid).Scan(&sourcesCount, &chunksCount); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if err := q.qe.QueryRow("SELECT COUNT(*), COALESCE(SUM(chunk_count), 0) FROM sources WHERE session_id = ?", sid).Scan(&sourcesCount, &chunksCount); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return DBStats{}, err
 		}
 	}
@@ -423,12 +433,15 @@ func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
 }
 
 func (q Q) FeatureROI(sess identity.SessionID, sinceTs int64) (ROIReport, error) {
-	sid := normSessionID(sess)
 	ledger, err := q.outputLedger(sess, sinceTs)
 	if err != nil {
 		return ROIReport{}, err
 	}
+	return q.featureROIFromLedger(sess, sinceTs, ledger)
+}
 
+func (q Q) featureROIFromLedger(sess identity.SessionID, sinceTs int64, ledger ledgerResult) (ROIReport, error) {
+	sid := normSessionID(sess)
 	ghost, err := q.GhostStats(sess, sinceTs)
 	if err != nil {
 		return ROIReport{}, err

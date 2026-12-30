@@ -23,7 +23,7 @@ func TestSavingsAccountingComparableOutputAndLegacyIsolation(t *testing.T) {
 	// Paired execution: 1,000,000 -> 4 B must cap savingsPercent at 99.9% (never round up to 100%).
 	if _, err := db.RecordEvent(Event{
 		SessionID: sess, Kind: "execution", Tool: "ctx_execute",
-		Bytes: 1_000_000, SandboxBytes: 1_000_000, ReturnedBytes: 4,
+		Bytes: 1_000_000, SandboxBytes: 1_000_000, ReturnedBytes: 2, OutputBytes: new(4),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +87,10 @@ func TestSavingsAccountingComparableOutputAndLegacyIsolation(t *testing.T) {
 		}
 		if st.TokenEstimate == "" {
 			t.Fatalf("expected tokenEstimate explanation label")
+		}
+		net, err := db.NetROI(target, 0, 0)
+		if err != nil || net.HonestTokensSaved != st.TokensKeptOut {
+			t.Fatalf("NetROI(%q) saved=%d, want %d comparable tokens, err=%v", target, net.HonestTokensSaved, st.TokensKeptOut, err)
 		}
 	}
 

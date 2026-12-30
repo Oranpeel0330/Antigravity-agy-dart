@@ -231,8 +231,8 @@ func TestMetaFloatTimestampsAndNegativeUTCOffset(t *testing.T) {
 	since := time.Date(2026, 12, 20, 5, 0, 0, 0, time.UTC)
 	negOffset := "2026-12-20T00:00:00-08:00" // 2026-12-20T08:00:00Z >= 05:00:00Z
 	if _, err := db.Q.qe.Exec(
-		`INSERT INTO events(session_id, worktree, agent, kind, key, bytes, sandbox_bytes, returned_bytes, created_at)
-		 VALUES ('conv-neg', '/repo', 'antigravity', 'cli_filter', 'go_test', 8000, 8000, 400, ?)`,
+		`INSERT INTO events(session_id, worktree, agent, kind, key, bytes, sandbox_bytes, returned_bytes, output_bytes, created_at)
+		 VALUES ('conv-neg', '/repo', 'antigravity', 'cli_filter', 'go_test', 8000, 8000, 400, 400, ?)`,
 		negOffset,
 	); err != nil {
 		t.Fatal(err)

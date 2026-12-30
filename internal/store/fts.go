@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"agy-dart/internal/identity"
+	"agy-dart/internal/security"
 	"agy-dart/internal/utf8cap"
 )
 
@@ -108,6 +109,7 @@ type SearchQuery struct {
 }
 
 type Hit struct {
+	matchPos  int     // One-based byte position when SQLite matched a nonliteral token.
 	SourceID  string  `json:"sourceId"`
 	Ord       int     `json:"ord"`
 	Title     string  `json:"title"`
@@ -822,6 +824,7 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 		return scopeConds, scopeBindings, joinSources
 	}
 
+	var porterTerms []string
 	var rankedStreams []string
 	var bindings []any
 	var triScope *trigramScopeInfo
@@ -841,8 +844,11 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 				terms = append(terms, tok)
 			}
 		}
-		if len(terms) == 0 && spec.isPorter {
-			continue
+		if spec.isPorter {
+			if len(terms) == 0 {
+				continue
+			}
+			porterTerms = terms
 		}
 
 		scopeConds, scopeBindings, joinSources := sourceScope(spec.isPorter)
@@ -953,51 +959,36 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 	}
 
 	bindings = append(bindings, RRFK, maxHits, skipHits)
-	var sqlText string
+	pageSQL := "SELECT * FROM fused ORDER BY rrfScore DESC, sourceId, ord"
+	orderSQL := "page.rrfScore DESC, page.sourceId, page.ord"
 	if s.Reverse {
-		sqlText = fmt.Sprintf(`
-		WITH ranked AS (%s),
-		fused AS MATERIALIZED (
-			SELECT source_id AS sourceId, ord, max(porter_id) AS porterRowid, max(tri_id) AS triRowid,
-			       sum(1.0 / (? + position)) AS rrfScore, count(*) AS matches
-			FROM ranked GROUP BY source_id, ord
-		),
-		page AS (
-			SELECT f.*, COALESCE(s.created_ts, 0) AS createdTs, COALESCE(s.rowid, 0) AS srcRowid
+		pageSQL = `SELECT f.*, COALESCE(s.created_ts, 0) AS createdTs, COALESCE(s.rowid, 0) AS srcRowid
 			FROM fused f LEFT JOIN sources s ON s.id = f.sourceId
-			ORDER BY createdTs DESC, srcRowid DESC, f.ord DESC
-			LIMIT ? OFFSET ?
-		)
-		SELECT totals.totalMatches, page.sourceId, page.ord, page.porterRowid, page.triRowid, page.rrfScore, page.matches,
-		       COALESCE(cp.body, ct.body, ''), COALESCE(cp.title, ''),
-		       COALESCE(cm.start_line, 0), COALESCE(cm.end_line, 0), COALESCE(cm.scope, '')
-		FROM (SELECT count(*) AS totalMatches FROM fused) totals
-		LEFT JOIN page ON 1
-		LEFT JOIN chunks cp ON cp.rowid = page.porterRowid
-		LEFT JOIN chunks_tri ct ON ct.rowid = page.triRowid AND page.porterRowid IS NULL
-		LEFT JOIN chunk_meta cm ON cm.source_id = page.sourceId AND cm.ord = page.ord
-		ORDER BY page.createdTs DESC, page.srcRowid DESC, page.ord DESC
-	`, strings.Join(rankedStreams, " UNION ALL "))
-	} else {
-		sqlText = fmt.Sprintf(`
+			ORDER BY createdTs DESC, srcRowid DESC, f.ord DESC`
+		orderSQL = "page.createdTs DESC, page.srcRowid DESC, page.ord DESC"
+	}
+	// IndexContent writes both FTS tables in chunk order. For trigram-only hits,
+	// use the rowid to find the title only if the source and ordinal agree.
+	// Older indexes with different rowids still use the fallback below.
+	sqlText := fmt.Sprintf(`
 		WITH ranked AS (%s),
 		fused AS MATERIALIZED (
 			SELECT source_id AS sourceId, ord, max(porter_id) AS porterRowid, max(tri_id) AS triRowid,
 			       sum(1.0 / (? + position)) AS rrfScore, count(*) AS matches
 			FROM ranked GROUP BY source_id, ord
 		),
-		page AS (SELECT * FROM fused ORDER BY rrfScore DESC, sourceId, ord LIMIT ? OFFSET ?)
+		page AS (%s LIMIT ? OFFSET ?)
 		SELECT totals.totalMatches, page.sourceId, page.ord, page.porterRowid, page.triRowid, page.rrfScore, page.matches,
-		       COALESCE(cp.body, ct.body, ''), COALESCE(cp.title, ''),
+		       COALESCE(ct.body, cp.body, ''), COALESCE(cp.title, ''),
 		       COALESCE(cm.start_line, 0), COALESCE(cm.end_line, 0), COALESCE(cm.scope, '')
 		FROM (SELECT count(*) AS totalMatches FROM fused) totals
 		LEFT JOIN page ON 1
-		LEFT JOIN chunks cp ON cp.rowid = page.porterRowid
+		LEFT JOIN chunks cp ON cp.rowid = COALESCE(page.porterRowid, page.triRowid)
+		       AND cp.source_id = page.sourceId AND cp.ord = page.ord
 		LEFT JOIN chunks_tri ct ON ct.rowid = page.triRowid AND page.porterRowid IS NULL
 		LEFT JOIN chunk_meta cm ON cm.source_id = page.sourceId AND cm.ord = page.ord
-		ORDER BY page.rrfScore DESC, page.sourceId, page.ord
-	`, strings.Join(rankedStreams, " UNION ALL "))
-	}
+		ORDER BY %s
+	`, strings.Join(rankedStreams, " UNION ALL "), pageSQL, orderSQL)
 
 	rows, err := q.qe.Query(sqlText, bindings...)
 	if err != nil {
@@ -1078,6 +1069,16 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 		startLine, endLine, scopeCtx := rh.startLine, rh.endLine, rh.scopeCtx
 		hasMeta := startLine > 0
 		snippet, trunc := extractContextualSnippet(body, terms, startLine, scopeCtx, SnippetMaxBytes)
+		// Only the first oversized result is shortened again on the wire.
+		var pos int
+		needsExcerpt := trunc || len(hits) == 0 && utf8cap.EscapedLen(body) > SnippetMaxBytes
+		if rh.porterRowid.Valid && needsExcerpt && snippetAnchor(snippet, terms) < 0 {
+			pos = q.porterMatchPosition(rh.porterRowid.Int64, body, porterTerms)
+			if pos > 0 && trunc {
+				snippet, pos = ExcerptAt(body, pos-1, SnippetMaxBytes)
+				pos++
+			}
+		}
 		if trunc {
 			anyTruncated = true
 		}
@@ -1089,6 +1090,7 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 			RRFScore: math.Round(rh.rrfScore*100000) / 100000,
 			Matches:  rh.matches,
 			Snippet:  snippet,
+			matchPos: pos,
 		}
 		if hasMeta {
 			hit.StartLine = startLine
@@ -1248,85 +1250,138 @@ func extractContextualSnippet(body string, terms []string, startLine int, scope 
 	return out, lo > 0 || hi < len(lines)-1
 }
 
+// SQLite can match a stem or a diacritic variant with no literal occurrence.
+// Locate its first token only if we would otherwise lose the evidence.
+func (q Q) porterMatchPosition(rowID int64, body string, terms []string) int {
+	// A delimiter with distinct ends cannot overlap a preceding control run.
+	mark := "\x1f\x1e"
+	for strings.Contains(body, mark) {
+		mark = "\x1f-" + mark[1:]
+	}
+	// Prefer nearby matches. Locate the selected span in the original
+	// to retain its exact byte boundaries even across embedded NULs.
+	var marked string
+	err := q.qe.QueryRow(`SELECT snippet(chunks,5,?1,?1,'',3)
+		FROM chunks WHERE rowid=?2 AND chunks MATCH ?3 AND body=?4`, mark, rowID, strings.Join(terms, " OR "), body).Scan(&marked)
+	if err != nil {
+		return 0
+	}
+	before, _, found := strings.Cut(marked, mark)
+	if found {
+		if start := strings.Index(body, strings.ReplaceAll(marked, mark, "")); start >= 0 {
+			return start + len(before) + 1
+		}
+	}
+	return 0
+}
+
 func prepareSnippetTerms(queries []string) []string {
 	seen := make(map[string]bool)
 	var terms []string
-	for _, q := range queries {
-		t := strings.ToLower(strings.TrimSpace(q))
-		if len(t) >= 2 && !seen[t] {
-			seen[t] = true
-			terms = append(terms, t)
+	add := func(term string) {
+		if len(term) >= 2 && !seen[term] {
+			seen[term] = true
+			terms = append(terms, term)
 		}
-		for _, tok := range snippetTokenRE.FindAllString(t, -1) {
-			if len(tok) >= 2 && !seen[tok] {
-				seen[tok] = true
-				terms = append(terms, tok)
-			}
+	}
+	for _, query := range queries {
+		t := strings.ToLower(strings.TrimSpace(query))
+		tokens := snippetTokenRE.FindAllString(t, -1)
+		// ASCII punctuation alone cannot produce a search hit.
+		if len(tokens) == 0 && isPureASCII(t) {
+			continue
+		}
+		add(t)
+		for _, tok := range tokens {
+			add(tok)
 		}
 	}
 	return terms
 }
 
-func extractMatchCenteredSnippet(body string, terms []string, limit int) (string, bool) {
-	if len(body) <= limit {
-		return body, false
-	}
-	const headEllipsis = "... [excerpt]\n"
-	const tailEllipsis = "\n..."
-	if limit <= len(tailEllipsis)+16 {
-		return utf8cap.Truncate(body, limit), true
-	}
-
-	lower := strings.ToLower(body)
+// SnippetPreview anchors repeated fits to the same match in the supplied text.
+func (h Hit) SnippetPreview(body string, queries []string) func(string, int) string {
 	anchor := -1
-	for _, term := range terms {
-		if idx := strings.Index(lower, term); idx >= 0 {
-			anchor = idx
-			break
+	if h.matchPos > 0 && h.matchPos <= len(h.Snippet) {
+		prefix := h.Snippet[:h.matchPos-1]
+		if body != h.Snippet {
+			prefix, _ = security.Redact(prefix)
+		}
+		if strings.HasPrefix(body, prefix) {
+			anchor = len(prefix)
 		}
 	}
 	if anchor < 0 {
-		return utf8cap.Truncate(body, limit-len(tailEllipsis)) + tailEllipsis, true
+		anchor = snippetAnchor(body, prepareSnippetTerms(queries))
+	}
+	return func(_ string, limit int) string {
+		text, _ := ExcerptAt(body, anchor, limit)
+		return text
+	}
+}
+
+func extractMatchCenteredSnippet(body string, terms []string, limit int) (string, bool) {
+	text, _ := ExcerptAt(body, snippetAnchor(body, terms), limit)
+	return text, len(body) > limit
+}
+
+func snippetAnchor(body string, terms []string) int {
+	lower := strings.ToLower(body)
+	for _, term := range terms {
+		if idx := strings.Index(lower, term); idx >= 0 {
+			return SnippetOffset(body, lower, idx)
+		}
+	}
+	return -1
+}
+
+// SnippetOffset maps a match in strings.ToLower(body) to a byte offset in body.
+// Lowercasing preserves rune order but can change UTF-8 widths.
+func SnippetOffset(body, lower string, match int) int {
+	if lower == body {
+		return match
+	}
+	remaining := utf8.RuneCountInString(lower[:match])
+	for pos := range body {
+		if remaining == 0 {
+			return pos
+		}
+		remaining--
+	}
+	return len(body)
+}
+
+// ExcerptAt returns a byte-limited snippet and the match offset within it.
+// anchor is a UTF-8 byte offset in body, or -1 if the match is unknown.
+func ExcerptAt(body string, anchor, limit int) (string, int) {
+	if len(body) <= limit {
+		return body, anchor
+	}
+	const head = "... [excerpt]\n"
+	const tail = "\n..."
+	if limit <= len(tail)+16 {
+		return utf8cap.Truncate(body, limit), -1
 	}
 
-	winStart := 0
-	headOnlyBudget := limit - len(tailEllipsis)
-	if anchor > (headOnlyBudget*65)/100 && limit > len(headEllipsis)+len(tailEllipsis)+16 {
-		inner := limit - len(headEllipsis) - len(tailEllipsis)
-		winStart = anchor - (inner*30)/100
-		if winStart < 0 {
-			winStart = 0
+	prefix := ""
+	inner := limit - len(head) - len(tail)
+	if inner > 16 && anchor > (limit-len(tail))*65/100 {
+		start := anchor - inner*30/100
+		for start < len(body) && !utf8.RuneStart(body[start]) {
+			start++
 		}
-		for winStart < len(body) && !utf8.RuneStart(body[winStart]) {
-			winStart++
+		if nl := strings.IndexByte(body[start:min(anchor, start+80)], '\n'); nl >= 0 {
+			start += nl + 1
 		}
-		if nl := strings.IndexByte(body[winStart:min(anchor, winStart+80)], '\n'); nl >= 0 {
-			winStart += nl + 1
-		}
+		prefix = head
+		body = body[start:]
+		anchor += len(prefix) - start
+		limit -= len(prefix)
 	}
-
-	hasHead := winStart > 0
-	maxNoTail := limit
-	if hasHead {
-		maxNoTail -= len(headEllipsis)
+	if len(body) <= limit {
+		return prefix + body, anchor
 	}
-	if len(body)-winStart <= maxNoTail {
-		out := body[winStart:]
-		if hasHead {
-			return headEllipsis + out, true
-		}
-		return out, false
-	}
-
-	maxWithTail := maxNoTail - len(tailEllipsis)
-	slice := utf8cap.Truncate(body[winStart:], maxWithTail)
-	var b strings.Builder
-	if hasHead {
-		b.WriteString(headEllipsis)
-	}
-	b.WriteString(slice)
-	b.WriteString(tailEllipsis)
-	return b.String(), true
+	return prefix + utf8cap.Truncate(body, limit-len(tail)) + tail, anchor
 }
 
 func (q Q) ChunkWindow(req ChunkWindowQuery) (*ChunkWindowResult, error) {

@@ -397,7 +397,8 @@ func (q Q) ClearSessionReads(sess identity.SessionID) error {
 	if _, err := q.qe.Exec("DELETE FROM file_snapshots WHERE session_id = ?", sid); err != nil {
 		return err
 	}
-	_, err := q.qe.Exec("DELETE FROM meta WHERE key = ?", "conv_ctx_tokens:"+sid)
+	retry := "large_read_confirm:conv:" + sid + ":dedup"
+	_, err := q.qe.Exec("DELETE FROM meta WHERE key = ? OR (key >= ? AND key < ?)", "conv_ctx_tokens:"+sid, retry+":", retry+";")
 	return err
 }
 
@@ -580,6 +581,7 @@ func (q Q) GetSnapshot(k ReadKey, maxAgeMs int64) (*FileSnapshot, error) {
 		gz   []byte
 	}
 	var cands []candidate
+	var compressed sql.RawBytes
 	for rows.Next() {
 		var c candidate
 		c.snap.SessionID = identity.SessionID(sid)
@@ -589,7 +591,7 @@ func (q Q) GetSnapshot(k ReadKey, maxAgeMs int64) (*FileSnapshot, error) {
 		var stepNull sql.NullInt64
 		if err := rows.Scan(
 			&c.snap.StartLine, &c.snap.EndLine, &c.snap.SHA256, &c.snap.MtimeMs, &c.snap.FileSize,
-			&inoNull, &c.snap.RawBytes, &c.gz, &c.snap.UpdatedTs, &armedInt,
+			&inoNull, &c.snap.RawBytes, &compressed, &c.snap.UpdatedTs, &armedInt,
 			&c.snap.FullReadTs, &c.snap.FullReadSeq, &stepNull,
 		); err != nil {
 			return nil, err
@@ -610,6 +612,8 @@ func (q Q) GetSnapshot(k ReadKey, maxAgeMs int64) (*FileSnapshot, error) {
 		coversEnd := c.snap.EndLine == -1 || (reqEnd != -1 && c.snap.EndLine >= reqEnd)
 		if coversStart && coversEnd {
 			c.snap.IsExact = c.snap.StartLine == reqStart && c.snap.EndLine == reqEnd
+			// RawBytes expires on the next row. Copy only covering snapshots.
+			c.gz = bytes.Clone(compressed)
 			cands = append(cands, c)
 		}
 	}
@@ -623,12 +627,15 @@ func (q Q) GetSnapshot(k ReadKey, maxAgeMs int64) (*FileSnapshot, error) {
 			continue
 		}
 		limited := io.LimitReader(gr, MaxSnapshotBytes*8)
-		raw, readErr := io.ReadAll(limited)
+		var raw strings.Builder
+		// Stored sizes are untrusted capacity hints.
+		raw.Grow(min(max(c.snap.RawBytes, 0), MaxSnapshotBytes))
+		_, readErr := io.CopyBuffer(&raw, limited, make([]byte, 1024))
 		_ = gr.Close()
 		if readErr != nil {
 			continue
 		}
-		c.snap.Content = string(raw)
+		c.snap.Content = raw.String()
 		return &c.snap, nil
 	}
 	return nil, nil
