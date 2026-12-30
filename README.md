@@ -77,7 +77,7 @@ Antigravity can occasionally re-review long chats in the background and quietly 
 
 Built as a **100% pure-Go (`CGO_ENABLED=0`) single binary** with an embedded SQLite FTS5 (Porter + Trigram) engine — zero Node.js runtime required. Requires **Go 1.27.1+** to build from source (or download a prebuilt binary from GitHub Releases).
 
-> **Go v2.0.2 is the stable release** for Windows, macOS and Linux on x64 / ARM64. Standard global and project installs managed by a 1.x panel that reads the `main` update manifest (v1.14.0 onward) can still upgrade automatically via v1.22.18 → Go v2.0.1, or install v2.0.2 directly with the commands below. [Downloads, migration and rollback](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.2)
+> **Go v2.0.3 is the stable release** for Windows, macOS and Linux on x64 / ARM64. Standard global and project installs managed by a 1.x panel that reads the `main` update manifest (v1.14.0 onward) can still upgrade automatically via v1.22.18 → Go v2.0.1, or install v2.0.3 directly with the commands below. [Downloads, migration and rollback](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.3)
 >
 > Back up the plugin and `~/.agy-dart` first. Quit the host before using the commands below. They replace the global copy and may sync existing GEMINI_HOME and T3 profiles. To try it in a single project, download the binary and run `install --project` in that directory.
 
@@ -86,13 +86,13 @@ Built as a **100% pure-Go (`CGO_ENABLED=0`) single binary** with an embedded SQL
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.2/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.3/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.2/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.3/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -100,13 +100,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0
 Send this to Antigravity:
 
 ```text
-Download the binary for this system from https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.2, verify it against SHA256SUMS.txt, run install --project only in this project and check the installed manifest version.
+Download the binary for this system from https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.3, verify it against SHA256SUMS.txt, run install --project only in this project and check the installed manifest version.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v2.0.2 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v2.0.3 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell
@@ -141,7 +141,7 @@ Everyday switches live right in the **agy-dart Context** side panel:
 - **Auto-Keepalive (off by default)**: Turn it on for the current chat in the panel, or click **Warm 1×** next to the countdown anytime for a single manual ping. Use **Global Warm** to set the default count and schedule (**Auto**, **Fixed 4 / 9 / 15 min**, or **Custom 1–60 min**). Turning warming off for a chat also silences its expiry and limit alerts.
   > Note: Each warm-up asks the model for a short `OK` reply and uses input tokens (or the full conversation if the cache already expired).
 - **Desktop alerts (off by default)**: Cache expiry, stalled-chat alerts, and background quota burn alerts (**Burn Alert: OFF/ON**) all start off and can be toggled individually.
-- **Manual updates from 1.x** · If you only check for updates, select **Check Update** and **Update Now**. If you get v1.22.18 first, restart Antigravity and repeat for Go. Keep the panel open while it downloads and verifies the binary, then restart Antigravity. Reopen the panel to retry a failed download. For versions before v1.14.0, custom paths, secondary copies or panels that cannot read the `main` manifest, [install Go manually](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.2).
+- **Manual updates from 1.x** · If you only check for updates, select **Check Update** and **Update Now**. If you get v1.22.18 first, restart Antigravity and repeat for Go. Keep the panel open while it downloads and verifies the binary, then restart Antigravity. Reopen the panel to retry a failed download. For versions before v1.14.0, custom paths, secondary copies or panels that cannot read the `main` manifest, [install Go manually](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.3).
 - **Rollback** · Turn off automatic installation first to prevent another upgrade. Then uninstall Go and reinstall [v1.22.17](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v1.22.17).
 - **Other panel controls**: Pause protection, clear old local data, and adjust file-size limits directly in the panel.
 - **Thinking-token burn alert (`~/.agy-dart/config.json` / `AGY_DART_*`)**: When opt-in `cacheWatchInlineAlerts` is enabled, `PreInvocation` emits a single-shot zero-prefix-pollution notice if a high-reasoning model's thinking tokens and cost share exceed thresholds (`thinkingBurnAlert`: `true` via `AGY_DART_THINKING_BURN_ALERT` / `AGY_DART_DISABLE_THINKING_BURN_ALERT`, `thinkingBurnMinTokens`: `30000` via `AGY_DART_THINKING_BURN_MIN_TOKENS`, `thinkingBurnMinCostSharePct`: `60` via `AGY_DART_THINKING_BURN_MIN_COST_SHARE_PCT`).
@@ -198,7 +198,7 @@ Repo-local configs (`.agy-dart/config.json` or `.agents/agy-dart.json`) are stri
 
 ## Changelog
 
-[v2.0.2 release notes](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.2) · Structured diagnostic grouping for noisy build/lint failures, rule-level CLI savings & recall tracking in the CLI and dashboard, read-only offline transcript discovery (`audit cli --discover`), and Windows PowerShell pipe hardening.
+[v2.0.3 release notes](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.3) · Instant Dynamic Island follow when switching Antigravity windows and chats: automatic keepalives, background wakeups, and side-question bubbles no longer hijack focus, and genuine follow-up turns update the active conversation immediately.
 
 See [CHANGELOG.md](./CHANGELOG.md) for full release history (Chinese: [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md)).
 

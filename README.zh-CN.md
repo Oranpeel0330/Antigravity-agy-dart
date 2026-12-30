@@ -77,7 +77,7 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 
 采用 **100% 纯 Go（`CGO_ENABLED=0`）单一可执行文件** 架构，内置纯 Go SQLite FTS5（Porter + Trigram）搜索引擎，零 Node.js 运行期依赖。从源码编译需要 **Go 1.27.1+**（也可直接从 GitHub Releases 下载预编译二进制）。
 
-> **Go v2.0.2 正式版**　支持 Windows、macOS 和 Linux 的 x64 / ARM64。自 v1.14.0 起，能读取 `main` 分支更新清单的 1.x 面板仍可经由 v1.22.18 自动升级到 Go v2.0.1，也可直接用下方命令一步安装或更新到 v2.0.2。[下载、迁移与回退说明](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.2)
+> **Go v2.0.3 正式版**　支持 Windows、macOS 和 Linux 的 x64 / ARM64。自 v1.14.0 起，能读取 `main` 分支更新清单的 1.x 面板仍可经由 v1.22.18 自动升级到 Go v2.0.1，也可直接用下方命令一步安装或更新到 v2.0.3。[下载、迁移与回退说明](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.3)
 >
 > 升级前请备份插件目录和 `~/.agy-dart`。使用下方命令前请退出宿主，命令会替换全局插件，并可能同步到已有的 GEMINI_HOME 和 T3。只想在测试项目中使用时，请下载对应程序后在项目目录运行 `install --project`。
 
@@ -86,13 +86,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.2/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.3/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.2/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.3/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -100,13 +100,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请从 https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.2 下载适配当前系统架构的预编译文件，按 SHA256SUMS.txt 校验后，仅在当前项目运行 install --project，核对安装清单版本并报告。
+请从 https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.3 下载适配当前系统架构的预编译文件，按 SHA256SUMS.txt 校验后，仅在当前项目运行 install --project，核对安装清单版本并报告。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v2.0.2 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v2.0.3 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell
@@ -141,7 +141,7 @@ go build -ldflags="-s -w" -o agy-dart ./cmd/agy-dart
 - **自动续温（默认关闭）**：需要时给当前对话打开「自动续温」，也可以随时点倒计时旁的 **「续温 1×」** 手动续一次；想统一设默认次数和间隔，点「全局续温」（支持 **动态估算**、**固定 4 / 9 / 15 分钟** 或 **自定义 1–60 分钟**）。关掉当前窗口的自动续温后，快过期和次数用完都不会再弹窗。
   > 说明：每次续温都会让模型回一个 `OK` 并消耗一点输入额度；如果缓存其实已经过期，会重新处理一遍整段历史。
 - **桌面弹窗提醒（默认关闭）**：缓存临期、任务卡死、后台偷烧额度（**偷烧弹窗提醒**）的桌面弹窗全默认关闭，按需在面板里单独打开。
-- **从 1.x 手动更新**　如果只检查更新，可在面板点「检查更新」→「立即更新」。若先装到了 v1.22.18，重启 Antigravity 后再操作一次即可升级到 Go 版。下载和校验期间请保持面板开启，安装完成后重启 Antigravity。下载失败时可重新打开面板重试。早于 v1.14.0 的版本、自定义目录、同步副本，以及无法读取 `main` 分支更新清单的面板，请[手动安装 Go 版](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.2)。
+- **从 1.x 手动更新**　如果只检查更新，可在面板点「检查更新」→「立即更新」。若先装到了 v1.22.18，重启 Antigravity 后再操作一次即可升级到 Go 版。下载和校验期间请保持面板开启，安装完成后重启 Antigravity。下载失败时可重新打开面板重试。早于 v1.14.0 的版本、自定义目录、同步副本，以及无法读取 `main` 分支更新清单的面板，请[手动安装 Go 版](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.3)。
 - **回退到 1.x**　请先关闭自动安装，以免再次自动升级。然后卸载 Go 版，重新安装 [v1.22.17](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v1.22.17)。
 - **其他开关**：暂停保护、清理旧记录、调整文件读取大小上限，都可以在面板里直接改。
 - **高推理思考烧额提醒（`~/.agy-dart/config.json` / `AGY_DART_*`）**：开启可选内联横幅 `cacheWatchInlineAlerts` 后，当高推理模型的思考 Token 与成本占比双达标时，`PreInvocation` 会单次触发零前缀污染提示（`thinkingBurnAlert` 默认 `true`，环境变量 `AGY_DART_THINKING_BURN_ALERT` / `AGY_DART_DISABLE_THINKING_BURN_ALERT`；`thinkingBurnMinTokens` 默认 `30000`，`AGY_DART_THINKING_BURN_MIN_TOKENS`；`thinkingBurnMinCostSharePct` 默认 `60`，`AGY_DART_THINKING_BURN_MIN_COST_SHARE_PCT`）。
@@ -198,7 +198,7 @@ Go 版默认把记忆保存在工作区的 `.agy-dart/memory`。打开对应会�
 
 ## 更新日志
 
-[v2.0.2 正式版说明](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.2) · 新增编译与检查报错按规则分组折叠、CLI 过滤规则节省与回查率账单、只读离线日志机会扫描（`audit cli --discover`），以及 Windows PowerShell 管道稳定性加固。
+[v2.0.3 正式版说明](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.3) · 修复多窗口与切换对话时灵动岛卡在旧会话或延迟跟随的问题：自动续温、后台唤醒与侧边提问气泡不再抢占灵动岛焦点，新提问即时同步当前窗口。
 
 完整版本更新记录见 [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md)（英文版：[CHANGELOG.md](./CHANGELOG.md)）。
 
