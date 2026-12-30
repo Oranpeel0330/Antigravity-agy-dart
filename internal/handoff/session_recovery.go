@@ -742,66 +742,65 @@ func joinUserInputFragments(parts []string) string {
 	return b.String()
 }
 
-func extractUserInputText(v any, convID string) string {
-	m, ok := v.(map[string]any)
-	if !ok {
-		return extractStepAnyText(v)
+func isUserMessageType(kind string) bool {
+	return kind == "USER_INPUT" || kind == "USER" || kind == "USER_MESSAGE"
+}
+
+// Legacy content may wrap another user message. Structured items are text only.
+func isUserTextPart(m map[string]any, convID string, allowMessage bool) bool {
+	if !stepBelongsToConv(m, convID) || transcript.IsNonHumanSourceStep(m) {
+		return false
 	}
+	if m["type"] == nil {
+		return true
+	}
+	raw, ok := m["type"].(string)
+	kind := strings.ToUpper(strings.TrimSpace(raw))
+	return ok && (kind == "" || kind == "TEXT" || kind == "INPUT_TEXT" ||
+		allowMessage && isUserMessageType(strings.TrimPrefix(kind, "CORTEX_STEP_TYPE_")))
+}
+
+func extractUserContent(v any, convID string) string {
+	return extractStepText(v, func(m map[string]any) bool {
+		return isUserTextPart(m, convID, true)
+	})
+}
+
+func extractUserInputText(v any, convID string) string {
+	m, _ := v.(map[string]any)
 	items, hasItems := m["items"].([]any)
 	if !hasItems {
-		return extractStepAnyText(v)
+		return extractUserContent(v, convID)
 	}
-	if !stepBelongsToConv(m, convID) || transcript.IsNonHumanSourceStep(m) {
+	if !isUserTextPart(m, convID, true) {
 		return ""
-	}
-	topText := ""
-	if s, ok := m["text"].(string); ok && strings.TrimSpace(s) != "" {
-		topText = s
 	}
 	var parts []string
 	for _, item := range items {
-		switch it := item.(type) {
-		case string:
-			if strings.TrimSpace(it) != "" {
-				parts = append(parts, it)
-			}
-		case map[string]any:
-			s, ok := it["text"].(string)
-			if !ok || strings.TrimSpace(s) == "" {
+		if it, ok := item.(map[string]any); ok {
+			if !isUserTextPart(it, convID, false) {
 				continue
 			}
-			if rawType, hasType := it["type"]; hasType && rawType != nil {
-				ts, isStr := rawType.(string)
-				if !isStr {
-					continue
-				}
-				t := strings.ToLower(strings.TrimSpace(ts))
-				if t != "" && t != "text" && t != "input_text" {
-					continue
-				}
-			}
-			if !stepBelongsToConv(it, convID) || transcript.IsNonHumanSourceStep(it) {
-				continue
-			}
+			item = it["text"]
+		}
+		if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
 			parts = append(parts, s)
 		}
 	}
-	itemsJoined := joinUserInputFragments(parts)
-	return mergeUserInputText(topText, itemsJoined)
+	topText, _ := m["text"].(string)
+	return mergeUserInputText(topText, joinUserInputFragments(parts))
 }
 
 func extractUserMessageRawText(m map[string]any, convID string) string {
-	if s := extractUserInputText(m["user_input"], convID); strings.TrimSpace(s) != "" {
-		return s
+	for _, key := range []string{"user_input", "userInput"} {
+		if s := extractUserInputText(m[key], convID); s != "" {
+			return s
+		}
 	}
-	if s := extractUserInputText(m["userInput"], convID); strings.TrimSpace(s) != "" {
-		return s
-	}
-	if s := extractStepAnyText(m["content"]); strings.TrimSpace(s) != "" {
-		return s
-	}
-	if s := extractStepAnyText(m["text"]); strings.TrimSpace(s) != "" {
-		return s
+	for _, key := range []string{"content", "text"} {
+		if s := extractUserContent(m[key], convID); s != "" {
+			return s
+		}
 	}
 	return ""
 }
@@ -841,7 +840,7 @@ func readRecoveryStepsFromFile(txPath pathutil.Abs, convID string) (steps []reco
 						var hasUser bool
 						var userText, normKey string
 						if !transcript.IsNonHumanSourceStep(m) &&
-							(tUpper == "USER_INPUT" || tUpper == "USER" || tUpper == "USER_MESSAGE" || (tUpper == "" && role == "user")) {
+							(isUserMessageType(tUpper) || (tUpper == "" && role == "user")) {
 							rawTxt := extractUserMessageRawText(m, convID)
 							unwrapped := strings.TrimSpace(transcript.UnwrapUserRequestText(rawTxt))
 							if transcript.IsSlashCompactText(unwrapped) {

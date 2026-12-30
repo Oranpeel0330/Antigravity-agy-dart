@@ -418,11 +418,32 @@ func checkReadDedup(rc readCtx) (PreToolVerdict, bool) {
 	if err != nil || hit == nil {
 		return PreToolVerdict{}, false
 	}
-	if hit.BypassArmed {
+	retry := hit.BypassArmed
+	if !retry {
+		// A concurrent successful read can replace the covering record. Bind
+		// the retry to the requested lines and file version, not that record.
+		scope := "conv:" + string(hit.SessionID) + ":dedup"
+		mode := fmt.Sprintf("%d:%d:%g:%d", rk.StartLine, rk.EndLine, hit.MtimeMs, hit.FileSize)
+		key := store.KeyLargeReadConfirm(scope, pathutil.Abs(hit.FilePath), mode)
+		err := rc.db.UpdateOnce(rc.rt.Ctx, func(tx *store.Tx) error {
+			prev, ok, err := store.GetMeta(tx.Q, key)
+			if err != nil {
+				return err
+			}
+			if ok && rc.nowMs-prev.Ts <= win.MaxAgeMs {
+				retry = true
+				return store.DelMeta(tx.Q, key)
+			}
+			return store.SetMeta(tx.Q, key, store.Timed[int]{V: 1, Ts: rc.nowMs})
+		})
+		if err != nil {
+			return PreToolVerdict{}, false
+		}
+	}
+	if retry {
 		recordHookEvent(rc.db, rc.call, "dedup", rc.call.Tool.Name, "dedup_bypass", string(rc.abs), true, 0, 0)
 		return PreToolVerdict{}, false
 	}
-	_ = rc.db.ArmReadBypass(rk)
 	reason := fmt.Sprintf("Duplicate read blocked for %s (lines %d..%d unchanged in context). Re-run the exact same read to bypass.", rc.relPosix, rc.startLine, rc.dedupEndLine)
 	recordHookEvent(rc.db, rc.call, "dedup", rc.call.Tool.Name, "read_dedup", string(rc.abs), true, nativeReadRawBytes(rc, nil), int64(len(reason)))
 	return Deny(reason), true

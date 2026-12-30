@@ -1786,41 +1786,33 @@ func isSubagentStepMap(step map[string]any) bool {
 }
 
 func extractStepAnyText(v any) string {
+	return extractStepText(v, nil)
+}
+
+func extractStepText(v any, accept func(map[string]any) bool) string {
 	switch x := v.(type) {
 	case string:
-		if strings.TrimSpace(x) == "" {
-			return ""
+		if strings.TrimSpace(x) != "" {
+			return x
 		}
-		return x
 	case []any:
 		var parts []string
 		for _, item := range x {
-			if s := extractStepAnyText(item); strings.TrimSpace(s) != "" {
+			if s := extractStepText(item, accept); s != "" {
 				parts = append(parts, s)
 			}
 		}
 		return joinUserInputFragments(parts)
 	case map[string]any:
-		topText := ""
-		if s, ok := x["text"].(string); ok && strings.TrimSpace(s) != "" {
-			topText = s
+		if accept != nil && !accept(x) {
+			return ""
 		}
-		itemsText := ""
-		if items, ok := x["items"]; ok {
-			if s := extractStepAnyText(items); strings.TrimSpace(s) != "" {
-				itemsText = s
-			}
-		}
-		if merged := mergeUserInputText(topText, itemsText); merged != "" {
+		topText, _ := x["text"].(string)
+		if merged := mergeUserInputText(topText, extractStepText(x["items"], accept)); merged != "" {
 			return merged
 		}
-		if c, ok := x["content"]; ok {
-			if s := extractStepAnyText(c); strings.TrimSpace(s) != "" {
-				return s
-			}
-		}
-		if parts, ok := x["parts"]; ok {
-			if s := extractStepAnyText(parts); strings.TrimSpace(s) != "" {
+		for _, key := range []string{"content", "parts"} {
+			if s := extractStepText(x[key], accept); s != "" {
 				return s
 			}
 		}

@@ -73,45 +73,95 @@ func AnalyzeCheckStatus(steps []json.RawMessage, workspaceCwd string) CheckStatu
 
 // AnalyzeCheckStatusWithOptions reconstructs verification check outcomes from raw transcript steps.
 func AnalyzeCheckStatusWithOptions(steps []json.RawMessage, opts CheckStatusOptions) CheckStatus {
+	return AnalyzeCheckStatusRecords(stepRecords(steps), opts)
+}
+
+func stepRecords(steps []json.RawMessage) []StepRecord {
 	records := make([]StepRecord, len(steps))
 	for i, raw := range steps {
 		records[i] = StepRecord{Raw: raw}
 	}
-	return AnalyzeCheckStatusRecords(records, opts)
+	return records
 }
 
 // AnalyzeCheckStatusRecords reconstructs verification check outcomes from StepRecords,
 // honoring pre-truncation CompactCommandEvidence and OversizedStub markers.
 func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) CheckStatus {
-	type parsedStep struct {
-		m        map[string]any
-		typeName string
-		isSub    bool
-		ev       *CompactCommandEvidence
-		stub     bool
-	}
-	parsed := make([]parsedStep, len(records))
-	maps := make([]map[string]any, 0, len(records))
+	return analyzeCheckStatusRecords(records, parseStepMaps(records), opts)
+}
+
+func parseStepMaps(records []StepRecord) []map[string]any {
+	maps := make([]map[string]any, len(records))
 	for i, rec := range records {
-		var m map[string]any
-		if len(rec.Raw) > 0 && json.Unmarshal(rec.Raw, &m) == nil && m != nil {
-			stub := rec.OversizedStub
-			if !stub {
-				stub, _ = m["_oversizedStub"].(bool)
-			}
-			maps = append(maps, m)
-			parsed[i] = parsedStep{
-				m:        m,
-				typeName: strings.ToUpper(strField(m, "type")),
-				ev:       rec.Evidence,
-				stub:     stub,
-			}
+		maps[i] = parseStepMap(rec)
+	}
+	return maps
+}
+
+type checkStep struct {
+	m        map[string]any
+	typeName string
+	ev       *CompactCommandEvidence
+	stub     bool
+}
+
+func analyzeCheckStatusRecords(records []StepRecord, maps []map[string]any, opts CheckStatusOptions) CheckStatus {
+	convID := strings.TrimSpace(opts.ConversationID)
+	ownsStep := selectContextOwnerMaps(maps, opts.IsTailSlice, convID)
+	parsed := make([]checkStep, len(records))
+	var planner map[string]any
+	// Call IDs are scoped to workers. Count outstanding calls, including unnamed ones.
+	other := make(map[string]int)
+	finishOther := func(id string) {
+		if other[id] > 1 {
+			other[id]--
+		} else {
+			delete(other, id)
 		}
 	}
-	ownsStep := selectContextOwnerMaps(maps, opts.IsTailSlice, strings.TrimSpace(opts.ConversationID))
-	for i := range parsed {
-		if parsed[i].m != nil {
-			parsed[i].isSub = !ownsStep(parsed[i].m, IsContextWorker(parsed[i].m))
+	for i, m := range maps {
+		if m == nil {
+			continue
+		}
+		kind := strings.ToUpper(strField(m, "type"))
+		id := stepConversationID(m)
+		isResult := kind == "TOOL_RESULT" || kind == "GENERIC"
+		owner := convID
+		if isResult && owner == "" {
+			owner = stepConversationID(planner)
+		}
+		identified := owner != "" && id != ""
+		if !ownsStep(m, IsContextWorker(m)) || identified && id != owner {
+			calls, _ := m["tool_calls"].([]any)
+			for _, item := range calls {
+				call, _ := item.(map[string]any)
+				other[extractToolCallID(call)]++
+			}
+			if isResult {
+				finishOther(extractResultCallID(m))
+			}
+			continue
+		}
+		if kind == "PLANNER_RESPONSE" {
+			planner = m
+		}
+		// With concurrent callers, position alone cannot identify a receipt.
+		if isResult && !identified && len(other) > 0 {
+			callID := extractResultCallID(m)
+			if callID != "" && !stepOwnsCallID(planner, callID) {
+				finishOther(callID)
+				continue
+			}
+			if callID == "" || other[callID] > 0 {
+				continue
+			}
+		}
+		stub, _ := m["_oversizedStub"].(bool)
+		parsed[i] = checkStep{
+			m:        m,
+			typeName: kind,
+			ev:       records[i].Evidence,
+			stub:     records[i].OversizedStub || stub,
 		}
 	}
 
@@ -129,19 +179,13 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 		canConverge     bool
 	}
 	type callInfo struct {
-		rawName          string
-		bareTool         string
-		args             map[string]any
-		cmdStr           string
-		verifyCmdStr     string
-		cwdKey           string
-		isDaemon         bool
-		isCheckCall      bool
-		isRunChecks      bool
-		isApplyEditsCall bool
-		isManageTask     bool
-		commands         []checkid.RunCheckCommandSpec
-		matchedResIdx    int
+		bareTool     string
+		cmdStr       string
+		verifyCmdStr string
+		cwdKey       string
+		isCheckCall  bool
+		isRunChecks  bool
+		commands     []checkid.RunCheckCommandSpec
 	}
 
 	slots := make(map[string]*checkSlot)
@@ -436,13 +480,14 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 
 	defaultCwdKey := checkid.CheckDirectoryKey(opts.WorkspaceCwd, "")
 
+	var following []*checkStep
 	for i := 0; i < len(parsed); i++ {
 		ps := parsed[i]
 		if ps.m == nil {
 			continue
 		}
 		if ps.typeName == "SYSTEM_MESSAGE" {
-			if !ps.isSub && len(pendingBg) > 0 {
+			if len(pendingBg) > 0 {
 				msgText := strings.TrimSpace(firstNonEmptyStr(extractStepText(ps.m["content"]), extractStepText(ps.m["text"])))
 				if msgText != "" {
 					for _, done := range parseBackgroundTaskCompletions(msgText) {
@@ -455,28 +500,8 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 			continue
 		}
 
-		if ps.typeName != "PLANNER_RESPONSE" || ps.isSub {
+		if ps.typeName != "PLANNER_RESPONSE" {
 			continue
-		}
-
-		var followingMaps []map[string]any
-		var followingEvs []*CompactCommandEvidence
-		var followingStubs []bool
-		nextTurnAt := ""
-		for j := i + 1; j < len(parsed); j++ {
-			nxt := parsed[j]
-			if nxt.m == nil {
-				continue
-			}
-			if nxt.typeName == "PLANNER_RESPONSE" || nxt.typeName == "USER_INPUT" {
-				nextTurnAt = extractStepCreatedAt(nxt.m)
-				break
-			}
-			if nxt.typeName == "GENERIC" || nxt.typeName == "TOOL_RESULT" {
-				followingMaps = append(followingMaps, nxt.m)
-				followingEvs = append(followingEvs, nxt.ev)
-				followingStubs = append(followingStubs, nxt.stub)
-			}
 		}
 
 		rawTCs, _ := ps.m["tool_calls"].([]any)
@@ -490,16 +515,44 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 			continue
 		}
 
-		stepCwd := firstNonEmptyStr(strField(ps.m, "cwd"), opts.WorkspaceCwd)
-		pairs := indexTurnResults(calls, followingMaps, followingEvs)
+		following = following[:0]
+		nextTurnAt := ""
+		for j := i + 1; j < len(parsed); j++ {
+			nxt := &parsed[j]
+			if nxt.m == nil {
+				continue
+			}
+			if nxt.typeName == "PLANNER_RESPONSE" || nxt.typeName == "USER_INPUT" {
+				nextTurnAt = extractStepCreatedAt(nxt.m)
+				break
+			}
+			if nxt.typeName == "GENERIC" || nxt.typeName == "TOOL_RESULT" {
+				following = append(following, nxt)
+			}
+		}
 
-		allCanceled := len(followingMaps) > 0
-		for rIdx, rm := range followingMaps {
+		stepCwd := firstNonEmptyStr(strField(ps.m, "cwd"), opts.WorkspaceCwd)
+		pairs := indexTurnResults(calls, following)
+
+		// Cancellation, editing and verification often inspect the same result in succession.
+		last := -1
+		var scan stepScanContext
+		scanResult := func(idx int) *stepScanContext {
+			if last != idx {
+				last = idx
+				scan = *newStepScanContext(following[idx].m)
+			}
+			return &scan
+		}
+
+		allCanceled := len(following) > 0
+		for rIdx := range following {
 			bare := ""
-			if ow := pairs.owners[rIdx]; ow >= 0 && ow < len(calls) {
+			if ow := pairs.owners[rIdx]; ow >= 0 {
 				_, bare, _ = unwrapEffectiveCall(calls[ow])
 			}
-			if !isStepCanceledResult(rm, bare, nil) {
+			ctx := scanResult(rIdx)
+			if !isStepCanceledResult(ctx.step, bare, ctx) {
 				allCanceled = false
 				break
 			}
@@ -510,7 +563,7 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 
 		infos := make([]callInfo, len(calls))
 		for cIdx, tc := range calls {
-			rawName, bare, args := unwrapEffectiveCall(tc)
+			_, bare, args := unwrapEffectiveCall(tc)
 			isRunChecks := bare == "run_checks" || strings.HasSuffix(bare, "_run_checks")
 			isApplyEdits := bare == "apply_edits" || strings.HasSuffix(bare, "_apply_edits")
 			isManageTask := bare == "manage_task" || strings.HasSuffix(bare, "_manage_task")
@@ -523,7 +576,7 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 				verifyCmd = extractApplyEditsVerifyCmd(args)
 			}
 			isDaemon := isTruthyArg(args["IsDaemon"]) || isTruthyArg(args["isDaemon"])
-			isCheck := isCheckOrVerifyCall(tc)
+			isCheck := isCheckOrVerifyCall(bare, args)
 
 			reqBaseCwd := ""
 			if args != nil {
@@ -542,7 +595,7 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 				if len(specs) > 0 && specs[0].CwdKey != "" {
 					cwdKey = specs[0].CwdKey
 				}
-			} else if isApplyEdits && verifyCmd != "" {
+			} else if verifyCmd != "" {
 				vSub := ""
 				if vm, ok := args["verify"].(map[string]any); ok {
 					vSub = strings.TrimSpace(firstNonEmptyStr(strField(vm, "cwd"), strField(vm, "Cwd")))
@@ -566,36 +619,32 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 			}
 
 			rIdx := pairs.byCall[cIdx]
-			if !isCheck && isEditToolName(bare) && rIdx >= 0 && rIdx < len(followingMaps) && !followingStubs[rIdx] {
-				if !isStepFailureResult(followingMaps[rIdx], bare, nil, nil) && !isStepCanceledResult(followingMaps[rIdx], bare, nil) {
+			if !isCheck && isEditToolName(bare) && rIdx >= 0 && !following[rIdx].stub {
+				ctx := scanResult(rIdx)
+				rm := ctx.step
+				if !isStepFailureResult(rm, bare, ctx, nil) && !isStepCanceledResult(rm, bare, ctx) {
 					editEpoch++
 				}
 			}
 
 			infos[cIdx] = callInfo{
-				rawName:          rawName,
-				bareTool:         bare,
-				args:             args,
-				cmdStr:           cmdStr,
-				verifyCmdStr:     verifyCmd,
-				cwdKey:           cwdKey,
-				isDaemon:         isDaemon,
-				isCheckCall:      isCheck,
-				isRunChecks:      isRunChecks,
-				isApplyEditsCall: isApplyEdits,
-				isManageTask:     isManageTask,
-				commands:         specs,
-				matchedResIdx:    rIdx,
+				bareTool:     bare,
+				cmdStr:       cmdStr,
+				verifyCmdStr: verifyCmd,
+				cwdKey:       cwdKey,
+				isCheckCall:  isCheck,
+				isRunChecks:  isRunChecks,
+				commands:     specs,
 			}
 
-			if isCheck && rIdx >= 0 && rIdx < len(followingMaps) && !followingStubs[rIdx] {
-				rm := followingMaps[rIdx]
-				ev := followingEvs[rIdx]
+			if isCheck && rIdx >= 0 && !following[rIdx].stub {
+				ctx := scanResult(rIdx)
+				rm, ev := ctx.step, following[rIdx].ev
 				bgLaunch := false
 				if ev != nil && bare == "run_command" {
 					bgLaunch = ev.BgLaunch
 				} else {
-					bgLaunch = isStepBackgroundLaunchResult(rm, bare, nil)
+					bgLaunch = isStepBackgroundLaunchResult(rm, bare, ctx)
 				}
 				if bgLaunch && !isDaemon {
 					if taskID := extractBackgroundTaskIDFromLaunch(rm); taskID != "" {
@@ -610,19 +659,15 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 				}
 			}
 
-			if isManageTask && rIdx >= 0 && rIdx < len(followingMaps) && args != nil {
+			if isManageTask && rIdx >= 0 && args != nil {
 				action := strings.ToLower(firstNonEmptyStr(strField(args, "Action"), strField(args, "action")))
 				taskID := firstNonEmptyStr(strField(args, "TaskId"), strField(args, "taskId"))
 				if action == "kill" && taskID != "" {
 					settleBgCheck(taskID, "canceled", nil, "", i, extractStepCreatedAt(ps.m))
 				} else if action == "status" && taskID != "" {
 					if _, exists := pendingBg[taskID]; exists {
-						mtCtx := newStepScanContext(followingMaps[rIdx])
-						sp := mtCtx.getSplitHeaderBody()
-						ts := mtCtx.getTrustedSplit()
-						bodyErr := mtCtx.getBodyHasRealError()
-						hdrExit := mtCtx.getTrustedHeaderExitCode()
-						if cl := classifyCheckCompletionOutcome("", mtCtx.getScanText(), sp, nil, &ts, &bodyErr, &hdrExit); cl != nil {
+						mtCtx := scanResult(rIdx)
+						if cl := classifyCheckCompletionOutcome("", mtCtx.getTrustedSplit(), mtCtx.getSplitHeaderBody().hasOutputSection, nil); cl != nil {
 							settleBgCheck(taskID, cl.outcome, cl.exitCode, cl.body, i, extractStepCreatedAt(ps.m))
 						}
 					}
@@ -648,23 +693,26 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 		var events []pendingEvent
 		turnAt := extractStepCreatedAt(ps.m)
 
-		for rIdx, rm := range followingMaps {
-			if followingStubs[rIdx] {
+		for rIdx := range following {
+			if following[rIdx].stub {
 				continue
 			}
 			ow := pairs.owners[rIdx]
-			if ow < 0 || ow >= len(infos) {
+			if ow < 0 {
 				continue
 			}
 			info := infos[ow]
-			ev := followingEvs[rIdx]
-			ctx := newStepScanContext(rm)
-			canceled := isStepCanceledResult(rm, info.bareTool, ctx)
-			bgLaunch := false
+			if !info.isCheckCall {
+				continue
+			}
+			ctx := scanResult(rIdx)
+			rm, ev := ctx.step, following[rIdx].ev
+			var canceled, bgLaunch bool
 			if ev != nil && info.bareTool == "run_command" {
 				canceled = ev.Canceled
 				bgLaunch = ev.BgLaunch
 			} else {
+				canceled = isStepCanceledResult(rm, info.bareTool, ctx)
 				bgLaunch = isStepBackgroundLaunchResult(rm, info.bareTool, ctx)
 			}
 			if canceled || bgLaunch {
@@ -779,10 +827,7 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 				continue
 			}
 
-			if info.isApplyEditsCall {
-				if !info.isCheckCall || info.verifyCmdStr == "" {
-					continue
-				}
+			if info.verifyCmdStr != "" {
 				loc := txApplyEditsVerifyRE.FindStringSubmatchIndex(rText)
 				if loc == nil {
 					continue
@@ -862,9 +907,6 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 				continue
 			}
 
-			if !info.isCheckCall || info.bareTool != "run_command" {
-				continue
-			}
 			if isZeroMatchFilterExit(info.cmdStr, rText, rm) {
 				continue
 			}
@@ -879,8 +921,8 @@ func AnalyzeCheckStatusRecords(records []StepRecord, opts CheckStatusOptions) Ch
 				errDetails = ev.ErrorDetails
 			} else {
 				checkCode = ctx.getCommandExitCode()
-				timeoutOnly = isStepTimeoutOnlyResult(rm, info.bareTool, ctx, &bgLaunch)
-				failed = isStepFailureResult(rm, info.bareTool, ctx, nil)
+				timeoutOnly = ctx.isTimeoutOnly(info.bareTool)
+				failed = !timeoutOnly && ctx.hasFailure(info.bareTool)
 				if failed {
 					d := ctx.getCommandErrorDetails()
 					errDetails = &d

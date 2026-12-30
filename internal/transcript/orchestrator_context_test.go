@@ -602,6 +602,36 @@ func TestSwarmWorkerIsolationAndCheckOwnership(t *testing.T) {
 	if otherCheck.LatestCheck != nil {
 		t.Fatalf("non-matching sampled worker must not leak check status, got %+v", otherCheck.LatestCheck)
 	}
+	// An interleaved worker cannot claim a check or hide the owner's result.
+	foreign := map[string]any{"isSwarmWorker": true, "conversationId": "job-b"}
+	pass := mkRaw(map[string]any{"type": "TOOL_RESULT", "exit_code": 0, "conversationId": "job-b"})
+	interleaved := []json.RawMessage{sampled[2], pass, mkRaw(orchMain(4000, foreign)), sampled[3]}
+	check := AnalyzeCheckStatusWithOptions(interleaved, CheckStatusOptions{ConversationID: "job-a"})
+	if check.LatestCheck == nil || check.LatestCheck.Outcome != "fail" {
+		t.Fatalf("job-b masked job-a's failure: %+v", check.LatestCheck)
+	}
+
+	// A positional success is inconclusive when two workers started checks.
+	otherCall := mkRaw(orchMain(4000, foreign, map[string]any{"tool_calls": []any{map[string]any{"id": "b", "name": "run_command"}}}))
+	success := mkRaw(map[string]any{"type": "TOOL_RESULT", "exit_code": 0})
+	retry := []json.RawMessage{sampled[2], sampled[3], sampled[2], otherCall, success}
+	if got := AnalyzeCheckStatusWithOptions(retry, CheckStatusOptions{ConversationID: "job-a"}); len(got.UnresolvedFailures) != 1 {
+		t.Fatal("ambiguous success cleared job-a's failure")
+	}
+
+	// Once b has replied by call ID, only a can own the positional failure.
+	done := mkRaw(map[string]any{"type": "TOOL_RESULT", "tool_call_id": "b", "exit_code": 0})
+	after := []json.RawMessage{otherCall, done, sampled[2], mkRaw(map[string]any{"type": "TOOL_RESULT", "exit_code": 1})}
+	if got := AnalyzeCheckStatusWithOptions(after, CheckStatusOptions{ConversationID: "job-a"}); got.UnresolvedCount != 1 {
+		t.Fatal("completed job-b masked job-a's failure")
+	}
+
+	// A call ID can be reused by another worker. One receipt ends only one call.
+	third := json.RawMessage(strings.Replace(string(otherCall), "job-b", "job-c", 1))
+	overlap := []json.RawMessage{sampled[2], sampled[3], sampled[2], otherCall, third, done, success}
+	if got := AnalyzeCheckStatusWithOptions(overlap, CheckStatusOptions{ConversationID: "job-a"}); got.UnresolvedCount != 1 {
+		t.Fatal("one result cleared two outstanding worker calls")
+	}
 }
 
 func TestSwarmWorkerCannotRewindOrTriggerCompactionSignal(t *testing.T) {

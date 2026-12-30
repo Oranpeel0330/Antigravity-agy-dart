@@ -671,3 +671,28 @@ func TestCacheDiagMixedOrchestratorKeepsPrimaryWindowAndWatermark(t *testing.T) 
 		t.Fatalf("watermark=%q, want ok", diag.Watermark)
 	}
 }
+
+func TestCacheDiagWorkerCheckFollowsConversation(t *testing.T) {
+	home := t.TempDir()
+	h := makeCacheDiagTestHandler(t, home)
+	turn := makeTurnRow(home, map[string]any{
+		"id": "a", "name": "run_command", "args": map[string]any{"CommandLine": "go test ./..."},
+	})
+	turn["isSwarmWorker"], turn["conversationId"] = true, "job-a"
+	result := map[string]any{
+		"type": "TOOL_RESULT", "tool_call_id": "a", "exit_code": 1, "content": "FAIL",
+		"isSwarmWorker": true, "conversationId": "job-a",
+	}
+	for _, id := range []string{"job-a", "job-b"} {
+		path := filepath.Join(home, ".gemini", "antigravity", "brain", id, "transcript.jsonl")
+		writeJSONLRows(t, path, []map[string]any{turn, result})
+	}
+	own := postCacheDiag(t, h, "job-a").CheckStatus
+	if own == nil || own.LatestCheck == nil || own.LatestCheck.Outcome != "fail" {
+		t.Fatal("job-a lost its own failed check")
+	}
+	other := postCacheDiag(t, h, "job-b").CheckStatus
+	if other == nil || other.LatestCheck != nil || len(other.UnresolvedFailures) != 0 {
+		t.Fatal("job-b inherited a check from job-a")
+	}
+}

@@ -556,8 +556,8 @@ func AuditRetro(opts RetroAuditOptions) RetroAuditReport {
 		if diag.CompactionCount > 0 {
 			bustTotals["compaction"] += diag.CompactionCount
 		}
-		if diag.CacheBusts > diag.CompactionCount {
-			bustTotals["prefix_bust"] += diag.CacheBusts - diag.CompactionCount
+		if diag.PrefixBusts > 0 {
+			bustTotals["prefix_bust"] += diag.PrefixBusts
 		}
 
 		for _, oscLabel := range diag.LoopWatch.OscillatingFiles {
@@ -677,9 +677,6 @@ func AuditRetro(opts RetroAuditOptions) RetroAuditReport {
 		}
 		return topBustCauses[i].Cause < topBustCauses[j].Cause
 	})
-	if len(topBustCauses) > 5 {
-		topBustCauses = topBustCauses[:5]
-	}
 
 	safetyMonitor := readSafetyAuditStateReadOnly(opts.SafetyStatePath, env.Home(), windowStartMs)
 	memoryPitfalls := readWorkspacePitfallAnchors(resolvedWorkspace, env.Home(), opts.MemoryDir, snap)

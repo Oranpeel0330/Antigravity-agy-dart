@@ -254,8 +254,7 @@ func AuditCache(_ context.Context, env config.Env, opts CacheAuditOptions) (Cach
 			paths = discoverTranscriptPaths(env, nil, recent)
 		}
 		var live CacheAuditLiveSummary
-		var hitWeightedSum float64
-		var hitDenom int
+		var reportedInput int
 		for _, p := range paths {
 			abs, err := pathutil.Resolve("", p)
 			if err != nil {
@@ -267,19 +266,13 @@ func AuditCache(_ context.Context, env config.Env, opts CacheAuditOptions) (Cach
 			}
 			live.TranscriptsScanned++
 			live.CachedTokens += diag.CachedTokensTotal
+			reportedInput += diag.ReportedInputTokens
 			live.UncachedTokens += diag.UncachedInputTokensTotal
 			live.CacheCreation += diag.CacheCreationTokensTotal
 			live.CacheBusts += diag.CacheBusts
 			live.Compactions += diag.CompactionCount
-			denom := diag.CachedTokensTotal + diag.UncachedInputTokensTotal
-			if denom > 0 {
-				hitWeightedSum += diag.WeightedHitRate * float64(denom)
-				hitDenom += denom
-			}
 		}
-		if hitDenom > 0 {
-			live.WeightedHitRate = hitWeightedSum / float64(hitDenom)
-		}
+		live.WeightedHitRate = transcript.WeightedHitRate(live.CachedTokens, reportedInput)
 		rep.Live = &live
 
 		if opts.SafetyAudit && len(snap.SafetyLogPaths) > 0 {

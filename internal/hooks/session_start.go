@@ -1,7 +1,9 @@
 package hooks
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 
 	"agy-dart/internal/identity"
 	"agy-dart/internal/ignore"
+	"agy-dart/internal/index"
 	"agy-dart/internal/outline"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/proc"
@@ -238,29 +241,44 @@ func (sessionStartHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[Sessi
 	return Emit(SessionContext(merged))
 }
 
+// A branch name or commit alone would miss uncommitted edits and non-Git projects.
+func hubCacheKey(src outline.HubSources) string {
+	hash := sha256.New()
+	fmt.Fprintf(hash, "%q %q\n", src.GoModule, src.DartPackage)
+	for _, rel := range src.Files {
+		stamp, err := index.ReadStamp(filepath.Join(src.Root, filepath.FromSlash(rel)))
+		if err != nil {
+			return ""
+		}
+		fmt.Fprintf(hash, "%q %v\n", rel, stamp)
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil))
+}
+
 func buildHotspotsLine(root pathutil.Abs, db *store.DB) string {
 	const maxAgeMs = 10 * 60 * 1000
-	if db != nil {
-		if cached, ok, err := db.GetRepoCache(root, "head", "core_hubs", maxAgeMs); err == nil && ok && cached != "" {
+	src := outline.CollectHubSources(string(root), nil)
+	var key string
+	if db != nil && len(src.Files) > 0 {
+		key = hubCacheKey(src)
+	}
+	if key != "" {
+		if cached, ok, _ := db.GetRepoCache(root, key, "core_hubs", maxAgeMs); ok {
 			return cached
 		}
 	}
-	m := ignore.Load(string(root), ignore.ProfileWalk)
-	hubs, err := outline.BuildCoreHubs(string(root), m)
-	if err != nil || len(hubs) == 0 {
-		return ""
+	hubs, complete := src.Build()
+	var line string
+	if len(hubs) > 0 {
+		limit := min(5, len(hubs))
+		parts := make([]string, 0, limit)
+		for _, h := range hubs[:limit] {
+			parts = append(parts, fmt.Sprintf("%s (%d)", h.RelPosix, h.InDegree))
+		}
+		line = "Core hubs: " + strings.Join(parts, ", ")
 	}
-	limit := 5
-	if len(hubs) < limit {
-		limit = len(hubs)
-	}
-	parts := make([]string, 0, limit)
-	for _, h := range hubs[:limit] {
-		parts = append(parts, fmt.Sprintf("%s (%d)", h.RelPosix, h.InDegree))
-	}
-	line := "Core hubs: " + strings.Join(parts, ", ")
-	if db != nil {
-		_ = db.PutRepoCache(root, "head", "core_hubs", line)
+	if key != "" && complete {
+		_ = db.PutRepoCache(root, key, "core_hubs", line)
 	}
 	return line
 }
@@ -663,52 +681,43 @@ func topLevelLayout(dir string) string {
 		return ""
 	}
 	pruned := ignore.Pruned(ignore.ProfileSnapshot)
-	var dirs, files []string
+	dirs := make([]string, 0, layoutMaxItems)
+	files := make([]string, 0, layoutMaxItems)
+	total := 0
 	for _, e := range entries {
 		name := e.Name()
 		if _, isPruned := pruned[name]; isPruned || strings.HasPrefix(name, ".") {
 			continue
 		}
+		total++
 		if e.IsDir() {
 			dirs = append(dirs, name+"/")
-		} else {
+		} else if len(files) < layoutMaxItems {
 			files = append(files, name)
 		}
 	}
+	// ReadDir already sorts files. Adding a slash can change directory order.
 	sort.Strings(dirs)
-	sort.Strings(files)
 	all := append(dirs, files...)
-	if len(all) == 0 {
-		return ""
-	}
-
-	budget := layoutMaxLineLen - len(layoutLabel)
-	limit := layoutMaxItems
-	if len(all) < limit {
-		limit = len(all)
-	}
-	var chosen []string
-	used := 0
-	for i := 0; i < limit; i++ {
-		item := all[i]
-		addLen := len(item)
-		if len(chosen) > 0 {
-			addLen += 2
+	const budget = layoutMaxLineLen - len(layoutLabel)
+	const sep = ", "
+	n := min(total, layoutMaxItems)
+	line := strings.Join(all[:n], sep)
+	for {
+		suffix := ""
+		if n < total {
+			suffix = fmt.Sprintf(", ... (+%d more)", total-n)
 		}
-		moreSuffix := ""
-		if i+1 < len(all) {
-			moreSuffix = fmt.Sprintf(", ... (+%d more)", len(all)-(i+1))
+		if len(line)+len(suffix) <= budget {
+			return line + suffix
 		}
-		if len(chosen) > 0 && used+addLen+len(moreSuffix) > budget && (i+1 < len(all) || addLen > len(", ... (+1 more)")) {
-			break
+		if n == 1 {
+			room := budget - len(suffix) - len("…")
+			return utf8cap.Truncate(line, room/2) + "…" + utf8cap.TruncateTail(line, room-room/2) + suffix
 		}
-		chosen = append(chosen, item)
-		used += addLen
+		n--
+		line = line[:len(line)-len(sep)-len(all[n])]
 	}
-	if len(chosen) < len(all) {
-		chosen = append(chosen, fmt.Sprintf("... (+%d more)", len(all)-len(chosen)))
-	}
-	return strings.Join(chosen, ", ")
 }
 
 type gitRunner func(ctx context.Context, spec proc.Spec) (proc.Result, error)
@@ -722,52 +731,38 @@ func readGitSnapshot(ctx context.Context, dir string) string {
 }
 
 func readGitSnapshotWithRunner(ctx context.Context, dir, gitBin string, run gitRunner) string {
-	args, err := security.ValidateReadOnlyGitArgs([]string{"status", "--porcelain=v1", "-b"})
-	if err != nil {
-		return ""
-	}
-	res, err := run(ctx, proc.Spec{
-		Path:    gitBin,
-		Args:    append([]string{"-C", dir}, args...),
-		Timeout: startupGitTimeout,
-		Capture: proc.Capture{HeadMax: 8192},
-	})
-	usedTrackedOnly := false
-	if (err != nil && errors.Is(err, context.DeadlineExceeded)) || res.TimedOut {
-		unoArgs, uerr := security.ValidateReadOnlyGitArgs([]string{"status", "--porcelain=v1", "-b", "-uno"})
-		if uerr != nil {
-			return ""
+	var lines int
+	status := func(args ...string) (proc.Result, error) {
+		safe, err := security.ValidateReadOnlyGitArgs(args)
+		if err != nil {
+			return proc.Result{}, err
 		}
-		res, err = run(ctx, proc.Spec{
-			Path:    gitBin,
-			Args:    append([]string{"-C", dir}, unoArgs...),
-			Timeout: startupGitTimeout,
-			Capture: proc.Capture{HeadMax: 8192},
+		// Count the whole porcelain stream, including its branch header. Only
+		// the header needs to be retained. A timeout retry starts a fresh count.
+		lines = 0
+		return run(ctx, proc.Spec{
+			Path:     gitBin,
+			Args:     append([]string{"-C", dir}, safe...),
+			Timeout:  startupGitTimeout,
+			Capture:  proc.Capture{HeadMax: 8192, TailMax: 1},
+			OnStdout: func(p []byte) { lines += bytes.Count(p, []byte{'\n'}) },
 		})
-		usedTrackedOnly = true
 	}
-	if err != nil || res.TimedOut || res.ExitCode != 0 {
+	res, err := status("status", "--porcelain=v1", "-b")
+	usedTrackedOnly := res.TimedOut || errors.Is(err, context.DeadlineExceeded)
+	if usedTrackedOnly {
+		res, err = status("status", "--porcelain=v1", "-b", "-uno")
+	}
+	if err != nil || res.TimedOut || res.ExitCode != 0 || lines == 0 {
 		return ""
 	}
-
-	lines := strings.Split(strings.TrimSpace(res.Stdout.String()), "\n")
-	if len(lines) == 0 {
-		return ""
-	}
+	header, _, _ := bytes.Cut(res.Stdout.Head, []byte{'\n'})
+	branch, _, _ := strings.Cut(strings.TrimPrefix(string(header), "## "), "...")
 	var out strings.Builder
-	branch := strings.TrimPrefix(lines[0], "## ")
-	if idx := strings.Index(branch, "..."); idx >= 0 {
-		branch = branch[:idx]
-	}
 	if branch != "" {
 		fmt.Fprintf(&out, "Git: branch `%s`\n", strings.TrimSpace(branch))
 	}
-	dirty := 0
-	for _, l := range lines[1:] {
-		if strings.TrimSpace(l) != "" {
-			dirty++
-		}
-	}
+	dirty := lines - 1
 	suffix := ""
 	if usedTrackedOnly {
 		suffix = " (untracked omitted on timeout)"

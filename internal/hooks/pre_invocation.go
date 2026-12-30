@@ -64,7 +64,7 @@ func (preInvocationHandler) Fast(rt *Runtime, c Call) Step[PreInvocationVerdict]
 			if idleOff || c.Transcript == "" {
 				return Done(NoOp())
 			}
-			tail, err := transcript.ReadTail(c.Transcript, 128<<10)
+			tail, err := transcript.ReadTailWindow(c.Transcript, 128<<10)
 			if err != nil {
 				return Done(NoOp())
 			}
@@ -100,16 +100,10 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 		}
 	}
 
-	var tail transcript.Tail
-	var hasTail bool
-	if txPath != "" {
-		if t, err := transcript.ReadTail(txPath, 256<<10); err == nil {
-			tail = t
-			hasTail = true
-		}
-	}
+	// Missing or unreadable transcripts yield an empty window.
+	tail, _ := transcript.ReadTailWindow(txPath, 256<<10)
 
-	if !strings.EqualFold(rt.Config.IdleWakeupGuard, "off") && hasTail {
+	if !strings.EqualFold(rt.Config.IdleWakeupGuard, "off") {
 		initSteps := 0
 		if c.Turn.HasStepIdx {
 			initSteps = c.Turn.StepIdx
@@ -140,6 +134,7 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 		}
 	}
 
+	sig := tail.SummarizeInvocation()
 	convID := c.ID.Direct
 	if convID == "" {
 		convID = "default"
@@ -157,24 +152,18 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 		isKeepaliveTurn = transcript.DetectKeepaliveTurn(tail.Steps, c.Turn.LastUserInput)
 	}
 	isCompactCmd := !isKeepaliveTurn && transcript.IsSlashCompactText(c.Turn.LastUserInput)
-	compactedAfterLastPlanner := hasTail && transcript.InspectLatestTurn(tail.Steps).HasCompactionAfterLastPlanner
+	compactedAfterLastPlanner := transcript.InspectLatestTurn(tail.Steps).HasCompactionAfterLastPlanner
+	tailTokens, tailModel := tail.Usage.ContextTokens, tail.Model
+	if c.ID.Role == identity.Primary {
+		tailTokens, tailModel = tail.PrimaryUsage.ContextTokens, tail.PrimaryModel
+	}
 	ctxTokens := c.Turn.ContextTokens
-	if !c.Turn.HasContextTokens && hasTail && !compactedAfterLastPlanner {
-		if c.ID.Role == identity.Primary {
-			if tail.PrimaryUsage.ContextTokens > 0 {
-				ctxTokens = int64(tail.PrimaryUsage.ContextTokens)
-			}
-		} else if tail.Usage.ContextTokens > 0 {
-			ctxTokens = int64(tail.Usage.ContextTokens)
-		}
+	if !c.Turn.HasContextTokens && !compactedAfterLastPlanner && tailTokens > 0 {
+		ctxTokens = int64(tailTokens)
 	}
 	modelName := c.Turn.Model
-	if modelName == "" && hasTail {
-		if c.ID.Role == identity.Primary {
-			modelName = tail.PrimaryModel
-		} else {
-			modelName = tail.Model
-		}
+	if modelName == "" {
+		modelName = tailModel
 	}
 
 	var watchdogPath string
@@ -259,79 +248,77 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 		return nil
 	})
 
-	if hasTail {
-		if sig, ok := transcript.ExtractCompactionSignal(tail.Steps); ok {
-			episodeKey := computeEpisodeKey(sig)
-			invKey := store.KeyCompactInvalidated(convID)
-			var snapshotHashes map[string]string
-			_ = db.Update(rt.Ctx, func(tx *store.Tx) error {
-				rawPrev, hasPrev, err := store.GetMeta(tx.Q, invKey)
-				if err != nil {
+	if sig.Kind != "" {
+		episodeKey := computeEpisodeKey(sig)
+		invKey := store.KeyCompactInvalidated(convID)
+		var snapshotHashes map[string]string
+		_ = db.Update(rt.Ctx, func(tx *store.Tx) error {
+			rawPrev, hasPrev, err := store.GetMeta(tx.Q, invKey)
+			if err != nil {
+				return err
+			}
+			hist := parseCompactEpisodeHistory(rawPrev, hasPrev)
+			if hist.hasSeen(episodeKey) {
+				return nil
+			}
+			if h, hErr := tx.SnapshotHashes(c.ID.Session); hErr == nil && len(h) > 0 {
+				snapshotHashes = h
+			}
+			if err := tx.ClearSessionReads(c.ID.Session); err != nil {
+				return err
+			}
+			if convID != "default" && identity.SessionID(convID) != c.ID.Session {
+				if err := tx.ClearSessionReads(identity.SessionID(convID)); err != nil {
 					return err
 				}
-				hist := parseCompactEpisodeHistory(rawPrev, hasPrev)
-				if hist.hasSeen(episodeKey) {
-					return nil
-				}
-				if h, hErr := tx.SnapshotHashes(c.ID.Session); hErr == nil && len(h) > 0 {
-					snapshotHashes = h
-				}
-				if err := tx.ClearSessionReads(c.ID.Session); err != nil {
-					return err
-				}
-				if convID != "default" && identity.SessionID(convID) != c.ID.Session {
-					if err := tx.ClearSessionReads(identity.SessionID(convID)); err != nil {
-						return err
-					}
-				}
-				hist.record(episodeKey, sig)
-				return store.SetMeta(tx.Q, invKey, hist.encode())
-			})
+			}
+			hist.record(episodeKey, sig)
+			return store.SetMeta(tx.Q, invKey, hist.encode())
+		})
 
-			isMidTurnContinuation := c.Turn.HasInvocationNum && c.Turn.InvocationNum >= 1
-			isValidAnchorInvocation := !c.Turn.HasInvocationNum || c.Turn.InvocationNum >= 0
-			isPendingSlashCompact := !isMidTurnContinuation && isCompactCmd
-			isPrimaryConv := c.ID.Role == identity.Primary &&
-				!convID.IsDefaultOrEmpty() &&
-				!strings.HasPrefix(strings.ToLower(string(convID)), "workspace:")
-			if rt.Config.PostCompactAutoInject && isValidAnchorInvocation && isPrimaryConv && !isKeepaliveTurn && !isPendingSlashCompact {
-				anchorKey := store.KeyCompactAnchorInjected(convID)
-				alreadyDone := false
-				if rawPrev, hasPrev, err := store.GetMeta(db.Q, anchorKey); err == nil && hasPrev {
-					alreadyDone = parseCompactEpisodeHistory(rawPrev, true).isSeenOrStale(episodeKey, sig)
-				}
-				if !alreadyDone {
-					if sig.CtxResumeDeliveredAfterCompact || sig.CompactionEpisodeStale {
-						_ = db.Update(rt.Ctx, func(tx *store.Tx) error {
-							rawPrev, ok, err := store.GetMeta(tx.Q, anchorKey)
-							if err != nil {
-								return err
-							}
-							hist := parseCompactEpisodeHistory(rawPrev, ok)
-							if hist.isSeenOrStale(episodeKey, sig) {
-								return nil
-							}
-							hist.record(episodeKey, sig)
-							return store.SetMeta(tx.Q, anchorKey, encodeAnchorTimedMeta(hist, canonicalEpisodeSig(sig, episodeKey), nowMs))
-						})
-					} else {
-						anchorText := buildAnchorForSessionWithEnv(db, c, txPath, rt.Config.PostCompactAnchorMaxBytes, rt.Config.PostCompactInlineMaxTokens, snapshotHashes, rt.Env)
-						if anchorText != "" {
-							return Outcome[PreInvocationVerdict]{
-								Verdict: Anchor(anchorText),
-								Sealed: func(tx *store.Tx) error {
-									rawPrev, ok, err := store.GetMeta(tx.Q, anchorKey)
-									if err != nil {
-										return err
-									}
-									hist := parseCompactEpisodeHistory(rawPrev, ok)
-									if hist.isSeenOrStale(episodeKey, sig) {
-										return errAnchorAlreadyInjected
-									}
-									hist.record(episodeKey, sig)
-									return store.SetMeta(tx.Q, anchorKey, encodeAnchorTimedMeta(hist, canonicalEpisodeSig(sig, episodeKey), nowMs))
-								},
-							}
+		isMidTurnContinuation := c.Turn.HasInvocationNum && c.Turn.InvocationNum >= 1
+		isValidAnchorInvocation := !c.Turn.HasInvocationNum || c.Turn.InvocationNum >= 0
+		isPendingSlashCompact := !isMidTurnContinuation && isCompactCmd
+		isPrimaryConv := c.ID.Role == identity.Primary &&
+			!convID.IsDefaultOrEmpty() &&
+			!strings.HasPrefix(strings.ToLower(string(convID)), "workspace:")
+		if rt.Config.PostCompactAutoInject && isValidAnchorInvocation && isPrimaryConv && !isKeepaliveTurn && !isPendingSlashCompact {
+			anchorKey := store.KeyCompactAnchorInjected(convID)
+			alreadyDone := false
+			if rawPrev, hasPrev, err := store.GetMeta(db.Q, anchorKey); err == nil && hasPrev {
+				alreadyDone = parseCompactEpisodeHistory(rawPrev, true).isSeenOrStale(episodeKey, sig)
+			}
+			if !alreadyDone {
+				if sig.CtxResumeDeliveredAfterCompact || sig.CompactionEpisodeStale {
+					_ = db.Update(rt.Ctx, func(tx *store.Tx) error {
+						rawPrev, ok, err := store.GetMeta(tx.Q, anchorKey)
+						if err != nil {
+							return err
+						}
+						hist := parseCompactEpisodeHistory(rawPrev, ok)
+						if hist.isSeenOrStale(episodeKey, sig) {
+							return nil
+						}
+						hist.record(episodeKey, sig)
+						return store.SetMeta(tx.Q, anchorKey, encodeAnchorTimedMeta(hist, canonicalEpisodeSig(sig, episodeKey), nowMs))
+					})
+				} else {
+					anchorText := buildAnchorForSessionWithEnv(db, c, txPath, rt.Config.PostCompactAnchorMaxBytes, rt.Config.PostCompactInlineMaxTokens, snapshotHashes, rt.Env)
+					if anchorText != "" {
+						return Outcome[PreInvocationVerdict]{
+							Verdict: Anchor(anchorText),
+							Sealed: func(tx *store.Tx) error {
+								rawPrev, ok, err := store.GetMeta(tx.Q, anchorKey)
+								if err != nil {
+									return err
+								}
+								hist := parseCompactEpisodeHistory(rawPrev, ok)
+								if hist.isSeenOrStale(episodeKey, sig) {
+									return errAnchorAlreadyInjected
+								}
+								hist.record(episodeKey, sig)
+								return store.SetMeta(tx.Q, anchorKey, encodeAnchorTimedMeta(hist, canonicalEpisodeSig(sig, episodeKey), nowMs))
+							},
 						}
 					}
 				}

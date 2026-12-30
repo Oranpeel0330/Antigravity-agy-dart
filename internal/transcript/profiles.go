@@ -571,7 +571,10 @@ type StepCost struct {
 }
 
 func ComputeStepCostUSD(usage StepUsage, modelName string, atMs int64) StepCost {
-	p := ResolveModelProfile(modelName, ModelProfileOptions{AtMs: atMs})
+	return ResolveModelProfile(modelName, ModelProfileOptions{AtMs: atMs}).stepCostUSD(usage)
+}
+
+func (p ModelProfile) stepCostUSD(usage StepUsage) StepCost {
 	inTok := float64(max(0, usage.InputTokens))
 	readTok := float64(max(0, usage.CacheReadTokens))
 	createTok := float64(max(0, usage.CacheCreationTokens))

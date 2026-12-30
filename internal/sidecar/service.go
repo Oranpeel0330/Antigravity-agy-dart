@@ -546,13 +546,7 @@ func (s *Service) handleCacheDiag(_ context.Context, _ *http.Request, data map[s
 	if s.deps.DB != nil {
 		wsCwd = workspace.InferWorkspaceFromStore(s.deps.DB.Q, string(sess), nil, home)
 	}
-	diag := transcript.AnalyzeSteps(loaded.RawSteps, transcript.AnalyzeOptions{
-		ConversationID: string(sess),
-		IsTailSlice:    loaded.Sampling.IsTailSampled,
-	})
-	cs := transcript.AnalyzeCheckStatusRecords(loaded.Records, transcript.CheckStatusOptions{
-		WorkspaceCwd: wsCwd,
-	})
+	diag, cs := loaded.AnalyzeCacheDiag(transcript.AnalyzeOptions{ConversationID: string(sess)}, wsCwd)
 	resp.TranscriptFound = true
 	resp.TurnsWithUsage = diag.TurnsWithUsage
 	if diag.TurnsWithUsage > 0 {

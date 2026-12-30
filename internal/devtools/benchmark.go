@@ -81,9 +81,7 @@ func Benchmark(_ context.Context, env config.Env, opts BenchmarkOptions) (Benchm
 		Sessions:    make([]BenchmarkSession, 0, len(paths)),
 	}
 
-	var hitWeightedSum float64
-	var hitDenom int
-
+	var reportedInput int
 	for _, p := range paths {
 		abs, err := pathutil.Resolve("", p)
 		if err != nil {
@@ -114,6 +112,7 @@ func Benchmark(_ context.Context, env config.Env, opts BenchmarkOptions) (Benchm
 		rep.SessionsScanned++
 		rep.TotalTurnsWithUsage += diag.TurnsWithUsage
 		rep.TotalCachedTokens += diag.CachedTokensTotal
+		reportedInput += diag.ReportedInputTokens
 		rep.TotalUncachedTokens += diag.UncachedInputTokensTotal
 		rep.TotalCacheCreate += diag.CacheCreationTokensTotal
 		rep.TotalWastedRefill += wasted
@@ -121,18 +120,9 @@ func Benchmark(_ context.Context, env config.Env, opts BenchmarkOptions) (Benchm
 		rep.TotalCompactions += diag.CompactionCount
 		rep.TotalEstimatedCostUSD += diag.EstimatedCostUSD
 		rep.TotalSavedUSD += diag.EstimatedSavedUSD
-
-		denom := diag.CachedTokensTotal + diag.UncachedInputTokensTotal
-		if denom > 0 {
-			hitWeightedSum += diag.WeightedHitRate * float64(denom)
-			hitDenom += denom
-		}
 	}
 
-	if hitDenom > 0 {
-		rep.OverallWeightedHitPct = (hitWeightedSum / float64(hitDenom)) * 100
-	}
-
+	rep.OverallWeightedHitPct = transcript.WeightedHitRate(rep.TotalCachedTokens, reportedInput) * 100
 	return rep, nil
 }
 

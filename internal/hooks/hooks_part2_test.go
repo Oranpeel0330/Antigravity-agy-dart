@@ -234,6 +234,18 @@ func TestSessionStartRuleSizeWarningAndNormalZeroExtra(t *testing.T) {
 	}
 }
 
+func gitStatusOutput(spec proc.Spec, chunks ...string) proc.Captured {
+	out := proc.NewCaptureBuffer(spec.Capture)
+	for _, s := range chunks {
+		p := []byte(s)
+		out.Write(p)
+		if spec.OnStdout != nil {
+			spec.OnStdout(p)
+		}
+	}
+	return out.Snapshot()
+}
+
 func TestSessionStartGitStatusTimeoutFallbackUno(t *testing.T) {
 	calls := 0
 	sawUno := false
@@ -250,11 +262,10 @@ func TestSessionStartGitStatusTimeoutFallbackUno(t *testing.T) {
 			if hasUno {
 				t.Fatalf("first git status call should not use -uno")
 			}
-			return proc.Result{TimedOut: true}, context.DeadlineExceeded
+			return proc.Result{TimedOut: true, Stdout: gitStatusOutput(spec, "## feat/test\n M partial.go\n")}, context.DeadlineExceeded
 		}
 		sawUno = hasUno
-		var out proc.Captured
-		out.Head = []byte("## feat/test...origin/feat/test\n M tracked.go\n")
+		out := gitStatusOutput(spec, "## feat/test...origin/feat/test\n M tracked.go\n")
 		return proc.Result{ExitCode: 0, Stdout: out}, nil
 	})
 	if calls != 2 || !sawUno {
@@ -262,6 +273,16 @@ func TestSessionStartGitStatusTimeoutFallbackUno(t *testing.T) {
 	}
 	if !strings.Contains(got, "Git: branch `feat/test`") || !strings.Contains(got, "Working tree: 1 modified (untracked omitted on timeout)") {
 		t.Fatalf("unexpected git fallback output: %q", got)
+	}
+}
+
+func TestSessionStartGitStatusBeyondCapture(t *testing.T) {
+	got := readGitSnapshotWithRunner(context.Background(), t.TempDir(), "git", func(_ context.Context, spec proc.Spec) (proc.Result, error) {
+		out := gitStatusOutput(spec, "## test\n M large", ".go\n"+strings.Repeat(" M src/changed.go\n", 5000))
+		return proc.Result{Stdout: out}, nil
+	})
+	if !strings.Contains(got, "Working tree: 5001 modified") {
+		t.Fatalf("git summary counted only captured paths: %q", got)
 	}
 }
 

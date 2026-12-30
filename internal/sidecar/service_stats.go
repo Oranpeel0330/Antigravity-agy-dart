@@ -126,27 +126,22 @@ func (s *Service) handleStats(ctx context.Context, _ *http.Request, data map[str
 		sinceTs = s.startedTs
 	}
 	toolLoading := s.resolveToolLoading(strField(data, "cwd"))
+	var q store.Q
 	var stats store.DBStats
 	var roi store.ROIReport
 	var netROI store.NetROIReport
 	if s.deps.DB != nil {
-		st, err := s.deps.DB.Q.Stats(sess, sinceTs)
+		q = s.deps.DB.Q
+		stats, roi, err = q.StatsAndFeatureROI(sess, sinceTs)
 		if err != nil {
 			return nil, err
 		}
-		stats = st
-		r, err := s.deps.DB.Q.FeatureROI(sess, sinceTs)
-		if err != nil {
-			return nil, err
-		}
-		roi = r
-		nr, err := s.deps.DB.Q.NetROIWithOptions(sess, sinceTs, store.NetROIOptions{
+		netROI, err = q.NetROIWithOptions(sess, sinceTs, store.NetROIOptions{
 			CurrentToolLoading: toolLoading,
 		})
 		if err != nil {
 			return nil, err
 		}
-		netROI = nr
 	} else {
 		netROI = store.DefaultNetROIReport(sess, store.NetROIOptions{
 			CurrentToolLoading: toolLoading,
@@ -158,10 +153,6 @@ func (s *Service) handleStats(ctx context.Context, _ *http.Request, data map[str
 	var qSnap quota.Snapshot
 	if s.deps.Quota != nil {
 		qSnap = s.deps.Quota.Snapshot(ctx)
-	}
-	var q store.Q
-	if s.deps.DB != nil {
-		q = s.deps.DB.Q
 	}
 	prefs, err := q.Preferences(sess, s.loadConfigSnapshot(strField(data, "cwd")))
 	if err != nil {

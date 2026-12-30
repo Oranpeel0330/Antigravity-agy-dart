@@ -561,77 +561,66 @@ func normalizeStepType(raw string) string {
 	return strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(raw)), "CORTEX_STEP_TYPE_")
 }
 
-func ExtractCompactionSignal(steps []json.RawMessage) (CompactionSignal, bool) {
-	if len(steps) == 0 {
-		return CompactionSignal{}, false
-	}
-	var latest CompactionSignal
-	found := false
-	prevCtx := 0
+type compactionScan struct {
+	latest  CompactionSignal
+	prevCtx int
+}
 
+func ExtractCompactionSignal(steps []json.RawMessage) (CompactionSignal, bool) {
+	var scan compactionScan
 	for i, raw := range steps {
 		var step map[string]any
-		if json.Unmarshal(raw, &step) != nil || step == nil {
-			continue
-		}
-		if IsContextWorker(step) {
-			continue
-		}
-		typeUpper := normalizeStepType(strField(step, "type"))
-		if typeUpper == "USER_INPUT" || strField(step, "role") == "user" {
-			txt := extractStepText(step["content"])
-			if txt == "" {
-				txt = extractStepText(step["user_input"])
-			}
-			if txt == "" {
-				txt = extractStepText(step["text"])
-			}
-			if IsSlashCompactText(txt) {
-				latest = buildCompactionSignal(CompactionSlash, step, i, prevCtx, 0, txt)
-				found = true
-				prevCtx = 0
-				continue
-			}
-		}
-		if detectExplicitCompactionStep(step) {
-			u := extractStepUsageMap(step, "")
-			curr := u.ContextTokens
-			latest = buildCompactionSignal(CompactionExplicit, step, i, prevCtx, curr, extractStepText(step["content"]))
-			found = true
-			if curr > 0 {
-				prevCtx = curr
-			} else {
-				prevCtx = 0
-			}
-			continue
-		}
-		if found && isCtxResumeSuccessStep(step) {
-			latest.CtxResumeDeliveredAfterCompact = true
-		}
-		if isPrimaryTurnStep(step) {
-			u := extractStepUsageMap(step, "")
-			triggeredNow := false
-			if u.ContextTokens > 0 {
-				if prevCtx > 0 {
-					shrunk, severe := DetectContextShrink(prevCtx, u.ContextTokens)
-					if severe {
-						latest = buildCompactionSignal(CompactionBust, step, i, prevCtx, u.ContextTokens, "")
-						found = true
-						triggeredNow = true
-					} else if shrunk {
-						latest = buildCompactionSignal(CompactionShrink, step, i, prevCtx, u.ContextTokens, "")
-						found = true
-						triggeredNow = true
-					}
-				}
-				prevCtx = u.ContextTokens
-			}
-			if found && !triggeredNow && !isAbortedStepMap(step) && !stepHasToolCalls(step) {
-				latest.CompactionEpisodeStale = true
-			}
+		if json.Unmarshal(raw, &step) == nil && !IsContextWorker(step) {
+			scan.observe(step, i, normalizeStepType(strField(step, "type")))
 		}
 	}
-	return latest, found
+	return scan.latest, scan.latest.Kind != ""
+}
+
+// observe processes a non-worker step at its original position in the window.
+func (s *compactionScan) observe(step map[string]any, i int, kind string) {
+	role := strField(step, "role")
+	if kind == "USER_INPUT" || role == "user" {
+		txt := extractStepText(step["content"])
+		if txt == "" {
+			txt = extractStepText(step["user_input"])
+		}
+		if txt == "" {
+			txt = extractStepText(step["text"])
+		}
+		if IsSlashCompactText(txt) {
+			s.latest = buildCompactionSignal(CompactionSlash, step, i, s.prevCtx, 0, txt)
+			s.prevCtx = 0
+			return
+		}
+	}
+	if detectExplicitCompactionStep(step) {
+		curr := extractStepUsageMap(step, "").ContextTokens
+		s.latest = buildCompactionSignal(CompactionExplicit, step, i, s.prevCtx, curr, extractStepText(step["content"]))
+		s.prevCtx = max(0, curr)
+		return
+	}
+	if s.latest.Kind != "" && isCtxResumeSuccessStep(step) {
+		s.latest.CtxResumeDeliveredAfterCompact = true
+	}
+	if !isAssistantStep(kind, role) {
+		return
+	}
+	if curr := extractStepUsageMap(step, "").ContextTokens; curr > 0 {
+		prev := s.prevCtx
+		s.prevCtx = curr
+		if shrunk, severe := DetectContextShrink(prev, curr); shrunk {
+			reason := CompactionShrink
+			if severe {
+				reason = CompactionBust
+			}
+			s.latest = buildCompactionSignal(reason, step, i, prev, curr, "")
+			return
+		}
+	}
+	if s.latest.Kind != "" && !isAbortedStepMap(step) && !stepHasToolCalls(step) {
+		s.latest.CompactionEpisodeStale = true
+	}
 }
 
 func isAbortedStepMap(step map[string]any) bool {

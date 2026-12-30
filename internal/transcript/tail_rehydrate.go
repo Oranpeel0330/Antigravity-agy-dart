@@ -232,12 +232,17 @@ func getStepIndexBounds(records []StepRecord) stepBounds {
 	return b
 }
 
+// Return nil when the compact transcript and the tail cannot be joined without a gap.
 func stitchNewerTailSteps(baseSteps, tailSteps []StepRecord) []StepRecord {
-	if len(tailSteps) == 0 {
-		return append([]StepRecord(nil), baseSteps...)
-	}
 	baseBounds := getStepIndexBounds(baseSteps)
 	tailBounds := getStepIndexBounds(tailSteps)
+	if baseBounds.hasMaxIdx && tailBounds.hasMinIdx {
+		if baseBounds.maxIdx+1 < tailBounds.minIdx {
+			return nil
+		}
+	} else if tailBounds.minTsMs == 0 || baseBounds.maxTsMs < tailBounds.minTsMs {
+		return nil
+	}
 	out := append([]StepRecord(nil), baseSteps...)
 
 	boundaryNamedPos := make(map[string]int)
@@ -268,9 +273,7 @@ func stitchNewerTailSteps(baseSteps, tailSteps []StepRecord) []StepRecord {
 		}
 	}
 
-	entireTailNewer := (baseBounds.hasMaxIdx && tailBounds.hasMinIdx && tailBounds.minIdx > baseBounds.maxIdx) ||
-		(!baseBounds.hasMaxIdx && baseBounds.maxTsMs > 0 && tailBounds.minTsMs > 0 && tailBounds.minTsMs > baseBounds.maxTsMs)
-	seenStrictlyNewer := entireTailNewer
+	seenStrictlyNewer := baseBounds.hasMaxIdx && tailBounds.hasMinIdx && tailBounds.minIdx > baseBounds.maxIdx
 	unidCursor := make(map[string]int)
 
 	for _, rec := range tailSteps {
@@ -369,13 +372,9 @@ func restoreReceiptKey(m map[string]any) (string, bool) {
 // When compactSourceBytes > 0 and an unresolvable positional conflict occurs while
 // compactSourceBytes <= CacheDiagStreamFullMaxBytes, it returns nil so callers fall back to stream_full.
 func RestoreTailReceipts(steps, tailSteps []StepRecord, compactSourceBytes int64) []StepRecord {
-	if len(tailSteps) == 0 {
-		return append([]StepRecord(nil), steps...)
-	}
 	out := append([]StepRecord(nil), steps...)
-	stepMaps := make([]map[string]any, len(out))
-	for i, rec := range out {
-		stepMaps[i] = parseStepMap(rec)
+	if len(tailSteps) == 0 {
+		return out
 	}
 	tailMaps := make([]map[string]any, len(tailSteps))
 	originals := make(map[string][]int)
@@ -389,8 +388,11 @@ func RestoreTailReceipts(steps, tailSteps []StepRecord, compactSourceBytes int64
 
 	matched := make(map[int]int) // tail index -> out index
 	claimed := make(map[int]bool)
-	for i := len(out) - 1; i >= 0 && len(originals) > 0; i-- {
-		m := stepMaps[i]
+	// Only compact transcripts need earlier steps for positional matching.
+	stepMaps := make([]map[string]any, len(out))
+	for i := len(out) - 1; i >= 0 && (compactSourceBytes > 0 || len(originals) > 0); i-- {
+		m := parseStepMap(out[i])
+		stepMaps[i] = m
 		k, ok := restoreReceiptKey(m)
 		if !ok {
 			continue
@@ -408,9 +410,6 @@ func RestoreTailReceipts(steps, tailSteps []StepRecord, compactSourceBytes int64
 		matched[tIdx] = i
 		claimed[i] = true
 		rm := tailMaps[tIdx]
-		if rm == nil {
-			continue
-		}
 		if stepHasCalls(rm) {
 			cp := make(map[string]any, len(m)+2)
 			for fk, fv := range m {
@@ -537,7 +536,7 @@ func RestoreTailReceipts(steps, tailSteps []StepRecord, compactSourceBytes int64
 			priorTs, hasPriorTs := parseStepCreatedAtMs(prior)
 			sameTime := hasRawTs && hasPriorTs && rawTs == priorTs
 			paired := false
-			if adjacent && i+1 < len(tailMaps) {
+			if adjacent {
 				if nextID := extractResultCallID(tailMaps[i+1]); nextID != "" && stepOwnsCallID(rm, nextID) {
 					if !stepHasCalls(prior) || (stepOwnsCallID(prior, nextID) && (!hasRawTs || !hasPriorTs)) {
 						paired = true
@@ -642,55 +641,6 @@ func readJSONLRecordsStream(path pathutil.Abs, compactOversized bool, maxLineByt
 	return records, totalLines, dropped, nil
 }
 
-func readTailRecords(path pathutil.Abs, maxBytes int64) ([]StepRecord, error) {
-	f, err := os.Open(string(path))
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	size := st.Size()
-	if size <= 0 {
-		return nil, nil
-	}
-	if maxBytes <= 0 {
-		maxBytes = CacheDiagTailBytes
-	}
-	offset := max(int64(0), size-maxBytes)
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return nil, err
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxBytes))
-	if err != nil {
-		return nil, err
-	}
-	if offset > 0 {
-		if nl := bytes.IndexByte(data, '\n'); nl >= 0 {
-			data = data[nl+1:]
-		} else {
-			return nil, nil
-		}
-	}
-	var out []StepRecord
-	for _, line := range bytes.Split(data, []byte{'\n'}) {
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
-			continue
-		}
-		if len(trimmed) > CacheDiagMaxLineBytes {
-			out = append(out, StepRecord{Raw: json.RawMessage(`{"type":"GENERIC","_oversizedStub":true}`), OversizedStub: true})
-			continue
-		}
-		cp := make([]byte, len(trimmed))
-		copy(cp, trimmed)
-		out = append(out, StepRecord{Raw: json.RawMessage(cp)})
-	}
-	return out, nil
-}
-
 // LoadTranscriptStepsForCacheDiag loads transcript steps using the upstream tiered strategy:
 // full (<=2 MiB), compact_full (sibling compact <=4 MiB + RestoreTailReceipts),
 // stream_full (<=32 MiB streaming with CompactOversizedStep), or tail (>32 MiB).
@@ -732,21 +682,13 @@ func LoadTranscriptStepsForCacheDiag(transcriptPath, siblingCompact pathutil.Abs
 		}, nil
 	}
 
-	tailRecs, _ := readTailRecords(transcriptPath, CacheDiagTailBytes)
-	tailBounds := getStepIndexBounds(tailRecs)
+	tail, _ := readTailWithLimit(transcriptPath, CacheDiagTailBytes, CacheDiagTailBytes)
+	tailRecs := stepRecords(tail.Steps)
 
 	if siblingCompact != "" {
 		if sst, err := os.Stat(string(siblingCompact)); err == nil && sst.Mode().IsRegular() && sst.Size() <= CacheDiagCompactSiblingMaxBytes {
 			if compactRecs, _, dropped, err := readJSONLRecordsStream(siblingCompact, false, CacheDiagMaxLineBytes); err == nil && len(compactRecs) > 0 {
-				compactBounds := getStepIndexBounds(compactRecs)
-				hasGap := true
-				if compactBounds.hasMaxIdx && tailBounds.hasMinIdx {
-					hasGap = compactBounds.maxIdx+1 < tailBounds.minIdx
-				} else if compactBounds.maxTsMs > 0 && tailBounds.minTsMs > 0 {
-					hasGap = compactBounds.maxTsMs < tailBounds.minTsMs
-				}
-				if !hasGap {
-					stitched := stitchNewerTailSteps(compactRecs, tailRecs)
+				if stitched := stitchNewerTailSteps(compactRecs, tailRecs); stitched != nil {
 					if restored := RestoreTailReceipts(stitched, tailRecs, fileSize); restored != nil {
 						return LoadedTranscript{
 							Path:          transcriptPath,
@@ -790,7 +732,7 @@ func LoadTranscriptStepsForCacheDiag(transcriptPath, siblingCompact pathutil.Abs
 	return LoadedTranscript{
 		Path:          transcriptPath,
 		Records:       tailRecs,
-		RawSteps:      buildRaw(tailRecs),
+		RawSteps:      tail.Steps,
 		SourceModTime: st.ModTime(),
 		Sampling: TranscriptSampling{
 			Mode:          "tail",

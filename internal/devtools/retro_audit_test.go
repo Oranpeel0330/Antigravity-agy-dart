@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -212,9 +213,11 @@ func TestRetroAuditHA7_LowSessionGuardAndControlCommandGoalFilter(t *testing.T) 
 		{"step_index": 0, "type": "USER_INPUT", "created_at": "2026-12-10T10:00:00Z", "cwd": ws, "content": "/compact focus on widget migration"},
 		{"step_index": 1, "type": "USER_INPUT", "created_at": "2026-12-10T10:00:05Z", "cwd": ws, "content": "Implement widget migration and verify."},
 		{
-			"step_index": 2,
-			"type":       "PLANNER_RESPONSE",
-			"created_at": "2026-12-10T10:00:10Z",
+			"step_index":        2,
+			"type":              "PLANNER_RESPONSE",
+			"created_at":        "2026-12-10T10:00:10Z",
+			"input_tokens":      10000,
+			"cache_read_tokens": 30000,
 			"tool_calls": []any{
 				map[string]any{"name": "batch_search", "args": map[string]any{"cwd": ws, "queries": []any{map[string]any{"type": "text", "pattern": "w"}}}},
 				map[string]any{"name": "apply_edits", "args": map[string]any{"cwd": ws, "edits": []any{map[string]any{"path": "src/w.js"}}}},
@@ -222,6 +225,7 @@ func TestRetroAuditHA7_LowSessionGuardAndControlCommandGoalFilter(t *testing.T) 
 			},
 		},
 		{"step_index": 3, "type": "TOOL_RESULT", "created_at": "2026-12-10T10:00:15Z", "exitCode": 0, "content": "PASS 1/1"},
+		{"step_index": 4, "type": "PLANNER_RESPONSE", "created_at": "2026-12-10T10:00:20Z", "input_tokens": 41000, "cache_read_tokens": 0},
 	}, nowTime.Add(-60*time.Second))
 
 	env := config.MapEnv{HomeDir: tmp, CwdDir: ws}
@@ -236,6 +240,10 @@ func TestRetroAuditHA7_LowSessionGuardAndControlCommandGoalFilter(t *testing.T) 
 
 	if retro.Overview.SessionsMatched != 1 {
 		t.Fatalf("expected 1 session matched, got %d", retro.Overview.SessionsMatched)
+	}
+	causes := retro.FrictionSignals.SafetyAndCacheDrags.TopCacheBustCauses
+	if !slices.Equal(causes, []RetroCacheBustCause{{Cause: "compaction", Count: 1}, {Cause: "prefix_bust", Count: 1}}) {
+		t.Errorf("expected /compact and a separate later cache miss, got %+v", causes)
 	}
 	for _, a := range retro.AblationCandidates {
 		if strings.Contains(strings.ToLower(a.Signal), "0 related corrections") {

@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"agy-dart/internal/store"
 	"agy-dart/internal/transcript"
@@ -214,29 +212,6 @@ func InstructionWindow(src UserInstructionSource, ord, contextChunks int) (store
 	}, true
 }
 
-// foldWithSourceMap lowercases s while recording the original byte span [start, end)
-// in s for each byte of the folded string (handling runes like U+0130 İ -> "i\u0307"
-// or multibyte case-fold length changes safely).
-func foldWithSourceMap(s string) (folded string, origStart, origEnd []int) {
-	var b strings.Builder
-	b.Grow(len(s))
-	origStart = make([]int, 0, len(s))
-	origEnd = make([]int, 0, len(s))
-	for idx, r := range s {
-		rLen := utf8.RuneLen(r)
-		if rLen < 0 {
-			rLen = 1
-		}
-		lo := string(unicode.ToLower(r))
-		for k := 0; k < len(lo); k++ {
-			b.WriteByte(lo[k])
-			origStart = append(origStart, idx)
-			origEnd = append(origEnd, idx+rLen)
-		}
-	}
-	return b.String(), origStart, origEnd
-}
-
 // MatchRecoveryBody matches lowercased query terms against a chunk body and lookahead
 // suffix, mapping folded hit offsets back to whole original code points so previews
 // extend only through matching original characters without splitting UTF-8.
@@ -256,76 +231,28 @@ func MatchRecoveryBody(body, fullText string, startByte int, lowTerms []string, 
 		win = fullText[startByte:end]
 	}
 
-	foldedWin, origStart, origEnd := foldWithSourceMap(win)
-	maxExtEnd := len(body)
-	firstAnchor := -1
-	var hits int
+	folded := strings.ToLower(win)
+	suffix := win[len(body):]
+	foldedSuffix := strings.ToLower(suffix)
+	boundary := len(folded) - len(foldedSuffix)
+	first, end := boundary, boundary
 	for _, term := range lowTerms {
-		at := strings.Index(foldedWin, term)
-		if at >= 0 && at < len(origStart) && origStart[at] < len(body) {
-			hits++
-			if firstAnchor < 0 || origStart[at] < firstAnchor {
-				firstAnchor = origStart[at]
-			}
-			endPos := at + len(term) - 1
-			if endPos >= 0 && endPos < len(origEnd) {
-				if oe := origEnd[endPos]; oe > maxExtEnd {
-					maxExtEnd = oe
-				}
-			}
+		at := strings.Index(folded, term)
+		if at >= 0 && at < boundary {
+			matches++
+			first = min(first, at)
+			end = max(end, at+len(term))
 		}
 	}
-	if hits == 0 {
+	if matches == 0 {
 		return 0, "", false
 	}
-	if maxExtEnd > len(win) {
-		maxExtEnd = len(win)
+	preview := win[:len(body)+store.SnippetOffset(suffix, foldedSuffix, end-boundary)]
+	if len(preview) > store.SnippetMaxBytes {
+		anchor := store.SnippetOffset(win, folded, first)
+		preview, _ = store.ExcerptAt(preview, anchor, store.SnippetMaxBytes)
 	}
-	previewText := win[:maxExtEnd]
-	return hits, centerRecoverySnippet(previewText, firstAnchor, store.SnippetMaxBytes), true
-}
-
-func centerRecoverySnippet(body string, anchor, limit int) string {
-	if len(body) <= limit {
-		return body
-	}
-	const headEllipsis = "... [excerpt]\n"
-	const tailEllipsis = "\n..."
-	if limit <= len(tailEllipsis)+16 || anchor < 0 {
-		return utf8cap.Truncate(body, limit)
-	}
-	winStart := 0
-	headOnlyBudget := limit - len(tailEllipsis)
-	if anchor > (headOnlyBudget*65)/100 && limit > len(headEllipsis)+len(tailEllipsis)+16 {
-		inner := limit - len(headEllipsis) - len(tailEllipsis)
-		winStart = anchor - (inner*30)/100
-		if winStart < 0 {
-			winStart = 0
-		}
-		for winStart < len(body) && !utf8.RuneStart(body[winStart]) {
-			winStart++
-		}
-		if nl := strings.IndexByte(body[winStart:min(anchor, winStart+80)], '\n'); nl >= 0 {
-			winStart += nl + 1
-		}
-	}
-	hasHead := winStart > 0
-	maxNoTail := limit
-	if hasHead {
-		maxNoTail -= len(headEllipsis)
-	}
-	if len(body)-winStart <= maxNoTail {
-		if hasHead {
-			return headEllipsis + body[winStart:]
-		}
-		return body[winStart:]
-	}
-	maxWithTail := maxNoTail - len(tailEllipsis)
-	slice := utf8cap.Truncate(body[winStart:], maxWithTail)
-	if hasHead {
-		return headEllipsis + slice + tailEllipsis
-	}
-	return slice + tailEllipsis
+	return matches, preview, true
 }
 
 // MatchInstructionSource performs literal substring matching across a

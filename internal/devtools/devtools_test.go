@@ -282,6 +282,22 @@ func TestRunBenchmarkWithFixtureAndEmpty(t *testing.T) {
 	if rep.TotalWastedRefill != 1700 || rep.OverallWeightedHitPct <= 0 {
 		t.Fatalf("unexpected wasted refill or hit rate: %+v", rep)
 	}
+
+	// Explicit zero includes cache creation in the rate. Missing telemetry still counts toward total input.
+	second := filepath.Join(tmp, "second.jsonl")
+	if err := os.WriteFile(second, []byte(`{"type":"PLANNER_RESPONSE","model":"claude-sonnet-4-6","usage":{"input_tokens":300,"cache_read_input_tokens":0,"cache_creation_input_tokens":1000}}
+{"type":"PLANNER_RESPONSE","model":"claude-sonnet-4-6","usage":{"input_tokens":10000}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{fixturePath, second}
+	multi, err := Benchmark(context.Background(), emptyEnv, BenchmarkOptions{TranscriptPaths: paths})
+	if err != nil || multi.OverallWeightedHitPct != 85 || multi.TotalUncachedTokens != 11500 {
+		t.Errorf("benchmark expected 17000/20000 reported hits and 11500 input, got %v%% and %d, err=%v", multi.OverallWeightedHitPct, multi.TotalUncachedTokens, err)
+	}
+	audit, err := AuditCache(context.Background(), emptyEnv, CacheAuditOptions{WorkspaceOnly: true, TranscriptPaths: paths})
+	if err != nil || audit.Live == nil || audit.Live.WeightedHitRate != 0.85 {
+		t.Errorf("cache audit expected 17000/20000 hits, got %+v, err=%v", audit.Live, err)
+	}
 }
 
 func TestEstimateTokensTextCJKWeighting(t *testing.T) {

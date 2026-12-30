@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -474,16 +475,23 @@ func TestPostToolUseReceiptInvalidationAndVerification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
-	targetFile := filepath.Join(tmp, "app.go")
-	_ = os.WriteFile(targetFile, []byte("package app\n"), 0o644)
+	targetFile := filepath.Join(tmp, "src", "app.go")
+	if err := os.Mkdir(filepath.Dir(targetFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(targetFile, []byte("package app\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	absTarget, _ := pathutil.Resolve("", targetFile)
-	_ = db.RecordRead(store.FileRead{
+	if err := db.RecordRead(store.FileRead{
 		SessionID: "sess-post",
 		FilePath:  string(absTarget),
 		StartLine: 1,
 		EndLine:   -1,
 		ReadTs:    time.Now().UnixMilli(),
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	_ = db.Close()
 
 	rec := edit.Receipt{
@@ -495,7 +503,7 @@ func TestPostToolUseReceiptInvalidationAndVerification(t *testing.T) {
 		"toolCall": map[string]any{
 			"name": "apply_edits",
 			"args": map[string]any{
-				"cwd":    tmp,
+				"cwd":    "src",
 				"edits":  []any{map[string]any{"path": "app.go"}},
 				"verify": "go test ./...",
 			},
@@ -516,8 +524,34 @@ func TestPostToolUseReceiptInvalidationAndVerification(t *testing.T) {
 	if cp.ModifiedFileCount == 0 {
 		t.Fatalf("expected modified file recorded in checkpoint, got %+v", cp)
 	}
+	key := store.ReadKey{SessionID: "sess-post", FilePath: absTarget, StartLine: 1, EndLine: -1}
+	if fr, err := db.FindDuplicateRead(key, store.DedupWindow{}); err != nil || fr != nil {
+		t.Fatalf("edit left a stale read in its working directory: %v, %v", fr, err)
+	}
 	if cp.LastTest == nil || !cp.LastTest.OK {
 		t.Fatalf("expected passing LastTest verification, got %+v", cp.LastTest)
+	}
+}
+
+func TestApplyEditsInvalidatesOnlyWrittenFiles(t *testing.T) {
+	root := t.TempDir()
+	call := &ToolCall{Name: "call_mcp_tool", Args: map[string]any{
+		"ToolName": "fast_apply_edits", "Arguments": `{"cwd":"src","edits":[{"path":"a.go"},{"path":"b.go"}]}`,
+	}}
+	const row = "\n- a.go: updated (1 match), lines +0"
+	files := []pathutil.Abs{pathutil.Abs(filepath.Join(root, "src", "a.go")), pathutil.Abs(filepath.Join(root, "src", "b.go"))}
+	for _, tc := range []struct {
+		output string
+		want   int
+	}{
+		{"Atomic edit aborted (0 files modified):", 0},
+		{"Partial edit applied (1/2 file(s) written):\nApplied:" + row, 1},
+		{"Applied edits to 2 file(s):" + row + "\n... (truncated)", 2},
+	} {
+		paths, _ := extractInvalidationTargets(call, root, &ToolResult{Output: tc.output})
+		if !slices.Equal(paths, files[:tc.want]) {
+			t.Fatalf("unexpected paths %v for %q", paths, tc.output)
+		}
 	}
 }
 

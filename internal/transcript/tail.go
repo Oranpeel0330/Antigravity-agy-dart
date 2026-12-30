@@ -119,6 +119,28 @@ func buildBrainRoots(extraRoots []pathutil.Abs) []pathutil.Abs {
 }
 
 func ReadTail(path pathutil.Abs, maxBytes int64) (Tail, error) {
+	t, err := ReadTailWindow(path, maxBytes)
+	if err == nil {
+		populateTailSummary(&t, nil)
+	}
+	return t, err
+}
+
+// SummarizeInvocation completes a fresh tail window once the idle guard lets the turn proceed.
+// It returns the latest compaction, or a zero signal when there was none.
+func (t *Tail) SummarizeInvocation() CompactionSignal {
+	var scan compactionScan
+	populateTailSummary(t, &scan)
+	return scan.latest
+}
+
+// ReadTailWindow reads only Steps, LastGrowth and Truncated. Use ReadTail for a full summary.
+func ReadTailWindow(path pathutil.Abs, maxBytes int64) (Tail, error) {
+	return readTailWithLimit(path, maxBytes, hardCapTailBytes)
+}
+
+// Use the same initial size and growth limit for a fixed diagnostic sample.
+func readTailWithLimit(path pathutil.Abs, maxBytes, growthLimit int64) (Tail, error) {
 	if path == "" {
 		return Tail{}, errors.New("transcript: empty path")
 	}
@@ -143,8 +165,6 @@ func ReadTail(path pathutil.Abs, maxBytes int64) (Tail, error) {
 	}
 
 	window := min(st.Size(), max(int64(4096), maxBytes))
-	var steps []json.RawMessage
-	var truncated, hasPrimaryUsage bool
 	for {
 		offset := st.Size() - window
 		start := max(int64(0), offset-1)
@@ -166,36 +186,17 @@ func ReadTail(path pathutil.Abs, maxBytes int64) (Tail, error) {
 			}
 		}
 
-		steps = parseJSONLLines(chunk)
-		for _, s := range steps {
-			var m map[string]any
-			if json.Unmarshal(s, &m) != nil || m == nil {
-				continue
-			}
-			if hasPrimaryPlannerUsageMap(m) {
-				hasPrimaryUsage = true
-				break
-			}
+		steps := parseJSONLLines(chunk)
+		if offset == 0 || window >= growthLimit || hasPrimaryUsage(steps) {
+			return Tail{Steps: steps, LastGrowth: st.ModTime(), Truncated: offset > 0}, nil
 		}
-		if hasPrimaryUsage || offset == 0 || window >= hardCapTailBytes {
-			truncated = offset > 0
-			break
-		}
-		window = min(st.Size(), min(int64(hardCapTailBytes), window*4))
+		window = min(st.Size(), growthLimit, window*4)
 	}
-
-	t := Tail{
-		Steps:      steps,
-		LastGrowth: st.ModTime(),
-		Truncated:  truncated,
-	}
-	populateTailSummary(&t, hasPrimaryUsage)
-	return t, nil
 }
 
 func parseJSONLLines(data []byte) []json.RawMessage {
 	var out []json.RawMessage
-	for _, line := range bytes.Split(data, []byte{'\n'}) {
+	for line := range bytes.SplitSeq(data, []byte{'\n'}) {
 		trimmed := bytes.TrimSpace(line)
 		if len(trimmed) == 0 || trimmed[0] != '{' {
 			continue
@@ -203,22 +204,28 @@ func parseJSONLLines(data []byte) []json.RawMessage {
 		if !json.Valid(trimmed) {
 			continue
 		}
-		cp := make([]byte, len(trimmed))
-		copy(cp, trimmed)
-		out = append(out, json.RawMessage(cp))
+		// The read buffer is private. Cap each line so appending cannot change the next one.
+		out = append(out, trimmed[:len(trimmed):len(trimmed)])
 	}
 	return out
 }
 
-func hasPrimaryPlannerUsageMap(m map[string]any) bool {
-	return isPrimaryTurnStep(m) && extractStepUsageMap(m, "").ContextTokens > 0
+func hasPrimaryUsage(steps []json.RawMessage) bool {
+	for _, raw := range steps {
+		var m map[string]any
+		if json.Unmarshal(raw, &m) == nil && isPrimaryTurnStep(m) && extractStepUsageMap(m, "").ContextTokens > 0 {
+			return true
+		}
+	}
+	return false
 }
 
-func populateTailSummary(t *Tail, hasPrimaryUsage bool) {
+func populateTailSummary(t *Tail, scan *compactionScan) {
+	includeWorkerUsage := !t.Truncated && !hasPrimaryUsage(t.Steps)
 	pending := make(map[string]struct{})
 	var order []string
 	var lastAssistantAt string
-	for _, raw := range t.Steps {
+	for i, raw := range t.Steps {
 		var m map[string]any
 		if json.Unmarshal(raw, &m) != nil || m == nil {
 			continue
@@ -229,7 +236,7 @@ func populateTailSummary(t *Tail, hasPrimaryUsage bool) {
 		isPlanner := isAssistantStep(typeUpper, role)
 		// A complete standalone worker transcript may still supply usage. Worker
 		// steps never own the primary lease or its pending tool IDs.
-		if isPlanner && (!worker || (!hasPrimaryUsage && !t.Truncated)) {
+		if isPlanner && (!worker || includeWorkerUsage) {
 			t.Model = firstNonEmptyStr(strField(m, "model"), strField(m, "model_name"), strField(mapField(m, "message"), "model"), t.Model)
 			u := extractStepUsageMap(m, t.Model)
 			if u.ContextTokens > 0 || u.OutputTokens > 0 {
@@ -239,6 +246,9 @@ func populateTailSummary(t *Tail, hasPrimaryUsage bool) {
 		if worker {
 			t.LastAssistantAt = time.Time{} // File mtime now belongs to the worker.
 			continue
+		}
+		if scan != nil {
+			scan.observe(m, i, typeUpper)
 		}
 		if isPlanner {
 			t.HasAssistantSteps = true
@@ -301,7 +311,7 @@ func populateTailSummary(t *Tail, hasPrimaryUsage bool) {
 }
 
 func LastUserInput(path pathutil.Abs) (string, bool) {
-	tail, err := ReadTail(path, hardCapTailBytes)
+	tail, err := ReadTailWindow(path, hardCapTailBytes)
 	if err != nil {
 		return "", false
 	}
@@ -544,104 +554,67 @@ func DetectIdleWakeup(steps []json.RawMessage, initialNumSteps int, transcriptPa
 	if len(steps) == 0 {
 		return IdleWakeupResult{}
 	}
-	parsed := make([]map[string]any, len(steps))
-	boundary := -1
-	for i, raw := range steps {
-		var m map[string]any
-		if json.Unmarshal(raw, &m) == nil && m != nil {
-			parsed[i] = m
-			if strings.EqualFold(strField(m, "type"), "PLANNER_RESPONSE") {
-				boundary = i
+	idleMinutes, noticeIdx := -1, -1
+	var plannerTs, noticeCreatedAt string
+	var nextIdx int
+	var hasNextIdx bool
+
+	// Only consecutive idle notices after the last planner can trigger a wakeup.
+	for i := len(steps) - 1; i >= 0; i-- {
+		var step map[string]any
+		if json.Unmarshal(steps[i], &step) != nil {
+			return IdleWakeupResult{}
+		}
+		idx, hasIdx := parseExplicitStepIndex(step)
+		if hasIdx && hasNextIdx && nextIdx != idx+1 {
+			return IdleWakeupResult{}
+		}
+		nextIdx, hasNextIdx = idx, hasIdx
+
+		kind := strField(step, "type")
+		if strings.EqualFold(kind, "PLANNER_RESPONSE") {
+			if i == len(steps)-1 && (!hasIdx || initialNumSteps != idx+1) {
+				return IdleWakeupResult{}
 			}
+			plannerTs = strField(step, "created_at")
+			break
 		}
-	}
-
-	hasOtherTraffic := false
-	idleMinutes := -1
-	noticeIdx := -1
-	noticeCreatedAt := ""
-	var prevIdx *int
-	if boundary >= 0 {
-		if idx, ok := parseExplicitStepIndex(parsed[boundary]); ok {
-			prevIdx = &idx
+		// Without a planner the window must start at step zero.
+		if i == 0 && (!hasIdx || idx != 0) {
+			return IdleWakeupResult{}
 		}
-	}
-
-	for i := boundary + 1; i < len(parsed); i++ {
-		st := parsed[i]
-		if st == nil {
-			hasOtherTraffic = true
-			continue
+		src := strField(step, "source")
+		if !strings.EqualFold(kind, "SYSTEM_MESSAGE") || (src != "" && src != "SYSTEM") {
+			return IdleWakeupResult{}
 		}
-		idx, hasIdx := parseExplicitStepIndex(st)
-		if prevIdx != nil && hasIdx && idx != *prevIdx+1 {
-			hasOtherTraffic = true
+		txt := extractStepText(step["content"])
+		if txt == "" {
+			txt = extractStepText(step["text"])
 		}
-		if hasIdx {
-			c := idx
-			prevIdx = &c
-		} else {
-			prevIdx = nil
+		mins, ok := matchIdleNoticeText(txt)
+		if !ok {
+			return IdleWakeupResult{}
 		}
-
-		mins := -1
-		if strings.EqualFold(strField(st, "type"), "SYSTEM_MESSAGE") {
-			src := strField(st, "source")
-			if src == "" || src == "SYSTEM" {
-				txt := extractStepText(st["content"])
-				if txt == "" {
-					txt = extractStepText(st["text"])
-				}
-				if m, ok := matchIdleNoticeText(txt); ok {
-					mins = m
-				}
-			}
-		}
-		if mins < 0 {
-			hasOtherTraffic = true
-		} else {
+		if i == len(steps)-1 {
 			idleMinutes = mins
-			if hasIdx {
-				noticeIdx = idx
-			}
-			noticeCreatedAt = strField(st, "created_at")
+			noticeCreatedAt = strField(step, "created_at")
 		}
-	}
-
-	_, firstIsZero := parseExplicitStepIndex(parsed[0])
-	knownStart := boundary >= 0 || (firstIsZero && func() bool { n, _ := parseExplicitStepIndex(parsed[0]); return n == 0 }())
-	matched := knownStart && idleMinutes >= 0 && !hasOtherTraffic
-
-	last := parsed[len(parsed)-1]
-	lastIdx, hasLastIdx := parseExplicitStepIndex(last)
-	atPlanner := last != nil && strings.EqualFold(strField(last, "type"), "PLANNER_RESPONSE") && hasLastIdx && initialNumSteps == lastIdx+1
-	if !matched && !atPlanner {
-		return IdleWakeupResult{}
-	}
-
-	var plannerTs string
-	if atPlanner {
-		plannerTs = strField(last, "created_at")
-	} else if boundary >= 0 && parsed[boundary] != nil {
-		plannerTs = strField(parsed[boundary], "created_at")
+		if noticeIdx < 0 && hasIdx {
+			noticeIdx = idx
+		}
 	}
 
 	pendingState := inspectPendingIdleMessages(transcriptPath, convID, plannerTs)
-	if pendingState == "unknown" {
+	if pendingState == "unknown" || (idleMinutes < 0 && pendingState != "idle") {
 		return IdleWakeupResult{}
 	}
-
-	if matched || pendingState == "idle" {
-		res := IdleWakeupResult{
-			Matched:            true,
-			IdleMinutes:        max(0, idleMinutes),
-			NoticeStepIndex:    noticeIdx,
-			NoticeCreatedAt:    noticeCreatedAt,
-			PendingUndelivered: pendingState == "idle",
-		}
-		return res
+	return IdleWakeupResult{
+		Matched:            true,
+		IdleMinutes:        max(0, idleMinutes),
+		NoticeStepIndex:    noticeIdx,
+		NoticeCreatedAt:    noticeCreatedAt,
+		PendingUndelivered: pendingState == "idle",
 	}
-	return IdleWakeupResult{}
 }
 
 func inspectPendingIdleMessages(transcriptPath pathutil.Abs, convID identity.ConvID, plannerTimestamp string) string {

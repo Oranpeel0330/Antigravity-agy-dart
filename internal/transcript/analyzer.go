@@ -48,6 +48,7 @@ type Diagnosis struct {
 	WarmTurns                int
 	CacheableTurns           int
 	CachedTokensTotal        int
+	ReportedInputTokens      int // Context tokens on turns with cache-read telemetry.
 	UncachedInputTokensTotal int
 	CacheCreationTokensTotal int
 	OutputTokensTotal        int
@@ -64,6 +65,7 @@ type Diagnosis struct {
 	LoopWatch                LoopWatch
 	ThinkingBurnSharePct     float64
 	CacheBusts               int
+	PrefixBusts              int // Cold cache misses without a context shrink on that turn.
 	CompactionCount          int
 	LatestCompaction         *CompactionSignal
 	ContextComposition       ContextComposition
@@ -72,11 +74,17 @@ type Diagnosis struct {
 	EstimatedSavedUSD        float64
 }
 
-func estimateTextTokens(s string) int {
-	if s == "" {
+func estimateTextTokens(byteCount int) int {
+	return (byteCount + 3) / 4
+}
+
+// WeightedHitRate uses only input with a reported cache read, including explicit zeros.
+// Round after summing tokens so the rate is independent of session boundaries.
+func WeightedHitRate(cached, total int) float64 {
+	if total <= 0 {
 		return 0
 	}
-	return max(1, (len(s)+3)/4)
+	return math.Round(float64(cached)/float64(total)*10000) / 10000
 }
 
 func Analyze(path pathutil.Abs, opts AnalyzeOptions) (Diagnosis, error) {
@@ -84,7 +92,7 @@ func Analyze(path pathutil.Abs, opts AnalyzeOptions) (Diagnosis, error) {
 	if maxBytes <= 0 {
 		maxBytes = hardCapTailBytes
 	}
-	tail, err := ReadTail(path, maxBytes)
+	tail, err := ReadTailWindow(path, maxBytes)
 	if err != nil {
 		return Diagnosis{}, err
 	}
@@ -92,8 +100,23 @@ func Analyze(path pathutil.Abs, opts AnalyzeOptions) (Diagnosis, error) {
 	return AnalyzeSteps(tail.Steps, opts), nil
 }
 
+// AnalyzeCacheDiag shares one decode across usage and verification. Only usage is deduplicated.
+func (l LoadedTranscript) AnalyzeCacheDiag(opts AnalyzeOptions, cwd string) (Diagnosis, CheckStatus) {
+	opts.IsTailSlice = opts.IsTailSlice || l.Sampling.IsTailSampled
+	maps := parseStepMaps(l.Records)
+	diag := analyzeSteps(l.RawSteps, maps, opts)
+	checks := analyzeCheckStatusRecords(l.Records, maps, CheckStatusOptions{
+		WorkspaceCwd: cwd, ConversationID: opts.ConversationID, IsTailSlice: opts.IsTailSlice,
+	})
+	return diag, checks
+}
+
 func AnalyzeSteps(steps []json.RawMessage, opts AnalyzeOptions) Diagnosis {
-	deduped := deduplicateSteps(steps)
+	return analyzeSteps(steps, nil, opts)
+}
+
+func analyzeSteps(steps []json.RawMessage, maps []map[string]any, opts AnalyzeOptions) Diagnosis {
+	deduped, sizes := deduplicateSteps(steps, maps)
 	now := opts.Now
 	if now.IsZero() {
 		now = time.Now()
@@ -119,47 +142,36 @@ func AnalyzeSteps(steps []json.RawMessage, opts AnalyzeOptions) Diagnosis {
 	awaitingPostCompactPlanner := false
 	windowOverrides := make(map[string]int)
 	maxOutputOverrides := make(map[string]int)
-	activeConfigModel := diag.CurrentModel
+	// Prices and cache thresholds are stable within a diagnosis. Window
+	// overrides only affect the final model's capacity and watermarks.
+	profiles := make(map[string]ModelProfile)
 
-	ownsStep := selectContextOwner(deduped, opts.IsTailSlice, strings.TrimSpace(opts.ConversationID))
+	ownsStep := selectContextOwnerMaps(deduped, opts.IsTailSlice, strings.TrimSpace(opts.ConversationID))
 
-	for i, raw := range deduped {
-		var m map[string]any
-		if json.Unmarshal(raw, &m) != nil || m == nil {
-			continue
-		}
+	for i, m := range deduped {
 		ownsContext := ownsStep(m, IsContextWorker(m))
 		typeUpper := normalizeStepType(strField(m, "type"))
 		role := strings.ToLower(strField(m, "role"))
 		isPlanner := typeUpper == "PLANNER_RESPONSE" || role == "assistant" || typeUpper == "ASSISTANT"
 		stepModel := firstNonEmptyStr(strField(m, "model"), strField(m, "model_name"), strField(mapField(m, "message"), "model"))
 		if ownsContext && isPlanner {
-			stepModelKey := strings.ToLower(strings.TrimSpace(stepModel))
 			if stepModel != "" {
 				diag.CurrentModel = stepModel
-				activeConfigModel = stepModel
 			}
-			stepLimit := ExtractStepMaxTokenLimit(m)
-			stepMaxOut := ExtractStepMaxOutputTokens(m)
-			if stepLimit > 0 || stepMaxOut > 0 {
-				targetModelKey := stepModelKey
-				if targetModelKey == "" {
-					targetModelKey = strings.ToLower(strings.TrimSpace(activeConfigModel))
+			if diag.CurrentModel != "" {
+				key := strings.ToLower(diag.CurrentModel)
+				if limit := ExtractStepMaxTokenLimit(m); limit > 0 {
+					windowOverrides[key] = limit
 				}
-				if targetModelKey != "" {
-					if stepLimit > 0 {
-						windowOverrides[targetModelKey] = stepLimit
-					}
-					if stepMaxOut > 0 {
-						maxOutputOverrides[targetModelKey] = stepMaxOut
-					}
+				if limit := ExtractStepMaxOutputTokens(m); limit > 0 {
+					maxOutputOverrides[key] = limit
 				}
 			}
 		}
 
 		if typeUpper == "USER_INPUT" || role == "user" {
 			txt := UnwrapUserRequestText(firstNonEmptyStr(extractStepText(m["content"]), extractStepText(m["user_input"]), extractStepText(m["text"])))
-			comp.UserPrompts += estimateTextTokens(txt)
+			comp.UserPrompts += estimateTextTokens(len(txt))
 			if ownsContext && IsSlashCompactText(txt) {
 				sig := buildCompactionSignal(CompactionSlash, m, i, prevCtx, 0, txt)
 				diag.LatestCompaction = &sig
@@ -172,7 +184,7 @@ func AnalyzeSteps(steps []json.RawMessage, opts AnalyzeOptions) Diagnosis {
 
 		if typeUpper == "SYSTEM_MESSAGE" {
 			txt := firstNonEmptyStr(extractStepText(m["content"]), extractStepText(m["text"]))
-			comp.SystemAndTools += estimateTextTokens(txt)
+			comp.SystemAndTools += estimateTextTokens(len(txt))
 			if ownsContext && detectExplicitCompactionStep(m) {
 				sig := buildCompactionSignal(CompactionExplicit, m, i, prevCtx, 0, txt)
 				diag.LatestCompaction = &sig
@@ -197,7 +209,7 @@ func AnalyzeSteps(steps []json.RawMessage, opts AnalyzeOptions) Diagnosis {
 
 		if typeUpper == "TOOL_RESULT" || typeUpper == "GENERIC" {
 			txt := firstNonEmptyStr(extractStepText(m["content"]), extractStepText(m["text"]))
-			comp.ToolResults += estimateTextTokens(txt)
+			comp.ToolResults += estimateTextTokens(len(txt))
 			if ownsContext {
 				cid := firstNonEmptyStr(strField(m, "tool_call_id"), strField(m, "call_id"), strField(m, "toolCallId"))
 				if cs, ok := pendingCalls[cid]; ok {
@@ -223,7 +235,7 @@ func AnalyzeSteps(steps []json.RawMessage, opts AnalyzeOptions) Diagnosis {
 			continue
 		}
 
-		if typeUpper == "PLANNER_RESPONSE" || role == "assistant" || typeUpper == "ASSISTANT" {
+		if isPlanner {
 			if ownsContext {
 				if tsStr := strField(m, "created_at"); tsStr != "" {
 					if parsed, err := time.Parse(time.RFC3339Nano, tsStr); err == nil {
@@ -231,9 +243,8 @@ func AnalyzeSteps(steps []json.RawMessage, opts AnalyzeOptions) Diagnosis {
 					}
 				}
 			}
-			if txt := firstNonEmptyStr(extractStepText(m["content"]), extractStepText(m["text"])); txt != "" {
-				comp.AssistantText += estimateTextTokens(txt)
-			}
+			txt := firstNonEmptyStr(extractStepText(m["content"]), extractStepText(m["text"]))
+			comp.AssistantText += estimateTextTokens(len(txt))
 			if calls, ok := m["tool_calls"].([]any); ok {
 				for _, c := range calls {
 					cm, _ := c.(map[string]any)
@@ -245,7 +256,7 @@ func AnalyzeSteps(steps []json.RawMessage, opts AnalyzeOptions) Diagnosis {
 					if len(rawArgs) <= 2 {
 						rawArgs, _ = json.Marshal(cm["args"])
 					}
-					comp.ToolCalls += estimateTextTokens(name) + estimateTextTokens(string(rawArgs))
+					comp.ToolCalls += estimateTextTokens(len(name)) + estimateTextTokens(len(rawArgs))
 					if ownsContext {
 						sig := name + ":" + string(rawArgs)
 						recentCallSigs = append(recentCallSigs, sig)
@@ -277,63 +288,68 @@ func AnalyzeSteps(steps []json.RawMessage, opts AnalyzeOptions) Diagnosis {
 			if u.ThinkingTokens > 0 {
 				comp.Thinking += u.ThinkingTokens
 			}
-			if u.ContextTokens > 0 || u.OutputTokens > 0 {
-				diag.TurnsWithUsage++
+			if u.ContextTokens <= 0 && u.OutputTokens <= 0 {
+				continue
+			}
+			diag.TurnsWithUsage++
+			if u.CacheReadReported {
 				diag.CachedTokensTotal += u.CacheReadTokens
-				diag.UncachedInputTokensTotal += u.InputTokens
-				diag.CacheCreationTokensTotal += u.CacheCreationTokens
-				diag.OutputTokensTotal += u.OutputTokens
-				diag.ThinkingTokensTotal += u.ThinkingTokens
+				diag.ReportedInputTokens += u.ContextTokens
+			}
+			diag.UncachedInputTokensTotal += u.InputTokens
+			diag.CacheCreationTokensTotal += u.CacheCreationTokens
+			diag.OutputTokensTotal += u.OutputTokens
+			diag.ThinkingTokensTotal += u.ThinkingTokens
 
-				cost := ComputeStepCostUSD(u, turnModel, now.UnixMilli())
-				diag.EstimatedCostUSD += cost.TotalUSD
-				diag.EstimatedInputCostUSD += cost.InputUSD
-				thinkingUSD += cost.ThinkingUSD
-				diag.EstimatedSavedUSD += cost.CacheSavingsUSD
+			prof, ok := profiles[turnModel]
+			if !ok {
+				prof = ResolveModelProfile(turnModel, ModelProfileOptions{AtMs: now.UnixMilli()})
+				profiles[turnModel] = prof
+			}
+			cost := prof.stepCostUSD(u)
+			diag.EstimatedCostUSD += cost.TotalUSD
+			diag.EstimatedInputCostUSD += cost.InputUSD
+			thinkingUSD += cost.ThinkingUSD
+			diag.EstimatedSavedUSD += cost.CacheSavingsUSD
 
-				if ownsContext && u.ContextTokens > 0 {
-					diag.PeakContextTokens = max(diag.PeakContextTokens, u.ContextTokens)
-					if awaitingPostCompactPlanner && diag.LatestCompaction != nil && diag.LatestCompaction.CurrCtxTokens == 0 {
-						diag.LatestCompaction.CurrCtxTokens = u.ContextTokens
-					}
-					awaitingPostCompactPlanner = false
+			if !ownsContext || u.ContextTokens <= 0 {
+				continue
+			}
+			diag.PeakContextTokens = max(diag.PeakContextTokens, u.ContextTokens)
+			if awaitingPostCompactPlanner && diag.LatestCompaction != nil && diag.LatestCompaction.CurrCtxTokens == 0 {
+				diag.LatestCompaction.CurrCtxTokens = u.ContextTokens
+			}
+			awaitingPostCompactPlanner = false
 
-					turnModelKey := strings.ToLower(strings.TrimSpace(turnModel))
-					prof := ResolveModelProfile(turnModel, ModelProfileOptions{
-						WindowTokens:    windowOverrides[turnModelKey],
-						MaxOutputTokens: maxOutputOverrides[turnModelKey],
-						AtMs:            now.UnixMilli(),
-					})
-					if u.ContextTokens >= prof.MinCacheableTokens {
-						diag.CacheableTurns++
-						if u.CacheReadTokens > 0 {
-							diag.WarmTurns++
-						} else if prevCtx >= prof.MinCacheableTokens {
-							diag.CacheBusts++
-						}
-					}
-					if prevCtx > 0 {
-						severe := prevCtx >= MinCacheableContextTokens && float64(u.ContextTokens) < float64(prevCtx)*BustDropRatio
-						mild := prevCtx >= 12000 && float64(u.ContextTokens) < float64(prevCtx)*0.85 && (prevCtx-u.ContextTokens) >= 8000
-						if severe {
-							sig := buildCompactionSignal(CompactionBust, m, i, prevCtx, u.ContextTokens, "")
-							diag.LatestCompaction = &sig
-							diag.CompactionCount++
-							diag.CacheBusts++
-						} else if mild {
-							sig := buildCompactionSignal(CompactionShrink, m, i, prevCtx, u.ContextTokens, "")
-							diag.LatestCompaction = &sig
-							diag.CompactionCount++
-						}
-					}
-					diag.CurrentContextTokens = u.ContextTokens
-					prevCtx = u.ContextTokens
+			cacheable := u.CacheReadReported && u.ContextTokens >= prof.MinCacheableTokens
+			if cacheable {
+				diag.CacheableTurns++
+				if u.CacheReadTokens > 0 {
+					diag.WarmTurns++
 				}
 			}
+			shrunk, severe := DetectContextShrink(prevCtx, u.ContextTokens)
+			coldMiss := cacheable && prevCtx >= prof.MinCacheableTokens && u.CacheReadTokens == 0
+			if coldMiss || (severe && u.CacheReadReported) {
+				diag.CacheBusts++
+			}
+			if shrunk {
+				kind := CompactionShrink
+				if severe {
+					kind = CompactionBust
+				}
+				sig := buildCompactionSignal(kind, m, i, prevCtx, u.ContextTokens, "")
+				diag.LatestCompaction = &sig
+				diag.CompactionCount++
+			} else if coldMiss {
+				diag.PrefixBusts++
+			}
+			diag.CurrentContextTokens = u.ContextTokens
+			prevCtx = u.ContextTokens
 			continue
 		}
 
-		comp.Other += estimateTextTokens(string(raw))
+		comp.Other += estimateTextTokens(sizes[i])
 	}
 
 	comp.TotalEstTokens = comp.SystemAndTools + comp.UserPrompts + comp.AssistantText +
@@ -343,12 +359,9 @@ func AnalyzeSteps(steps []json.RawMessage, opts AnalyzeOptions) Diagnosis {
 		diag.ThinkingBurnSharePct = math.Min(100, math.Max(0, math.Round((thinkingUSD/diag.EstimatedCostUSD)*1000)/10))
 	}
 
-	denom := diag.CachedTokensTotal + diag.UncachedInputTokensTotal + diag.CacheCreationTokensTotal
-	if denom > 0 {
-		diag.WeightedHitRate = math.Round((float64(diag.CachedTokensTotal)/float64(denom))*10000) / 10000
-	}
+	diag.WeightedHitRate = WeightedHitRate(diag.CachedTokensTotal, diag.ReportedInputTokens)
 
-	curModelKey := strings.ToLower(strings.TrimSpace(diag.CurrentModel))
+	curModelKey := strings.ToLower(diag.CurrentModel)
 	prof := ResolveModelProfile(diag.CurrentModel, ModelProfileOptions{
 		WindowTokens:    windowOverrides[curModelKey],
 		MaxOutputTokens: maxOutputOverrides[curModelKey],
@@ -523,29 +536,16 @@ func isFailedStepMap(m map[string]any) bool {
 	return false
 }
 
-// Select once for the whole window. A primary planner owns its checks even without
-// usage; a truncated tail needs positive session-id evidence of worker ownership.
-func selectContextOwner(steps []json.RawMessage, truncated bool, conversationID string) func(map[string]any, bool) bool {
-	maps := make([]map[string]any, 0, len(steps))
-	for _, raw := range steps {
-		var step map[string]any
-		if json.Unmarshal(raw, &step) == nil && step != nil {
-			maps = append(maps, step)
-		}
-	}
-	return selectContextOwnerMaps(maps, truncated, conversationID)
+func stepConversationID(step map[string]any) string {
+	return firstNonEmptyStr(strField(step, "conversationId"), strField(step, "conversation_id"))
 }
 
+// Select once for the whole window. A primary planner owns its checks even without
+// usage; a truncated tail needs positive session-id evidence of worker ownership.
 func selectContextOwnerMaps(steps []map[string]any, truncated bool, conversationID string) func(map[string]any, bool) bool {
 	primaryOnly := func(_ map[string]any, worker bool) bool { return !worker }
-	rowID := func(step map[string]any) string {
-		return firstNonEmptyStr(strField(step, "conversationId"), strField(step, "conversation_id"))
-	}
 	owner := conversationID
 	for _, step := range steps {
-		if step == nil {
-			continue
-		}
 		tUpper := normalizeStepType(strField(step, "type"))
 		rLower := strings.ToLower(strField(step, "role"))
 		if !isAssistantStep(tUpper, rLower) {
@@ -554,7 +554,7 @@ func selectContextOwnerMaps(steps []map[string]any, truncated bool, conversation
 		if !IsContextWorker(step) {
 			return primaryOnly
 		}
-		id := rowID(step)
+		id := stepConversationID(step)
 		if conversationID == "" && owner != "" && id != "" && id != owner {
 			return primaryOnly
 		}
@@ -566,7 +566,7 @@ func selectContextOwnerMaps(steps []map[string]any, truncated bool, conversation
 		if !worker {
 			return true
 		}
-		id := rowID(step)
+		id := stepConversationID(step)
 		if truncated {
 			return conversationID != "" && id == conversationID
 		}
@@ -574,47 +574,53 @@ func selectContextOwnerMaps(steps []map[string]any, truncated bool, conversation
 	}
 }
 
-func deduplicateSteps(steps []json.RawMessage) []json.RawMessage {
-	if len(steps) == 0 {
-		return nil
-	}
-	out := make([]json.RawMessage, 0, len(steps))
+// Keep the original byte counts for unclassified steps. Re-encoding their
+// maps would change the cost of whitespace and escapes.
+func deduplicateSteps(steps []json.RawMessage, maps []map[string]any) ([]map[string]any, []int) {
+	out := make([]map[string]any, 0, len(steps))
+	sizes := make([]int, 0, len(steps))
 	seen := make(map[string]int, len(steps))
-	for _, raw := range steps {
+	for i, raw := range steps {
 		var m map[string]any
-		if json.Unmarshal(raw, &m) != nil || m == nil {
+		if maps == nil {
+			m = parseStepMap(StepRecord{Raw: raw})
+		} else {
+			m = maps[i]
+		}
+		if m == nil {
 			continue
 		}
-		idx, ok := parseExplicitStepIndex(m)
 		t := strings.ToUpper(strField(m, "type"))
-		if !ok || t == "" || IsContextWorker(m) {
-			out = append(out, raw)
-			continue
-		}
-		key := t + ":" + strconv.Itoa(idx)
-		if t == "GENERIC" || t == "TOOL_RESULT" {
-			cid := firstNonEmptyStr(strField(m, "tool_call_id"), strField(m, "call_id"), strField(m, "toolCallId"))
-			if cid == "" {
-				out = append(out, raw)
+		key := stepDedupKey(m, t)
+		if pos, exists := seen[key]; exists {
+			if t == "PLANNER_RESPONSE" && extractStepUsageMap(out[pos], "").ContextTokens > 0 &&
+				extractStepUsageMap(m, "").ContextTokens == 0 {
 				continue
 			}
-			key += ":" + cid
-		}
-		if pos, exists := seen[key]; exists {
-			if t == "PLANNER_RESPONSE" {
-				var prev map[string]any
-				_ = json.Unmarshal(out[pos], &prev)
-				pu := extractStepUsageMap(prev, "")
-				nu := extractStepUsageMap(m, "")
-				if pu.ContextTokens > 0 && nu.ContextTokens == 0 {
-					continue
-				}
-			}
-			out[pos] = raw
+			out[pos], sizes[pos] = m, len(raw)
 			continue
 		}
-		seen[key] = len(out)
-		out = append(out, raw)
+		if key != "" {
+			seen[key] = len(out)
+		}
+		out = append(out, m)
+		sizes = append(sizes, len(raw))
 	}
-	return out
+	return out, sizes
+}
+
+func stepDedupKey(m map[string]any, t string) string {
+	idx, ok := parseExplicitStepIndex(m)
+	if !ok || t == "" || IsContextWorker(m) {
+		return ""
+	}
+	key := t + ":" + strconv.Itoa(idx)
+	if t == "GENERIC" || t == "TOOL_RESULT" {
+		cid := firstNonEmptyStr(strField(m, "tool_call_id"), strField(m, "call_id"), strField(m, "toolCallId"))
+		if cid == "" {
+			return ""
+		}
+		key += ":" + cid
+	}
+	return key
 }

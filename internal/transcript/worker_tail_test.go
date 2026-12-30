@@ -19,7 +19,7 @@ func TestTailWorkerCannotFinishOrClaimPrimaryTools(t *testing.T) {
 			}
 			workerCall := json.RawMessage(fmt.Sprintf(`{"type":"PLANNER_RESPONSE","%s":true,"tool_calls":[{"id":"child"}]}`, flag))
 			tail := Tail{Steps: []json.RawMessage{call, result, done}}
-			populateTailSummary(&tail, false)
+			tail.SummarizeInvocation()
 			if tail.Terminal || len(tail.PendingToolCalls) != 1 || tail.PendingToolCalls[0] != "main" {
 				t.Errorf("worker result/terminal mutated primary: terminal=%v pending=%v", tail.Terminal, tail.PendingToolCalls)
 			}
@@ -27,7 +27,7 @@ func TestTailWorkerCannotFinishOrClaimPrimaryTools(t *testing.T) {
 				call, json.RawMessage(`{"type":"TOOL_RESULT","tool_call_id":"main"}`),
 				json.RawMessage(`{"type":"PLANNER_RESPONSE"}`), workerCall,
 			}}
-			populateTailSummary(&finished, false)
+			finished.SummarizeInvocation()
 			if !finished.Terminal || len(finished.PendingToolCalls) != 0 {
 				t.Errorf("worker tool claimed primary: terminal=%v pending=%v", finished.Terminal, finished.PendingToolCalls)
 			}
@@ -67,6 +67,18 @@ func TestInputCostExcludesOutputAndCountsBothCacheWriteRates(t *testing.T) {
 }
 
 func TestWorkerContextPeakAndSampledCacheBusts(t *testing.T) {
+	unreported := orchMain(103000)
+	delete(unreported, "cache_read_tokens")
+	if got := orchAnalyze(t, orchMain(100000), unreported); got.CacheBusts != 0 || got.CacheableTurns != 1 {
+		t.Errorf("unreported cache read counted as a miss: busts=%d cacheable=%d", got.CacheBusts, got.CacheableTurns)
+	}
+
+	// A cold read and a large context drop on the same turn are one cache bust.
+	drop := orchAnalyze(t, orchMain(100000), orchMain(40000))
+	if drop.CacheBusts != 1 || drop.CompactionCount != 1 {
+		t.Errorf("one cold compaction counted as %d busts and %d compactions", drop.CacheBusts, drop.CompactionCount)
+	}
+
 	marker := map[string]any{"isSwarmWorker": true, "conversationId": "worker"}
 	d := orchAnalyze(t, orchMain(30000), orchMain(140000, marker), orchMain(28000))
 	if d.PeakContextTokens != 30000 || d.UncachedInputTokensTotal != 198000 {

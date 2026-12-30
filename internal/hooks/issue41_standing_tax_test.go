@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"agy-dart/internal/config"
 	"agy-dart/internal/identity"
+	"agy-dart/internal/outline"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/sqlite"
 	"agy-dart/internal/store"
@@ -570,13 +572,33 @@ func TestSessionStartCodeWorkspaceCompactSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	snap := buildStartupSnapshot(context.Background(), pathutil.Abs(ws), true)
-	msg := assemblePrefixStableStartup(snap, "Core hubs: internal/a.go (3)", true)
+	client := filepath.Join(ws, "cmd", "main.go")
+	if err := os.WriteFile(client, []byte("package main\nimport _ \"example.com/bigproj/internal\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(pathutil.Abs(filepath.Join(t.TempDir(), "context.db")), store.CreateIfMissing, store.HookProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	root := pathutil.Abs(ws)
+	snap := buildStartupSnapshot(context.Background(), root, true)
+	msg := assemblePrefixStableStartup(snap, buildHotspotsLine(root, db), true)
 
-	for _, want := range []string{"[agy-dart startup snapshot]", "Project:", "Layout:", "Core hubs: internal/a.go (3)", "... (+"} {
+	for _, want := range []string{"[agy-dart startup snapshot]", "Project:", "Layout:", "Core hubs: internal/a.go (1)", "... (+"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("expected %q in compact snapshot, got:\n%s", want, msg)
 		}
+	}
+	if err := os.WriteFile(client, []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := buildHotspotsLine(root, db); got != "" {
+		t.Fatalf("stale hubs after removing the only import: %q", got)
+	}
+	key := hubCacheKey(outline.CollectHubSources(ws, nil))
+	if line, ok, err := db.GetRepoCache(root, key, "core_hubs", 0); err != nil || !ok || line != "" {
+		t.Fatalf("expected a cached empty ranking, got %q, ok=%v err=%v", line, ok, err)
 	}
 	for _, forbid := range []string{"agy-dart active: workspace context", ".gitattributes", "CHANGELOG-archive.zh-CN.md"} {
 		if strings.Contains(msg, forbid) {
@@ -611,6 +633,18 @@ func TestSessionStartCodeWorkspaceCompactSnapshot(t *testing.T) {
 	}
 	if itemCount > 12 {
 		t.Fatalf("expected at most 12 entries in Layout:, got %d: %q", itemCount, layoutLine)
+	}
+
+	longDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(longDir, strings.Repeat("项目资料", 13)+"末尾"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(longDir, "go.mod"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	longLine := layoutLabel + topLevelLayout(longDir)
+	if len(longLine) > layoutMaxLineLen || !utf8.ValidString(longLine) || !strings.HasPrefix(longLine, layoutLabel+"项目") || !strings.HasSuffix(longLine, "末尾/, ... (+1 more)") {
+		t.Fatalf("long layout should retain both ends and omitted count within budget: %q", longLine)
 	}
 
 	if got := assemblePrefixStableStartup("", "Core hubs: internal/a.go (3)", true); got != "Core hubs: internal/a.go (3)" {

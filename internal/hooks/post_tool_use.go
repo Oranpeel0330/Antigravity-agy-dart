@@ -37,7 +37,7 @@ func (postToolUseHandler) Fast(rt *Runtime, c Call) Step[PostToolVerdict] {
 		return Done(PostToolVerdict{})
 	}
 	hasClaudePending := c.Dialect == ClaudeCode && c.Tool.Name == "read_file" && c.Tool.ToolUseID != "" && rt.DBExists()
-	invPaths, clearAll := extractInvalidationTargets(c.Tool, c.CwdRaw)
+	invPaths, clearAll := extractInvalidationTargets(c.Tool, c.CwdRaw, nil)
 	needsVerify := toolNeedsVerificationCheck(c.Tool)
 	needsLease := c.ID.Direct != "" && c.ID.Direct != "default" && rt.Config.StallWatchdog && rt.DBExists()
 
@@ -81,34 +81,18 @@ func (postToolUseHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PostTo
 		}
 	}
 
-	invPaths, clearAll := extractInvalidationTargets(c.Tool, c.CwdRaw)
+	invPaths, clearAll := extractInvalidationTargets(c.Tool, c.CwdRaw, c.Result)
 	if clearAll {
 		if owner := successfulResumeOwner(db.Q, c); owner != "" {
 			_ = db.ClearSessionReads(identity.SessionID(owner))
 		}
-	} else {
-		if (bare == "apply_edits" || strings.HasSuffix(bare, "_apply_edits") || isWrappedMCPTool(c.Tool, "apply_edits")) && c.Result != nil && c.Result.Output != "" {
-			if rec, ok := edit.ParseReceipt(c.Result.Output); ok && !rec.DryRun {
-				var receiptPaths []pathutil.Abs
-				for _, af := range rec.Applied {
-					if abs, err := pathutil.Resolve(c.CwdRaw, af.Path); err == nil {
-						receiptPaths = append(receiptPaths, abs)
-					}
-				}
-				if len(receiptPaths) > 0 {
-					invPaths = receiptPaths
-				}
-			}
+	} else if len(invPaths) > 0 {
+		_ = db.InvalidateReads(c.ID.Session, invPaths)
+		rawPaths := make([]string, len(invPaths))
+		for i, p := range invPaths {
+			rawPaths[i] = string(p)
 		}
-
-		if len(invPaths) > 0 {
-			_ = db.InvalidateReads(c.ID.Session, invPaths)
-			rawPaths := make([]string, len(invPaths))
-			for i, p := range invPaths {
-				rawPaths[i] = string(p)
-			}
-			_, _ = db.RecordModifiedFile(c.ID.Session, rawPaths, c.CwdRaw, bare)
-		}
+		_, _ = db.RecordModifiedFile(c.ID.Session, rawPaths, c.CwdRaw, bare)
 	}
 
 	if toolNeedsVerificationCheck(c.Tool) && c.Result != nil {
@@ -154,9 +138,7 @@ func recordToolVerificationWithRuntime(rt *Runtime, db *store.DB, c Call, bare s
 
 	toolArgs := c.Tool.Args
 	if stripHostNamespace(c.Tool.Name) == "call_mcp_tool" {
-		if inner := parseMaybeJSONMap(c.Tool.Args["Arguments"]); inner != nil {
-			toolArgs = inner
-		} else if inner := parseMaybeJSONMap(c.Tool.Args["arguments"]); inner != nil {
+		if inner := wrappedMCPArgs(c.Tool.Args); inner != nil {
 			toolArgs = inner
 		}
 	}
@@ -499,9 +481,6 @@ func extractApplyEditsVerify(args map[string]any) (string, string) {
 }
 
 func toolNeedsVerificationCheck(tc *ToolCall) bool {
-	if tc == nil {
-		return false
-	}
 	bare := stripHostNamespace(tc.Name)
 	if bare == "run_checks" || strings.HasSuffix(bare, "_run_checks") {
 		return true
@@ -516,10 +495,7 @@ func toolNeedsVerificationCheck(tc *ToolCall) bool {
 			return true
 		}
 		if mcpTool == "apply_edits" || strings.HasSuffix(mcpTool, "_apply_edits") {
-			mcpArgs := parseMaybeJSONMap(tc.Args["Arguments"])
-			if mcpArgs == nil {
-				mcpArgs = parseMaybeJSONMap(tc.Args["arguments"])
-			}
+			mcpArgs := wrappedMCPArgs(tc.Args)
 			cmd, _ := extractApplyEditsVerify(mcpArgs)
 			return cmd != ""
 		}
@@ -544,10 +520,7 @@ func successfulResumeOwner(q store.Q, c Call) identity.ConvID {
 	}
 	args := c.Tool.Args
 	if stripHostNamespace(c.Tool.Name) == "call_mcp_tool" {
-		args = parseMaybeJSONMap(c.Tool.Args["Arguments"])
-		if args == nil {
-			args = parseMaybeJSONMap(c.Tool.Args["arguments"])
-		}
+		args = wrappedMCPArgs(c.Tool.Args)
 		if args == nil {
 			return ""
 		}
@@ -565,17 +538,17 @@ func successfulResumeOwner(q store.Q, c Call) identity.ConvID {
 	return owner
 }
 
-func extractInvalidationTargets(tc *ToolCall, cwd string) ([]pathutil.Abs, bool) {
-	if tc == nil {
-		return nil, false
-	}
+func extractInvalidationTargets(tc *ToolCall, cwd string, result *ToolResult) ([]pathutil.Abs, bool) {
 	bare := stripHostNamespace(tc.Name)
 	lower := strings.ToLower(bare)
 	args := tc.Args
-
+	mcpName := bare
+	if bare == "call_mcp_tool" {
+		mcpName = stripHostNamespace(firstNonEmptyStr(args, "ToolName", "toolName"))
+		args = wrappedMCPArgs(args)
+	}
 	var paths []pathutil.Abs
 	addPath := func(raw, base string) {
-		raw = cleanHookPath(raw)
 		if raw == "" {
 			return
 		}
@@ -593,65 +566,51 @@ func extractInvalidationTargets(tc *ToolCall, cwd string) ([]pathutil.Abs, bool)
 		lower == "edit" || lower == "write" ||
 		(lower == "str_replace_editor" && !strings.EqualFold(firstNonEmptyStr(args, "command"), "view")):
 		p := firstNonEmptyStr(args, "Path", "path", "file_path", "TargetFile", "targetFile", "filePath", "AbsolutePath", "absolutePath")
-		addPath(p, cwd)
+		addPath(cleanHookPath(p), cwd)
 
 	case lower == "apply_patch":
 		if patchText, ok := args["input"].(string); ok {
 			for _, m := range applyPatchPathRE.FindAllStringSubmatch(patchText, -1) {
 				if len(m) > 1 {
-					addPath(m[1], cwd)
+					addPath(cleanHookPath(m[1]), cwd)
 				}
 			}
 		}
 
-	case bare == "apply_edits" || strings.HasSuffix(bare, "_apply_edits"):
-		if dry, _ := args["dryRun"].(bool); !dry {
-			editCwd := cwd
-			if c := firstNonEmptyStr(args, "cwd"); c != "" {
-				if !filepath.IsAbs(c) && cwd != "" {
-					editCwd = filepath.Join(cwd, c)
-				} else {
-					editCwd = c
-				}
+	case mcpName == "apply_edits" || strings.HasSuffix(mcpName, "_apply_edits"):
+		if dry, _ := args["dryRun"].(bool); dry {
+			return nil, false
+		}
+		editCwd := firstNonEmptyStr(args, "cwd")
+		if editCwd != "" && !filepath.IsAbs(editCwd) {
+			editCwd = filepath.Join(cwd, editCwd)
+		}
+		entries := extractEditEntries(args["edits"])
+		var output string
+		if result != nil {
+			output = result.Output
+		}
+		if rec, ok := edit.ParseReceipt(output); ok {
+			if rec.DryRun {
+				return nil, false
 			}
-			for _, e := range extractEditEntries(args["edits"]) {
-				if p := firstNonEmptyStr(e, "path"); p != "" {
-					addPath(p, editCwd)
+			// Only a complete success count can account for rows clipped from the reply.
+			clipped := len(rec.Applied) < len(entries) &&
+				strings.HasPrefix(strings.TrimSpace(output), fmt.Sprintf("Applied edits to %d file(s):", len(entries)))
+			if !clipped {
+				for _, file := range rec.Applied {
+					addPath(file.Path, editCwd)
 				}
+				return paths, false
 			}
 		}
+		for _, e := range entries {
+			addPath(cleanHookPath(firstNonEmptyStr(e, "path")), editCwd)
+		}
 
-	case bare == "ctx_resume" || strings.HasSuffix(bare, "_ctx_resume"):
+	case mcpName == "ctx_resume" || strings.HasSuffix(mcpName, "_ctx_resume"):
 		if args["seq"] == nil {
 			return nil, true
-		}
-
-	case bare == "call_mcp_tool":
-		mcpTool := stripHostNamespace(firstNonEmptyStr(args, "ToolName", "toolName"))
-		mcpArgs := parseMaybeJSONMap(args["Arguments"])
-		if mcpArgs == nil {
-			mcpArgs = parseMaybeJSONMap(args["arguments"])
-		}
-		if mcpTool == "apply_edits" || strings.HasSuffix(mcpTool, "_apply_edits") {
-			if dry, _ := mcpArgs["dryRun"].(bool); !dry {
-				editCwd := cwd
-				if c := firstNonEmptyStr(mcpArgs, "cwd"); c != "" {
-					if !filepath.IsAbs(c) && cwd != "" {
-						editCwd = filepath.Join(cwd, c)
-					} else {
-						editCwd = c
-					}
-				}
-				for _, e := range extractEditEntries(mcpArgs["edits"]) {
-					if p := firstNonEmptyStr(e, "path"); p != "" {
-						addPath(p, editCwd)
-					}
-				}
-			}
-		} else if mcpTool == "ctx_resume" || strings.HasSuffix(mcpTool, "_ctx_resume") {
-			if mcpArgs["seq"] == nil {
-				return nil, true
-			}
 		}
 	}
 
@@ -673,6 +632,13 @@ func extractEditEntries(v any) []map[string]any {
 		}
 	}
 	return out
+}
+
+func wrappedMCPArgs(args map[string]any) map[string]any {
+	if inner := parseMaybeJSONMap(args["Arguments"]); inner != nil {
+		return inner
+	}
+	return parseMaybeJSONMap(args["arguments"])
 }
 
 func parseMaybeJSONMap(v any) map[string]any {

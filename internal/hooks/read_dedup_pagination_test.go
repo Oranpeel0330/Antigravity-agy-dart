@@ -77,6 +77,9 @@ func TestReadDedupAntigravityPaginationAndInvertedRange(t *testing.T) {
 		if m := readFile(t, dbPath, conv, bigPath, nil); m["decision"] != "deny" || !strings.Contains(fmt.Sprint(m["reason"]), "lines 1..800") {
 			t.Fatalf("step 2 duplicate read want deny with lines 1..800, got %v", m)
 		}
+		if m := readFile(t, dbPath, conv, bigPath, map[string]any{"EndLine": 500}); m["decision"] != "deny" {
+			t.Fatalf("a pending retry for 1..800 must not bypass 1..500, got %v", m)
+		}
 		if m := readFile(t, dbPath, conv, bigPath, map[string]any{"StartLine": 801}); m["decision"] == "deny" {
 			t.Fatalf("step 4 StartLine=801 falsely denied: %v", m)
 		}
@@ -91,8 +94,12 @@ func TestReadDedupAntigravityPaginationAndInvertedRange(t *testing.T) {
 		if m := readFile(t, dbPath, conv, bigPath, nil); m["decision"] == "deny" {
 			t.Fatalf("step 1 initial read denied: %v", m)
 		}
-		if m := readFile(t, dbPath, conv, bigPath, map[string]any{"StartLine": 1, "EndLine": 500}); m["decision"] != "deny" {
+		subrange := map[string]any{"StartLine": 1, "EndLine": 500}
+		if m := readFile(t, dbPath, conv, bigPath, subrange); m["decision"] != "deny" {
 			t.Fatalf("step 3 subrange 1..500 want deny, got %v", m)
+		}
+		if m := readFile(t, dbPath, conv, bigPath, subrange); m["decision"] != "allow" {
+			t.Fatalf("retrying the same subrange should allow the read, got %v", m)
 		}
 	})
 

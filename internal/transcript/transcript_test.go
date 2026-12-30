@@ -133,7 +133,8 @@ func TestTailAndIdleWakeupUndelivered(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(undelivDir, msgUUID), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	msgJSON := `{"id":"` + msgUUID + `","recipient":"` + string(convID) + `","sender":"system","timestamp":"2026-12-09T01:05:00Z","content":"[Notice] The conversation has been idle for 5m with background tasks or subagents still running."}`
+	const notice = `[Notice] The conversation has been idle for 5m with background tasks or subagents still running.`
+	msgJSON := `{"id":"` + msgUUID + `","recipient":"` + string(convID) + `","sender":"system","timestamp":"2026-12-09T01:05:00Z","content":"` + notice + `"}`
 	if err := os.WriteFile(filepath.Join(msgDir, msgUUID+".json"), []byte(msgJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -142,11 +143,18 @@ func TestTailAndIdleWakeupUndelivered(t *testing.T) {
 	if !wakeup.Matched || !wakeup.PendingUndelivered {
 		t.Fatalf("expected pending undelivered idle wakeup, got %+v", wakeup)
 	}
+
+	idle := json.RawMessage(`{"type":"SYSTEM_MESSAGE","content":"` + notice + `"}`)
+	mixed := append(tail.Steps, json.RawMessage(`{"type":"USER_INPUT","content":"continue"}`), idle)
+	if DetectIdleWakeup(mixed, 2, located, convID).Matched {
+		t.Fatal("a later idle notice must not suppress user input after the last planner response")
+	}
 }
 
 func TestAnalyzerLoopOscillationAndThinkingBurn(t *testing.T) {
 	tmp := t.TempDir()
 	txPath := filepath.Join(tmp, "transcript.jsonl")
+	const updated = `{"type":"EXTRA","step_index":7,  "content":"更新后的状态"}`
 	lines := strings.Join([]string{
 		`{"type":"USER_INPUT","step_index":0,"content":"Fix foo.go"}`,
 		`{"type":"PLANNER_RESPONSE","step_index":1,"model":"gemini-4-neon","usage":{"input_tokens":8000,"output_tokens":50,"thinking_tokens":4000},"tool_calls":[{"id":"c1","name":"edit_file","arguments":{"path":"foo.go"}}]}`,
@@ -155,6 +163,9 @@ func TestAnalyzerLoopOscillationAndThinkingBurn(t *testing.T) {
 		`{"type":"TOOL_RESULT","step_index":4,"tool_call_id":"c2","isError":true,"content":"compile error"}`,
 		`{"type":"PLANNER_RESPONSE","step_index":5,"model":"gemini-4-neon","usage":{"input_tokens":1000,"cache_read_tokens":9000,"output_tokens":50,"thinking_tokens":4000},"tool_calls":[{"id":"c3","name":"edit_file","arguments":{"path":"foo.go"}}]}`,
 		`{"type":"TOOL_RESULT","step_index":6,"tool_call_id":"c3","isError":false,"content":"ok"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":5}`,
+		`{"type":"EXTRA","step_index":7}`,
+		updated,
 	}, "\n") + "\n"
 	if err := os.WriteFile(txPath, []byte(lines), 0o644); err != nil {
 		t.Fatal(err)
@@ -174,6 +185,9 @@ func TestAnalyzerLoopOscillationAndThinkingBurn(t *testing.T) {
 	}
 	if diag.ContextComposition.TotalEstTokens == 0 || diag.ContextComposition.Thinking == 0 {
 		t.Fatalf("expected non-zero context composition: %+v", diag.ContextComposition)
+	}
+	if want := (len(updated) + 3) / 4; diag.ContextComposition.Other != want {
+		t.Fatalf("expected latest step's original byte count to yield %d tokens, got %d", want, diag.ContextComposition.Other)
 	}
 }
 
@@ -238,6 +252,27 @@ func TestHistoryAndSafetyAudit(t *testing.T) {
 func mustJSON(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func TestCacheDiagTailKeepsCompleteFirstLine(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "*.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	// A complete line starts exactly at the sample boundary. No usage to trigger a larger window.
+	const first = `{"type":"USER_INPUT","content":"keep"}`
+	window := first + "\n" + strings.Repeat(" ", CacheDiagTailBytes-len(first)-1)
+	if _, err := f.WriteAt([]byte("{}\n"+window), CacheDiagStreamFullMaxBytes); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadTranscriptStepsForCacheDiag(pathutil.Abs(f.Name()), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Records) != 1 || string(got.Records[0].Raw) != first {
+		t.Fatalf("expected only the complete in-window step, got %+v", got.Sampling)
+	}
 }
 
 func TestReadTailSeeksPastWindowAndCompactionSignals(t *testing.T) {

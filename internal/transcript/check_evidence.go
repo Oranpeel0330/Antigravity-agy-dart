@@ -258,7 +258,7 @@ func splitHarnessHeaderAndOutput(text string) headerOutputSplit {
 	norm := normalizeLineEndings(text)
 	loc := harnessOutputSplitRE.FindStringIndex(norm)
 	if loc == nil {
-		return headerOutputSplit{headerPart: norm, outputPart: norm, hasOutputSection: false}
+		return headerOutputSplit{headerPart: norm}
 	}
 	return headerOutputSplit{
 		headerPart:       norm[:loc[0]],
@@ -272,42 +272,44 @@ type trustedSplit struct {
 	bodyText      string
 }
 
-func splitTrustedHarnessMetadataAndBody(rawText string, hasOutputSection bool, headerPart, outputPart string) trustedSplit {
-	if hasOutputSection {
+func (s headerOutputSplit) trustedParts() trustedSplit {
+	if s.hasOutputSection {
 		return trustedSplit{
-			trustedHeader: headerPart,
-			bodyText:      stripHarnessMetaLinesForErrorScan(outputPart),
+			trustedHeader: s.headerPart,
+			bodyText:      stripHarnessMetaLinesForErrorScan(s.outputPart),
 		}
 	}
-	lines := strings.Split(normalizeLineEndings(rawText), "\n")
-	var headerLines, bodyLines []string
-	inHeader := true
-	for _, rawLine := range lines {
-		trimmed := strings.TrimSpace(rawLine)
-		if inHeader {
-			if trimmed == "" {
-				continue
-			}
-			if headerMetaPrefixRE.MatchString(trimmed) ||
-				headerMsgPrefixRE.MatchString(trimmed) ||
-				headerHookPrefixRE.MatchString(trimmed) ||
-				headerTruncPrefixRE.MatchString(trimmed) ||
-				headerNoOutputRE.MatchString(trimmed) ||
-				headerExitLineRE.MatchString(trimmed) ||
-				logMetaLineRE.MatchString(trimmed) ||
-				harnessTimeoutLineRE.MatchString(trimmed) ||
-				harnessCanceledLineRE.MatchString(trimmed) ||
-				killedByUserRE.MatchString(trimmed) {
-				headerLines = append(headerLines, trimmed)
-				continue
-			}
-			inHeader = false
+	return splitLeadingMetadata(s.headerPart)
+}
+
+func splitLeadingMetadata(body string) trustedSplit {
+	var headerLines []string
+	for body != "" {
+		line, rest, _ := strings.Cut(body, "\n")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			body = rest
+			continue
 		}
-		bodyLines = append(bodyLines, rawLine)
+		if headerMetaPrefixRE.MatchString(trimmed) ||
+			headerMsgPrefixRE.MatchString(trimmed) ||
+			headerHookPrefixRE.MatchString(trimmed) ||
+			headerTruncPrefixRE.MatchString(trimmed) ||
+			headerNoOutputRE.MatchString(trimmed) ||
+			headerExitLineRE.MatchString(trimmed) ||
+			logMetaLineRE.MatchString(trimmed) ||
+			harnessTimeoutLineRE.MatchString(trimmed) ||
+			harnessCanceledLineRE.MatchString(trimmed) ||
+			killedByUserRE.MatchString(trimmed) {
+			headerLines = append(headerLines, trimmed)
+			body = rest
+			continue
+		}
+		break
 	}
 	return trustedSplit{
 		trustedHeader: strings.Join(headerLines, "\n"),
-		bodyText:      stripHarnessMetaLinesForErrorScan(strings.Join(bodyLines, "\n")),
+		bodyText:      stripHarnessMetaLinesForErrorScan(body),
 	}
 }
 
@@ -333,7 +335,7 @@ func hasRealCodeErrorInCleanedText(cleaned string) bool {
 	if positiveFailedCountRE.MatchString(cleaned) {
 		return true
 	}
-	for _, line := range strings.Split(cleaned, "\n") {
+	for line := range strings.SplitSeq(cleaned, "\n") {
 		if realCodeErrorTextRE.MatchString(line) {
 			if strings.HasPrefix(strings.TrimSpace(line), "Error:") {
 				low := strings.ToLower(line)
@@ -429,10 +431,8 @@ type stepScanContext struct {
 	split               headerOutputSplit
 	trustedComputed     bool
 	trusted             trustedSplit
-	bodyErrComputed     bool
-	bodyHasErr          bool
-	hdrErrComputed      bool
-	hdrHasErr           bool
+	realErrComputed     bool
+	realErr             bool
 	hdrExitComputed     bool
 	hdrExit             *int
 	trustedExitComputed bool
@@ -442,12 +442,7 @@ type stepScanContext struct {
 }
 
 func newStepScanContext(step map[string]any) *stepScanContext {
-	var content string
-	if step != nil {
-		if s, ok := step["content"].(string); ok {
-			content = s
-		}
-	}
+	content, _ := step["content"].(string)
 	return &stepScanContext{step: step, rawContent: content, cmdErrIdx: -1}
 }
 
@@ -506,8 +501,7 @@ func (c *stepScanContext) getSplitHeaderBody() headerOutputSplit {
 func (c *stepScanContext) getTrustedSplit() trustedSplit {
 	if !c.trustedComputed {
 		c.trustedComputed = true
-		s := c.getSplitHeaderBody()
-		c.trusted = splitTrustedHarnessMetadataAndBody(c.getScanText(), s.hasOutputSection, s.headerPart, s.outputPart)
+		c.trusted = c.getSplitHeaderBody().trustedParts()
 	}
 	return c.trusted
 }
@@ -538,29 +532,13 @@ func (c *stepScanContext) getCommandExitCode() *int {
 		if sp.hasOutputSection {
 			// A quoted "Command output:" in stdout cannot turn arbitrary preceding
 			// text into a host header. Only accept leading metadata lines.
-			lead := splitTrustedHarnessMetadataAndBody(sp.headerPart, false, "", "")
+			lead := splitLeadingMetadata(sp.headerPart)
 			c.cmdExit = extractHarnessExitCodeFromHeader(lead.trustedHeader)
 		} else {
 			c.cmdExit = c.getTrustedHeaderExitCode()
 		}
 	}
 	return c.cmdExit
-}
-
-func (c *stepScanContext) getBodyHasRealError() bool {
-	if !c.bodyErrComputed {
-		c.bodyErrComputed = true
-		c.bodyHasErr = hasRealCodeErrorInCleanedText(c.getTrustedSplit().bodyText)
-	}
-	return c.bodyHasErr
-}
-
-func (c *stepScanContext) getHeaderHasRealError() bool {
-	if !c.hdrErrComputed {
-		c.hdrErrComputed = true
-		c.hdrHasErr = hasRealCodeErrorOutput(c.getTrustedSplit().trustedHeader)
-	}
-	return c.hdrHasErr
 }
 
 func isStepCanceledResult(step map[string]any, bareTool string, ctx *stepScanContext) bool {
@@ -585,16 +563,19 @@ func isStepCanceledResult(step map[string]any, bareTool string, ctx *stepScanCon
 	if ctx == nil {
 		ctx = newStepScanContext(step)
 	}
-	if ctx.getScanText() == "" {
+	// Ordinary output needs no error scan to rule out cancellation.
+	parts := ctx.getTrustedSplit()
+	if !stepCanceledTextRE.MatchString(parts.trustedHeader) {
 		return false
 	}
 	if hdrCode := ctx.getTrustedHeaderExitCode(); hdrCode != nil && *hdrCode != 0 {
 		return false
 	}
-	if ctx.getBodyHasRealError() || ctx.getHeaderHasRealError() {
-		return false
+	if !ctx.realErrComputed {
+		ctx.realErr = hasRealCodeErrorInCleanedText(parts.bodyText) || hasRealCodeErrorOutput(parts.trustedHeader)
+		ctx.realErrComputed = true
 	}
-	return ctx.getTrustedSplit().trustedHeader != "" && stepCanceledTextRE.MatchString(ctx.getTrustedSplit().trustedHeader)
+	return !ctx.realErr
 }
 
 func isStepBackgroundLaunchResult(step map[string]any, bareTool string, ctx *stepScanContext) bool {
@@ -648,13 +629,7 @@ type classifiedCheckOutcome struct {
 	body     string
 }
 
-func classifyCheckCompletionOutcome(verb, rawText string, sp headerOutputSplit, explicitExit *int, trusted *trustedSplit, bodyHasErr *bool, hdrExit **int) *classifiedCheckOutcome {
-	var ts trustedSplit
-	if trusted != nil {
-		ts = *trusted
-	} else {
-		ts = splitTrustedHarnessMetadataAndBody(rawText, sp.hasOutputSection, sp.headerPart, sp.outputPart)
-	}
+func classifyCheckCompletionOutcome(verb string, ts trustedSplit, hasOutputSection bool, exitCode *int) *classifiedCheckOutcome {
 	lowerVerb := strings.ToLower(verb)
 	if strings.Contains(lowerVerb, "cancel") ||
 		stepCanceledTextRE.MatchString(ts.trustedHeader) ||
@@ -663,29 +638,16 @@ func classifyCheckCompletionOutcome(verb, rawText string, sp headerOutputSplit, 
 		return &classifiedCheckOutcome{outcome: "canceled", body: ts.bodyText}
 	}
 
-	var exitCode *int
-	switch {
-	case explicitExit != nil:
-		exitCode = explicitExit
-	case hdrExit != nil:
-		exitCode = *hdrExit
-	default:
+	if exitCode == nil {
 		exitCode = extractHarnessExitCodeFromHeader(ts.trustedHeader)
 	}
 
 	hasTrustedTimeout := harnessTimeoutLineRE.MatchString(ts.trustedHeader)
-	if sp.hasOutputSection && !hasTrustedTimeout {
+	if hasOutputSection && !hasTrustedTimeout {
 		hasTrustedTimeout = stepPureTimeoutTextRE.MatchString(ts.trustedHeader)
 	}
-	hasRealErr := false
-	if bodyHasErr != nil {
-		hasRealErr = *bodyHasErr
-	} else {
-		hasRealErr = hasRealCodeErrorInCleanedText(ts.bodyText)
-	}
-
 	if hasTrustedTimeout {
-		if hasRealErr {
+		if hasRealCodeErrorInCleanedText(ts.bodyText) {
 			c := 1
 			if exitCode != nil && *exitCode > 0 {
 				c = *exitCode
@@ -727,8 +689,6 @@ type bgTaskCompletion struct {
 	body     string
 }
 
-var bgTaskMessageLineRE = lazyre.New(`(?i)^\s*\[Message\][^\n]*(?:\n|$)`)
-
 func parseBackgroundTaskCompletions(msgText string) []bgTaskCompletion {
 	if msgText == "" {
 		return nil
@@ -760,7 +720,7 @@ func parseBackgroundTaskCompletions(msgText string) []bgTaskCompletion {
 		fm := bgTaskSystemFinishRE.FindStringSubmatchIndex(seg)
 		if fm != nil {
 			taskID = strings.TrimSpace(seg[fm[2]:fm[3]])
-			verb = strings.ToLower(seg[fm[4]:fm[5]])
+			verb = seg[fm[4]:fm[5]]
 			afterBanner = seg[fm[1]:]
 		} else {
 			sm := bgTaskSenderRE.FindStringSubmatch(seg)
@@ -774,12 +734,7 @@ func parseBackgroundTaskCompletions(msgText string) []bgTaskCompletion {
 			continue
 		}
 		sp := splitHarnessHeaderAndOutput(afterBanner)
-		cmdOut := sp.outputPart
-		if !sp.hasOutputSection && fm == nil {
-			cmdOut = bgTaskMessageLineRE.ReplaceAllString(cmdOut, "")
-		}
-		sp.outputPart = cmdOut
-		classified := classifyCheckCompletionOutcome(verb, afterBanner, sp, nil, nil, nil, nil)
+		classified := classifyCheckCompletionOutcome(verb, sp.trustedParts(), sp.hasOutputSection, nil)
 		if classified == nil {
 			continue
 		}
@@ -793,22 +748,8 @@ func parseBackgroundTaskCompletions(msgText string) []bgTaskCompletion {
 	return out
 }
 
-func isStepTimeoutOnlyResult(step map[string]any, bareTool string, ctx *stepScanContext, preBgLaunch *bool) bool {
-	if step == nil {
-		return false
-	}
-	if ctx == nil {
-		ctx = newStepScanContext(step)
-	}
-	bgLaunch := false
-	if preBgLaunch != nil {
-		bgLaunch = *preBgLaunch
-	} else {
-		bgLaunch = isStepBackgroundLaunchResult(step, bareTool, ctx)
-	}
-	if bgLaunch {
-		return false
-	}
+func (ctx *stepScanContext) isTimeoutOnly(bareTool string) bool {
+	step := ctx.step
 	text := ctx.getScanText()
 	if text != "" && (strings.Contains(text, "Atomic edit aborted") ||
 		strings.Contains(text, "Partial edit applied") ||
@@ -845,11 +786,7 @@ func isStepTimeoutOnlyResult(step map[string]any, bareTool string, ctx *stepScan
 		return !hasRealCodeErrorOutput(text) && (explicitCode == nil || *explicitCode == 124)
 	}
 	if text != "" && (bareTool == "" || !readOnlyTools[bareTool]) {
-		sp := ctx.getSplitHeaderBody()
-		ts := ctx.getTrustedSplit()
-		bodyErr := ctx.getBodyHasRealError()
-		hdrExit := ctx.getTrustedHeaderExitCode()
-		classified := classifyCheckCompletionOutcome("", text, sp, explicitCode, &ts, &bodyErr, &hdrExit)
+		classified := classifyCheckCompletionOutcome("", ctx.getTrustedSplit(), ctx.getSplitHeaderBody().hasOutputSection, explicitCode)
 		if classified != nil && classified.outcome == "timeout" {
 			return true
 		}
@@ -867,17 +804,15 @@ func isStepFailureResult(step map[string]any, bareTool string, ctx *stepScanCont
 	if ctx == nil {
 		ctx = newStepScanContext(step)
 	}
-	canceled := isStepCanceledResult(step, bareTool, ctx)
-	if canceled {
+	if isStepCanceledResult(step, bareTool, ctx) || isStepBackgroundLaunchResult(step, bareTool, ctx) {
 		return false
 	}
-	bgLaunch := isStepBackgroundLaunchResult(step, bareTool, ctx)
-	if bgLaunch {
-		return false
-	}
-	if isStepTimeoutOnlyResult(step, bareTool, ctx, &bgLaunch) {
-		return false
-	}
+	return !ctx.isTimeoutOnly(bareTool) && ctx.hasFailure(bareTool)
+}
+
+// Callers exclude cancellation, background launch and timeout before checking failure.
+func (ctx *stepScanContext) hasFailure(bareTool string) bool {
+	step := ctx.step
 	if hasExplicitToolError(step, bareTool) {
 		return true
 	}
@@ -928,23 +863,25 @@ func CompactOversizedStep(raw json.RawMessage, maxFieldChars int) StepRecord {
 	if maxFieldChars <= 0 {
 		maxFieldChars = compactOversizedDefaultChars
 	}
-	var step map[string]any
-	if len(raw) == 0 || json.Unmarshal(raw, &step) != nil || step == nil {
-		return StepRecord{Raw: raw}
+	record := StepRecord{Raw: raw}
+	// Invalid UTF-8 can expand into replacement characters during JSON decoding.
+	if len(raw) <= maxFieldChars && utf8.Valid(raw) {
+		return record
 	}
+	step := parseStepMap(record)
 	typeUpper := strings.ToUpper(strField(step, "type"))
 	if typeUpper != "GENERIC" && typeUpper != "TOOL_RESULT" {
-		return StepRecord{Raw: raw}
+		return record
 	}
-	origContent, hasContent := step["content"].(string)
-	if !hasContent || len(origContent) <= maxFieldChars {
-		return StepRecord{Raw: raw}
+	origContent, _ := step["content"].(string)
+	if len(origContent) <= maxFieldChars {
+		return record
 	}
 	ctx := newStepScanContext(step)
 	canceled := isStepCanceledResult(step, "run_command", ctx)
 	bgLaunch := isStepBackgroundLaunchResult(step, "run_command", ctx)
-	timeoutOnly := isStepTimeoutOnlyResult(step, "run_command", ctx, &bgLaunch)
-	failed := isStepFailureResult(step, "run_command", ctx, nil)
+	timeoutOnly := !bgLaunch && ctx.isTimeoutOnly("run_command")
+	failed := !canceled && !bgLaunch && !timeoutOnly && ctx.hasFailure("run_command")
 	ev := &CompactCommandEvidence{
 		Canceled:    canceled,
 		BgLaunch:    bgLaunch,
@@ -1124,8 +1061,7 @@ func isTruthyArg(v any) bool {
 	return false
 }
 
-func isCheckOrVerifyCall(tc map[string]any) bool {
-	_, bare, args := unwrapEffectiveCall(tc)
+func isCheckOrVerifyCall(bare string, args map[string]any) bool {
 	if bare == "run_checks" || strings.HasSuffix(bare, "_run_checks") {
 		return true
 	}
@@ -1153,10 +1089,10 @@ func unprefixFastCheckTool(name string) string {
 }
 
 func matchesDisplacedCheck(call map[string]any, row map[string]any, ev *CompactCommandEvidence) bool {
-	if !isCheckOrVerifyCall(call) {
+	rawName, bareTool, args := unwrapEffectiveCall(call)
+	if !isCheckOrVerifyCall(bareTool, args) {
 		return false
 	}
-	rawName, bareTool, _ := unwrapEffectiveCall(call)
 	rowTool := firstNonEmptyStr(strField(row, "tool_name"), strField(row, "toolName"), strField(row, "tool"), strField(row, "name"))
 	if rowTool != "" {
 		return rowTool == rawName || unprefixFastCheckTool(rowTool) == unprefixFastCheckTool(bareTool)
@@ -1172,31 +1108,21 @@ func matchesDisplacedCheck(call map[string]any, row map[string]any, ev *CompactC
 }
 
 type turnResultPairing struct {
-	ids       []string
-	owners    []int
-	byCall    []int
-	ambiguous map[string]bool
+	owners []int
+	byCall []int
 }
 
 // indexTurnResults pairs a turn's tool_calls with its following TOOL_RESULT / GENERIC rows.
 // Explicit IDs take precedence; duplicate IDs are marked ambiguous. When all other IDs match
 // one-to-one, a single displaced ID-less receipt may claim the sole unmatched check call.
-func indexTurnResults(calls []map[string]any, results []map[string]any, evidences []*CompactCommandEvidence) turnResultPairing {
-	ids := make([]string, len(calls))
+func indexTurnResults(calls []map[string]any, results []*checkStep) turnResultPairing {
 	byID := make(map[string]int, len(calls))
-	var ambiguous map[string]bool
-	markAmbiguous := func(id string) {
-		if ambiguous == nil {
-			ambiguous = make(map[string]bool)
-		}
-		ambiguous[id] = true
-	}
+	ambiguous := false
 	for i, c := range calls {
 		id := extractToolCallID(c)
-		ids[i] = id
 		if id != "" {
 			if _, exists := byID[id]; exists {
-				markAmbiguous(id)
+				ambiguous = true
 			}
 			byID[id] = i
 		}
@@ -1208,17 +1134,17 @@ func indexTurnResults(calls []map[string]any, results []map[string]any, evidence
 	}
 	owners := make([]int, len(results))
 	for i, r := range results {
-		id := extractResultCallID(r)
+		id := extractResultCallID(r.m)
 		if id != "" {
 			if idx, ok := byID[id]; ok {
 				if byCall[idx] >= 0 {
-					markAmbiguous(id)
+					ambiguous = true
 				}
 				byCall[idx] = i
 				owners[i] = idx
 				continue
 			}
-			if i < len(ids) && ids[i] != "" {
+			if i < len(calls) && extractToolCallID(calls[i]) != "" {
 				owners[i] = -1
 				continue
 			}
@@ -1226,7 +1152,7 @@ func indexTurnResults(calls []map[string]any, results []map[string]any, evidence
 		owners[i] = -2 // unassigned
 	}
 
-	if len(ambiguous) == 0 && len(calls) > 1 && len(calls) == len(results) {
+	if !ambiguous && len(calls) > 1 && len(calls) == len(results) {
 		unassignedIdx := -1
 		allOthersMatched := true
 		for j, o := range owners {
@@ -1250,11 +1176,8 @@ func indexTurnResults(calls []map[string]any, results []map[string]any, evidence
 				}
 			}
 			if unmatchedCall >= 0 {
-				var ev *CompactCommandEvidence
-				if unassignedIdx < len(evidences) {
-					ev = evidences[unassignedIdx]
-				}
-				if matchesDisplacedCheck(calls[unmatchedCall], results[unassignedIdx], ev) {
+				r := results[unassignedIdx]
+				if matchesDisplacedCheck(calls[unmatchedCall], r.m, r.ev) {
 					owners[unassignedIdx] = unmatchedCall
 					byCall[unmatchedCall] = unassignedIdx
 				}
@@ -1269,7 +1192,7 @@ func indexTurnResults(calls []map[string]any, results []map[string]any, evidence
 		owners[i] = i
 		byCall[i] = i
 	}
-	return turnResultPairing{ids: ids, owners: owners, byCall: byCall, ambiguous: ambiguous}
+	return turnResultPairing{owners: owners, byCall: byCall}
 }
 
 func formatCheckPreviewCommand(cmd, checkKey string) string {
