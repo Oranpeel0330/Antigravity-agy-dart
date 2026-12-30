@@ -624,6 +624,24 @@ func KeyMemoryDistillFP(c identity.ConvID) MetaKey[Timed[string]] {
 	return timed[string]("memory_distill_fp:" + string(c))
 }
 
+func KeyCLIRecallTrackingSinceSeq() MetaKey[int64] {
+	return int64Str("cli_recall_tracking_since_seq")
+}
+
+// EnsureCLIRecallTrackingSinceSeq idempotently records the earliest tracked
+// cli_filter event sequence number in the meta table without schema migration.
+func (q Q) EnsureCLIRecallTrackingSinceSeq(seq int64) error {
+	if q.qe == nil || seq <= 0 {
+		return nil
+	}
+	_, err := q.qe.Exec(
+		"INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)",
+		KeyCLIRecallTrackingSinceSeq().name,
+		strconv.FormatInt(seq, 10),
+	)
+	return err
+}
+
 var convScopedExact = []func(identity.ConvID) string{
 	func(c identity.ConvID) string { return "idle_wakeup:session:" + string(c) },
 	func(c identity.ConvID) string { return "idle_wakeup_guard:" + string(c) + ":last_block_ts" },

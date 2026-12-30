@@ -520,6 +520,9 @@ func writeTree(io proc.Stdio, nodes []outline.TreeNode, indent string) {
 func runAudit(cmd cli.Command, io proc.Stdio, env config.Env) int {
 	if cmd.Help {
 		switch cmd.AuditTarget {
+		case "cli":
+			_, _ = fmt.Fprintln(io.Out, devtools.CLIAuditHelp())
+			return 0
 		case "harness":
 			_, _ = fmt.Fprintln(io.Out, devtools.HarnessAuditHelp())
 			return 0
@@ -527,7 +530,7 @@ func runAudit(cmd cli.Command, io proc.Stdio, env config.Env) int {
 			_, _ = fmt.Fprintln(io.Out, devtools.RetroAuditHelp())
 			return 0
 		case "":
-			_, _ = fmt.Fprintln(io.Out, "Usage: agy-dart audit <cache|quota|memory|prefix-budget|harness|prompt|retro> [options]")
+			_, _ = fmt.Fprintln(io.Out, "Usage: agy-dart audit <cache|cli|quota|memory|prefix-budget|harness|prompt|retro> [options]")
 			return 0
 		}
 	}
@@ -547,6 +550,13 @@ func runAudit(cmd cli.Command, io proc.Stdio, env config.Env) int {
 			NoLive:        cmd.NoLive,
 			JSON:          cmd.JSON,
 			Recent:        cmd.Recent,
+		})
+	case "cli":
+		out, err = devtools.RunCLIAudit(context.Background(), env, devtools.CLIAuditOptions{
+			Days:      cmd.Days,
+			Scope:     cmd.Scope,
+			SessionID: cmd.Session,
+			JSON:      cmd.JSON,
 		})
 	case "quota":
 		out, err = devtools.RunQuotaAudit(context.Background(), env, devtools.QuotaAuditOptions{
@@ -623,16 +633,56 @@ func runAudit(cmd cli.Command, io proc.Stdio, env config.Env) int {
 }
 
 func runBenchmark(cmd cli.Command, io proc.Stdio, env config.Env) int {
-	out, err := devtools.RunBenchmark(context.Background(), env, devtools.BenchmarkOptions{
-		Target: cmd.BenchmarkTarget,
-		Local:  cmd.Local,
-		Recent: cmd.Recent,
-		JSON:   cmd.JSON,
-	})
+	if cmd.Help {
+		if cmd.BenchmarkTarget == "cli" {
+			_, _ = fmt.Fprintln(io.Out, devtools.CLIBenchmarkHelp())
+			return 0
+		}
+		_, _ = fmt.Fprintln(io.Out, "Usage: agy-dart benchmark <cache|cli> [options]")
+		return 0
+	}
+
+	var (
+		out string
+		err error
+	)
+	switch cmd.BenchmarkTarget {
+	case "cli":
+		binPath := ""
+		if exe, exeErr := os.Executable(); exeErr == nil && !isGoTestBinary(exe) {
+			binPath = exe
+		}
+		out, err = devtools.RunCLIBenchmark(context.Background(), env, devtools.CLIBenchmarkOptions{
+			Iterations: cmd.Iterations,
+			JSON:       cmd.JSON,
+			BinaryPath: binPath,
+			HookRunner: func(_ context.Context, stdin []byte, hEnv config.Env, _ string) ([]byte, int, error) {
+				var outBuf, errBuf bytes.Buffer
+				code := hooks.Run(hooks.PreToolUse, proc.Stdio{
+					In:  bytes.NewReader(stdin),
+					Out: &outBuf,
+					Err: &errBuf,
+				}, hEnv)
+				return outBuf.Bytes(), code, nil
+			},
+		})
+	default:
+		out, err = devtools.RunBenchmark(context.Background(), env, devtools.BenchmarkOptions{
+			Target: cmd.BenchmarkTarget,
+			Local:  cmd.Local,
+			Recent: cmd.Recent,
+			JSON:   cmd.JSON,
+		})
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(io.Err, "agy-dart benchmark: %v\n", err)
 		return 1
 	}
 	_, _ = fmt.Fprintln(io.Out, strings.TrimRight(out, "\n"))
 	return 0
+}
+
+func isGoTestBinary(exe string) bool {
+	base := strings.ToLower(filepath.Base(exe))
+	return strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".test.exe")
 }

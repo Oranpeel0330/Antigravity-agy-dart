@@ -183,6 +183,8 @@ type Command struct {
 
 	AuditTarget     string
 	BenchmarkTarget string
+	Scope           string
+	Iterations      int
 	Workspace       string
 	ConfigDir       string
 	WorkspaceOnly   bool
@@ -475,6 +477,28 @@ func Parse(args []string) (Command, error) {
 				return cmd, fmt.Errorf("invalid --days %q", v)
 			}
 			cmd.Days = n
+		case "--scope":
+			v, err := nextVal()
+			if err != nil {
+				return cmd, err
+			}
+			norm := strings.ToLower(strings.TrimSpace(v))
+			switch norm {
+			case "all", "lifetime", "app", "session", "conversation":
+				cmd.Scope = norm
+			default:
+				return cmd, fmt.Errorf("invalid --scope %q (want all|app|conversation)", v)
+			}
+		case "--iterations":
+			v, err := nextVal()
+			if err != nil {
+				return cmd, err
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				return cmd, fmt.Errorf("invalid --iterations %q", v)
+			}
+			cmd.Iterations = n
 		case "--format":
 			v, err := nextVal()
 			if err != nil {
@@ -668,7 +692,7 @@ func Parse(args []string) (Command, error) {
 			if cmd.Help {
 				return cmd, nil
 			}
-			return cmd, fmt.Errorf("audit requires target (cache|quota|memory|prefix-budget|harness|prompt|retro)")
+			return cmd, fmt.Errorf("audit requires target (cache|cli|quota|memory|prefix-budget|harness|prompt|retro)")
 		}
 		target := cmd.Positionals[0]
 		switch target {
@@ -682,8 +706,8 @@ func Parse(args []string) (Command, error) {
 		case "prefix":
 			cmd.AuditTarget = "prefix-budget"
 		case "session":
-			return cmd, fmt.Errorf("audit %s requires v1.22.17; Go provides audit cache, harness and retro", target)
-		case "cache", "quota", "memory", "prefix-budget", "retro":
+			return cmd, fmt.Errorf("audit %s requires v1.22.17; Go provides audit cache, cli, harness and retro", target)
+		case "cache", "cli", "quota", "memory", "prefix-budget", "retro":
 			cmd.AuditTarget = target
 		case "harness", "prompt":
 			cmd.AuditTarget = "harness"
@@ -693,7 +717,7 @@ func Parse(args []string) (Command, error) {
 	case RoleBenchmark:
 		if len(cmd.Positionals) > 0 {
 			target := cmd.Positionals[0]
-			if target != "cache" {
+			if target != "cache" && target != "cli" {
 				return cmd, fmt.Errorf("unknown benchmark target %q", target)
 			}
 			cmd.BenchmarkTarget = target

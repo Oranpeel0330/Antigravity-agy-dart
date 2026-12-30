@@ -1,5 +1,6 @@
 import type {
   CacheDiagResponse,
+  CLIStatsResponse,
   Chunk,
   DoctorResponse,
   HandoffBriefDTO,
@@ -191,6 +192,13 @@ export interface DashboardState {
   watchdogGuardOverride: boolean | null;
   watchdogCopyStatus: 'copied' | 'error' | null;
   remoteNotify: RemoteNotifyDraft;
+
+  // Band 2b: On-demand CLI Filter Ledger
+  cliStatsOpen: boolean;
+  cliStatsTab: 'rule' | 'day';
+  cliStatsLoading: boolean;
+  cliStatsError: string;
+  cliStats: CLIStatsResponse | null;
 
   // Band 3: Search Inspector & Source Chunks
   searchQuery: string;
@@ -421,6 +429,11 @@ export interface DashboardStore {
   toggleRemoteNotifyEvent: (evKey: RemoteNotifyEventKey) => void;
   saveRemoteNotify: () => Promise<boolean>;
   testRemoteNotify: () => Promise<void>;
+
+  // Band 2b: On-demand CLI Filter Ledger
+  toggleCliStats: () => Promise<void>;
+  refreshCliStats: () => Promise<void>;
+  setCliStatsTab: (tab: 'rule' | 'day') => void;
 
   // Search Inspector & Source Chunks
   setSearchQuery: (query: string) => void;

@@ -830,3 +830,123 @@ func TestContextToolsFailFastInsidePluginDirAndResolveSQLiteFallback(t *testing.
 		t.Fatalf("expected ctx_doctor to resolve via session workspace, got error: %+v", payloadOK)
 	}
 }
+
+func TestExplicitRecallAttributionWireVerification(t *testing.T) {
+	h := newTestHarness(t, mcp.Compact, nil)
+	db, err := h.deps.Store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := true
+	if err := store.SetMeta(db.Q, store.KeySessionWorkspace("conv-recall-1"), store.SessionWorkspace{
+		Cwd:       h.wsDir,
+		Active:    &active,
+		UpdatedTs: time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pc := startPipeServer(t, h, "2.0.1")
+
+	bodyText := "pkg/app.go:12:5: undefined: UniqueRecallTargetToken\nline two payload\n"
+	meta := map[string]any{"conversationId": "conv-recall-1"}
+	parsedIdx, _, idxTxt := pc.callTool("ctx_index", map[string]any{
+		"cwd":     h.wsDir,
+		"label":   "cli:build-lint:go build ./...",
+		"content": bodyText,
+	}, meta)
+	srcID, _ := parsedIdx["sourceId"].(string)
+	if srcID == "" {
+		t.Fatalf("failed to parse sourceId from %q", idxTxt)
+	}
+
+	callSearch := func(args map[string]any) map[string]any {
+		args["cwd"] = h.wsDir
+		parsed, _, _ := pc.callTool("ctx_search", args, meta)
+		return parsed
+	}
+	// Helper to fetch retrieval events ordered by seq ASC (RecentEvents excludes kind='retrieval').
+	fetchRetrievals := func() []store.EventRow {
+		var out []store.EventRow
+		for seq := int64(1); seq <= 50; seq++ {
+			ev, gErr := db.Q.GetEventBySeq(seq, "all")
+			if gErr != nil {
+				t.Fatal(gErr)
+			}
+			if ev == nil {
+				continue
+			}
+			if ev.SessionID == "conv-recall-1" && ev.Kind == "retrieval" {
+				out = append(out, *ev)
+			}
+		}
+		return out
+	}
+
+	// 1. Ordinary keyword search (no sourceId) -> matched source, yet retrieval SourceID must stay empty.
+	r1 := callSearch(map[string]any{"queries": []string{"UniqueRecallTargetToken"}})
+	if ret, _ := r1["returned"].(float64); ret < 1 {
+		t.Fatalf("expected ordinary search to match >=1 hit, got %+v", r1)
+	}
+	// 2. Explicit sourceId + matching query -> SourceID attributed.
+	r2 := callSearch(map[string]any{"sourceId": srcID, "queries": []string{"UniqueRecallTargetToken"}})
+	if ret, _ := r2["returned"].(float64); ret < 1 {
+		t.Fatalf("expected explicit query search to match >=1 hit, got %+v", r2)
+	}
+	// 3. Explicit sourceId + non-matching query (0 hits) -> SourceID must stay empty.
+	r3 := callSearch(map[string]any{"sourceId": srcID, "queries": []string{"DefinitelyMissingNeedle999"}})
+	if ret, _ := r3["returned"].(float64); ret != 0 {
+		t.Fatalf("expected explicit miss query to return 0 hits, got %+v", r3)
+	}
+	// 4. Explicit sourceId + ord=0 (found with non-empty body) -> SourceID attributed.
+	r4 := callSearch(map[string]any{"sourceId": srcID, "ord": 0})
+	if found, _ := r4["found"].(bool); !found {
+		t.Fatalf("expected explicit ord=0 found=true, got %+v", r4)
+	}
+	// 5. Explicit sourceId + out-of-range ord=99 -> found=false -> SourceID must stay empty.
+	r5 := callSearch(map[string]any{"sourceId": srcID, "ord": 99})
+	if found, _ := r5["found"].(bool); found {
+		t.Fatalf("expected explicit ord=99 found=false, got %+v", r5)
+	}
+	// 6. Explicit sourceId + ord=0 + exact EOF byteOffset -> empty body -> SourceID must stay empty.
+	cw, err := db.Q.ChunkWindow(store.ChunkWindowQuery{SourceID: srcID, Ord: 0, Scope: "all"})
+	if err != nil || cw == nil || len(cw.Chunks) == 0 {
+		t.Fatalf("ChunkWindow failed: %+v %v", cw, err)
+	}
+	r6 := callSearch(map[string]any{"sourceId": srcID, "ord": 0, "byteOffset": len(cw.Chunks[0].Body)})
+	if chunks, _ := r6["chunks"].([]any); len(chunks) > 0 {
+		if ch, ok := chunks[0].(map[string]any); ok {
+			if body, _ := ch["body"].(string); body != "" {
+				t.Fatalf("expected empty remaining body at exact EOF byteOffset, got %q", body)
+			}
+		}
+	}
+
+	// 7. Read-only scope ("worktree") -> !canWrite -> must NOT append any retrieval event.
+	beforeRO := len(fetchRetrievals())
+	callSearch(map[string]any{"scope": "worktree", "sourceId": srcID, "ord": 0})
+	afterRO := fetchRetrievals()
+	if len(afterRO) != beforeRO {
+		t.Fatalf("expected !canWrite worktree search not to log retrieval event: before=%d after=%d", beforeRO, len(afterRO))
+	}
+
+	wantIDs := []string{"", srcID, "", srcID, "", ""}
+	if len(afterRO) != len(wantIDs) {
+		t.Fatalf("expected %d retrieval events, got %d: %+v", len(wantIDs), len(afterRO), afterRO)
+	}
+	for idx, want := range wantIDs {
+		if afterRO[idx].SourceID != want {
+			t.Fatalf("retrieval[%d].SourceID = %q, want %q (row=%+v)", idx, afterRO[idx].SourceID, want, afterRO[idx])
+		}
+		if afterRO[idx].Body != "" {
+			t.Fatalf("retrieval[%d] must never persist search query/body, got %q", idx, afterRO[idx].Body)
+		}
+		if afterRO[idx].ReturnedBytes <= 0 {
+			t.Fatalf("retrieval[%d] expected ReturnedBytes > 0, got %d", idx, afterRO[idx].ReturnedBytes)
+		}
+	}
+
+	// Ordinary ctx_search must NOT initialize cli_recall_tracking_since_seq watermark.
+	if _, ok, metaErr := store.GetMeta(db.Q, store.KeyCLIRecallTrackingSinceSeq()); metaErr != nil || ok {
+		t.Fatalf("ctx_search must not write cli_recall_tracking_since_seq watermark (ok=%v err=%v)", ok, metaErr)
+	}
+}

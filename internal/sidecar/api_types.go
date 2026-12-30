@@ -165,6 +165,13 @@ type ScopedSessionRequest struct {
 	Cwd            string      `json:"cwd,omitempty"`
 }
 
+type CLIStatsRequest struct {
+	Scope          SearchScope `json:"scope,omitempty"`
+	ConversationID string      `json:"conversationId,omitempty"`
+	SessionID      string      `json:"sessionId,omitempty"`
+	Days           *int        `json:"days,omitempty"`
+}
+
 type HostSendMessageRequest struct {
 	ConversationID string `json:"conversationId"`
 	Message        string `json:"message"`
@@ -410,6 +417,13 @@ type MemoryMigration struct {
 	Source      string `json:"source"`
 	Destination string `json:"destination"`
 	Blocked     bool   `json:"blocked"`
+}
+
+type CLIStatsResponse struct {
+	OK        bool                 `json:"ok"`
+	Scope     string               `json:"scope"`
+	SessionID string               `json:"sessionId"`
+	Report    store.CLIStatsReport `json:"report"`
 }
 
 type StatsResponse struct {
@@ -835,6 +849,7 @@ func EndpointRegistry() []EndpointSpec {
 		{Path: "/api/island-stream", Kind: KindStream, Request: IslandStateRequest{}, Response: IslandSnapshotResponse{}},
 
 		{Path: "/api/stats", Kind: KindRead, Request: ScopedSessionRequest{}, Response: StatsResponse{}},
+		{Path: "/api/cli-stats", Kind: KindRead, Request: CLIStatsRequest{}, Response: CLIStatsResponse{}},
 		{Path: "/api/doctor", Kind: KindRead, Request: EmptyRequest{}, Response: DoctorResponse{}},
 		{Path: "/api/resume", Kind: KindRead, Request: ScopedSessionRequest{}, Response: ResumeResponse{}},
 		{Path: "/api/source-chunks", Kind: KindRead, Request: SourceChunksRequest{}, Response: SourceChunksResponse{}},

@@ -337,23 +337,10 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 				if passTrunc {
 					summaryTruncated = true
 				}
-			} else {
-				if filters.HasTapDirective(redactedCombined) {
-					body = fitCompactFailure(redactedCombined, maxChars, maxChars)
-					if body != redactedCombined {
-						summaryTruncated = true
-					}
-				} else if compacted, compTrunc := filters.CompactFailureWithErrorAnchors(redactedCombined, maxChars); compacted != "" {
-					body = compacted
-					if compTrunc {
-						summaryTruncated = true
-					}
-				} else if redactedCombined != "" {
-					body = fitCompactFailure(redactedCombined, maxChars, maxChars)
-					if body != redactedCombined {
-						summaryTruncated = true
-					}
-				}
+			} else if redactedCombined != "" {
+				var compTrunc bool
+				body, compTrunc = formatCompactFailure(redactedCombined, maxChars, maxChars)
+				summaryTruncated = summaryTruncated || compTrunc
 			}
 			if strings.TrimSpace(body) == "" {
 				body = "(no output)"

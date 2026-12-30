@@ -92,6 +92,40 @@ func Open(path pathutil.Abs, p Presence, prof Profile) (*DB, error) {
 	return d, nil
 }
 
+// OpenReadOnly opens an existing context.db strictly read-only (?mode=ro and
+// PRAGMA query_only = ON) without running ensureSchema() or mutating journal
+// mode, schema version, or cache rows. Returns ErrNoDB if the file does not exist.
+func OpenReadOnly(path pathutil.Abs, prof Profile) (*DB, error) {
+	if path == "" {
+		return nil, errors.New("store: empty db path")
+	}
+	rawPath := string(path)
+	if _, err := os.Stat(rawPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrNoDB
+		}
+		return nil, fmt.Errorf("store: stat %q: %w", rawPath, err)
+	}
+
+	sqlDB, err := sqlite.Open(rawPath, sqlite.Options{
+		ReadOnly:    true,
+		BusyTimeout: prof.busyTimeout(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("store: open readonly %q: %w", rawPath, err)
+	}
+
+	return &DB{
+		Q: Q{
+			qe:   sqlDB,
+			path: rawPath,
+			diag: diag.FromEnv(),
+		},
+		raw:  sqlDB,
+		prof: prof,
+	}, nil
+}
+
 func (db *DB) ensureSchema() error {
 	if db.probeFastPath() {
 		return nil

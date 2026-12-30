@@ -1,13 +1,40 @@
 import type { JSX } from 'preact';
 import { t } from '../../shared/i18n';
 import { formatBytes, formatTokensCompact } from '../format';
-import type { DashboardState } from '../store';
+import type { DashboardState, DashboardStore } from '../store';
 
 interface SavingsBandProps {
   state: DashboardState;
+  store: DashboardStore;
 }
 
-export function SavingsBand({ state }: SavingsBandProps): JSX.Element {
+function formatSignedBytes(bytes: number): string {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n === 0) return '0 B';
+  return `${n > 0 ? '+' : '-'}${formatBytes(Math.abs(n))}`;
+}
+
+function formatSignedTokens(tokens: number): string {
+  const n = Number(tokens || 0);
+  if (!Number.isFinite(n) || n === 0) return '0';
+  return `${n > 0 ? '+' : '-'}${formatTokensCompact(Math.abs(n))}`;
+}
+
+function formatSignedPct(pct: number): string {
+  const n = Number(pct || 0);
+  if (!Number.isFinite(n)) return '0.0';
+  const abs = Math.abs(n).toFixed(1);
+  if (n < 0) return `-${abs}`;
+  return abs;
+}
+
+function formatRecallPct(pct: number): string {
+  const n = Number(pct || 0);
+  if (!Number.isFinite(n) || n <= 0) return '0.0';
+  return Math.min(100, n).toFixed(1);
+}
+
+export function SavingsBand({ state, store }: SavingsBandProps): JSX.Element {
   const { locale } = state;
   const stats = state.stats?.stats;
 
@@ -30,6 +57,35 @@ export function SavingsBand({ state }: SavingsBandProps): JSX.Element {
       netCurrentMode !== 'lazy' &&
       netRoi.recommendation
   );
+  const cliReport = state.cliStats?.report ?? null;
+  const isRuleTab = state.cliStatsTab === 'rule';
+  const cliRows = cliReport
+    ? isRuleTab
+      ? cliReport.byRule.map((row) => ({
+          key: row.rule,
+          calls: row.calls,
+          netSavedBytes: row.netSavedBytes,
+          savingsPercent: row.savingsPercent,
+          indexedSources: row.indexedSources,
+          recalledSources: row.recalledSources,
+          recallRatePercent: row.recallRatePercent,
+          recallCalls: row.recallCalls,
+          recallOutputBytes: row.recallOutputBytes,
+          tabularKey: false,
+        }))
+      : cliReport.byDay.map((row) => ({
+          key: row.day,
+          calls: row.calls,
+          netSavedBytes: row.netSavedBytes,
+          savingsPercent: row.savingsPercent,
+          indexedSources: 0,
+          recalledSources: 0,
+          recallRatePercent: 0,
+          recallCalls: 0,
+          recallOutputBytes: 0,
+          tabularKey: true,
+        }))
+    : [];
 
   return (
     <section
@@ -175,6 +231,182 @@ export function SavingsBand({ state }: SavingsBandProps): JSX.Element {
           ) : null}
         </div>
       ) : null}
+
+      <div id="cli-stats-section" class="cli-stats-section">
+        <div class="cli-stats-head">
+          <button
+            id="cli-stats-toggle"
+            type="button"
+            class="btn btn-ghost btn-sm cli-stats-toggle-btn"
+            aria-expanded={state.cliStatsOpen}
+            aria-controls="cli-stats-body"
+            onClick={() => void store.toggleCliStats()}
+          >
+            <span class="metric-tile-title">{t(locale, 'cliStatsTitle')}</span>
+            <span class="cli-stats-toggle-label">
+              {state.cliStatsOpen ? t(locale, 'cliStatsCollapse') : t(locale, 'cliStatsExpand')}
+            </span>
+          </button>
+
+          {state.cliStatsOpen ? (
+            <div class="cli-stats-controls">
+              <div class="seg-toggle" role="tablist" aria-label={t(locale, 'cliStatsTitle')}>
+                <button
+                  id="cli-stats-tab-rule"
+                  type="button"
+                  role="tab"
+                  aria-selected={state.cliStatsTab === 'rule'}
+                  class={`seg-btn ${state.cliStatsTab === 'rule' ? 'is-active' : ''}`}
+                  onClick={() => store.setCliStatsTab('rule')}
+                >
+                  {t(locale, 'cliStatsTabRule')}
+                </button>
+                <button
+                  id="cli-stats-tab-day"
+                  type="button"
+                  role="tab"
+                  aria-selected={state.cliStatsTab === 'day'}
+                  class={`seg-btn ${state.cliStatsTab === 'day' ? 'is-active' : ''}`}
+                  onClick={() => store.setCliStatsTab('day')}
+                >
+                  {t(locale, 'cliStatsTabDay')}
+                </button>
+              </div>
+              <button
+                id="cli-stats-refresh"
+                type="button"
+                class="btn btn-sm"
+                disabled={state.cliStatsLoading}
+                onClick={() => void store.refreshCliStats()}
+              >
+                {t(locale, 'cliStatsRefresh')}
+              </button>
+            </div>
+          ) : null}
+        </div>
+
+        {state.cliStatsOpen ? (
+          <div id="cli-stats-body" class="cli-stats-body">
+            {state.cliStatsLoading && !cliReport ? (
+              <div class="cli-stats-note">{t(locale, 'cliStatsLoading')}</div>
+            ) : state.cliStatsError ? (
+              <div id="cli-stats-error" class="cli-stats-note is-danger" role="alert">
+                {state.cliStatsError}
+              </div>
+            ) : cliReport ? (
+              <>
+                <div class="cli-stats-summary-wrap">
+                  <div
+                    id="cli-stats-summary"
+                    class={`cli-stats-summary tabular ${cliReport.netSavedBytes < 0 ? 'is-negative' : ''}`}
+                  >
+                    {t(locale, 'cliStatsSummary', {
+                      calls: cliReport.calls,
+                      net: formatSignedBytes(cliReport.netSavedBytes),
+                      pct: formatSignedPct(cliReport.savingsPercent),
+                      tokens: formatSignedTokens(cliReport.estTokensSaved),
+                    })}
+                  </div>
+                  <div class="cli-stats-note">
+                    {t(locale, 'cliStatsEstimateNote', { days: cliReport.days })}
+                  </div>
+                  {cliReport.indexedSources > 0 ? (
+                    <div id="cli-stats-recall" class="cli-stats-recall tabular">
+                      {t(locale, 'cliStatsRecallSummary', {
+                        recalled: cliReport.recalledSources,
+                        indexed: cliReport.indexedSources,
+                        pct: formatRecallPct(cliReport.recallRatePercent),
+                        calls: cliReport.recallCalls,
+                        bytes: formatBytes(cliReport.recallOutputBytes),
+                      })}
+                    </div>
+                  ) : null}
+                  {cliReport.sharedDedupSources > 0 || cliReport.legacyIndexedSources > 0 ? (
+                    <div id="cli-stats-recall-note" class="cli-stats-note">
+                      {t(locale, 'cliStatsRecallUnattributed', {
+                        shared: cliReport.sharedDedupSources,
+                        legacy: cliReport.legacyIndexedSources,
+                      })}
+                    </div>
+                  ) : null}
+                  {cliReport.legacyCalls > 0 || cliReport.incompleteCalls > 0 ? (
+                    <div id="cli-stats-isolated" class="cli-stats-note is-warn">
+                      {t(locale, 'cliStatsIsolatedNote', {
+                        legacy: cliReport.legacyCalls,
+                        incomplete: cliReport.incompleteCalls,
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+
+                {cliRows.length > 0 ? (
+                  <div class="cli-stats-table-wrap">
+                    <table class="cli-stats-table">
+                      <thead>
+                        <tr>
+                          <th>
+                            {isRuleTab
+                              ? t(locale, 'cliStatsColRule')
+                              : t(locale, 'cliStatsColDay')}
+                          </th>
+                          <th class="is-num">{t(locale, 'cliStatsColCalls')}</th>
+                          <th class="is-num">{t(locale, 'cliStatsColNet')}</th>
+                          <th class="is-num">{t(locale, 'cliStatsColRate')}</th>
+                          {isRuleTab ? (
+                            <th class="is-num">{t(locale, 'cliStatsColRecall')}</th>
+                          ) : null}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {cliRows.map((row) => {
+                          const isNeg = row.netSavedBytes < 0;
+                          const recallTip =
+                            row.recallCalls > 0
+                              ? t(locale, 'cliStatsRecallCostTip', {
+                                  calls: row.recallCalls,
+                                  bytes: formatBytes(row.recallOutputBytes),
+                                })
+                              : undefined;
+                          return (
+                            <tr key={row.key} class={isNeg ? 'is-negative' : ''}>
+                              <td class={`cli-stats-key ${row.tabularKey ? 'tabular' : ''}`}>
+                                <span>{row.key}</span>
+                                {isNeg ? (
+                                  <span class="cli-stats-bloat-badge">
+                                    {t(locale, 'cliStatsBloatTag')}
+                                  </span>
+                                ) : null}
+                              </td>
+                              <td class="is-num tabular">{row.calls}</td>
+                              <td class={`is-num tabular ${isNeg ? 'is-negative-val' : 'is-positive-val'}`}>
+                                {formatSignedBytes(row.netSavedBytes)}
+                              </td>
+                              <td class={`is-num tabular ${isNeg ? 'is-negative-val' : ''}`}>
+                                {formatSignedPct(row.savingsPercent)}%
+                              </td>
+                              {isRuleTab ? (
+                                <td class="is-num tabular" title={recallTip}>
+                                  {row.indexedSources > 0
+                                    ? `${row.recalledSources}/${row.indexedSources} · ${formatRecallPct(row.recallRatePercent)}%`
+                                    : '—'}
+                                </td>
+                              ) : null}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div class="cli-stats-note">
+                    {t(locale, 'cliStatsEmpty', { days: cliReport.days })}
+                  </div>
+                )}
+              </>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     </section>
   );
 }

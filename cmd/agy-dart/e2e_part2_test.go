@@ -392,6 +392,61 @@ func TestE2EAuditAndBenchmark(t *testing.T) {
 			t.Fatalf("unexpected benchmark report: %+v", rep)
 		}
 	})
+
+	t.Run("audit_cli_json_and_help", func(t *testing.T) {
+		helpOut := string(runCLI("audit", "cli", "--help"))
+		if !strings.Contains(helpOut, "agy-dart audit cli") {
+			t.Fatalf("unexpected audit cli --help: %q", helpOut)
+		}
+		raw := runCLI("audit", "cli", "--days", "7", "--scope", "all", "--json")
+		var rep struct {
+			Scope  string `json:"scope"`
+			Days   int    `json:"days"`
+			Calls  int64  `json:"calls"`
+			ByRule []any  `json:"byRule"`
+			ByDay  []any  `json:"byDay"`
+		}
+		if err := json.Unmarshal(raw, &rep); err != nil {
+			t.Fatalf("invalid JSON from audit cli: %v\n%s", err, string(raw))
+		}
+		if rep.Scope != "all" || rep.Days != 7 || rep.ByRule == nil || rep.ByDay == nil {
+			t.Fatalf("unexpected audit cli report: %+v", rep)
+		}
+	})
+
+	t.Run("benchmark_cli_isolated_json", func(t *testing.T) {
+		helpOut := string(runCLI("benchmark", "cli", "--help"))
+		if !strings.Contains(helpOut, "agy-dart benchmark cli") {
+			t.Fatalf("unexpected benchmark cli --help: %q", helpOut)
+		}
+		raw := runCLI("benchmark", "cli", "--iterations", "2", "--json")
+		var rep struct {
+			Target     string `json:"target"`
+			Isolated   bool   `json:"isolated"`
+			Iterations int    `json:"iterations"`
+			Cases      []struct {
+				Name  string  `json:"name"`
+				Mode  string  `json:"mode"`
+				P50Ms float64 `json:"p50Ms"`
+				P95Ms float64 `json:"p95Ms"`
+			} `json:"cases"`
+		}
+		if err := json.Unmarshal(raw, &rep); err != nil {
+			t.Fatalf("invalid JSON from benchmark cli: %v\n%s", err, string(raw))
+		}
+		if rep.Target != "cli" || !rep.Isolated || rep.Iterations != 2 || len(rep.Cases) < 8 {
+			t.Fatalf("unexpected benchmark cli report: %+v", rep)
+		}
+		hasHookSubproc := false
+		for _, c := range rep.Cases {
+			if c.Name == "hook_rewrite_no_db" && c.Mode == "subprocess" {
+				hasHookSubproc = true
+			}
+		}
+		if !hasHookSubproc {
+			t.Fatalf("expected hook_rewrite_no_db to execute in subprocess mode: %+v", rep.Cases)
+		}
+	})
 }
 
 // islandE2EBinary builds agy-dart.exe and returns a starter for

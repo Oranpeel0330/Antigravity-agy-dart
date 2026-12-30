@@ -1226,3 +1226,96 @@ func TestApplyEditsVerifyCwdBlocksWindowsJunction(t *testing.T) {
 		}
 	}
 }
+
+func emitRepeatedGoErrorsCmd(count int) string {
+	var lines []string
+	for i := 1; i <= count; i++ {
+		lines = append(lines, fmt.Sprintf("pkg/mod_%02d.go:%d:5: undefined: SharedConfig", i, i+1))
+	}
+	lines = append(lines, "pkg/unique.go:99:1: syntax error: unexpected EOF")
+	if runtime.GOOS == "windows" {
+		var cmds []string
+		for _, l := range lines {
+			cmds = append(cmds, fmt.Sprintf("Write-Output '%s'", l))
+		}
+		cmds = append(cmds, "exit 1")
+		return strings.Join(cmds, "; ")
+	}
+	return fmt.Sprintf("printf '%%s\\n' %s && exit 1", "'"+strings.Join(lines, "' '")+"'")
+}
+
+func TestRunChecksAndApplyEditsVerifyDiagGrouping(t *testing.T) {
+	wsDir := t.TempDir()
+	dbDir := t.TempDir()
+	storeFn := openTestStore(t, dbDir)
+
+	if err := os.WriteFile(filepath.Join(wsDir, "app.go"), []byte("package app\nfunc V() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	failCmd := emitRepeatedGoErrorsCmd(24)
+
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Budget: 30 * time.Second,
+		Store:  storeFn,
+	})
+
+	// 1. run_checks compact mode groups >=20 diagnostics and archives raw output.
+	rcTxt, rcErr, rcWire := pc.callTool("run_checks", map[string]any{
+		"cwd": wsDir,
+		"commands": []any{
+			map[string]any{"name": "build", "command": failCmd},
+		},
+	})
+	if rcErr || rcWire > utf8cap.MaxWireBytes {
+		t.Fatalf("run_checks compact failed err=%v wire=%d:\n%s", rcErr, rcWire, rcTxt)
+	}
+	if !strings.Contains(rcTxt, "Diagnostics grouped (25 matched: 1 repeated, 1 unique):") ||
+		!strings.Contains(rcTxt, "24x (24 files) [go] undefined: SharedConfig") ||
+		!strings.Contains(rcTxt, "pkg/unique.go:99:1: syntax error: unexpected EOF") {
+		t.Fatalf("expected grouped diagnostics in run_checks compact:\n%s", rcTxt)
+	}
+	if !sourceIDBadgeRE.MatchString(rcTxt) {
+		t.Fatalf("expected archived sourceId footer when run_checks groups diagnostics:\n%s", rcTxt)
+	}
+
+	// 2. run_checks outputMode=full MUST NOT group diagnostics.
+	fullTxt, fullErr, fullWire := pc.callTool("run_checks", map[string]any{
+		"cwd":        wsDir,
+		"outputMode": "full",
+		"commands": []any{
+			map[string]any{"name": "build", "command": failCmd},
+		},
+	})
+	if fullErr || fullWire > utf8cap.MaxWireBytes {
+		t.Fatalf("run_checks full failed err=%v wire=%d:\n%s", fullErr, fullWire, fullTxt)
+	}
+	if strings.Contains(fullTxt, "Diagnostics grouped") {
+		t.Fatalf("run_checks outputMode=full must not group diagnostics:\n%s", fullTxt)
+	}
+	if !strings.Contains(fullTxt, "pkg/mod_24.go:25:5: undefined: SharedConfig") {
+		t.Fatalf("expected full ungrouped lines in outputMode=full:\n%s", fullTxt)
+	}
+
+	// 3. apply_edits(verify) groups failing verify output and stays <= 8.8 KB with archive footer.
+	aeTxt, aeErr, aeWire := pc.callTool("apply_edits", map[string]any{
+		"cwd":    wsDir,
+		"verify": map[string]any{"command": failCmd},
+		"edits": []any{
+			map[string]any{
+				"path":  "app.go",
+				"hunks": []any{map[string]any{"target": "return 1", "replacement": "return 2"}},
+			},
+		},
+	})
+	if aeErr || aeWire > utf8cap.MaxWireBytes {
+		t.Fatalf("apply_edits verify failed err=%v wire=%d:\n%s", aeErr, aeWire, aeTxt)
+	}
+	if !strings.Contains(aeTxt, "Diagnostics grouped (25 matched: 1 repeated, 1 unique):") ||
+		!strings.Contains(aeTxt, "24x (24 files) [go] undefined: SharedConfig") ||
+		!strings.Contains(aeTxt, "pkg/unique.go:99:1: syntax error: unexpected EOF") {
+		t.Fatalf("expected grouped diagnostics in apply_edits verify:\n%s", aeTxt)
+	}
+	if !sourceIDBadgeRE.MatchString(aeTxt) {
+		t.Fatalf("expected archived sourceId footer when apply_edits verify groups diagnostics:\n%s", aeTxt)
+	}
+}

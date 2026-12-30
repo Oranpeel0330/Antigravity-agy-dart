@@ -580,3 +580,53 @@ func TestWindowsInheritedPipeWarningsAndSeparateStreamVerification(t *testing.T)
 		t.Fatalf("brief mode must not emit incomplete warning: out=%q build=%+v", out5, build5)
 	}
 }
+
+func TestCLIFilterInitializesRecallTrackingWatermarkIdempotently(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "context.db")
+	env := config.MapEnv{
+		HomeDir: tmp,
+		CwdDir:  tmp,
+		Vars:    map[string]string{"AGY_DART_DB_PATH": dbPath},
+	}
+
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.HookProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	cfg := config.Snapshot{}
+	inv := Invocation{Rule: "git-status", Command: "git status", Session: "wm-sess"}
+
+	// 1. Unindexed (sourceID == "") must NOT initialize watermark.
+	recordTelemetry(db, cfg, env, inv, "git status", tmp, "clean", "clean", proc.Result{ExitCode: 0}, "", "", false)
+	if _, ok, mErr := store.GetMeta(db.Q, store.KeyCLIRecallTrackingSinceSeq()); mErr != nil || ok {
+		t.Fatalf("unindexed cli_filter must not set watermark (ok=%v err=%v)", ok, mErr)
+	}
+
+	// 2. Incomplete capture (incomplete == true) even with sourceID must NOT initialize watermark.
+	recordTelemetry(db, cfg, env, inv, "git status", tmp, "partial", "partial", proc.Result{ExitCode: 0}, "src-partial-1", "", true)
+	if _, ok, mErr := store.GetMeta(db.Q, store.KeyCLIRecallTrackingSinceSeq()); mErr != nil || ok {
+		t.Fatalf("incomplete cli_filter must not set watermark (ok=%v err=%v)", ok, mErr)
+	}
+
+	// 3. Complete indexed cli_filter sets watermark to its exact event seq.
+	recordTelemetry(db, cfg, env, inv, "git status", tmp, strings.Repeat("a", 3000), "short", proc.Result{ExitCode: 0}, "src-full-1", "", false)
+	wm1, ok1, mErr := store.GetMeta(db.Q, store.KeyCLIRecallTrackingSinceSeq())
+	if mErr != nil || !ok1 || wm1 <= 0 {
+		t.Fatalf("expected watermark initialized after complete indexed cli_filter, got wm=%d ok=%v err=%v", wm1, ok1, mErr)
+	}
+	evts, err := db.RecentEvents("wm-sess", 1)
+	if err != nil || len(evts) != 1 || evts[0].Seq != wm1 {
+		t.Fatalf("watermark seq mismatch: wm=%d recent=%+v err=%v", wm1, evts, err)
+	}
+
+	// 4. Subsequent indexed cli_filter (including verification rule) must keep watermark pinned at wm1.
+	invBuild := Invocation{Rule: "build-lint", Command: "go build ./...", Session: "wm-sess"}
+	recordTelemetry(db, cfg, env, invBuild, "go build ./...", tmp, strings.Repeat("err\n", 500), "err", proc.Result{ExitCode: 1}, "src-full-2", "", false)
+	wm2, ok2, mErr := store.GetMeta(db.Q, store.KeyCLIRecallTrackingSinceSeq())
+	if mErr != nil || !ok2 || wm2 != wm1 {
+		t.Fatalf("watermark must stay pinned idempotently: got %d want %d (ok=%v err=%v)", wm2, wm1, ok2, mErr)
+	}
+}

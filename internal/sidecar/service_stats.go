@@ -3,6 +3,7 @@ package sidecar
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -181,5 +182,54 @@ func (s *Service) handleStats(ctx context.Context, _ *http.Request, data map[str
 		ActiveCategories:    prefs.Categories,
 		AutoUpdateEnabled:   prefs.Config.AutoUpdateInstall,
 		AutoUpdateAvailable: s.autoUpdateAvailable(),
+	}, nil
+}
+
+func (s *Service) handleCLIStats(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
+	if err := validateStringFields(data, "scope", "conversationId", "sessionId"); err != nil {
+		return nil, err
+	}
+	scope, sess, err := resolveSessionScope(data)
+	if err != nil {
+		return nil, err
+	}
+	days := store.DefaultCLIStatsDays
+	if rawDays, ok := data["days"]; ok && rawDays != nil {
+		if f, isF := rawDays.(float64); isF && math.Trunc(f) != f {
+			return nil, badRequest("Field 'days' must be a positive integer")
+		}
+		parsed, ok := parseOptionalInt64(rawDays)
+		if !ok || parsed < 1 {
+			return nil, badRequest("Field 'days' must be a positive integer")
+		}
+		if parsed > store.MaxCLIStatsDays {
+			parsed = store.MaxCLIStatsDays
+		}
+		days = int(parsed)
+	}
+	var sinceTs int64
+	if scope == "app" {
+		sinceTs = s.startedTs
+	}
+	opts := store.CLIStatsOptions{
+		Scope:     scope,
+		SessionID: sess,
+		SinceTs:   sinceTs,
+		Days:      days,
+	}
+	var report store.CLIStatsReport
+	if s.deps.DB != nil {
+		report, err = s.deps.DB.Q.CLIStats(opts)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		report = store.EmptyCLIStatsReport(opts)
+	}
+	return CLIStatsResponse{
+		OK:        true,
+		Scope:     scope,
+		SessionID: string(sess),
+		Report:    report,
 	}, nil
 }

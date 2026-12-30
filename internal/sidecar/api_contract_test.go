@@ -314,13 +314,31 @@ func TestAPIContractCharacterizationAllRoutes(t *testing.T) {
 		return obj
 	}
 
-	// Read routes (10)
+	// Read routes (11)
 	statsObj := checkRoute("POST", "/api/stats", `{"scope":"conversation","conversationId":"conv-contract-1"}`, []string{
 		"ok", "scope", "sessionId", "version", "stats", "featureRoi", "netRoi", "quota", "paused", "cliFilter", "readDedup",
 	})
 	if statsObj["ok"] != true || statsObj["scope"] != "conversation" {
 		t.Fatalf("unexpected /api/stats: %v", statsObj)
 	}
+
+	cliStatsObj := checkRoute("POST", "/api/cli-stats", `{"scope":"conversation","conversationId":"conv-contract-1","days":14}`, []string{
+		"ok", "scope", "sessionId", "report",
+	})
+	if cliStatsObj["ok"] != true || cliStatsObj["scope"] != "conversation" {
+		t.Fatalf("unexpected /api/cli-stats: %v", cliStatsObj)
+	}
+	cliReportObj := cliStatsObj["report"].(map[string]any)
+	for _, k := range []string{
+		"indexedSources", "recalledSources", "recallRatePercent",
+		"recallCalls", "recallOutputBytes", "sharedDedupSources", "legacyIndexedSources",
+	} {
+		if _, ok := cliReportObj[k]; !ok {
+			t.Fatalf("/api/cli-stats.report missing key %q in %v", k, cliReportObj)
+		}
+	}
+	assertNonNullArray(t, "/api/cli-stats.report", cliReportObj, "byRule")
+	assertNonNullArray(t, "/api/cli-stats.report", cliReportObj, "byDay")
 
 	checkRoute("POST", "/api/doctor", `{}`, []string{"ok", "version", "doctor", "config", "configErr"})
 
@@ -502,6 +520,12 @@ func TestAPIContractNonNullArraysAndNilDeps(t *testing.T) {
 		t.Fatalf("/api/stats(nil): featureRoi.features must be {}, got null")
 	}
 
+	_, cliStatsNil, _ := hNil.doJSON(t, ModeStandalone, "POST", "/api/cli-stats", `{}`)
+	assertCamelCaseTree(t, "/api/cli-stats(nil)", cliStatsNil, "")
+	cliNilRep := cliStatsNil["report"].(map[string]any)
+	assertNonNullArray(t, "/api/cli-stats(nil).report", cliNilRep, "byRule")
+	assertNonNullArray(t, "/api/cli-stats(nil).report", cliNilRep, "byDay")
+
 	_, resumeNil, _ := hNil.doJSON(t, ModeStandalone, "POST", "/api/resume", `{}`)
 	assertNonNullArray(t, "/api/resume(nil)", resumeNil, "recentSources")
 	assertNonNullArray(t, "/api/resume(nil)", resumeNil, "recentEvents")
@@ -524,6 +548,11 @@ func TestAPIContractNonNullArraysAndNilDeps(t *testing.T) {
 
 	// Empty DB (with DB != nil, Watchdog != nil, no records) must also emit [].
 	hEmpty := newContractHarness(t, ModeStandalone, true)
+
+	_, cliStatsEmpty, _ := hEmpty.doJSON(t, ModeStandalone, "POST", "/api/cli-stats", `{}`)
+	cliEmptyRep := cliStatsEmpty["report"].(map[string]any)
+	assertNonNullArray(t, "/api/cli-stats(empty).report", cliEmptyRep, "byRule")
+	assertNonNullArray(t, "/api/cli-stats(empty).report", cliEmptyRep, "byDay")
 
 	_, resumeEmpty, _ := hEmpty.doJSON(t, ModeStandalone, "POST", "/api/resume", `{}`)
 	assertNonNullArray(t, "/api/resume(empty)", resumeEmpty, "recentSources")

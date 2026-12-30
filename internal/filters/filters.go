@@ -634,17 +634,13 @@ func ApplyStringWithOptions(r Rule, rawCombined string, exitCode int, b utf8cap.
 		}
 	}
 
-	if !inOpts.PartialOutput && len(opts.Notes) == 0 && !crushedJSON && filtered == cleaned && cleanedBytes <= maxBytes {
-		return fitBudget(cleaned, utf8cap.Budget(maxBytes))
-	}
-
 	keepTail := exitCode != 0 && r.ID != ""
-	computeBodyBudget := func() int {
+	computeBodyBudgetFor := func(notes []string) int {
 		reserve := 180
 		if exitCode != 0 {
 			reserve = 200
 		}
-		reserve += len(r.ID) + len(strings.Join(opts.Notes, ", ")) + len(sourceHint)
+		reserve += len(r.ID) + len(strings.Join(notes, ", ")) + len(sourceHint)
 		if reserve < reserveFooter {
 			reserve = reserveFooter
 		}
@@ -654,21 +650,99 @@ func ApplyStringWithOptions(r Rule, rawCombined string, exitCode int, b utf8cap.
 		}
 		return avail
 	}
-	bodyBudget := computeBodyBudget()
+	buildFooter := func(filteredBytes int, notes []string, isTruncated bool) string {
+		saved := rawBytes - filteredBytes
+		if saved < 0 {
+			saved = 0
+		}
+		pct := 0
+		if rawBytes > 0 {
+			pct = int(math.Round(float64(saved) * 100.0 / float64(rawBytes)))
+		}
+		metaParts := []string{
+			fmt.Sprintf("rule=%s", r.ID),
+			fmt.Sprintf("%dB -> %dB (-%d%%)", rawBytes, filteredBytes, pct),
+		}
+		metaParts = append(metaParts, notes...)
+		capTag := ""
+		if isTruncated {
+			capTag = ", capped <=8.8KB"
+		}
+		sourceSuffix := ""
+		if sourceHint != "" {
+			sourceSuffix = ";" + sourceHint
+		}
+		return fmt.Sprintf("\n[agy-dart cli-filter: %s%s%s]", strings.Join(metaParts, ", "), capTag, sourceSuffix)
+	}
+
+	diagGrouped := false
+	skipDiagGroup := exitCode == 0 || crushedJSON || r.ID == "git-diff" || r.ID == "git-status" || checkFilteredJSON()
+	if !skipDiagGroup {
+		diagSource := filtered
+		if !r.Custom && r.ID == "build-lint" {
+			// Sample un-deduplicated cleaned output so consecutive duplicate
+			// build/lint diagnostics keep accurate counts and 20-diag triggers.
+			diagSource = cleaned
+		}
+		withinBudget := len(diagSource) <= maxBytes && utf8cap.EscapedLen(diagSource) <= maxBytes
+		if !(withinBudget && sourceID == "" && len(diagSource) < 1024) {
+			candNotes := append(append([]string(nil), opts.Notes...), "diag-grouped")
+			candBodyBudget := computeBodyBudgetFor(candNotes)
+			if dg := GroupDiagnostics(diagSource, DiagGroupBudget{
+				TriggerBytes: maxBytes,
+				RenderBytes:  candBodyBudget,
+			}); dg.Grouped {
+				candBody := dg.Text
+				accept := true
+				if withinBudget {
+					candFooter := buildFooter(len(candBody), candNotes, false)
+					candFinal := fitBodyWithFooter(candBody, candFooter, utf8cap.Budget(maxBytes), keepTail)
+					p0Saved := rawBytes - len(diagSource)
+					if p0Saved < 0 {
+						p0Saved = 0
+					}
+					var baseline string
+					if !inOpts.PartialOutput && len(opts.Notes) == 0 && p0Saved < 256 {
+						baseline = fitBudget(diagSource, utf8cap.Budget(maxBytes))
+					} else {
+						p0Footer := buildFooter(len(diagSource), opts.Notes, false)
+						baseline = fitBodyWithFooter(diagSource, p0Footer, utf8cap.Budget(maxBytes), keepTail)
+					}
+					if len(candFinal) >= len(baseline) || utf8cap.EscapedLen(candFinal) >= utf8cap.EscapedLen(baseline) {
+						accept = false
+					}
+				}
+				if accept {
+					filtered = candBody
+					opts.Notes = candNotes
+					diagGrouped = true
+					if !withinBudget {
+						truncated = true
+					}
+				}
+			}
+		}
+	}
+
+	if !diagGrouped && !inOpts.PartialOutput && len(opts.Notes) == 0 && !crushedJSON && filtered == cleaned && cleanedBytes <= maxBytes && utf8cap.EscapedLen(cleaned) <= maxBytes {
+		return fitBudget(cleaned, utf8cap.Budget(maxBytes))
+	}
+
+	bodyBudget := computeBodyBudgetFor(opts.Notes)
 
 	templateFolded := false
-	skipTemplateFold := r.ID == "git-diff" || r.ID == "git-status"
+	skipTemplateFold := diagGrouped || r.ID == "git-diff" || r.ID == "git-status"
 	if !crushedJSON && !skipTemplateFold && len(filtered) > bodyBudget && !checkFilteredJSON() {
 		if tpl := CollapseRepetitiveLogTemplates(filtered); tpl.Folded {
 			filtered = tpl.Text
 			templateFolded = true
 			truncated = true
 			opts.Notes = append(opts.Notes, "template-folded")
-			bodyBudget = computeBodyBudget()
+			bodyBudget = computeBodyBudgetFor(opts.Notes)
 		}
 	}
 
-	if len(filtered) > bodyBudget {
+	if !diagGrouped && len(filtered) > bodyBudget {
 		if exitCode != 0 {
 			var directives []string
 			if (r.ID == "test-runner" || r.ID == "playwright") && HasTapDirective(filtered) {
@@ -748,28 +822,18 @@ func ApplyStringWithOptions(r Rule, rawCombined string, exitCode int, b utf8cap.
 	if savedBytes < 0 {
 		savedBytes = 0
 	}
-	wasFiltered := inOpts.PartialOutput || truncated || crushedJSON || templateFolded || savedBytes >= 256 || len(opts.Notes) > 0
+	wasFiltered := inOpts.PartialOutput || truncated || crushedJSON || templateFolded || diagGrouped || savedBytes >= 256 || len(opts.Notes) > 0
 	if wasFiltered {
-		pct := 0
-		if rawBytes > 0 {
-			pct = int(math.Round(float64(savedBytes) * 100.0 / float64(rawBytes)))
-		}
-		metaParts := []string{
-			fmt.Sprintf("rule=%s", r.ID),
-			fmt.Sprintf("%dB -> %dB (-%d%%)", rawBytes, filteredBytes, pct),
-		}
-		metaParts = append(metaParts, opts.Notes...)
-		capTag := ""
-		if truncated {
-			capTag = ", capped <=8.8KB"
-		}
-		sourceSuffix := ""
-		if sourceHint != "" {
-			sourceSuffix = ";" + sourceHint
-		}
-		footer := fmt.Sprintf("\n[agy-dart cli-filter: %s%s%s]", strings.Join(metaParts, ", "), capTag, sourceSuffix)
+		footer := buildFooter(filteredBytes, opts.Notes, truncated)
 		preserveTail := keepTail || (!r.Custom && !crushedJSON)
-		return fitBodyWithFooter(filtered, footer, utf8cap.Budget(maxBytes), preserveTail)
+		withFooter := fitBodyWithFooter(filtered, footer, utf8cap.Budget(maxBytes), preserveTail)
+		if exitCode == 0 && !inOpts.PartialOutput && !truncated && !crushedJSON && !templateFolded && !diagGrouped && len(opts.Notes) == 0 && cleanedBytes <= maxBytes && utf8cap.EscapedLen(cleaned) <= maxBytes {
+			baseline := fitBudget(cleaned, utf8cap.Budget(maxBytes))
+			if len(withFooter) >= len(baseline) {
+				return baseline
+			}
+		}
+		return withFooter
 	}
 	return fitBudget(filtered, utf8cap.Budget(maxBytes))
 }

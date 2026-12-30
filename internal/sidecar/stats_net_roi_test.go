@@ -361,4 +361,70 @@ func TestSidecarStatsIncludesNetROIAndAppScope(t *testing.T) {
 			t.Fatalf("resolveToolLoading leaked HOME mcp_config.json: got %q, want fast-eager", got)
 		}
 	})
+
+	t.Run("cli_stats_signed_net_isolation_and_validation", func(t *testing.T) {
+		home := t.TempDir()
+		svc, db := makeSvc(t, home, nil)
+		if _, err := db.RecordEvent(store.Event{
+			SessionID:     identity.SessionID("conv-cli-1"),
+			Kind:          "cli_filter",
+			Tool:          "run_command",
+			Key:           "test-runner",
+			OK:            true,
+			Bytes:         8000,
+			SandboxBytes:  8000,
+			ReturnedBytes: 1000,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.RecordEvent(store.Event{
+			SessionID:     identity.SessionID("conv-cli-1"),
+			Kind:          "cli_filter",
+			Tool:          "run_command",
+			Key:           "git-status",
+			OK:            true,
+			Bytes:         300,
+			SandboxBytes:  300,
+			ReturnedBytes: 500,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.RecordEvent(store.Event{
+			SessionID:     identity.SessionID("conv-cli-1"),
+			Kind:          "cli_filter",
+			Tool:          "run_command",
+			Key:           "docker-build",
+			OK:            true,
+			Bytes:         20000,
+			SandboxBytes:  0,
+			ReturnedBytes: 4000,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		resAny, err := svc.handleCLIStats(t.Context(), nil, map[string]any{
+			"scope":          "conversation",
+			"conversationId": "conv-cli-1",
+			"days":           float64(7),
+		})
+		if err != nil {
+			t.Fatalf("handleCLIStats: %v", err)
+		}
+		resp := resAny.(CLIStatsResponse)
+		if !resp.OK || resp.Scope != "conversation" || resp.SessionID != "conv-cli-1" {
+			t.Fatalf("unexpected CLIStatsResponse envelope: %+v", resp)
+		}
+		if resp.Report.Days != 7 || resp.Report.Calls != 2 || resp.Report.NetSavedBytes != 6800 || resp.Report.IncompleteCalls != 1 {
+			t.Fatalf("unexpected CLIStatsReport: %+v", resp.Report)
+		}
+		if len(resp.Report.ByRule) != 2 || resp.Report.ByRule[1].Rule != "git-status" || resp.Report.ByRule[1].NetSavedBytes != -200 {
+			t.Fatalf("expected negative net savings preserved in ByRule: %+v", resp.Report.ByRule)
+		}
+
+		for _, bad := range []any{float64(0), float64(-3), float64(1.5), "abc"} {
+			if _, err := svc.handleCLIStats(t.Context(), nil, map[string]any{"days": bad}); err == nil {
+				t.Fatalf("expected handleCLIStats to reject invalid days=%v", bad)
+			}
+		}
+	})
 }

@@ -540,23 +540,10 @@ func runApplyEditsVerify(
 		if passTrunc {
 			truncated = true
 		}
-	} else {
-		if filters.HasTapDirective(redactedCombined) {
-			body = fitCompactFailure(redactedCombined, maxVerifyChars, maxVerifyChars)
-			if body != redactedCombined {
-				truncated = true
-			}
-		} else if compacted, compTrunc := filters.CompactFailureWithErrorAnchors(redactedCombined, maxVerifyChars); compacted != "" {
-			body = compacted
-			if compTrunc {
-				truncated = true
-			}
-		} else if redactedCombined != "" {
-			body = fitCompactFailure(redactedCombined, maxVerifyChars, maxVerifyChars)
-			if body != redactedCombined {
-				truncated = true
-			}
-		}
+	} else if redactedCombined != "" {
+		var compTrunc bool
+		body, compTrunc = formatCompactFailure(redactedCombined, maxVerifyChars, maxVerifyChars)
+		truncated = truncated || compTrunc
 	}
 	if utf8cap.EscapedLen(redactedArchive) > utf8cap.EscapedLen(body) && utf8cap.EscapedLen(redactedCombined) > maxVerifyChars {
 		truncated = true
@@ -620,6 +607,10 @@ func runApplyEditsVerify(
 		fitted, _ = security.Redact(fitted)
 		if strings.TrimSpace(fitted) == "" {
 			fitted = "(no output)"
+		}
+		if len(fitted) > rem || utf8cap.EscapedLen(fitted) > rem {
+			keepTail := !(out.ExitCode == 0 && !out.TimedOut && !isSpawnErr)
+			fitted = fitToolText(fitted, charLim, rem, keepTail, false)
 		}
 		return prefix + strings.TrimRight(fitted, "\n") + diagSuffix
 	}

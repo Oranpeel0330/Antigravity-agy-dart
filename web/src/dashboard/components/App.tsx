@@ -103,7 +103,7 @@ export function App({ store }: AppProps): JSX.Element {
         <KvCacheBand state={state} store={store} />
         <SafetyAuditBand state={state} store={store} />
         <WatchdogBand state={state} store={store} />
-        <SavingsBand state={state} />
+        <SavingsBand state={state} store={store} />
         <SearchInspectorBand state={state} store={store} />
         <ExemptionsBand state={state} store={store} />
         <GatesHealthBand state={state} store={store} />

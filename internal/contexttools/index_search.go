@@ -742,19 +742,32 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 	q := db.ForSessionReads(cr)
 	includeFamily := directConvID != "" && !isReadHistorySource && !isInstructionSource
 	canWrite := scope == "session" && (directConvID != "" || isAnonymousSession(sessionID))
+	explicitRecallSourceID := ""
+	if sourceID != "" && !isReadHistorySource && !isInstructionSource {
+		explicitRecallSourceID = sourceID
+	}
 	// Only the caller's writable session gets a byte count, never search text.
-	searchReply := func(reply mcp.Reply) mcp.Reply {
+	searchReply := func(reply mcp.Reply, explicitSourceID string) mcp.Reply {
 		if !canWrite {
 			return reply
 		}
-		return recordReply(c, db.Q, reply, store.Event{
-			SessionID: sessionID,
-			Worktree:  string(cr.Logical()),
-			Agent:     "antigravity",
-			Kind:      "retrieval",
-			Tool:      "ctx_search",
-			OK:        true,
-		})
+		ready, payload := c.PrepareReply(reply)
+		if !payload.IsError {
+			ev := store.Event{
+				SessionID:     sessionID,
+				Worktree:      string(cr.Logical()),
+				Agent:         "antigravity",
+				Kind:          "retrieval",
+				Tool:          "ctx_search",
+				OK:            true,
+				ReturnedBytes: len(payload.Text),
+			}
+			if explicitSourceID != "" && explicitRecallVerified(payload.Text, explicitSourceID, args.Ord != nil) {
+				ev.SourceID = explicitSourceID
+			}
+			_, _ = db.Q.RecordEvent(ev)
+		}
+		return ready
 	}
 	// An explicit file lookup may be expanded on the next call, even when
 	// the caller cannot write the selected session. Keep its JIT rows separate.
@@ -827,10 +840,10 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 				{Key: "chunkCount", Value: 0},
 				{Key: "returned", Value: 0},
 				{Key: "chunks", Value: []store.Chunk{}},
-			}))
+			}), "")
 		}
 
-		return searchReply(buildChunkWindowReply(win, *args.Ord, args.ByteOffset))
+		return searchReply(buildChunkWindowReply(win, *args.Ord, args.ByteOffset), explicitRecallSourceID)
 	}
 
 	var queries []string
@@ -886,7 +899,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 		if len(oversizedDirs) > 0 {
 			fields = append(fields, stablejson.Field{Key: "oversizedDirs", Value: oversizedDirs})
 		}
-		return searchReply(newShedReply(fields))
+		return searchReply(newShedReply(fields), "")
 	}
 
 	res, sErr := q.Search(store.SearchQuery{
@@ -964,7 +977,44 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 	return searchReply(mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
 		return fitSearchPage(fields, hits, queries, b)
-	}))
+	}), explicitRecallSourceID)
+}
+
+func explicitRecallVerified(payloadText, explicitSourceID string, isChunkWindow bool) bool {
+	if explicitSourceID == "" || strings.TrimSpace(payloadText) == "" {
+		return false
+	}
+	var wire struct {
+		Found    bool `json:"found"`
+		Returned int  `json:"returned"`
+		Chunks   []struct {
+			Body string `json:"body"`
+		} `json:"chunks"`
+		Hits []struct {
+			SourceID string `json:"sourceId"`
+			Snippet  string `json:"snippet"`
+		} `json:"hits"`
+	}
+	if err := json.Unmarshal([]byte(payloadText), &wire); err != nil || wire.Returned <= 0 {
+		return false
+	}
+	if isChunkWindow {
+		if !wire.Found {
+			return false
+		}
+		for _, ch := range wire.Chunks {
+			if ch.Body != "" {
+				return true
+			}
+		}
+		return false
+	}
+	for _, h := range wire.Hits {
+		if h.SourceID == explicitSourceID && h.Snippet != "" {
+			return true
+		}
+	}
+	return false
 }
 
 const expandSnippetHint = "Use ctx_search(sourceId, ord, contextChunks) to expand truncated snippets."

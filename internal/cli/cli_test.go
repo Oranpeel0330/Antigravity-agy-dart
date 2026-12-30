@@ -339,6 +339,52 @@ func TestParseRolesAndFlags(t *testing.T) {
 			args:    []string{"audit", "retro", "--days", "0"},
 			wantErr: true,
 		},
+		{
+			name: "audit cli with flags",
+			args: []string{"audit", "cli", "--days", "7", "--scope", "conversation", "--session", "conv-1", "--json"},
+			check: func(t *testing.T, c Command) {
+				if c.Role != RoleAudit || c.AuditTarget != "cli" || c.Days != 7 || c.Scope != "conversation" || c.Session != "conv-1" || !c.JSON {
+					t.Fatalf("unexpected audit cli cmd: %+v", c)
+				}
+			},
+		},
+		{
+			name: "audit cli help",
+			args: []string{"audit", "cli", "--help"},
+			check: func(t *testing.T, c Command) {
+				if c.Role != RoleAudit || c.AuditTarget != "cli" || !c.Help {
+					t.Fatalf("unexpected audit cli --help cmd: %+v", c)
+				}
+			},
+		},
+		{
+			name:    "audit cli rejects bad --scope",
+			args:    []string{"audit", "cli", "--scope", "invalid"},
+			wantErr: true,
+		},
+		{
+			name: "benchmark cli with flags",
+			args: []string{"benchmark", "cli", "--iterations", "5", "--json"},
+			check: func(t *testing.T, c Command) {
+				if c.Role != RoleBenchmark || c.BenchmarkTarget != "cli" || c.Iterations != 5 || !c.JSON {
+					t.Fatalf("unexpected benchmark cli cmd: %+v", c)
+				}
+			},
+		},
+		{
+			name: "benchmark cli help",
+			args: []string{"benchmark", "cli", "--help"},
+			check: func(t *testing.T, c Command) {
+				if c.Role != RoleBenchmark || c.BenchmarkTarget != "cli" || !c.Help {
+					t.Fatalf("unexpected benchmark cli --help cmd: %+v", c)
+				}
+			},
+		},
+		{
+			name:    "benchmark cli rejects zero --iterations",
+			args:    []string{"benchmark", "cli", "--iterations", "0"},
+			wantErr: true,
+		},
 	}
 
 	for _, tc := range tests {

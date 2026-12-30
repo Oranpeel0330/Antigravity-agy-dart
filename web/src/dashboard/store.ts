@@ -222,6 +222,12 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     watchdogCopyStatus: null,
     remoteNotify: readRemoteNotifyUiPref(storage),
 
+    cliStatsOpen: false,
+    cliStatsTab: 'rule',
+    cliStatsLoading: false,
+    cliStatsError: '',
+    cliStats: null,
+
     searchQuery: '',
     searchLoading: false,
     searchError: '',
@@ -258,6 +264,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
   let started = false;
   let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
   let searchRequestSeq = 0;
+  let cliStatsRequestSeq = 0;
   let handoffRequestSeq = 0;
   let handoffBriefSessionId = '';
   let handoffBriefPinnedRescue = false;
@@ -281,9 +288,23 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     state = { ...state, ...partial };
     const nextSessionId = currentSessionId();
     const sessionChanged = nextSessionId !== prevSessionId;
-    if (sessionChanged || state.scope !== previousScope) {
+    const scopeChanged = state.scope !== previousScope;
+    if (sessionChanged || scopeChanged) {
       searchRequestSeq++;
-      state = { ...state, searchLoading: false, searchHits: [], searchChunks: [], searchError: '', exemptError: '', nextChunk: 0, sourceId: '' };
+      cliStatsRequestSeq++;
+      state = {
+        ...state,
+        searchLoading: false,
+        searchHits: [],
+        searchChunks: [],
+        searchError: '',
+        exemptError: '',
+        nextChunk: 0,
+        sourceId: '',
+        cliStats: null,
+        cliStatsLoading: false,
+        cliStatsError: '',
+      };
     }
     if (sessionChanged) {
       handoffRequestSeq++;
@@ -301,6 +322,32 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     emit();
     if (sessionChanged && state.handoffOpen) {
       void loadHandoffInternal();
+    }
+    if ((sessionChanged || scopeChanged) && state.cliStatsOpen) {
+      void loadCliStatsInternal();
+    }
+  }
+
+  async function loadCliStatsInternal(): Promise<void> {
+    const reqSeq = ++cliStatsRequestSeq;
+    const sessionId = currentSessionId();
+    const scope = state.scope;
+    patch({ cliStatsLoading: true, cliStatsError: '' });
+    try {
+      const res = await api.request('/api/cli-stats', {
+        scope,
+        ...(sessionId ? { sessionId } : {}),
+        days: 14,
+      });
+      if (reqSeq !== cliStatsRequestSeq) return;
+      patch({ cliStatsLoading: false, cliStats: res, cliStatsError: '' });
+    } catch (err) {
+      if (reqSeq !== cliStatsRequestSeq) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      patch({
+        cliStatsLoading: false,
+        cliStatsError: t(state.locale, 'cliStatsError', { err: msg }),
+      });
     }
   }
 
@@ -1277,6 +1324,19 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       }
     },
     ...createRemoteNotifyActions({ getState: () => state, patch, api, storage }),
+    toggleCliStats: async () => {
+      const nextOpen = !state.cliStatsOpen;
+      patch({ cliStatsOpen: nextOpen });
+      if (nextOpen) {
+        await loadCliStatsInternal();
+      }
+    },
+    refreshCliStats: async () => {
+      await loadCliStatsInternal();
+    },
+    setCliStatsTab: (tab) => {
+      patch({ cliStatsTab: tab });
+    },
     setSearchQuery: (query) => {
       patch({ searchQuery: query });
     },
@@ -1332,9 +1392,21 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
           scope, ...(scope === 'conversation' ? { conversationId: convId } : {}),
         });
         searchRequestSeq++;
-        patch({ searchHits: [], searchChunks: [], searchLoading: false, nextChunk: 0 });
+        cliStatsRequestSeq++;
+        patch({
+          searchHits: [],
+          searchChunks: [],
+          searchLoading: false,
+          nextChunk: 0,
+          cliStats: null,
+          cliStatsLoading: false,
+          cliStatsError: '',
+        });
         patch({ purgeLoading: false });
         await refreshAll(true);
+        if (state.cliStatsOpen) {
+          await loadCliStatsInternal();
+        }
       } catch (err) {
         patch({
           purgeLoading: false,

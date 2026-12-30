@@ -641,16 +641,15 @@ func summarizePassingLines(lines []string, maxBytes, maxChars int, notice string
 	return notice + fitToolText(target, chars, bytes, true, false)
 }
 
-// fitCompactFailure fits failure text within maxChars (runes) and maxBytes
-// (JSON-escaped bytes), stripping TAP `# SKIP`/`# TODO` directive blocks first
-// so real failures are never evicted by directive floods.
-func fitCompactFailure(text string, maxChars, maxBytes int) string {
+// formatCompactFailure formats failure text within maxChars (runes) and maxBytes
+// (JSON-escaped bytes), stripping TAP `# SKIP`/`# TODO` directive blocks first,
+// applying structured diagnostic grouping before falling back to error-anchor
+// compaction and truncation, and re-attaching TAP directives within budget.
+func formatCompactFailure(text string, maxChars, maxBytes int) (string, bool) {
 	if maxChars <= 0 || maxBytes <= 0 {
-		return ""
+		return "", text != ""
 	}
-	if fitsToolBudget(text, maxChars, maxBytes) {
-		return text
-	}
+	fits := fitsToolBudget(text, maxChars, maxBytes)
 	if filters.HasTapDirective(text) {
 		var directives []string
 		norm := text
@@ -664,9 +663,50 @@ func fitCompactFailure(text string, maxChars, maxBytes int) string {
 		}
 		if len(directives) > 0 {
 			failures := filters.StripTapDirectiveBlocks(text)
+			directiveText := strings.Join(directives, "\n")
 			const marker = "\n... [TAP details omitted]"
+
+			if fits {
+				tapBytes := utf8cap.EscapedLen("\n" + directiveText)
+				tapChars := utf8.RuneCountInString("\n" + directiveText)
+				if remBytes, remChars := maxBytes-tapBytes, maxChars-tapChars; remBytes > 0 && remChars > 0 {
+					if dg := filters.GroupDiagnostics(failures, filters.DiagGroupBudget{
+						TriggerBytes: maxBytes,
+						RenderBytes:  remBytes,
+						RenderChars:  remChars,
+					}); dg.Grouped {
+						cand := dg.Text + "\n" + directiveText
+						if fitsToolBudget(cand, maxChars, maxBytes) && len(cand) < len(text) && utf8cap.EscapedLen(cand) < utf8cap.EscapedLen(text) {
+							return cand, true
+						}
+					}
+				}
+				return text, false
+			}
+
 			primary := failures
-			if !fitsToolBudget(failures+marker, maxChars, maxBytes) {
+			grouped := false
+			tapReserveBytes := 0
+			tapReserveChars := 0
+			if maxBytes > 450 {
+				tapReserveBytes = min(utf8cap.EscapedLen("\n"+directiveText), min(maxBytes/5, maxBytes-450))
+			}
+			if maxChars > 450 {
+				tapReserveChars = min(utf8.RuneCountInString("\n"+directiveText), min(maxChars/5, maxChars-450))
+			}
+			diagBytes := maxBytes - tapReserveBytes
+			diagChars := maxChars - tapReserveChars
+			if diagBytes > 0 && diagChars > 0 {
+				if dg := filters.GroupDiagnostics(failures, filters.DiagGroupBudget{
+					TriggerBytes: diagBytes,
+					RenderBytes:  diagBytes,
+					RenderChars:  diagChars,
+				}); dg.Grouped {
+					primary = dg.Text
+					grouped = true
+				}
+			}
+			if !grouped && !fitsToolBudget(failures+marker, maxChars, maxBytes) {
 				anchorBudget := maxBytes
 				if maxChars < anchorBudget {
 					anchorBudget = maxChars
@@ -676,8 +716,11 @@ func fitCompactFailure(text string, maxChars, maxBytes int) string {
 				}
 			}
 			if primary != "" {
+				if fitsToolBudget(primary+"\n"+directiveText, maxChars, maxBytes) {
+					return primary + "\n" + directiveText, true
+				}
 				if !fitsToolBudget(primary+marker, maxChars, maxBytes) {
-					return fitToolText(primary, maxChars, maxBytes, true, false)
+					return fitToolText(primary, maxChars, maxBytes, true, false), true
 				}
 				result := primary + marker
 				for _, line := range directives {
@@ -686,18 +729,37 @@ func fitCompactFailure(text string, maxChars, maxBytes int) string {
 					}
 					result += "\n" + line
 				}
-				return result
+				return result, true
 			}
 		}
 	}
+
+	if dg := filters.GroupDiagnostics(text, filters.DiagGroupBudget{
+		TriggerBytes: maxBytes,
+		RenderBytes:  maxBytes,
+		RenderChars:  maxChars,
+	}); dg.Grouped && fitsToolBudget(dg.Text, maxChars, maxBytes) {
+		return dg.Text, true
+	}
+	if fits {
+		return text, false
+	}
+
 	anchorBudget := maxBytes
 	if maxChars < anchorBudget {
 		anchorBudget = maxChars
 	}
 	if compacted, _ := filters.CompactFailureWithErrorAnchors(text, anchorBudget); compacted != "" && fitsToolBudget(compacted, maxChars, maxBytes) {
-		return compacted
+		return compacted, true
 	}
-	return fitToolText(text, maxChars, maxBytes, true, false)
+	return fitToolText(text, maxChars, maxBytes, true, false), true
+}
+
+// fitCompactFailure fits failure text within maxChars (runes) and maxBytes
+// (JSON-escaped bytes), reusing formatCompactFailure for secondary re-fitting.
+func fitCompactFailure(text string, maxChars, maxBytes int) string {
+	out, _ := formatCompactFailure(text, maxChars, maxBytes)
+	return out
 }
 
 func formatPassingCheckOutput(command, redactedCombined string, exitCode, maxBytes, maxChars int) (string, bool) {

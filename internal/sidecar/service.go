@@ -94,6 +94,7 @@ func (s *Service) Routes() []Route {
 		{Path: "/api/island-stream", Kind: KindStream, Handle: s.handleIslandStream},
 
 		s.jsonRoute("/api/stats", KindRead, s.handleStats),
+		s.jsonRoute("/api/cli-stats", KindRead, s.handleCLIStats),
 		s.jsonRoute("/api/doctor", KindRead, s.handleDoctor),
 		s.jsonRoute("/api/resume", KindRead, s.handleResume),
 		s.jsonRoute("/api/source-chunks", KindRead, s.handleSourceChunks),

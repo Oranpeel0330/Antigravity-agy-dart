@@ -38,6 +38,69 @@ export interface BatchCheckItem {
   failureExcerpt?: string;
 }
 
+export interface CLIDayStats {
+  day: string;
+  calls: number;
+  rawBytes: number;
+  outputBytes: number;
+  netSavedBytes: number;
+  savingsPercent: number;
+  estTokensSaved: number;
+}
+
+export interface CLIRuleStats {
+  rule: string;
+  calls: number;
+  rawBytes: number;
+  outputBytes: number;
+  netSavedBytes: number;
+  savingsPercent: number;
+  estTokensSaved: number;
+  indexedSources: number;
+  recalledSources: number;
+  recallRatePercent: number;
+  recallCalls: number;
+  recallOutputBytes: number;
+}
+
+export interface CLIStatsReport {
+  scope: string;
+  sessionId: string;
+  days: number;
+  calls: number;
+  rawBytes: number;
+  outputBytes: number;
+  netSavedBytes: number;
+  savingsPercent: number;
+  estTokensSaved: number;
+  tokenEstimate: string;
+  legacyCalls: number;
+  incompleteCalls: number;
+  indexedSources: number;
+  recalledSources: number;
+  recallRatePercent: number;
+  recallCalls: number;
+  recallOutputBytes: number;
+  sharedDedupSources: number;
+  legacyIndexedSources: number;
+  byRule: CLIRuleStats[];
+  byDay: CLIDayStats[];
+}
+
+export interface CLIStatsRequest {
+  scope?: SearchScope;
+  conversationId?: string;
+  sessionId?: string;
+  days?: number | null;
+}
+
+export interface CLIStatsResponse {
+  ok: boolean;
+  scope: string;
+  sessionId: string;
+  report: CLIStatsReport;
+}
+
 export interface CacheDiagModelProfile {
   windowTokens: number;
 }
@@ -1033,6 +1096,7 @@ export interface ApiEndpoints {
   "/api/auto-update": { kind: "mutate"; request: AutoUpdateRequest; response: ToggleEnabledResponse };
   "/api/cache-diag": { kind: "read"; request: SessionScopeRequest; response: CacheDiagResponse };
   "/api/cli-filter": { kind: "mutate"; request: ToggleEnabledRequest; response: ToggleEnabledResponse };
+  "/api/cli-stats": { kind: "read"; request: CLIStatsRequest; response: CLIStatsResponse };
   "/api/cutoff": { kind: "mutate"; request: CutoffRequest; response: CutoffResponse };
   "/api/doctor": { kind: "read"; request: EmptyRequest; response: DoctorResponse };
   "/api/exemptions": { kind: "mutate"; request: ExemptionsRequest; response: ExemptionsResponse };

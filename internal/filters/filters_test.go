@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -204,5 +205,170 @@ func TestStripANSIFastAndCrusherPrefilterParity(t *testing.T) {
 	}
 	if !isCrErrCodeStr("ERR_CONN") || !isCrErrCodeStr("ECONNRESET") || !isCrErrCodeStr("FATAL_IO") || isCrErrCodeStr("OK_1") {
 		t.Fatal("expected error code string classifier to match")
+	}
+}
+
+func TestFooterNetBloatGuardAndRequiredNotices(t *testing.T) {
+	dropRule := Rule{
+		ID:          "custom:trim-noise",
+		Custom:      true,
+		DropPattern: regexp.MustCompile(`^noise:`),
+	}
+
+	// Case 1: ANSI (~198 B) + minor rule drop (~72 B) = ~270 B raw savings triggers footer (~135 B),
+	// causing filtered+footer to exceed the cleaned safe baseline.
+	var b strings.Builder
+	for i := 0; i < 22; i++ {
+		fmt.Fprintf(&b, "\x1b[32mkept-line-%02d\x1b[0m: steady output payload\n", i)
+	}
+	b.WriteString("noise: dropped diagnostic line that is roughly seventy bytes in length!\n")
+	rawANSI := b.String()
+	cleanedANSI := StripANSIAndProgress(rawANSI)
+
+	outANSI := ApplyStringWithOptions(dropRule, rawANSI, 0, utf8cap.Budget(MaxFilteredOutputBytes), FilterOptions{
+		Command:  "mytool run",
+		SourceID: "src-bloat-ansi-0001",
+	})
+	if len(outANSI) > len(cleanedANSI) {
+		t.Fatalf("expected footer bloat guard to avoid net inflation over cleaned baseline: got %d B > baseline %d B\nout=%q", len(outANSI), len(cleanedANSI), outANSI)
+	}
+	if outANSI != cleanedANSI {
+		t.Fatalf("expected fallback to cleaned baseline when footer causes net bloat; got:\n%s", outANSI)
+	}
+
+	// Case 2: Pure ~260 B drop without ANSI where a long rule ID + SourceID footer exceeds 260 B.
+	longRule := Rule{
+		ID:          "custom:very-long-rule-identifier-for-short-output-regression-check-0123456789",
+		Custom:      true,
+		DropPattern: regexp.MustCompile(`^noise:`),
+	}
+	rawPlain := "kept-header: ok\n" +
+		strings.Repeat("kept-body: regular output payload line\n", 15) +
+		"noise: " + strings.Repeat("x", 253) + "\n"
+	cleanedPlain := StripANSIAndProgress(rawPlain)
+	outPlain := ApplyStringWithOptions(longRule, rawPlain, 0, utf8cap.Budget(MaxFilteredOutputBytes), FilterOptions{
+		Command:  "mytool run",
+		SourceID: "src-long-source-identifier-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	})
+	if len(outPlain) >= len(cleanedPlain) && strings.Contains(outPlain, "[agy-dart cli-filter:") {
+		t.Fatalf("expected plain ~260 B drop with oversized footer to fall back to cleaned baseline: got %d B >= %d B", len(outPlain), len(cleanedPlain))
+	}
+	if outPlain != cleanedPlain {
+		t.Fatalf("expected exact cleaned baseline on net-negative footer (got %d B vs %d B):\n%s", len(outPlain), len(cleanedPlain), outPlain)
+	}
+
+	// Case 3: Required notices (e.g. redaction note) MUST preserve the footer and keep redacted body.
+	rawRedacted := strings.Replace(rawANSI, "steady output payload", "token=[REDACTED]", 1)
+	outRedacted := ApplyStringWithOptions(dropRule, rawRedacted, 0, utf8cap.Budget(MaxFilteredOutputBytes), FilterOptions{
+		Command:  "mytool run",
+		SourceID: "src-redacted-0001",
+		Notes:    []string{"redacted 1 secret(s)"},
+	})
+	if !strings.Contains(outRedacted, "redacted 1 secret(s)") {
+		t.Fatalf("expected redaction notice to be preserved in footer, got:\n%s", outRedacted)
+	}
+	if !strings.Contains(outRedacted, "token=[REDACTED]") {
+		t.Fatalf("expected redacted placeholder preserved in body, got:\n%s", outRedacted)
+	}
+
+	// Case 4: PartialOutput MUST preserve the footer.
+	outPartial := ApplyStringWithOptions(dropRule, rawANSI, 0, utf8cap.Budget(MaxFilteredOutputBytes), FilterOptions{
+		Command:       "mytool run",
+		SourceID:      "src-partial-0001",
+		PartialOutput: true,
+	})
+	if !strings.Contains(outPartial, "partial output indexed as src-partial-0001") {
+		t.Fatalf("expected partial output notice preserved, got:\n%s", outPartial)
+	}
+
+	// Case 5: Non-zero exitCode MUST preserve the footer.
+	outFail := ApplyStringWithOptions(dropRule, rawANSI, 1, utf8cap.Budget(MaxFilteredOutputBytes), FilterOptions{
+		Command:  "mytool run",
+		SourceID: "src-fail-0001",
+	})
+	if !strings.Contains(outFail, "[agy-dart cli-filter:") {
+		t.Fatalf("expected failure footer preserved when exitCode != 0, got:\n%s", outFail)
+	}
+
+	// Case 6: Genuine net reduction MUST keep the filtered body and footer.
+	rawLargeSavings := "kept: ok\n" + strings.Repeat("noise: verbose chatter line 0123456789abcdef\n", 40)
+	outSaved := ApplyStringWithOptions(dropRule, rawLargeSavings, 0, utf8cap.Budget(MaxFilteredOutputBytes), FilterOptions{
+		Command:  "mytool run",
+		SourceID: "src-saved-0001",
+	})
+	if !strings.Contains(outSaved, "[agy-dart cli-filter:") || len(outSaved) >= len(rawLargeSavings) {
+		t.Fatalf("expected genuine net saving to keep filtered body + footer (got %d B vs raw %d B):\n%s", len(outSaved), len(rawLargeSavings), outSaved)
+	}
+}
+
+func TestApplyStringWithOptionsDiagGroupingPipeline(t *testing.T) {
+	buildRule, ok := Match(Builtin(), "go build ./...", security.ShellAuto)
+	if !ok || buildRule.ID != "build-lint" {
+		t.Fatalf("expected build-lint rule match, got %+v %v", buildRule.ID, ok)
+	}
+
+	// 1. Consecutive identical build-lint lines (>=20, >=1KB or indexed) must sample from
+	// un-deduplicated cleaned output so filterBuildLint does not hide the 30x count.
+	const dupLine = "pkg/service/handler.go:42:12: undefined: SharedSessionConfigManager"
+	rawDup := strings.Repeat(dupLine+"\n", 30)
+	outDup := ApplyStringWithOptions(buildRule, rawDup, 1, utf8cap.Budget(MaxFilteredOutputBytes), FilterOptions{
+		Command:  "go build ./...",
+		SourceID: "src-dup-001",
+	})
+	if !strings.Contains(outDup, "diag-grouped") || !strings.Contains(outDup, "30x (1 file) [go] undefined: SharedSessionConfigManager") {
+		t.Fatalf("expected un-deduplicated build-lint grouping with 30x count, got:\n%s", outDup)
+	}
+	if strings.Contains(outDup, "template-folded") {
+		t.Fatalf("diag-grouped output must skip template-folded, got:\n%s", outDup)
+	}
+
+	// 2. Short unindexed failure (< 1024 B, SourceID == "") within budget must NOT actively fold.
+	var shortGo []string
+	for i := 1; i <= 20; i++ {
+		shortGo = append(shortGo, fmt.Sprintf("a%02d.go:%d:2: undefined: X", i, i))
+	}
+	rawShort := strings.Join(shortGo, "\n")
+	if len(rawShort) >= 1024 {
+		t.Fatalf("expected rawShort < 1024 B, got %d", len(rawShort))
+	}
+	outShort := ApplyStringWithOptions(buildRule, rawShort, 1, utf8cap.Budget(MaxFilteredOutputBytes), FilterOptions{
+		Command: "go build ./...",
+	})
+	if strings.Contains(outShort, "Diagnostics grouped") || strings.Contains(outShort, "diag-grouped") {
+		t.Fatalf("short unindexed failure (<1KB, no SourceID) must not actively fold:\n%s", outShort)
+	}
+
+	// 3. Undoable footer bloat guard: if grouping + footer is not strictly shorter than baseline,
+	// candidate is rejected and P0 notices (redaction/partial) remain intact.
+	outBloated := ApplyStringWithOptions(buildRule, rawShort, 1, utf8cap.Budget(MaxFilteredOutputBytes), FilterOptions{
+		Command:       "go build ./...",
+		SourceID:      "src-very-long-identifier-that-makes-the-cli-filter-footer-too-large-for-short-output-0123456789abcdef0123456789abcdef",
+		PartialOutput: true,
+		Notes:         []string{"redacted 1 secret(s)"},
+	})
+	if !strings.Contains(outBloated, "redacted 1 secret(s)") || !strings.Contains(outBloated, "partial output indexed as src-very-long") {
+		t.Fatalf("undoable candidate fallback must keep redaction and partial notices:\n%s", outBloated)
+	}
+
+	// 4. Custom rule DropPattern must be respected (dropped lines must not reappear via grouping).
+	customRule := Rule{
+		ID:          "custom:drop-secret-err",
+		Custom:      true,
+		DropPattern: regexp.MustCompile(`DROP_ME`),
+	}
+	var customLines []string
+	for i := 1; i <= 25; i++ {
+		customLines = append(customLines, fmt.Sprintf("pkg/a_%02d.go:%d:2: undefined: KeepConfig", i, i))
+	}
+	customLines = append(customLines, "pkg/secret.go:9:1: undefined: DROP_ME_TOKEN")
+	outCustom := ApplyStringWithOptions(customRule, strings.Join(customLines, "\n"), 1, utf8cap.Budget(MaxFilteredOutputBytes), FilterOptions{
+		Command:  "mybuild",
+		SourceID: "src-custom-001",
+	})
+	if strings.Contains(outCustom, "DROP_ME") {
+		t.Fatalf("custom rule DropPattern line leaked through diagnostic grouping:\n%s", outCustom)
+	}
+	if !strings.Contains(outCustom, "25x (25 files) [go] undefined: KeepConfig") {
+		t.Fatalf("expected custom rule kept diagnostics to group, got:\n%s", outCustom)
 	}
 }

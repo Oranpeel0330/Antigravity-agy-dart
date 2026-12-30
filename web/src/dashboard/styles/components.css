@@ -1662,6 +1662,152 @@
     color: var(--text-secondary);
   }
 
+  /* Band 2b: On-demand CLI Filter Ledger */
+  .cli-stats-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .cli-stats-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .cli-stats-toggle-btn {
+    padding: 2px 4px;
+    gap: 6px;
+  }
+
+  .cli-stats-toggle-label {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .cli-stats-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .cli-stats-body {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .cli-stats-summary-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .cli-stats-summary {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .cli-stats-summary.is-negative {
+    color: var(--danger-text);
+  }
+
+  .cli-stats-note {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .cli-stats-recall {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+
+  .cli-stats-note.is-warn {
+    color: var(--warn-text);
+  }
+
+  .cli-stats-note.is-danger {
+    color: var(--danger-text);
+  }
+
+  .cli-stats-table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-panel);
+  }
+
+  .cli-stats-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11.5px;
+  }
+
+  .cli-stats-table th,
+  .cli-stats-table td {
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--border-subtle);
+    text-align: left;
+  }
+
+  .cli-stats-table th {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    background: var(--bg-subtle);
+  }
+
+  .cli-stats-table tbody tr:last-child td {
+    border-bottom: none;
+  }
+
+  .cli-stats-table th.is-num,
+  .cli-stats-table td.is-num {
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .cli-stats-table tbody tr.is-negative {
+    background: var(--danger-soft);
+  }
+
+  .cli-stats-key {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-primary);
+    word-break: break-word;
+  }
+
+  .cli-stats-bloat-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 5px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--danger-border);
+    background: var(--danger-soft);
+    color: var(--danger-text);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.5;
+    white-space: nowrap;
+  }
+
+  .is-positive-val {
+    color: var(--ok-text);
+    font-weight: 600;
+  }
+
+  .is-negative-val {
+    color: var(--danger-text);
+    font-weight: 700;
+  }
+
   /* Band 2: Stall Watchdog & Remote Push Alerts */
   .meta-strip {
     display: flex;

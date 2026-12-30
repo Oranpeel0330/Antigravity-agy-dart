@@ -392,3 +392,38 @@ func TestGlobalAndProjectFiltersPrecedenceAndDiagnostics(t *testing.T) {
 		t.Fatalf("expected invalid_json diagnostics, got %+v", badDiag)
 	}
 }
+
+func TestTestRunnerDiagGroupingPreservesTAPDirectives(t *testing.T) {
+	rule, ok := Match(Builtin(), "node --test", security.ShellAuto)
+	if !ok {
+		t.Fatal("expected test-runner match")
+	}
+
+	var lines []string
+	lines = append(lines, "TAP version 13")
+	for i := 1; i <= 25; i++ {
+		lines = append(lines, fmt.Sprintf("src/spec_%02d.ts(%d,4): error TS2322: Type 'string' is not assignable to type 'number'.", i, i*2))
+	}
+	for i := 1; i <= 40; i++ {
+		lines = append(lines, fmt.Sprintf("ok %d - skipped check %02d # SKIP requires live cluster credentials padding text", i, i))
+	}
+
+	// Tight budget: grouped diagnostics + TAP directive sample + existing CLI omitted marker.
+	applied := ApplyStringWithOptions(rule, strings.Join(lines, "\n"), 1, utf8cap.Budget(1400), FilterOptions{
+		Command:  "node --test",
+		SourceID: "src-tap-dg-001",
+	})
+	if utf8cap.EscapedLen(applied) > 1400 {
+		t.Fatalf("exceeded budget: %d > 1400", utf8cap.EscapedLen(applied))
+	}
+	for _, want := range []string{
+		"diag-grouped",
+		"25x (25 files) [TS2322]",
+		"# SKIP requires live cluster credentials",
+		"... [TAP directives omitted] ...",
+	} {
+		if !strings.Contains(applied, want) {
+			t.Fatalf("missing expected %q in:\n%s", want, applied)
+		}
+	}
+}

@@ -75,6 +75,74 @@ function createMockBackend(recorded: CallRecord[]): FetchLike {
           readDedup: true,
           paused: false,
         });
+      case '/api/cli-stats':
+        return jsonResp({
+          ok: true,
+          scope: 'conversation',
+          sessionId: 'sess-p2-1',
+          report: {
+            scope: 'conversation',
+            sessionId: 'sess-p2-1',
+            days: 14,
+            calls: 3,
+            rawBytes: 12_300,
+            outputBytes: 2_500,
+            netSavedBytes: 9_800,
+            savingsPercent: 79.7,
+            estTokensSaved: 2450,
+            tokenEstimate: '4 B/token equivalent, not billed usage',
+            legacyCalls: 1,
+            incompleteCalls: 2,
+            indexedSources: 5,
+            recalledSources: 2,
+            recallRatePercent: 40.0,
+            recallCalls: 3,
+            recallOutputBytes: 1_200,
+            sharedDedupSources: 1,
+            legacyIndexedSources: 3,
+            byRule: [
+              {
+                rule: 'test-runner',
+                calls: 2,
+                rawBytes: 12_000,
+                outputBytes: 2_000,
+                netSavedBytes: 10_000,
+                savingsPercent: 83.3,
+                estTokensSaved: 2500,
+                indexedSources: 4,
+                recalledSources: 2,
+                recallRatePercent: 50.0,
+                recallCalls: 3,
+                recallOutputBytes: 1_200,
+              },
+              {
+                rule: 'git-status',
+                calls: 1,
+                rawBytes: 300,
+                outputBytes: 500,
+                netSavedBytes: -200,
+                savingsPercent: -66.7,
+                estTokensSaved: -50,
+                indexedSources: 0,
+                recalledSources: 0,
+                recallRatePercent: 0,
+                recallCalls: 0,
+                recallOutputBytes: 0,
+              },
+            ],
+            byDay: [
+              {
+                day: '2026-12-30',
+                calls: 3,
+                rawBytes: 12_300,
+                outputBytes: 2_500,
+                netSavedBytes: 9_800,
+                savingsPercent: 79.7,
+                estTokensSaved: 2450,
+              },
+            ],
+          },
+        });
       case '/api/doctor':
         return jsonResp({
           ok: true,
@@ -982,6 +1050,128 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
     expect(document.getElementById('net-roi-mode-badge')?.textContent).toBe('fast-eager');
     expect(document.getElementById('net-roi-zero-trigger')?.textContent).toBe('83.3%');
     expect(document.getElementById('net-roi-recommendation')?.textContent).toContain('tool-loading lazy');
+  });
+
+  it('loads /api/cli-stats only on demand in SavingsBand and highlights negative net savings', async () => {
+    const calls: CallRecord[] = [];
+    const fetchImpl = createMockBackend(calls);
+    const client = new ApiClient({ fetchImpl, doc: document });
+    const store = createDashboardStore({ api: client, doc: document, storage: localStorage, pollIntervalMs: 60_000 });
+    const container = document.createElement('div');
+    container.id = 'app';
+    document.body.appendChild(container);
+    root = container;
+    activeStore = store;
+    render(<App store={store} />, container);
+    store.start();
+    await flushUi();
+
+    // Must not be fetched during initial load or polling.
+    expect(calls.filter((c) => c.path === '/api/cli-stats').length).toBe(0);
+    expect(document.getElementById('cli-stats-body')).toBeNull();
+
+    // Expand triggers on-demand fetch.
+    (document.getElementById('cli-stats-toggle') as HTMLButtonElement).click();
+    await flushUi();
+
+    expect(calls.filter((c) => c.path === '/api/cli-stats').length).toBe(1);
+    const body = document.getElementById('cli-stats-body')!;
+    expect(body).not.toBeNull();
+    expect(document.getElementById('cli-stats-isolated')?.textContent).toContain('1');
+    expect(document.getElementById('cli-stats-isolated')?.textContent).toContain('2');
+    expect(document.getElementById('cli-stats-recall')?.textContent).toContain('2/5');
+    expect(document.getElementById('cli-stats-recall')?.textContent).toContain('40.0%');
+    expect(document.getElementById('cli-stats-recall-note')?.textContent).toContain('1');
+    expect(document.getElementById('cli-stats-recall-note')?.textContent).toContain('3');
+    expect(body.querySelectorAll('thead th').length).toBe(5);
+    expect(body.textContent).toContain('2/4 · 50.0%');
+    const negRow = body.querySelector('tr.is-negative');
+    expect(negRow).not.toBeNull();
+    expect(negRow?.textContent).toContain('git-status');
+    expect(negRow?.textContent).toContain('-200 B');
+    expect(negRow?.textContent).toContain('-66.7%');
+    expect(negRow?.textContent).toContain('—');
+
+    // Switch to By Day tab without extra network call (recall column hidden on By Day).
+    (document.getElementById('cli-stats-tab-day') as HTMLButtonElement).click();
+    await flushUi();
+    expect(calls.filter((c) => c.path === '/api/cli-stats').length).toBe(1);
+    expect(body.querySelectorAll('thead th').length).toBe(4);
+    expect(document.getElementById('cli-stats-body')?.textContent).toContain('2026-12-30');
+
+    // Manual refresh triggers on-demand fetch.
+    (document.getElementById('cli-stats-refresh') as HTMLButtonElement).click();
+    await flushUi();
+    expect(calls.filter((c) => c.path === '/api/cli-stats').length).toBe(2);
+  });
+
+  it('invalidates and reloads expanded CLI ledger after purgeScope without stale data', async () => {
+    const calls: CallRecord[] = [];
+    const baseFetch = createMockBackend(calls);
+    let purged = false;
+    const wrappedFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/purge')) {
+        purged = true;
+        return jsonResp({ ok: true, scope: 'conversation', deletedSources: 1, deletedEvents: 2 });
+      }
+      if (url.includes('/api/cli-stats')) {
+        if (purged) {
+          calls.push({ path: '/api/cli-stats', body: init?.body ? JSON.parse(String(init.body)) : null });
+          return jsonResp({
+            ok: true,
+            scope: 'conversation',
+            sessionId: 'sess-p2-1',
+            report: {
+              scope: 'conversation',
+              sessionId: 'sess-p2-1',
+              days: 14,
+              calls: 0,
+              rawBytes: 0,
+              outputBytes: 0,
+              netSavedBytes: 0,
+              savingsPercent: 0,
+              estTokensSaved: 0,
+              tokenEstimate: '4 B/token equivalent, not billed usage',
+              legacyCalls: 0,
+              incompleteCalls: 0,
+              indexedSources: 0,
+              recalledSources: 0,
+              recallRatePercent: 0,
+              recallCalls: 0,
+              recallOutputBytes: 0,
+              sharedDedupSources: 0,
+              legacyIndexedSources: 0,
+              byRule: [],
+              byDay: [],
+            },
+          });
+        }
+        return baseFetch(input, init);
+      }
+      return baseFetch(input, init);
+    };
+
+    const client = new ApiClient({ fetchImpl: wrappedFetch, doc: document });
+    const fakeWin = { confirm: () => true } as unknown as Window;
+    const store = createDashboardStore({ api: client, doc: document, win: fakeWin, storage: localStorage, pollIntervalMs: 60_000 });
+    const container = document.createElement('div');
+    container.id = 'app';
+    document.body.appendChild(container);
+    root = container;
+    activeStore = store;
+    render(<App store={store} />, container);
+    store.start();
+    await flushUi();
+
+    (document.getElementById('cli-stats-toggle') as HTMLButtonElement).click();
+    await flushUi();
+    expect(document.getElementById('cli-stats-body')?.textContent).toContain('test-runner');
+
+    await store.purgeScope();
+    await flushUi();
+    expect(calls.filter((c) => c.path === '/api/cli-stats').length).toBeGreaterThanOrEqual(2);
+    expect(document.getElementById('cli-stats-body')?.textContent).not.toContain('test-runner');
   });
 
   it('surfaces partial refresh error when /api/stats returns 500 while /api/version succeeds', async () => {

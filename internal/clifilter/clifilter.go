@@ -599,8 +599,20 @@ func recordTelemetry(
 		SourceID:      sourceID,
 	}
 
+	trackRecallWatermark := sourceID != "" && !incomplete
 	if !needVerify {
-		_, _ = db.RecordEvent(ev)
+		if trackRecallWatermark {
+			_ = db.Update(context.Background(), func(tx *store.Tx) error {
+				seq, errEv := tx.RecordEvent(ev)
+				if errEv != nil {
+					return errEv
+				}
+				_ = tx.EnsureCLIRecallTrackingSinceSeq(seq)
+				return nil
+			})
+		} else {
+			_, _ = db.RecordEvent(ev)
+		}
 		return
 	}
 	// A merged write can join an unterminated stdout line to a stderr
@@ -644,7 +656,10 @@ func recordTelemetry(
 		Worktree:       cwd,
 	}
 	_ = db.Update(context.Background(), func(tx *store.Tx) error {
-		_, errEv := tx.RecordEvent(ev)
+		seq, errEv := tx.RecordEvent(ev)
+		if errEv == nil && trackRecallWatermark {
+			_ = tx.EnsureCLIRecallTrackingSinceSeq(seq)
+		}
 		_, errVer := tx.RecordVerification(inv.Session, ver)
 		if errEv != nil {
 			return errEv

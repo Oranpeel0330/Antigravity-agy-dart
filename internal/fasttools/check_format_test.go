@@ -390,3 +390,48 @@ func TestScanLineHintsLosslessParity(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatAndFitCompactFailureDiagnosticGrouping(t *testing.T) {
+	var lines []string
+	for i := 1; i <= 24; i++ {
+		lines = append(lines, fmt.Sprintf("pkg/mod_%02d.go:%d:5: undefined: SharedConfig", i, i+1))
+	}
+	lines = append(lines, "pkg/unique.go:88:1: syntax error: unexpected EOF")
+	raw := strings.Join(lines, "\n")
+
+	// Within budget (>= 20 diagnostics) still groups and reports compacted=true.
+	got, compacted := formatCompactFailure(raw, 4000, 4000)
+	if !compacted {
+		t.Fatalf("expected compacted=true for 25 diagnostics")
+	}
+	if !strings.Contains(got, "24x (24 files) [go] undefined: SharedConfig") || !strings.Contains(got, "pkg/unique.go:88:1: syntax error: unexpected EOF") {
+		t.Fatalf("unexpected grouped failure output:\n%s", got)
+	}
+	if len(got) >= len(raw) {
+		t.Fatalf("expected strict shrinkage: got=%d raw=%d", len(got), len(raw))
+	}
+
+	// Secondary re-fit under tighter budget stays strictly within limits.
+	tight := fitCompactFailure(raw, 420, 420)
+	if utf8cap.EscapedLen(tight) > 420 || utf8.RuneCountInString(tight) > 420 {
+		t.Fatalf("tight re-fit exceeded budget: esc=%d runes=%d\n%s", utf8cap.EscapedLen(tight), utf8.RuneCountInString(tight), tight)
+	}
+	if !strings.Contains(tight, "24x (24 files) [go] undefined: SharedConfig") {
+		t.Fatalf("expected tight re-fit to keep repeated group:\n%s", tight)
+	}
+
+	// Grouped diagnostics + TAP directive flood keeps grouped diagnostics and fasttools TAP marker.
+	var tapLines []string
+	tapLines = append(tapLines, "TAP version 13")
+	tapLines = append(tapLines, lines...)
+	for i := 1; i <= 30; i++ {
+		tapLines = append(tapLines, fmt.Sprintf("ok %d - skipped test %02d # SKIP missing secret padding text", i, i))
+	}
+	tapFitted := fitCompactFailure(strings.Join(tapLines, "\n"), 750, 750)
+	if utf8cap.EscapedLen(tapFitted) > 750 || utf8.RuneCountInString(tapFitted) > 750 {
+		t.Fatalf("tap fitted exceeded budget: esc=%d runes=%d", utf8cap.EscapedLen(tapFitted), utf8.RuneCountInString(tapFitted))
+	}
+	if !strings.Contains(tapFitted, "24x (24 files) [go] undefined: SharedConfig") || !strings.Contains(tapFitted, "... [TAP details omitted]") {
+		t.Fatalf("expected grouped diagnostics + TAP marker:\n%s", tapFitted)
+	}
+}
