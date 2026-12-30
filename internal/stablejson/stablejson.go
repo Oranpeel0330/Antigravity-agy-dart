@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 type Field struct {
@@ -58,6 +59,15 @@ func Marshal(v any) ([]byte, error) {
 	switch tv := v.(type) {
 	case nil:
 		return []byte("null"), nil
+	case string:
+		// Keep the normalization pass for malformed UTF-8. Older JSON
+		// encoders escape replacement characters on the first pass.
+		if utf8.ValidString(tv) {
+			return encodeStringNoHTML(tv)
+		}
+	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, uintptr,
+		float32, float64, json.Number:
+		return json.Marshal(tv)
 	case Ordered:
 		return tv.MarshalJSON()
 	case *Ordered:

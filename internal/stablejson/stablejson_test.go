@@ -11,16 +11,20 @@ func TestMarshalDeterministicAndNoHTMLEscape(t *testing.T) {
 		"a": "<script>&ok</script>",
 		"m": []any{
 			map[string]any{"b": 2, "a": 1},
-			"x>y",
+			"x>y", int64(9007199254740993), json.Number("1.250"), 1e-9,
 		},
 	}
 	got, err := Marshal(in)
 	if err != nil {
 		t.Fatalf("Marshal failed: %v", err)
 	}
-	want := `{"a":"<script>&ok</script>","m":[{"a":1,"b":2},"x>y"],"z":1}`
+	want := `{"a":"<script>&ok</script>","m":[{"a":1,"b":2},"x>y",9007199254740993,1.250,1e-9],"z":1}`
 	if string(got) != want {
 		t.Fatalf("Marshal = %s, want %s", got, want)
+	}
+	// Keep the same canonical bytes with both Go JSON implementations.
+	if got, err := Marshal("\xff\xfe"); err != nil || string(got) != "\"\uFFFD\uFFFD\"" {
+		t.Fatalf("invalid UTF-8 encoded as %q, err=%v", got, err)
 	}
 }
 

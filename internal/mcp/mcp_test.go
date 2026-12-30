@@ -225,20 +225,20 @@ func TestEncodeBoundedWireCapInvariant3(t *testing.T) {
 	secret := "sk-ant-12345678901234567890123456"
 	bigStruct := json.RawMessage(fmt.Sprintf(`{"big":%q}`, strings.Repeat("x", 10000)))
 
-	fr := encodeBounded(json.RawMessage("99"), Fitted(func(b utf8cap.Budget) Payload {
+	fr, payload := newWireCall(json.RawMessage("99"), DefaultWireCap).encodeBounded(Fitted(func(b utf8cap.Budget) Payload {
 		return Payload{
 			Text:       secret + "\n" + cjk,
 			Structured: bigStruct,
 		}
-	}), DefaultWireCap)
+	}))
 
 	if len(fr)+1 > DefaultWireCap {
 		t.Fatalf("wire frame + newline exceeded %d bytes: got %d", DefaultWireCap, len(fr)+1)
 	}
-	if strings.Contains(string(fr), secret) {
+	if strings.Contains(string(fr), secret) || strings.Contains(payload.Text, secret) {
 		t.Fatal("secret was not redacted by encodeBounded")
 	}
-	if strings.Contains(string(fr), "structuredContent") {
+	if strings.Contains(string(fr), "structuredContent") || len(payload.Structured) != 0 {
 		t.Fatal("oversized structuredContent should have been dropped")
 	}
 	if !json.Valid(fr) {
@@ -293,7 +293,7 @@ func TestRootsListChangedAfterStdinClosedDoesNotReopenSession(t *testing.T) {
 
 func TestEncodeBoundedPreservesHTMLAndRequestID(t *testing.T) {
 	html := strings.Repeat(`<div class="row">&nbsp;</div>`+"\n", 600)
-	fr := encodeBounded(json.RawMessage("42"), Text(html), DefaultWireCap)
+	fr, payload := newWireCall(json.RawMessage("42"), DefaultWireCap).encodeBounded(Text(html))
 
 	if len(fr)+1 > DefaultWireCap {
 		t.Fatalf("wire frame + newline exceeded %d bytes: got %d", DefaultWireCap, len(fr)+1)
@@ -316,7 +316,7 @@ func TestEncodeBoundedPreservesHTMLAndRequestID(t *testing.T) {
 	if resp.ID != 42 {
 		t.Fatalf("expected id=42, got %d", resp.ID)
 	}
-	if len(resp.Result.Content) != 1 || resp.Result.Content[0].Text == "" {
+	if len(resp.Result.Content) != 1 || resp.Result.Content[0].Text == "" || resp.Result.Content[0].Text != payload.Text {
 		t.Fatalf("expected non-empty truncated text, got %+v", resp.Result.Content)
 	}
 	if !strings.HasPrefix(html, resp.Result.Content[0].Text) {
@@ -326,7 +326,7 @@ func TestEncodeBoundedPreservesHTMLAndRequestID(t *testing.T) {
 
 func TestEncodeBoundedSpecialCharsAndFallbackID(t *testing.T) {
 	special := strings.Repeat("a\u2028b\u2029c\"d\\e\x01f\x1fg🚀中<>&", 400)
-	fr := encodeBounded(json.RawMessage(`"req-special"`), Text(special), DefaultWireCap)
+	fr, _ := newWireCall(json.RawMessage(`"req-special"`), DefaultWireCap).encodeBounded(Text(special))
 
 	if len(fr)+1 > DefaultWireCap {
 		t.Fatalf("wire frame + newline exceeded %d bytes: got %d", DefaultWireCap, len(fr)+1)
@@ -351,8 +351,8 @@ func TestEncodeBoundedSpecialCharsAndFallbackID(t *testing.T) {
 
 	// Oversized request ID itself exceeds capBytes: only then may fallback use id: null.
 	hugeID := json.RawMessage(fmt.Sprintf("%q", strings.Repeat("x", DefaultWireCap)))
-	hugeFr := encodeBounded(hugeID, Text("hello"), DefaultWireCap)
-	if !strings.Contains(string(hugeFr), `"id":null`) {
+	hugeFr, hugePayload := newWireCall(hugeID, DefaultWireCap).encodeBounded(Text("hello"))
+	if !strings.Contains(string(hugeFr), `"id":null`) || hugePayload.Text != "" {
 		t.Fatalf("expected null id when id itself exceeds capBytes, got %s", string(hugeFr))
 	}
 
@@ -362,8 +362,8 @@ func TestEncodeBoundedSpecialCharsAndFallbackID(t *testing.T) {
 		t.Fatalf("marshalToolEnvelope: %v", err)
 	}
 	tightCap := len(emptyEnv) + 1
-	tightFr := encodeBounded(json.RawMessage("77"), Text("cannot-fit"), tightCap)
-	if !strings.Contains(string(tightFr), `"id":77`) {
+	tightFr, tightPayload := newWireCall(json.RawMessage("77"), tightCap).encodeBounded(Text("cannot-fit"))
+	if !strings.Contains(string(tightFr), `"id":77`) || tightPayload.Text != "" {
 		t.Fatalf("expected id=77 to be preserved at tight cap, got %s", string(tightFr))
 	}
 }

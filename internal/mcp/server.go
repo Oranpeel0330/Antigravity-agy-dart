@@ -71,9 +71,11 @@ func SessionEnvKeys() []string {
 }
 
 type Call struct {
-	Args    json.RawMessage
-	Meta    Meta
-	Session *Session
+	Args       json.RawMessage
+	Meta       Meta
+	Session    *Session
+	TextBudget utf8cap.Budget // Escaped text bytes available to Fit, when known.
+	wire       *replyWire
 }
 
 type Resource struct {
@@ -1014,22 +1016,25 @@ func (s *Server) handleToolsCall(ctx context.Context, sess *Session, id json.Raw
 	if sid == "" {
 		sid = params.SessionID
 	}
-	call := Call{
-		Args: args,
-		Meta: Meta{
-			ConversationID:       params.Meta.ConversationID,
-			RootConversationID:   params.Meta.RootConversationID,
-			ParentConversationID: params.Meta.ParentConversationID,
-			SessionID:            sid,
-		},
-		Session: sess,
+	call := newWireCall(id, s.opts.WireCap)
+	call.Args = args
+	call.Session = sess
+	call.Meta = Meta{
+		ConversationID:       params.Meta.ConversationID,
+		RootConversationID:   params.Meta.RootConversationID,
+		ParentConversationID: params.Meta.ParentConversationID,
+		SessionID:            sid,
 	}
 
 	reply := tool.Call(callCtx, call)
 	if reply == nil {
 		reply = Text("")
 	}
-	return encodeBounded(id, reply, s.opts.WireCap)
+	if ready, ok := reply.(*preparedReply); ok && ready.wire == call.wire {
+		return ready.frame
+	}
+	result, _ := call.encodeBounded(reply)
+	return result
 }
 
 func normalizeToolArgs(raw json.RawMessage) (json.RawMessage, error) {

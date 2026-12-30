@@ -51,6 +51,11 @@ func runeEscapedLen(r rune, size int) int {
 	return size
 }
 
+// EscapedRuneLen counts the JSON string bytes for a decoded rune.
+func EscapedRuneLen(r rune) int {
+	return runeEscapedLen(r, utf8.RuneLen(r))
+}
+
 func EscapedLen(s string) int {
 	n := 0
 	for i := 0; i < len(s); {
