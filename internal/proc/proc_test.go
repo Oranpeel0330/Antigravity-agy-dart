@@ -140,6 +140,12 @@ func TestCaptureHeadAndTailRing(t *testing.T) {
 	if string(got.Tail) != "uvwxyz" {
 		t.Fatalf("Tail = %q, want %q", string(got.Tail), "uvwxyz")
 	}
+	// Split writes cross the end of the ring. The prior snapshot stays independent.
+	w.Write([]byte("1234"))
+	w.Write([]byte("567"))
+	if tail := string(w.Snapshot().Tail); tail != "234567" || string(got.Tail) != "uvwxyz" {
+		t.Fatalf("tails before/after wrap = %q/%q", got.Tail, tail)
+	}
 }
 
 func TestGoRecoverLogsToDiag(t *testing.T) {

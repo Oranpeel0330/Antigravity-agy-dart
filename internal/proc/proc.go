@@ -128,19 +128,15 @@ func (w *CaptureBuffer) Write(p []byte) (int, error) {
 		if w.ring == nil {
 			w.ring = make([]byte, w.tailMax)
 		}
-		if len(rem) >= w.tailMax {
-			copy(w.ring, rem[len(rem)-w.tailMax:])
-			w.ringPos = 0
-			w.ringLen = w.tailMax
-		} else {
-			for _, b := range rem {
-				w.ring[w.ringPos] = b
-				w.ringPos = (w.ringPos + 1) % w.tailMax
-				if w.ringLen < w.tailMax {
-					w.ringLen++
-				}
-			}
+		if len(rem) > w.tailMax {
+			rem = rem[len(rem)-w.tailMax:]
 		}
+		first := copy(w.ring[w.ringPos:], rem)
+		w.ringPos += first
+		if w.ringPos == w.tailMax {
+			w.ringPos = copy(w.ring, rem[first:])
+		}
+		w.ringLen = min(w.tailMax, w.ringLen+len(rem))
 	}
 	cb := w.onWrite
 	w.mu.Unlock()
