@@ -16,33 +16,47 @@ import (
 )
 
 const (
-	stillActive               = 259
-	processTerminate          = 0x0001
-	processSetQuota           = 0x0100
-	processQueryLimitedInfo   = 0x1000
-	createSuspended           = 0x00000004
-	createNewProcessGroup     = 0x00000200
-	th32csSnapThread          = 0x00000004
-	threadSuspendResume       = 0x0002
-	jobObjectExtendedLimitCls = 9
-	jobObjectLimitKillOnClose = 0x00002000
-	errorInvalidParameter     = syscall.Errno(87)
+	stillActive                     = 259
+	processTerminate                = 0x0001
+	processSetQuota                 = 0x0100
+	processQueryLimitedInfo         = 0x1000
+	processSynchronize              = 0x00100000
+	createSuspended                 = 0x00000004
+	createNewProcessGroup           = 0x00000200
+	th32csSnapThread                = 0x00000004
+	threadSuspendResume             = 0x0002
+	jobObjectBasicAccountingInfoCls = 1
+	jobObjectExtendedLimitCls       = 9
+	jobObjectLimitKillOnClose       = 0x00002000
+	errorInvalidParameter           = syscall.Errno(87)
 )
 
 var (
-	kernel32                     = syscall.NewLazyDLL("kernel32.dll")
-	procOpenProcess              = kernel32.NewProc("OpenProcess")
-	procGetExitCodeProcess       = kernel32.NewProc("GetExitCodeProcess")
-	procCreateJobObjectW         = kernel32.NewProc("CreateJobObjectW")
-	procSetInformationJobObject  = kernel32.NewProc("SetInformationJobObject")
-	procAssignProcessToJobObject = kernel32.NewProc("AssignProcessToJobObject")
-	procTerminateJobObject       = kernel32.NewProc("TerminateJobObject")
-	procCreateToolhelp32Snapshot = kernel32.NewProc("CreateToolhelp32Snapshot")
-	procThread32First            = kernel32.NewProc("Thread32First")
-	procThread32Next             = kernel32.NewProc("Thread32Next")
-	procOpenThread               = kernel32.NewProc("OpenThread")
-	procResumeThread             = kernel32.NewProc("ResumeThread")
+	kernel32                      = syscall.NewLazyDLL("kernel32.dll")
+	procOpenProcess               = kernel32.NewProc("OpenProcess")
+	procGetExitCodeProcess        = kernel32.NewProc("GetExitCodeProcess")
+	procCreateJobObjectW          = kernel32.NewProc("CreateJobObjectW")
+	procSetInformationJobObject   = kernel32.NewProc("SetInformationJobObject")
+	procQueryInformationJobObject = kernel32.NewProc("QueryInformationJobObject")
+	procAssignProcessToJobObject  = kernel32.NewProc("AssignProcessToJobObject")
+	procTerminateJobObject        = kernel32.NewProc("TerminateJobObject")
+	procCreateToolhelp32Snapshot  = kernel32.NewProc("CreateToolhelp32Snapshot")
+	procThread32First             = kernel32.NewProc("Thread32First")
+	procThread32Next              = kernel32.NewProc("Thread32Next")
+	procOpenThread                = kernel32.NewProc("OpenThread")
+	procResumeThread              = kernel32.NewProc("ResumeThread")
 )
+
+type jobObjectBasicAccountingInfo struct {
+	TotalUserTime             int64
+	TotalKernelTime           int64
+	ThisPeriodTotalUserTime   int64
+	ThisPeriodTotalKernelTime int64
+	TotalPageFaultCount       uint32
+	TotalProcesses            uint32
+	ActiveProcesses           uint32
+	TotalTerminatedProcesses  uint32
+}
 
 type jobObjectBasicLimitInfo struct {
 	PerProcessUserTimeLimit int64
@@ -261,9 +275,7 @@ func runCmd(ctx context.Context, s Spec, stdout, stderr io.Writer) (int, bool, b
 		mu.Lock()
 		h := job
 		mu.Unlock()
-		if h != 0 {
-			_, _, _ = procTerminateJobObject.Call(uintptr(h), 1)
-		}
+		terminateJobAndEscapedDescendants(h, pid, 2*time.Second)
 		closeJob()
 		waitErr := <-done
 		var stdoutCut, stderrCut bool
@@ -535,10 +547,159 @@ func startPersistentProcess(cmd *exec.Cmd) (func(), error) {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			_, _, _ = procTerminateJobObject.Call(uintptr(job), 1)
+			terminateJobAndEscapedDescendants(job, pid, 2*time.Second)
 			_ = syscall.CloseHandle(job)
 		})
 	}, nil
+}
+
+// terminateJobAndEscapedDescendants terminates the Win32 Job Object and waits
+// for both in-job processes and any descendants that broke out of the job
+// (such as unpackaged child processes launched by Microsoft Store / MSIX
+// WindowsApps pwsh.exe) to exit and release working-directory handles.
+func terminateJobAndEscapedDescendants(job syscall.Handle, rootPID uint32, maxWait time.Duration) {
+	deadline := time.Now().Add(maxWait)
+	descendants := snapshotDescendantHandles(rootPID)
+	defer func() {
+		for _, h := range descendants {
+			_ = syscall.CloseHandle(h)
+		}
+	}()
+
+	terminateAndDrainJob(job, time.Until(deadline))
+
+	var killed []syscall.Handle
+	for _, h := range descendants {
+		ev, err := syscall.WaitForSingleObject(h, 0)
+		if err == nil && ev == syscall.WAIT_OBJECT_0 {
+			continue
+		}
+		_ = syscall.TerminateProcess(h, 1)
+		killed = append(killed, h)
+	}
+	for _, h := range killed {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			break
+		}
+		ms := uint32(rem / time.Millisecond)
+		if ms == 0 {
+			ms = 1
+		}
+		_, _ = syscall.WaitForSingleObject(h, ms)
+	}
+}
+
+func snapshotDescendantHandles(rootPID uint32) []syscall.Handle {
+	if rootPID == 0 {
+		return nil
+	}
+	rootHandle, err := syscall.OpenProcess(processQueryLimitedInfo|processSynchronize, false, rootPID)
+	if err != nil {
+		return nil
+	}
+	defer syscall.CloseHandle(rootHandle)
+
+	// Skip PID walk if rootPID already exited (prevents matching a recycled PID).
+	if ev, waitErr := syscall.WaitForSingleObject(rootHandle, 0); waitErr == nil && ev == syscall.WAIT_OBJECT_0 {
+		return nil
+	}
+	rootCreated, ok := processCreationTimeNs(rootHandle)
+	if !ok {
+		return nil
+	}
+
+	snap, err := syscall.CreateToolhelp32Snapshot(syscall.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil
+	}
+	defer syscall.CloseHandle(snap)
+
+	childrenByParent := make(map[uint32][]uint32)
+	var pe syscall.ProcessEntry32
+	pe.Size = uint32(unsafe.Sizeof(pe))
+	if err := syscall.Process32First(snap, &pe); err != nil {
+		return nil
+	}
+	for {
+		if pe.ProcessID != 0 && pe.ParentProcessID != 0 && pe.ProcessID != pe.ParentProcessID {
+			childrenByParent[pe.ParentProcessID] = append(childrenByParent[pe.ParentProcessID], pe.ProcessID)
+		}
+		pe.Size = uint32(unsafe.Sizeof(pe))
+		if err := syscall.Process32Next(snap, &pe); err != nil {
+			break
+		}
+	}
+
+	type node struct {
+		pid       uint32
+		createdNs int64
+	}
+	queue := []node{{pid: rootPID, createdNs: rootCreated}}
+	visited := map[uint32]bool{rootPID: true}
+	var handles []syscall.Handle
+
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, childPID := range childrenByParent[cur.pid] {
+			if visited[childPID] {
+				continue
+			}
+			visited[childPID] = true
+			h, openErr := syscall.OpenProcess(processTerminate|processSynchronize|processQueryLimitedInfo, false, childPID)
+			if openErr != nil {
+				continue
+			}
+			childCreated, timeOK := processCreationTimeNs(h)
+			if !timeOK || childCreated < cur.createdNs {
+				_ = syscall.CloseHandle(h)
+				continue
+			}
+			handles = append(handles, h)
+			queue = append(queue, node{pid: childPID, createdNs: childCreated})
+		}
+	}
+	return handles
+}
+
+func processCreationTimeNs(h syscall.Handle) (int64, bool) {
+	var creation, exit, kernel, user syscall.Filetime
+	if err := syscall.GetProcessTimes(h, &creation, &exit, &kernel, &user); err != nil {
+		return 0, false
+	}
+	return creation.Nanoseconds(), true
+}
+
+// TerminateJobObject signals all processes in the job asynchronously. Wait until
+// the kernel reports ActiveProcesses == 0 (bounded by maxWait) so grandchildren
+// release working-directory and file handles before callers clean up temp dirs.
+func terminateAndDrainJob(job syscall.Handle, maxWait time.Duration) {
+	if job == 0 {
+		return
+	}
+	_, _, _ = procTerminateJobObject.Call(uintptr(job), 1)
+	if maxWait <= 0 {
+		return
+	}
+	deadline := time.Now().Add(maxWait)
+	for {
+		var info jobObjectBasicAccountingInfo
+		r, _, _ := procQueryInformationJobObject.Call(
+			uintptr(job),
+			jobObjectBasicAccountingInfoCls,
+			uintptr(unsafe.Pointer(&info)),
+			unsafe.Sizeof(info),
+			0,
+		)
+		if r == 0 || info.ActiveProcesses == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 func resumeProcessThreads(pid uint32) error {

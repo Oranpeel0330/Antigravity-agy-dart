@@ -661,3 +661,62 @@ func TestPwshWorkerPipesDrainBufferedStderrOnKill(t *testing.T) {
 		}
 	}
 }
+
+func TestPowerShellPoolReleasesWorkdirAfterExitAndTimeout(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("windows directory handle lock regression")
+	}
+	t.Cleanup(ClosePowerShellPool)
+
+	t.Run("idle_worker_releases_workdir_without_pool_close", func(t *testing.T) {
+		dir, err := os.MkdirTemp("", "agy-pool-idle-dir-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.RemoveAll(dir) }()
+
+		res, err := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+			Code:       `cmd /c exit 0`,
+			Dir:        dir,
+			PreferPwsh: true,
+			Timeout:    15 * time.Second,
+		})
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("idle worker run failed: exit=%d err=%v stderr=%q", res.ExitCode, err, res.Stderr.String())
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatalf("idle pooled worker kept workdir locked after completion: %v", err)
+		}
+	})
+
+	t.Run("timeout_kills_grandchild_and_releases_workdir", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			preferPwsh bool
+		}{
+			{"pwsh7", true},
+			{"ps51", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir, err := os.MkdirTemp("", "agy-pool-timeout-dir-*")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = os.RemoveAll(dir) }()
+
+				res, _ := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+					Code:       `ping -n 6 127.0.0.1`,
+					Dir:        dir,
+					PreferPwsh: tc.preferPwsh,
+					Timeout:    500 * time.Millisecond,
+				})
+				if !res.TimedOut {
+					t.Fatalf("expected timeout, got exit=%d timedOut=%v", res.ExitCode, res.TimedOut)
+				}
+				if err := os.RemoveAll(dir); err != nil {
+					t.Fatalf("timed-out worker (%s) left workdir locked: %v", tc.name, err)
+				}
+			})
+		}
+	})
+}
