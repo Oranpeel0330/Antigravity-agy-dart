@@ -10,13 +10,15 @@
 
 ### 怎么更新
 
-Go 版的版本号是 `2.0.1`，通过 GitHub 预发布渠道提供。请手动下载安装。原有 [v1.22.17](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v1.22.17) 更新渠道保持不变。
+**Go v2.0.1 已转为正式版。** 已经安装 Go v2.0.1 的用户无需重装。升级前请备份插件目录和 `~/.agy-dart`。
 
-此版本可使用自动更新开关，默认关闭，已有设置会保留。当前更新清单仍指向 1.x，无法通过该开关升级到本版。
+**从 v1.22.17 升级**　标准全局安装或项目安装可在 agy-dart Context 面板点击「检查更新」→「立即更新」。跨大版本需要确认一次。面板重新启动后会自动下载、校验并安装对应系统的 Go 程序。保持面板开启，看到安装完成提示后重启 Antigravity。下载失败时仍可使用旧面板，重启面板即可重试。
+
+**其他安装方式**　自定义目录、同步副本及没有更新按钮的旧版请手动迁移。先备份并停用原副本，按下面的方式选择全局或项目安装。兼容包 `agy-dart-2.0.1.tgz` 供旧面板使用，手动安装请选择对应系统的程序。兼容面板显示的版本号代表目标版本，迁移结果以安装完成提示为准。
 
 **先在测试项目试用**　从 [v2.0.1 下载页](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.1) 选择与系统和处理器相符的文件，用 `SHA256SUMS.txt` 核对校验值。Windows 选择 `.exe`，macOS 和 Linux 先用 `chmod +x` 添加执行权限。在项目目录运行下载的程序，传入 `install --project`。试用结束可运行 `uninstall --project`。如果宿主优先加载全局插件，请核对实际加载的版本。
 
-**全局更新**　下方命令会替换本机同名插件，可能同步到已有的 GEMINI_HOME 和 T3 配置。请先退出宿主，备份插件目录和 `~/.agy-dart`。安装器会保留本地 `*.local.md` 规则。需要回到 1.x 时，卸载 Go 版后重新安装 v1.22.17。
+**手动全局更新**　请先退出宿主。下方命令会替换本机同名插件，可能同步到已有的 GEMINI_HOME 和 T3 配置。安装器会保留本地 `*.local.md` 规则。需要回到 1.x 时，卸载 Go 版后重新安装 [v1.22.17](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v1.22.17)。
 
 Windows PowerShell
 
@@ -32,7 +34,7 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0
 
 ### English Summary
 
-Go v2.0.1 is a manual download on the GitHub prerelease channel. The 1.x update feed remains unchanged.
+Go v2.0.1 is now stable. If you already have Go v2.0.1, no reinstall is needed. Back up the plugin and `~/.agy-dart`. In a standard global or project installation of v1.22.17, check for updates and confirm the major upgrade once. Keep the dashboard open until it verifies and installs Go, then restart Antigravity. Reopen the dashboard to retry a failed download. For custom paths or secondary copies, use the manual installer. The `.tgz` is for the old dashboard.
 
 - Mixed check summaries retain warnings and conflicting decisions. Successful retries clear stale failures, and concurrent worker results stay separate.
 - Indexed reads keep the requested file during rebuilds. C++ method lookup favors exact names, and outlines now cover Lua, Makefiles and Objective-C.
@@ -47,5 +49,6 @@ Go v2.0.1 is a manual download on the GitHub prerelease channel. The 1.x update 
 - [#55](https://github.com/zou172866/Antigravity-agy-dart/pull/55) 为三个原生复制请求设置 `forCopy: true`，实时简报保持 `mode: "full"`。
 - 回归验证覆盖混合检查、会话归属、索引读取、统计和复制行为。发布前按同一提交核对 Linux、Windows、macOS、界面、灵动岛和六个平台安装包的持续集成结果。
 - 安装包覆盖 Windows、macOS、Linux 的 amd64 和 arm64。下载后可按 `SHA256SUMS.txt` 校验文件。
+- 原始 Go 程序和标签保持不变。旧面板使用签名更新清单校验兼容包，随后按包内固定的 SHA-256 校验 Go 程序。Windows x64 已在隔离目录验证全局与项目迁移、校验失败后重试和本地规则保留。
 
 </details>
