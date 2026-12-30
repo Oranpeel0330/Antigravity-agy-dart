@@ -56,23 +56,43 @@ func claudeRuntimeBin(l Layout) string {
 	return filepath.Join(string(l.Runtime), "bin", binaryFileName())
 }
 
+func runtimeShimBin(l Layout) pathutil.Abs {
+	if l.ShimBin != "" {
+		return l.ShimBin
+	}
+	return pathutil.Abs(filepath.Join(string(l.Runtime), "bin", shimBinaryFileName()))
+}
+
 func (claudeTarget) Desired(l Layout, o Options) []Artifact {
 	binPath := pathutil.Abs(claudeRuntimeBin(l))
+	shimSrc := resolveSourceShimBinary(o)
+	shimBinPath := runtimeShimBin(l)
+	mcpBinStr := string(binPath)
+	if shimSrc != "" {
+		mcpBinStr = string(shimBinPath)
+	}
 	out := []Artifact{
 		Binary{Dst: binPath, SrcPath: o.SourceBinary},
-		Tree{
-			Dst:       pathutil.Abs(filepath.Join(string(l.Home), ".claude", "skills", "agy-dart")),
-			Src:       agydart.Bundle(),
-			SrcPrefix: "skills/agy-dart",
-		},
 	}
-	for _, e := range claudeEntries(l, string(binPath), false) {
+	if shimSrc != "" {
+		out = append(out, Binary{Dst: shimBinPath, SrcPath: shimSrc})
+	}
+	out = append(out, Tree{
+		Dst:       pathutil.Abs(filepath.Join(string(l.Home), ".claude", "skills", "agy-dart")),
+		Src:       agydart.Bundle(),
+		SrcPrefix: "skills/agy-dart",
+	})
+	for _, e := range claudeEntriesWithMCP(l, string(binPath), mcpBinStr, false) {
 		out = append(out, e)
 	}
 	return out
 }
 
 func claudeEntries(l Layout, exe string, node bool) []JSONEntry {
+	return claudeEntriesWithMCP(l, exe, exe, node)
+}
+
+func claudeEntriesWithMCP(l Layout, exe, mcpExe string, node bool) []JSONEntry {
 	settings := pathutil.Abs(filepath.Join(string(l.Home), ".claude", "settings.json"))
 	hook := func(name, matcher, event string) JSONEntry {
 		cmd := hookCommandString(exe, event)
@@ -84,10 +104,12 @@ func claudeEntries(l Layout, exe string, node bool) []JSONEntry {
 	}
 	server := func(name, script string) map[string]any {
 		args := []string{"mcp", name}
+		cmdExe := mcpExe
 		if node {
 			args = []string{filepath.Join(string(l.Runtime), script)}
+			cmdExe = exe
 		}
-		return map[string]any{"command": exe, "args": args}
+		return map[string]any{"command": cmdExe, "args": args}
 	}
 	return []JSONEntry{
 		{Path: pathutil.Abs(filepath.Join(string(l.Home), ".claude.json")), Pointer: []string{"mcpServers"},

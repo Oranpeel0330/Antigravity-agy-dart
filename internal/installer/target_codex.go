@@ -386,11 +386,22 @@ func (codexTarget) Precondition(l Layout, _ Options, readFile func(pathutil.Abs)
 
 func (codexTarget) Desired(l Layout, o Options) []Artifact {
 	binPath := pathutil.Abs(claudeRuntimeBin(l))
-	body := codexBlockBody(string(binPath))
+	shimSrc := resolveSourceShimBinary(o)
+	shimBinPath := runtimeShimBin(l)
+	mcpBinStr := string(binPath)
+	if shimSrc != "" {
+		mcpBinStr = string(shimBinPath)
+	}
+	body := codexBlockBody(mcpBinStr)
 	configTOML := pathutil.Abs(filepath.Join(string(l.Home), ".codex", "config.toml"))
 
-	return []Artifact{
+	artifacts := []Artifact{
 		Binary{Dst: binPath, SrcPath: o.SourceBinary},
+	}
+	if shimSrc != "" {
+		artifacts = append(artifacts, Binary{Dst: shimBinPath, SrcPath: shimSrc})
+	}
+	artifacts = append(artifacts,
 		Block{
 			Path:   configTOML,
 			Open:   managedBlockStart,
@@ -421,5 +432,6 @@ func (codexTarget) Desired(l Layout, o Options) []Artifact {
 			Src:       agydart.Bundle(),
 			SrcPrefix: "skills/agy-dart",
 		},
-	}
+	)
+	return artifacts
 }

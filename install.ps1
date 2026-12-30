@@ -34,16 +34,19 @@ $Options = $PSBoundParameters
   New-Item -ItemType Directory -Path $TempWorkDir | Out-Null
   try {
     $BinPath = Join-Path $TempWorkDir "agy-dart.exe"
+    $ShimBinPath = Join-Path $TempWorkDir "agy-dart-shim.exe"
     $ScriptDir = if ($ScriptPath) { Split-Path -Parent $ScriptPath }
     if ($ScriptDir -and (Test-Path -LiteralPath "$ScriptDir\go.mod") -and (Test-Path -LiteralPath "$ScriptDir\cmd\agy-dart\main.go")) {
       if (-not (Get-Command go -ErrorAction SilentlyContinue)) { throw "Install Go to build from a local checkout." }
-      Write-Host "[agy-dart] Building pure Go binary..."
+      Write-Host "[agy-dart] Building pure Go binaries (agy-dart + zero-crypto agy-dart-shim)..."
       Push-Location -LiteralPath $ScriptDir
       try {
         $prevCgo = $env:CGO_ENABLED
         $env:CGO_ENABLED = "0"
         & go build -ldflags="-s -w" -o $BinPath ./cmd/agy-dart
         if ($LASTEXITCODE -ne 0) { throw "go build failed with exit code $LASTEXITCODE" }
+        & go build -ldflags="-s -w" -o $ShimBinPath ./cmd/agy-dart-shim
+        if ($LASTEXITCODE -ne 0) { throw "go build agy-dart-shim failed with exit code $LASTEXITCODE" }
       } finally {
         $env:CGO_ENABLED = $prevCgo
         Pop-Location
