@@ -84,13 +84,13 @@ Built as a **100% pure-Go (`CGO_ENABLED=0`) single binary** with an embedded SQL
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.7/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.8/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.7/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.8/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -98,13 +98,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0
 Send this to Antigravity:
 
 ```text
-Download the binary for this system from https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.0-beta.7, verify it against SHA256SUMS.txt, run install --project only in this project and check the installed manifest version.
+Download the binary for this system from https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.0-beta.8, verify it against SHA256SUMS.txt, run install --project only in this project and check the installed manifest version.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v2.0.0-beta.7 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v2.0.0-beta.8 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell
@@ -195,7 +195,7 @@ Repo-local configs (`.agy-dart/config.json` or `.agents/agy-dart.json`) are stri
 
 ## Changelog
 
-[v2.0.0-beta.7 release notes](./RELEASE-BETA.md) · IPv4-first localhost host-API dialing under a shared timeout, cleaner multi-clause check names without internal key leaks, and narrow-sidebar error-viewer layout fixes.
+[v2.0.0-beta.8 release notes](./RELEASE-BETA.md) · More reliable check recovery, indexed reads and savings reports, plus new language outlines and a Windows Dynamic Island copy fix.
 
 See [CHANGELOG.md](./CHANGELOG.md) for full release history (Chinese: [CHANGELOG.zh-CN.md](./CHANGELOG.zh-CN.md)).
 
