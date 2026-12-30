@@ -6,9 +6,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -300,20 +302,14 @@ func randomReceiptHex() string {
 }
 
 func executionPreview(text string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
 	if len(text) <= maxBytes {
 		return text
 	}
 	if maxBytes < 64 {
 		return utf8cap.Truncate(text, maxBytes)
 	}
-	marker := "\n... [middle omitted] ...\n"
+	const marker = "\n... [middle omitted] ...\n"
 	avail := maxBytes - len(marker)
-	if avail <= 16 {
-		return utf8cap.Truncate(text, maxBytes)
-	}
 	headBudget := (avail * 60) / 100
 	tailBudget := avail - headBudget
 	head := utf8cap.Truncate(text, headBudget)
@@ -357,39 +353,70 @@ func tokenizePreviewIntent(intent string) []string {
 	return tokens
 }
 
-// executionPreviewForIntent combines mksglu/context-mode (ADR-0016 budgeted greedy
-// selection sorted back to reading order) with rtk-ai/rtk error-anchor preservation
-// so buried failure/intent lines are never dropped by blind head/tail slicing.
-func executionPreviewForIntent(text, intent string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
+const (
+	previewLineCap  = 400
+	previewLineHead = previewLineCap / 4
+)
+
+// Keep the line prefix (e.g. a worker ID) and the matching diagnostic.
+func previewMatchLine(line string, intent []string) string {
+	head := utf8cap.Truncate(line, previewLineHead)
+	rest := line[len(head):]
+	lower := strings.ToLower(rest)
+	match := -1
+	for _, terms := range [][]string{previewErrorAnchors, intent} {
+		for _, term := range terms {
+			if pos := strings.Index(lower, term); pos >= 0 && (match < 0 || pos < match) {
+				match = pos
+			}
+		}
+		if match >= 0 {
+			break
+		}
 	}
+	at := len(head) + store.SnippetOffset(rest, lower, max(match, 0))
+	if at <= previewLineCap*3/4 {
+		return utf8cap.Truncate(line, previewLineCap)
+	}
+	const gap = " ... "
+	room := previewLineCap - len(head) - len(gap)
+	start := min(at-previewLineHead, len(line)-room)
+	return head + gap + utf8cap.Truncate(reverseTailSlice(line, len(line)-start), room)
+}
+
+// Rank the log once. If JSON escaping requires another fit, retain the same
+// priority order and original line numbers rather than scoring omission markers.
+func executionPreviewForIntent(text, intent string, maxBytes int) (string, func(string, int) string) {
+	return rankedExecutionPreview(text, intent, maxBytes, false)
+}
+
+func rankedExecutionPreview(text, intent string, maxBytes int, keepHeader bool) (string, func(string, int) string) {
 	if len(text) <= maxBytes {
-		return text
+		// Even short output can overflow after JSON escaping.
+		return text, func(raw string, limit int) string {
+			preview, _ := rankedExecutionPreview(raw, intent, limit, keepHeader)
+			return preview
+		}
 	}
 	if maxBytes < 128 {
-		return executionPreview(text, maxBytes)
+		return executionPreview(text, maxBytes), executionPreview
 	}
 	lines := strings.Split(text, "\n")
 	if len(lines) < 4 {
-		return executionPreview(text, maxBytes)
+		return executionPreview(text, maxBytes), executionPreview
 	}
 
 	intentTokens := tokenizePreviewIntent(intent)
-	type scoredLine struct {
-		idx   int
-		score int
-	}
-	var hits []scoredLine
+	hits := make(map[int][]int)
 	for i, line := range lines {
-		if strings.TrimSpace(line) == "" {
+		if line == "" || (keepHeader && i == 0) {
 			continue
 		}
 		lower := strings.ToLower(line)
 		score := 0
 		for _, anchor := range previewErrorAnchors {
 			if strings.Contains(lower, anchor) {
-				score += 10
+				score = 10
 				break
 			}
 		}
@@ -399,95 +426,99 @@ func executionPreviewForIntent(text, intent string, maxBytes int) string {
 			}
 		}
 		if score > 0 {
-			hits = append(hits, scoredLine{idx: i, score: score})
+			hits[score] = append(hits[score], i)
 		}
 	}
 	if len(hits) == 0 {
-		return executionPreview(text, maxBytes)
+		return executionPreview(text, maxBytes), executionPreview
 	}
 
-	// Highest score first; ties favor later/newest lines (ADR-0016).
-	sort.Slice(hits, func(a, b int) bool {
-		if hits[a].score != hits[b].score {
-			return hits[a].score > hits[b].score
+	// Each insertion replaces one omission with the line and up to two
+	// smaller omissions. Include separators so no later cut can lose a hit.
+	const omitPrefix, omitSuffix = "... [omitted ", " lines] ..."
+	gapCost := func(n int) int {
+		if n == 0 {
+			return 0
 		}
-		return hits[a].idx > hits[b].idx
-	})
-
-	selected := make(map[int]string)
-	// Reserve headroom for omit markers between non-contiguous selected spans.
-	omitReserve := 256
-	if omitReserve > maxBytes/4 {
-		omitReserve = maxBytes / 4
+		cost := len(omitPrefix) + len(omitSuffix) + 1
+		for ; n > 0; n /= 10 {
+			cost++
+		}
+		return cost
 	}
-	lineBudget := maxBytes - omitReserve
-	used := 0
-	const singleLineCap = 400
-
-	tryPick := func(idx int) bool {
-		if idx < 0 || idx >= len(lines) {
-			return false
+	type row struct {
+		idx, rank int
+		text      string
+	}
+	total := len(lines)
+	selected := []int{-1, total}
+	var rows []row
+	var sizes []int
+	used := gapCost(total) - 1
+	tryPick := func(idx int) {
+		pos, found := slices.BinarySearch(selected, idx)
+		if found {
+			return
 		}
-		if _, exists := selected[idx]; exists {
-			return true
-		}
+		left, right := selected[pos-1], selected[pos]
 		line := lines[idx]
-		if len(line) > singleLineCap {
-			line = utf8cap.Truncate(line, singleLineCap)
+		cost := 1 + gapCost(idx-left-1) + gapCost(right-idx-1) - gapCost(right-left-1)
+		if used+cost+min(len(line), previewLineCap) <= maxBytes {
+			if len(line) > previewLineCap {
+				line = previewMatchLine(line, intentTokens)
+			}
+			selected = slices.Insert(selected, pos, idx)
+			rows = append(rows, row{idx: idx, rank: len(sizes), text: line})
+			used += cost + len(line)
+			sizes = append(sizes, used)
 		}
-		cost := len(line) + 1
-		if used+cost > lineBudget {
-			return false
-		}
-		selected[idx] = line
-		used += cost
-		return true
 	}
 
-	for _, h := range hits {
-		tryPick(h.idx)
+	if keepHeader {
+		tryPick(0)
 	}
-	if len(selected) == 0 {
-		return executionPreview(text, maxBytes)
+	headerCount := len(sizes)
+	// Highest score first; ties favor later/newest lines (ADR-0016).
+	for _, score := range slices.Backward(slices.Sorted(maps.Keys(hits))) {
+		for _, idx := range slices.Backward(hits[score]) {
+			tryPick(idx)
+		}
+	}
+	if len(sizes) == headerCount {
+		return executionPreview(text, maxBytes), executionPreview
 	}
 	// Fill remaining budget with brief head/tail context for orientation.
-	for i := 0; i < 2 && i < len(lines); i++ {
-		tryPick(i)
-	}
-	for i := len(lines) - 2; i < len(lines); i++ {
+	for _, i := range []int{0, 1, len(lines) - 2, len(lines) - 1} {
 		tryPick(i)
 	}
 
-	// Restore original reading order.
-	idxs := make([]int, 0, len(selected))
-	for idx := range selected {
-		idxs = append(idxs, idx)
-	}
-	sort.Ints(idxs)
-
-	var b strings.Builder
-	b.Grow(used + omitReserve)
-	prev := -1
-	for _, idx := range idxs {
-		if prev == -1 && idx > 0 {
-			b.WriteString(fmt.Sprintf("... [omitted %d lines] ...\n", idx))
-		} else if prev >= 0 && idx > prev+1 {
-			b.WriteString(fmt.Sprintf("\n... [omitted %d lines] ...\n", idx-prev-1))
-		} else if prev >= 0 {
-			b.WriteByte('\n')
+	slices.SortFunc(rows, func(a, b row) int { return a.idx - b.idx })
+	rows = append(rows, row{idx: total})
+	fit := func(raw string, limit int) string {
+		n := len(sizes)
+		for n > 0 && sizes[n-1] > limit {
+			n--
 		}
-		b.WriteString(selected[idx])
-		prev = idx
+		if n <= headerCount {
+			return executionPreview(raw, limit)
+		}
+		parts := make([]string, 0, 2*n+1)
+		prev := -1
+		for _, r := range rows {
+			if r.rank >= n {
+				continue
+			}
+			if gap := r.idx - prev - 1; gap > 0 {
+				parts = append(parts, omitPrefix+strconv.Itoa(gap)+omitSuffix)
+			}
+			if r.idx < total {
+				parts = append(parts, r.text)
+			}
+			prev = r.idx
+		}
+		return strings.Join(parts, "\n")
 	}
-	if prev < len(lines)-1 {
-		b.WriteString(fmt.Sprintf("\n... [omitted %d lines] ...", len(lines)-1-prev))
-	}
-
-	out := b.String()
-	if len(out) > maxBytes {
-		return utf8cap.Truncate(out, maxBytes)
-	}
-	return out
+	return fit(text, maxBytes), fit
 }
 
 func reverseTailSlice(s string, maxBytes int) string {

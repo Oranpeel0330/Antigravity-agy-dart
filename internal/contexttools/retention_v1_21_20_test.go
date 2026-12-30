@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,14 +18,6 @@ import (
 )
 
 func TestSearchChunkWindowByteOffsetLosslessContinuation(t *testing.T) {
-	ws := t.TempDir()
-	dbPath := filepath.Join(ws, "ctx.db")
-	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-
 	// Build a single chunk with multibyte UTF-8 exceeding a tight wire budget.
 	bigBody := strings.Repeat("中文測試資料塊-", 300) + "END_MARKER_OK"
 	src := handoff.UserInstructionSource{
@@ -74,6 +67,33 @@ func TestSearchChunkWindowByteOffsetLosslessContinuation(t *testing.T) {
 	badPayload := buildChunkWindowReply(&win, 0, &badOff).Fit(utf8cap.Budget(4000))
 	if !badPayload.IsError || !strings.Contains(badPayload.Text, "UTF-8 boundary") {
 		t.Fatalf("expected UTF-8 boundary error, got %+v", badPayload)
+	}
+
+	end := len(bigBody)
+	if p := buildChunkWindowReply(&win, 0, &end).Fit(200); !p.IsError {
+		t.Fatalf("metadata alone exceeds budget, cannot continue at EOF: %s", p.Text)
+	}
+}
+
+func TestSearchChunkWindowKeepsAdjacentEvidence(t *testing.T) {
+	// Escaped quotes allow three complete instructions, but not all four.
+	pad := strings.Repeat(`"foo",`, 199)
+	src := handoff.BuildInstructionSource("s", "w", []string{pad + "a", pad + "b", pad + "c", pad + "d"}, false)
+	win, ok := handoff.InstructionWindow(src, 3, 3)
+	if !ok {
+		t.Fatal("expected instruction window")
+	}
+	p := buildChunkWindowReply(&win, 3, nil).Fit(8700)
+	var got struct {
+		store.ChunkWindowResult
+		Returned  int
+		Truncated bool
+	}
+	if err := json.Unmarshal([]byte(p.Text), &got); err != nil || p.IsError || utf8cap.EscapedLen(p.Text) > 8700 {
+		t.Fatalf("invalid chunk window response: err=%v isError=%v bytes=%d", err, p.IsError, utf8cap.EscapedLen(p.Text))
+	}
+	if got.Returned != 3 || got.StartOrd != 1 || got.EndOrd != 3 || !got.HasPrev || got.HasNext || !got.Truncated || !slices.Equal(got.Chunks, win.Chunks[1:]) {
+		t.Fatalf("got %d chunks in [%d,%d], prev=%v next=%v truncated=%v", got.Returned, got.StartOrd, got.EndOrd, got.HasPrev, got.HasNext, got.Truncated)
 	}
 }
 

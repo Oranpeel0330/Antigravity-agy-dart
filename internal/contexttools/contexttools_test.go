@@ -386,10 +386,19 @@ func TestIndexSearchExecuteBatchResumeStatsPurgeE2E(t *testing.T) {
 		},
 	})
 
-	idx1, _, _ := pc.callTool("ctx_index", map[string]any{
-		"cwd":     h.wsDir,
-		"label":   "arch-notes",
-		"content": "# Section One\nPorter stemming and quantum_flux_token_alpha.\n\n# Section Two\n中文測試與細節。\n",
+	// The ledger charges the inner tool text after fitting and redaction.
+	var delivered int64
+	call := func(name string, args, meta map[string]any) (map[string]any, string) {
+		t.Helper()
+		args["cwd"] = h.wsDir
+		res, _, text := pc.callTool(name, args, meta)
+		delivered += int64(len(text))
+		return res, text
+	}
+	idx1, _ := call("ctx_index", map[string]any{
+		"label": "arch-notes",
+		"content": "# Section One\nPorter stemming and quantum_flux_token_alpha.\n\n# Section Two\n中文測試與細節。\n\n# Section Three\n" +
+			"escaped preface " + strings.Repeat("\x01", 1750) + " escaped_diagnostic",
 	}, nil)
 	srcID := idx1["sourceId"].(string)
 	if srcID == "" {
@@ -400,10 +409,7 @@ func TestIndexSearchExecuteBatchResumeStatsPurgeE2E(t *testing.T) {
 	if err := os.WriteFile(sampleFile, []byte("# File Doc\nindexed_from_local_file\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	idxFile, _, _ := pc.callTool("ctx_index", map[string]any{
-		"cwd":  h.wsDir,
-		"path": "doc.md",
-	}, nil)
+	idxFile, _ := call("ctx_index", map[string]any{"path": "doc.md"}, nil)
 	if idxFile["sourceId"].(string) == "" {
 		t.Fatalf("expected sourceId for file index")
 	}
@@ -416,27 +422,38 @@ func TestIndexSearchExecuteBatchResumeStatsPurgeE2E(t *testing.T) {
 		t.Fatalf("expected SSRF private URL to be blocked")
 	}
 
-	srch1, _, _ := pc.callTool("ctx_search", map[string]any{
-		"cwd":     h.wsDir,
-		"queries": []string{"quantum_flux_token_alpha"},
-	}, nil)
-	if int(srch1["returned"].(float64)) < 1 {
-		t.Fatalf("expected Porter search hit, got %v", srch1)
+	// A long echoed request must not displace the two short results.
+	queries := []string{"quantum_flux_token_alpha", "中文測試"}
+	for i := 0; i < 7; i++ {
+		queries = append(queries, strings.Repeat("\x01", 192))
 	}
-	srchCJK, _, _ := pc.callTool("ctx_search", map[string]any{
-		"cwd":     h.wsDir,
-		"queries": []string{"中文測試"},
-	}, nil)
+	srch1, _ := call("ctx_search", map[string]any{"queries": queries}, nil)
+	if srch1["returned"] != float64(2) || srch1["wireTruncated"] != true {
+		t.Fatalf("long query echo displaced hits: returned=%v total=%v", srch1["returned"], srch1["totalMatches"])
+	}
+	srchCJK, _ := call("ctx_search", map[string]any{"queries": []string{"中文測試"}}, nil)
 	if int(srchCJK["returned"].(float64)) < 1 {
 		t.Fatalf("expected CJK trigram hit, got %v", srchCJK)
 	}
-	win, _, _ := pc.callTool("ctx_search", map[string]any{
-		"cwd":           h.wsDir,
-		"sourceId":      srcID,
-		"ord":           0,
+	// Escaping forces a second excerpt. The term lies beyond the query echo.
+	escapedHit, _ := call("ctx_search", map[string]any{
+		"queries": []string{strings.Repeat("!", 201) + "escaped_diagnostic"}, "sourceId": srcID,
+	}, nil)
+	hits := escapedHit["hits"].([]any)
+	hint, _ := escapedHit["expandHint"].(string)
+	if len(hits) != 1 || escapedHit["returned"] != float64(1) || escapedHit["wireTruncated"] != true || !strings.Contains(hint, "ctx_search") {
+		t.Fatalf("oversized first hit lost its recovery path: total=%v returned=%v hits=%d", escapedHit["totalMatches"], escapedHit["returned"], len(hits))
+	}
+	hit := hits[0].(map[string]any)
+	if hit["sourceId"] != srcID || hit["ord"] == nil || !strings.Contains(hit["snippet"].(string), "escaped_diagnostic") {
+		t.Fatal("wire clipping dropped the match or its location")
+	}
+	win, _ := call("ctx_search", map[string]any{
+		"sourceId":      hit["sourceId"],
+		"ord":           hit["ord"],
 		"contextChunks": 1,
 	}, nil)
-	if win["mode"] != "chunk_window" || win["found"] != true {
+	if win["mode"] != "chunk_window" || win["found"] != true || win["ord"] != hit["ord"] {
 		t.Fatalf("expected chunk_window found=true, got %v", win)
 	}
 
@@ -454,15 +471,18 @@ func TestIndexSearchExecuteBatchResumeStatsPurgeE2E(t *testing.T) {
 		})
 	}
 	bigJSON, _ := json.Marshal(rows)
-	jsonFile := filepath.Join(h.wsDir, "data.json")
-	if err := os.WriteFile(jsonFile, bigJSON, 0o644); err != nil {
-		t.Fatal(err)
+	catFile := func(name string, data []byte) string {
+		t.Helper()
+		path := filepath.Join(h.wsDir, name)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("cat %q", path)
 	}
-	execRes, _, execRaw := pc.callTool("ctx_execute", map[string]any{
-		"cwd":      h.wsDir,
+	execRes, execRaw := call("ctx_execute", map[string]any{
 		"intent":   "emit large json",
 		"language": "shell",
-		"code":     fmt.Sprintf("cat %q", jsonFile),
+		"code":     catFile("data.json", bigJSON),
 	}, nil)
 	if !strings.HasPrefix(execRaw, `{"executionReceipt":"`) {
 		t.Fatalf("expected executionReceipt as FIRST JSON key, got: %.80s", execRaw)
@@ -478,10 +498,37 @@ func TestIndexSearchExecuteBatchResumeStatsPurgeE2E(t *testing.T) {
 		t.Fatalf("expected _crushed=true in crushed output")
 	}
 
-	execMeta, _, _ := pc.callTool("ctx_execute", map[string]any{
-		"cwd":       h.wsDir,
+	// Escaping can overflow the MCP envelope both before and after log summarization.
+	const diagnostic = "ERROR: critical failure uniqueRevealMiddle"
+	for _, padding := range []int{1, 45} {
+		var log strings.Builder
+		for i := 0; i < 9; i++ {
+			fmt.Fprintln(&log, "INFO "+strings.Repeat("body ", padding))
+			if i == 4 {
+				fmt.Fprintln(&log, diagnostic)
+			} else {
+				fmt.Fprintf(&log, "ERROR: retry %d %s\n", i, strings.Repeat(`"\`, 179))
+			}
+		}
+		escaped, _ := call("ctx_execute", map[string]any{
+			"language": "shell", "code": catFile("escaped.log", []byte(log.String())), "intent": "critical failure",
+		}, nil)
+		output, _ := escaped["output"].(string)
+		if escaped["wireTruncated"] != true || !strings.Contains(output, diagnostic) || !strings.Contains(output, "ctx_search") {
+			t.Fatalf("wire preview lost diagnostic or lookup: input=%d truncated=%v bytes=%d", log.Len(), escaped["wireTruncated"], len(output))
+		}
+		events, err := h.db.RecentEvents("all", 1)
+		if err != nil || len(events) != 1 || events[0].ReturnedBytes != len(output) || escaped["returnedBytes"] != float64(len(output)) {
+			t.Errorf("execution event must count the fitted %d-byte output, err=%v", len(output), err)
+		}
+	}
+
+	// The label limit cuts through this synthetic token unless redaction runs first.
+	const fixtureToken = "ghp_0123456789abcdef0123456789abcdef0123"
+	execMeta, _ := call("ctx_execute", map[string]any{
 		"language":  "shell",
 		"code":      "echo host_wins_test",
+		"intent":    strings.Repeat("x ", 109) + fixtureToken + strings.Repeat(" 解释执行结果", 600),
 		"sessionId": "arg-session-ignored",
 	}, map[string]any{
 		"conversationId": "host-conv-winner",
@@ -489,17 +536,58 @@ func TestIndexSearchExecuteBatchResumeStatsPurgeE2E(t *testing.T) {
 	if _, hasReceipt := execMeta["executionReceipt"]; hasReceipt {
 		t.Fatalf("named host session should not emit anonymous executionReceipt")
 	}
+	if output, _ := execMeta["output"].(string); !strings.Contains(output, "host_wins_test") ||
+		execMeta["returnedBytes"] != float64(len(output)) || execMeta["wireTruncated"] != true {
+		t.Fatalf("long intent displaced the output: body=%d returnedBytes=%v", len(output), execMeta["returnedBytes"])
+	}
+	sources, err := h.db.RecentSources("host-conv-winner", 1)
+	if err != nil || len(sources) != 1 || strings.Contains(sources[0].Label, fixtureToken[:12]) ||
+		strings.Contains(execMeta["intent"].(string), fixtureToken[:12]) {
+		t.Fatalf("execution intent must be redacted before indexing and truncation, err=%v", err)
+	}
 
-	batchRes, _, _ := pc.callTool("ctx_batch", map[string]any{
-		"cwd":      h.wsDir,
-		"commands": []string{"echo alpha_batch_one", "echo beta_batch_two"},
-		"queries":  []string{"beta_batch_two"},
+	// Repeat the original queries when paging. A redacted term can rank differently.
+	batchLog := strings.Repeat("beta_batch_two "+strings.Repeat(`"\`, 210)+"\n", 100)
+	batchRes, _ := call("ctx_batch", map[string]any{
+		"commands": []string{"echo alpha_batch_one", catFile("escaped.log", []byte(batchLog))},
+		"queries":  []string{"beta_batch_two", fixtureToken},
 	}, nil)
 	if int(batchRes["commandsRun"].(float64)) != 2 {
 		t.Fatalf("expected commandsRun=2, got %v", batchRes)
 	}
-	if !strings.Contains(batchRes["content"].(string), "beta_batch_two") {
-		t.Fatalf("expected batch query hit, got %v", batchRes["content"])
+	content := batchRes["content"].(string)
+	if !strings.Contains(content, "beta_batch_two") || !strings.Contains(content, "original queries") {
+		t.Fatal("expected batch query hit with a pagination hint")
+	}
+	shown := strings.Count(content, "[ord ")
+	if batchRes["wireTruncated"] != true || shown == 0 || strings.Contains(content, "[middle omitted]") ||
+		!strings.Contains(content, fmt.Sprintf("[Showing %d of ", shown)) ||
+		!strings.Contains(content, fmt.Sprintf("offset: %d)", shown)) {
+		t.Errorf("batch pagination must advance by complete hits only, shown=%d", shown)
+	}
+	batchEvents, err := h.db.RecentEvents("all", 1)
+	if err != nil || len(batchEvents) != 1 || strings.Contains(batchEvents[0].Body, fixtureToken) ||
+		strings.Contains(content, fixtureToken) || batchRes["returnedBytes"] != float64(len(content)) {
+		t.Fatalf("batch query hint was not redacted before accounting, err=%v", err)
+	}
+	// The middle command fails between two noisy successful commands.
+	padding := strings.Repeat(strings.Repeat(`"\`, 100)+"\n", 20)
+	noise := catFile("noise.log", []byte(padding))
+	failure := catFile("escaped.log", []byte(padding+diagnostic+"\n"+padding))
+	failedBatch, _ := call("ctx_batch", map[string]any{
+		"commands": []string{noise, failure + "; exit 7", noise},
+	}, nil)
+	body := failedBatch["content"].(string)
+	if failedBatch["wireTruncated"] != true || strings.Count(body, "=== Command:") != 3 {
+		t.Errorf("batch wireTruncated=%v headers=%d", failedBatch["wireTruncated"], strings.Count(body, "=== Command:"))
+	}
+	for _, want := range []string{diagnostic, "command 2 (exit: 7)", "ctx_search"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("batch omitted %q", want)
+		}
+	}
+	if stats, err := h.db.Stats("all", 0); err != nil || stats.TotalReturnedBytes != delivered {
+		t.Fatalf("ledger returned %d bytes, delivered %d, err=%v", stats.TotalReturnedBytes, delivered, err)
 	}
 
 	resumeFull, _, _ := pc.callTool("ctx_resume", map[string]any{
@@ -509,13 +597,21 @@ func TestIndexSearchExecuteBatchResumeStatsPurgeE2E(t *testing.T) {
 	if len(events) == 0 {
 		t.Fatalf("expected recentEvents in ctx_resume")
 	}
-	firstSeq := int64(events[0].(map[string]any)["seq"].(float64))
+	latest := events[0].(map[string]any)
+	if latest["sourceId"] != failedBatch["sourceId"] || latest["ok"] != false {
+		t.Fatalf("resume lost the latest failed batch")
+	}
+	firstSeq := int64(latest["seq"].(float64))
 	resumeSeq, _, _ := pc.callTool("ctx_resume", map[string]any{
 		"cwd": h.wsDir,
 		"seq": firstSeq,
 	}, nil)
-	if resumeSeq["event"] == nil {
-		t.Fatalf("expected event for seq=%d", firstSeq)
+	event, _ := resumeSeq["event"].(map[string]any)
+	eventBody, _ := event["body"].(string)
+	lookup := fmt.Sprintf("ctx_search(sourceId: %q, ord: 0)", latest["sourceId"])
+	if event["seq"] != latest["seq"] || event["sourceId"] != latest["sourceId"] ||
+		!strings.Contains(eventBody, diagnostic) || !strings.Contains(eventBody, lookup) {
+		t.Fatalf("expected failure details for seq=%d", firstSeq)
 	}
 
 	statsRes, statsRawRes, _ := pc.callTool("ctx_stats", map[string]any{

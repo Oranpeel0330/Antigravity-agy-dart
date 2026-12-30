@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
 	"agy-dart/internal/mcp"
+	"agy-dart/internal/security"
 	"agy-dart/internal/stablejson"
 	"agy-dart/internal/store"
 	"agy-dart/internal/utf8cap"
@@ -20,7 +22,15 @@ type shedReply struct {
 	structured     json.RawMessage
 	structuredKind string
 	isError        bool
-	previewFn      func(string, int) string
+	fitBody        bodyFitter
+}
+
+type bodyFitter func(raw, suffix string, fits func(string) bool) string
+
+func fitPreview(preview func(string, int) string) bodyFitter {
+	return func(raw, suffix string, fits func(string) bool) string {
+		return binarySearchWireString(raw, suffix, preview, fits)
+	}
 }
 
 func newShedReply(fields stablejson.Ordered) *shedReply {
@@ -92,6 +102,12 @@ func (r *shedReply) Fit(b utf8cap.Budget) mcp.Payload {
 				return mcp.Payload{Text: text, IsError: r.isError}
 			}
 		}
+		if compactRecentHistory(&fields) {
+			text = render()
+			if fits(text, nil) {
+				return mcp.Payload{Text: text, IsError: r.isError}
+			}
+		}
 		for _, arrKey := range []string{"recentEvents", "recentSources"} {
 			for popFieldSlice(&fields, arrKey) {
 				text = render()
@@ -124,12 +140,36 @@ func (r *shedReply) Fit(b utf8cap.Budget) mcp.Payload {
 	}
 
 	sourceID, _ := getFieldVal(fields, "sourceId").(string)
+	event, _ := getFieldVal(fields, "event").(*store.EventRow)
+	if event != nil {
+		sourceID = event.SourceID
+	}
 	truncSuffix := "\n... [wire-capped <=8.8 KB]"
 	if sourceID != "" {
-		truncSuffix = fmt.Sprintf("\n... [wire-capped <=8.8 KB; use ctx_search(sourceId: %q)]", sourceID)
+		truncSuffix = fmt.Sprintf("\n... [wire-capped <=8.8 KB; start with ctx_search(sourceId: %q, ord: 0)]", sourceID)
 	}
 	isCrushed, _ := getFieldVal(fields, "crushedJson").(bool)
 
+	// A single-event lookup must keep the requested event and its source ID.
+	if event != nil && event.Body != "" {
+		row := *event
+		setField(&fields, "event", &row)
+		setField(&fields, "wireTruncated", true)
+		body, _ := security.Redact(event.Body)
+		_, refit := executionPreviewForIntent(body, "", budget)
+		row.Body = binarySearchWireString(body, truncSuffix, refit, func(candidate string) bool {
+			row.Body = candidate
+			return fits(render(), nil)
+		})
+	}
+
+	// Repeating a long request must not crowd out the command's result.
+	if intent, ok := getFieldVal(fields, "intent").(string); ok {
+		if label := compactLabel(intent); label != intent {
+			setField(&fields, "intent", label)
+			setField(&fields, "wireTruncated", true)
+		}
+	}
 	stringKeys := collectStringKeysForShed(fields)
 	for _, key := range stringKeys {
 		text = render()
@@ -137,15 +177,19 @@ func (r *shedReply) Fit(b utf8cap.Budget) mcp.Payload {
 			return mcp.Payload{Text: text, IsError: r.isError}
 		}
 		origVal, _ := getFieldVal(fields, key).(string)
+		isBody := key == "output" || key == "content"
+		countBytes := isBody && hasField(fields, "returnedBytes")
+		setString := func(value string) {
+			setField(&fields, key, value)
+			if countBytes {
+				setField(&fields, "returnedBytes", len(value))
+			}
+			setField(&fields, "wireTruncated", true)
+		}
 		if key == "output" && isCrushed {
 			var parsed any
 			if json.Unmarshal([]byte(origVal), &parsed) == nil && parsed != nil {
-				compact := marshalNoEscape(parsed)
-				setField(&fields, "output", compact)
-				if hasField(fields, "returnedBytes") {
-					setField(&fields, "returnedBytes", len(compact))
-				}
-				setField(&fields, "wireTruncated", true)
+				setString(marshalNoEscape(parsed))
 				text = render()
 				if fits(text, nil) {
 					return mcp.Payload{Text: text, IsError: r.isError}
@@ -158,32 +202,19 @@ func (r *shedReply) Fit(b utf8cap.Budget) mcp.Payload {
 			if sourceID != "" {
 				minCrushed["sourceId"] = sourceID
 			}
-			fallbackOut := marshalNoEscape(minCrushed)
-			setField(&fields, "output", fallbackOut)
-			if hasField(fields, "returnedBytes") {
-				setField(&fields, "returnedBytes", len(fallbackOut))
-			}
-			setField(&fields, "wireTruncated", true)
+			setString(marshalNoEscape(minCrushed))
 			continue
 		}
 
-		preview := utf8cap.Truncate
-		if (key == "output" || key == "content") && r.previewFn != nil {
-			preview = r.previewFn
+		fit := fitPreview(utf8cap.Truncate)
+		if isBody && r.fitBody != nil {
+			fit = r.fitBody
 		}
-		best := binarySearchWireString(origVal, truncSuffix, preview, func(cand string) bool {
-			setField(&fields, key, cand)
-			if hasField(fields, "returnedBytes") {
-				setField(&fields, "returnedBytes", len(cand))
-			}
-			setField(&fields, "wireTruncated", true)
+		best := fit(origVal, truncSuffix, func(cand string) bool {
+			setString(cand)
 			return fits(render(), nil)
 		})
-		setField(&fields, key, best)
-		if hasField(fields, "returnedBytes") {
-			setField(&fields, "returnedBytes", len(best))
-		}
-		setField(&fields, "wireTruncated", true)
+		setString(best)
 	}
 
 	text = render()
@@ -266,6 +297,44 @@ func (r *shedReply) Fit(b utf8cap.Budget) mcp.Payload {
 
 	finalText := utf8cap.TruncateEscaped(string(rawMin), utf8cap.Budget(budget))
 	return mcp.Payload{Text: finalText, IsError: r.isError}
+}
+
+func compactLabel(text string) string {
+	if utf8cap.EscapedLen(text) <= labelPreviewBytes {
+		return text
+	}
+	return utf8cap.TruncateEscaped(text, labelPreviewBytes-3) + "..."
+}
+
+// Keep recovery handles before dropping entire rows. Only shorten copies since
+// a reply may be fitted again with a larger budget.
+func compactRecentHistory(fields *stablejson.Ordered) bool {
+	changed := false
+	if events, ok := getFieldVal(*fields, "recentEvents").([]store.EventRow); ok {
+		rows := slices.Clone(events)
+		for i, ev := range rows {
+			if utf8cap.EscapedLen(ev.Body) <= previewLineCap {
+				continue
+			}
+			hint := fmt.Sprintf("\n... [use ctx_resume(seq: %d)]", ev.Seq)
+			safe, _ := security.Redact(ev.Body)
+			limit := len(utf8cap.TruncateEscaped(safe, utf8cap.Budget(previewLineCap-len(hint))))
+			preview, _ := executionPreviewForIntent(safe, "", limit)
+			rows[i].Body = preview + hint
+			changed = true
+		}
+		setField(fields, "recentEvents", rows)
+	}
+	if sources, ok := getFieldVal(*fields, "recentSources").([]store.SourceSummary); ok {
+		rows := slices.Clone(sources)
+		for i, src := range rows {
+			safe, _ := security.Redact(src.Label)
+			rows[i].Label = compactLabel(safe)
+			changed = changed || rows[i].Label != src.Label
+		}
+		setField(fields, "recentSources", rows)
+	}
+	return changed
 }
 
 func buildMinimalFallback(fields stablejson.Ordered, cp *store.SessionCheckpoint) stablejson.Ordered {

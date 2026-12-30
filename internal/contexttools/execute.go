@@ -2,6 +2,7 @@ package contexttools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -162,13 +163,8 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 	rawCombined += timeoutHint
 
 	rawCombined = filters.StripANSIAndProgress(rawCombined)
-	fullOutput := rawCombined
-	redactedCount := out.PEMRedactions
-	if snap.SecretRedaction {
-		red, hits := security.Redact(rawCombined)
-		fullOutput = red
-		redactedCount += hits
-	}
+	fullOutput, previewOutput, hits := executionTexts(rawCombined, snap.SecretRedaction)
+	redactedCount := out.PEMRedactions + hits
 
 	fullBytes := len(fullOutput)
 	rawBytes := int(out.StdoutBytes + out.StderrBytes)
@@ -187,7 +183,7 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 
 	intent := strings.TrimSpace(args.Intent)
-	label := intent
+	label, wireIntent, _ := executionTexts(intent, snap.SecretRedaction)
 	if label == "" {
 		label = fmt.Sprintf("%s script (%dms)", lang.String(), elapsedMs)
 	}
@@ -218,30 +214,24 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 		execSnap.Discard()
 	}
 
-	previewCap := execPreviewBytes * 2
-	if previewCap > maxInlinePreview {
-		previewCap = maxInlinePreview
-	}
+	const previewCap = min(execPreviewBytes*2, maxInlinePreview)
 
-	returnedText := fullOutput
+	var returnedText string
+	var previewFn func(string, int) string
 	crushedJSON := false
-	truncated := false
-	if fullBytes > previewCap {
-		if !out.Truncated && filters.IsJSONLike(fullOutput) {
-			if crushed, ok := filters.CrushJSONWithOptions(fullOutput, filters.CrushOptions{
-				MaxBytes:         min(previewCap, 6200),
-				SourceID:         sourceID,
-				CaptureTruncated: out.Truncated,
-				EmittedRawBytes:  emittedRawBytes,
-			}); ok {
-				returnedText = crushed.Text
-				crushedJSON = true
-			}
+	truncated := len(previewOutput) > previewCap
+	if truncated && !out.Truncated && filters.IsJSONLike(previewOutput) {
+		if crushed, ok := filters.CrushJSONWithOptions(previewOutput, filters.CrushOptions{
+			MaxBytes:        min(previewCap, 6200),
+			SourceID:        sourceID,
+			EmittedRawBytes: emittedRawBytes,
+		}); ok {
+			returnedText = crushed.Text
+			crushedJSON = true
 		}
-		if !crushedJSON {
-			returnedText = executionPreviewForIntent(fullOutput, intent, previewCap)
-			truncated = true
-		}
+	}
+	if !crushedJSON {
+		returnedText, previewFn = executionPreviewForIntent(previewOutput, intent, previewCap)
 	}
 
 	if (truncated || out.Truncated) && !crushedJSON {
@@ -251,8 +241,6 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 			returnedText += "\n\n... [truncated to protect context window]"
 		}
 	}
-
-	returnedBytes := len(returnedText)
 
 	var fields stablejson.Ordered
 	if executionReceipt != "" {
@@ -268,7 +256,7 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 	fields = append(fields,
 		stablejson.Field{Key: "elapsedMs", Value: elapsedMs},
 		stablejson.Field{Key: "language", Value: lang.String()},
-		stablejson.Field{Key: "intent", Value: nullableStr(intent)},
+		stablejson.Field{Key: "intent", Value: nullableStr(wireIntent)},
 		stablejson.Field{Key: "sourceId", Value: nullableStr(sourceID)},
 		stablejson.Field{Key: "deduplicated", Value: deduplicated},
 	)
@@ -279,47 +267,39 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 		stablejson.Field{Key: "rawBytes", Value: emittedRawBytes},
 		stablejson.Field{Key: "capturedBytes", Value: fullBytes},
 		stablejson.Field{Key: "captureTruncated", Value: out.Truncated},
-		stablejson.Field{Key: "returnedBytes", Value: returnedBytes},
+		stablejson.Field{Key: "returnedBytes", Value: len(returnedText)},
 	)
 	if redactedCount > 0 {
 		fields = append(fields, stablejson.Field{Key: "redactedSecrets", Value: redactedCount})
 	}
 	fields = append(fields, stablejson.Field{Key: "output", Value: returnedText})
 
-	if dbErr == nil && db != nil {
-		exitCode := out.ExitCode
-		sandboxBytes := emittedRawBytes
-		if out.Truncated {
-			sandboxBytes = 0
-		}
-		replyJSON, _ := fields.MarshalJSON()
-		outBytes := len(replyJSON)
-		_ = db.Update(ctx, func(tx *store.Tx) error {
-			_, rErr := tx.RecordEvent(store.Event{
-				SessionID:        sessionID,
-				Worktree:         string(cr.Logical()),
-				Agent:            "antigravity",
-				Kind:             "execution",
-				Tool:             "ctx_execute",
-				ExecutionReceipt: executionReceipt,
-				SourceID:         sourceID,
-				Key:              lang.String(),
-				Path:             expandedFile,
-				OK:               out.OK,
-				ExitCode:         &exitCode,
-				Bytes:            emittedRawBytes,
-				Body:             returnedText,
-				SandboxBytes:     sandboxBytes,
-				ReturnedBytes:    returnedBytes,
-				OutputBytes:      &outBytes,
-			})
-			return rErr
-		})
-	}
-
 	sr := newShedReply(fields)
-	sr.previewFn = executionPreview
-	return sr
+	sr.fitBody = fitPreview(previewFn)
+	if dbErr != nil || db == nil {
+		return sr
+	}
+	exitCode := out.ExitCode
+	sandboxBytes := emittedRawBytes
+	if out.Truncated {
+		sandboxBytes = 0
+	}
+	return recordExecutionReply(ctx, c, db, sr, store.Event{
+		SessionID:        sessionID,
+		Worktree:         string(cr.Logical()),
+		Agent:            "antigravity",
+		Kind:             "execution",
+		Tool:             "ctx_execute",
+		ExecutionReceipt: executionReceipt,
+		SourceID:         sourceID,
+		Key:              lang.String(),
+		Path:             expandedFile,
+		OK:               out.OK,
+		ExitCode:         &exitCode,
+		Bytes:            emittedRawBytes,
+		Body:             returnedText,
+		SandboxBytes:     sandboxBytes,
+	})
 }
 
 func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
@@ -368,7 +348,7 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 	var captureDelta int64
 	anyTruncated := false
 	pemRedactions := 0
-	failures := 0
+	failed := make(map[int]bool)
 	firstFailure := ""
 	for i, cmd := range cmdList {
 		res, runErr := sandbox.Run(ctx, sandbox.Job{
@@ -383,24 +363,18 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 			batchSnap.EndCommand()
 		}
 		isSpawnErr := runErr != nil && !res.TimedOut && res.ExitCode == 0
+		status := fmt.Sprintf("exit: %d", res.ExitCode)
 		if isSpawnErr {
-			failures++
+			status = fmt.Sprintf("spawn error: %v", runErr)
+		}
+		if isSpawnErr || !res.OK || res.ExitCode != 0 {
+			failed[i] = true
 			if firstFailure == "" {
-				firstFailure = fmt.Sprintf("command %d (spawn error: %v)", i+1, runErr)
-			}
-		} else if !res.OK || res.ExitCode != 0 {
-			failures++
-			if firstFailure == "" {
-				firstFailure = fmt.Sprintf("command %d (exit: %d)", i+1, res.ExitCode)
+				firstFailure = fmt.Sprintf("command %d (%s)", i+1, status)
 			}
 		}
 		pemRedactions += res.PEMRedactions
-		var sec string
-		if isSpawnErr {
-			sec = fmt.Sprintf("=== Command: %s (spawn error: %v) ===\n%s", cmd, runErr, res.Stdout)
-		} else {
-			sec = fmt.Sprintf("=== Command: %s (exit: %d) ===\n%s", cmd, res.ExitCode, res.Stdout)
-		}
+		sec := fmt.Sprintf("=== Command: %s (%s) ===\n%s", cmd, status, res.Stdout)
 		if res.Stderr != "" {
 			sec += "\n[stderr]\n" + res.Stderr
 		}
@@ -457,10 +431,10 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 
 	var returnedContent string
-	batchTruncated := false
-	var notices []string
-	if failures > 0 {
-		notices = append(notices, fmt.Sprintf("[%d failed, first %s]", failures, firstFailure))
+	var batchFit bodyFitter
+	var notice string
+	if len(failed) > 0 {
+		notice = fmt.Sprintf("[%d failed, first %s]", len(failed), firstFailure)
 	}
 	if len(args.Queries) > 0 && dbErr == nil && db != nil && sourceID != "" {
 		sRes, sErr := db.Search(store.SearchQuery{
@@ -470,68 +444,24 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 			Limit:     10,
 		})
 		if sErr == nil {
-			var parts []string
-			for _, h := range sRes.Hits {
-				parts = append(parts, fmt.Sprintf("[ord %d] %s", h.Ord, h.Snippet))
-			}
-			sep := "\n\n---\n\n"
-			for {
-				var curNotices []string
-				curNotices = append(curNotices, notices...)
-				if len(parts) < sRes.TotalMatches {
-					batchTruncated = true
-					curNotices = append(curNotices, fmt.Sprintf(
-						"[Showing %d of %d matches. Repeat the same queries with ctx_search(queries: %q, sourceId: %q, offset: %d)]",
-						len(parts), sRes.TotalMatches, []string(args.Queries), sourceID, len(parts),
-					))
-				}
-				candidate := strings.Join(parts, sep)
-				if len(curNotices) > 0 {
-					if candidate != "" {
-						candidate += "\n\n"
-					}
-					candidate += strings.Join(curNotices, "\n")
-				}
-				if len(candidate) <= maxInlinePreview-400 || len(parts) == 0 {
-					returnedContent = candidate
-					break
-				}
-				parts = parts[:len(parts)-1]
-			}
-		} else if len(notices) > 0 {
-			returnedContent = strings.Join(notices, "\n")
+			returnedContent, batchFit = previewMatches(sRes, sourceID, notice)
+		} else {
+			returnedContent = notice
 		}
 	} else {
-		want := make([]int, len(sections))
-		totalWant := 0
-		for i, s := range sections {
-			want[i] = len(s)
-			totalWant += len(s)
-		}
-		alloc := utf8cap.WaterFill(want, execPreviewBytes*2)
-		var parts []string
-		for i, s := range sections {
-			if alloc[i] < len(s) {
-				batchTruncated = true
+		// Fit the same redacted text on both passes, including when local
+		// storage keeps the original command output.
+		if !snap.SecretRedaction {
+			for i, sec := range sections {
+				sections[i], _ = security.Redact(sec)
 			}
-			parts = append(parts, executionPreview(s, alloc[i]))
 		}
-		returnedContent = strings.Join(parts, "\n")
-		if totalWant > execPreviewBytes*2 {
-			batchTruncated = true
-		}
-		if len(notices) > 0 {
-			if returnedContent != "" {
-				returnedContent += "\n\n"
-			}
-			returnedContent += strings.Join(notices, "\n")
-		}
-		if batchTruncated && sourceID != "" {
-			returnedContent += fmt.Sprintf("\n\n... [truncated to stay <=8.8 KB inline; use ctx_search(queries: [...], sourceId: %q) to query captured output]", sourceID)
-		}
+		var preview func(string, int) string
+		returnedContent, preview = previewBatch(sections, failed, notice, sourceID)
+		batchFit = fitPreview(preview)
 	}
 
-	returnedBytes := len(returnedContent)
+	returnedContent, wireContent, _ := executionTexts(returnedContent, snap.SecretRedaction)
 	var fields stablejson.Ordered
 	if executionReceipt != "" {
 		fields = append(fields, stablejson.Field{Key: "executionReceipt", Value: executionReceipt})
@@ -541,43 +471,162 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 		stablejson.Field{Key: "sourceId", Value: nullableStr(sourceID)},
 		stablejson.Field{Key: "deduplicated", Value: deduplicated},
 		stablejson.Field{Key: "rawBytes", Value: totalRawBytes},
-		stablejson.Field{Key: "returnedBytes", Value: returnedBytes},
+		stablejson.Field{Key: "returnedBytes", Value: len(wireContent)},
 	)
 	if pemRedactions > 0 {
 		fields = append(fields, stablejson.Field{Key: "redactedSecrets", Value: pemRedactions})
 	}
-	fields = append(fields, stablejson.Field{Key: "content", Value: returnedContent})
-
-	if dbErr == nil && db != nil {
-		sandboxBytes := int(totalRawBytes)
-		if anyTruncated {
-			sandboxBytes = 0
-		}
-		replyJSON, _ := fields.MarshalJSON()
-		outBytes := len(replyJSON)
-		_ = db.Update(ctx, func(tx *store.Tx) error {
-			_, rErr := tx.RecordEvent(store.Event{
-				SessionID:        sessionID,
-				Worktree:         string(cr.Logical()),
-				Agent:            "antigravity",
-				Kind:             "batch",
-				Tool:             "ctx_batch",
-				ExecutionReceipt: executionReceipt,
-				SourceID:         sourceID,
-				OK:               failures == 0,
-				Bytes:            int(totalRawBytes),
-				Body:             returnedContent,
-				SandboxBytes:     sandboxBytes,
-				ReturnedBytes:    returnedBytes,
-				OutputBytes:      &outBytes,
-			})
-			return rErr
-		})
-	}
+	fields = append(fields, stablejson.Field{Key: "content", Value: wireContent})
 
 	sr := newShedReply(fields)
-	sr.previewFn = executionPreview
-	return sr
+	sr.fitBody = batchFit
+	if dbErr != nil || db == nil {
+		return sr
+	}
+	sandboxBytes := int(totalRawBytes)
+	if anyTruncated {
+		sandboxBytes = 0
+	}
+	return recordExecutionReply(ctx, c, db, sr, store.Event{
+		SessionID:        sessionID,
+		Worktree:         string(cr.Logical()),
+		Agent:            "antigravity",
+		Kind:             "batch",
+		Tool:             "ctx_batch",
+		ExecutionReceipt: executionReceipt,
+		SourceID:         sourceID,
+		OK:               len(failed) == 0,
+		Bytes:            int(totalRawBytes),
+		Body:             returnedContent,
+		SandboxBytes:     sandboxBytes,
+	})
+}
+
+// The continuation offset counts complete hits. Refit whole prefixes of the
+// same ranking when the outer JSON envelope needs more room.
+func previewMatches(result store.SearchResult, sourceID, failure string) (string, bodyFitter) {
+	var matches strings.Builder
+	ends := make([]int, len(result.Hits)+1)
+	for i, hit := range result.Hits {
+		if i > 0 {
+			matches.WriteString("\n\n---\n\n")
+		}
+		fmt.Fprintf(&matches, "[ord %d] %s", hit.Ord, hit.Snippet)
+		ends[i+1] = matches.Len()
+	}
+	page := func(n int) string {
+		notice := failure
+		if n < result.TotalMatches {
+			if notice != "" {
+				notice += "\n"
+			}
+			if n == 0 && len(result.Hits) > 0 {
+				notice += fmt.Sprintf("[Showing 0 of %d matches. Start with ctx_search(sourceId: %q, ord: %d). Repeat the same queries from the beginning (offset: 0)]",
+					result.TotalMatches, sourceID, result.Hits[0].Ord)
+			} else {
+				// Replaying redacted query terms would change the ranking.
+				notice += fmt.Sprintf("[Showing %d of %d matches. Repeat the original queries in ctx_search (sourceId: %q, offset: %d)]",
+					n, result.TotalMatches, sourceID, n)
+			}
+		}
+		if n > 0 && notice != "" {
+			notice = "\n\n" + notice
+		}
+		return matches.String()[:ends[n]] + notice
+	}
+	n := len(result.Hits)
+	content := page(n)
+	for n > 0 && len(content) > maxInlinePreview-400 {
+		n--
+		content = page(n)
+	}
+	return content, func(_, suffix string, fits func(string) bool) string {
+		for i := n - 1; i >= 0; i-- {
+			candidate, _ := security.Redact(page(i))
+			if fits(candidate) {
+				return candidate
+			}
+		}
+		if fits(suffix) {
+			return suffix
+		}
+		return ""
+	}
+}
+
+// previewBatch keeps each command's share when escaping requires a second cut.
+// Scan for diagnostics only on failed commands.
+func previewBatch(sections []string, failed map[int]bool, notice, sourceID string) (string, func(string, int) string) {
+	want := make([]int, len(sections))
+	for i, sec := range sections {
+		want[i] = len(sec)
+	}
+	alloc := utf8cap.WaterFill(want, execPreviewBytes*2)
+	parts := make([]string, len(sections))
+	fit := make([]func(string, int) string, len(sections))
+	truncated := false
+	for i, sec := range sections {
+		truncated = truncated || len(sec) > alloc[i]
+		if failed[i] {
+			parts[i], fit[i] = rankedExecutionPreview(sec, "", alloc[i], true)
+		} else {
+			fit[i] = executionPreview
+			parts[i] = executionPreview(sec, alloc[i])
+		}
+		want[i] = len(parts[i])
+	}
+	if notice != "" {
+		notice = "\n\n" + notice
+	}
+	text := strings.Join(parts, "\n") + notice
+	if truncated && sourceID != "" {
+		text += fmt.Sprintf("\n\n... [truncated to stay <=8.8 KB inline; use ctx_search(queries: [...], sourceId: %q) to query captured output]", sourceID)
+	}
+	return text, func(_ string, limit int) string {
+		available := limit - len(notice) - len(parts) + 1
+		if available <= 0 {
+			return utf8cap.Truncate(notice, limit)
+		}
+		budgets := utf8cap.WaterFill(want, available)
+		var b strings.Builder
+		for i, part := range parts {
+			if i > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(fit[i](part, budgets[i]))
+		}
+		b.WriteString(notice)
+		return b.String()
+	}
+}
+
+// The index follows the local setting. MCP always redacts its reply, so build
+// previews from the safe text before any shortening or byte accounting.
+func executionTexts(text string, redactLocal bool) (local, wire string, localHits int) {
+	safe, hits := security.Redact(text)
+	if redactLocal {
+		return safe, safe, hits
+	}
+	return text, safe, 0
+}
+
+func recordExecutionReply(ctx context.Context, c mcp.Call, db *store.DB, reply mcp.Reply, event store.Event) mcp.Reply {
+	ready, payload := c.PrepareReply(reply)
+	// Keep the original diagnostic preview for recovery. The counters describe
+	// only the delivered body and the complete inner tool reply, respectively.
+	var delivered struct {
+		Output  string `json:"output"`
+		Content string `json:"content"`
+	}
+	_ = json.Unmarshal([]byte(payload.Text), &delivered)
+	event.ReturnedBytes = len(delivered.Output) + len(delivered.Content)
+	n := len(payload.Text)
+	event.OutputBytes = &n
+	_ = db.Update(ctx, func(tx *store.Tx) error {
+		_, err := tx.RecordEvent(event)
+		return err
+	})
+	return ready
 }
 
 func nullableStr(s string) any {

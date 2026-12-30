@@ -205,7 +205,7 @@ func (d Deps) callIndex(ctx context.Context, c mcp.Call) mcp.Reply {
 		}
 		if st.IsDir() {
 			insideWS := isRel || (cr.Logical() != "" && pathutil.Contains(cr.Logical(), pathutil.Abs(absPath)))
-			return d.indexDirectory(ctx, db, cr, snap, sessionID, anon, absPath, rawPath, resolvedLabel, args.Glob, args.MaxFiles, args.Depth, insideWS)
+			return d.indexDirectory(ctx, c, db, cr, snap, sessionID, anon, absPath, rawPath, resolvedLabel, args.Glob, args.MaxFiles, args.Depth, insideWS)
 		}
 		if !st.Mode().IsRegular() {
 			return mcp.Errorf("Tool error (ctx_index): Not a regular file or directory: %s", rawPath)
@@ -279,7 +279,7 @@ func (d Deps) callIndex(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 
 	var ref store.SourceRef
-	var fields stablejson.Ordered
+	var reply mcp.Reply
 	if err := db.Update(ctx, func(tx *store.Tx) error {
 		var iErr error
 		ref, iErr = tx.IndexContent(store.IndexInput{
@@ -301,7 +301,7 @@ func (d Deps) callIndex(ctx context.Context, c mcp.Call) mcp.Reply {
 				ref.SourceID, formatBytes(int64(ref.BytesTotal)), ref.ChunkCount)
 		}
 
-		fields = fields[:0]
+		var fields stablejson.Ordered
 		if executionReceipt != "" {
 			fields = append(fields, stablejson.Field{Key: "executionReceipt", Value: executionReceipt})
 		}
@@ -324,8 +324,7 @@ func (d Deps) callIndex(ctx context.Context, c mcp.Call) mcp.Reply {
 		if ref.Deduplicated {
 			evBytes = 0
 		}
-		rawJSON, _ := fields.MarshalJSON()
-		_, _ = tx.RecordEvent(store.Event{
+		reply = recordReply(c, tx.Q, newShedReply(fields), store.Event{
 			SessionID:        sessionID,
 			Worktree:         string(cr.Logical()),
 			Agent:            "antigravity",
@@ -338,7 +337,6 @@ func (d Deps) callIndex(ctx context.Context, c mcp.Call) mcp.Reply {
 			Bytes:            evBytes,
 			Body:             msg,
 			SandboxBytes:     evBytes,
-			ReturnedBytes:    len(rawJSON),
 		})
 		return nil
 	}); err != nil {
@@ -349,11 +347,12 @@ func (d Deps) callIndex(ctx context.Context, c mcp.Call) mcp.Reply {
 		_, _ = db.EnforceMaxSize(ctx, int64(snap.MaxDatabaseSizeMB)*1024*1024)
 	}
 
-	return newShedReply(fields)
+	return reply
 }
 
 func (d Deps) indexDirectory(
 	ctx context.Context,
+	c mcp.Call,
 	db *store.DB,
 	cr pathutil.ConfirmedRoot,
 	cfgSnap config.Snapshot,
@@ -533,7 +532,7 @@ func (d Deps) indexDirectory(
 
 	combined := strings.Join(docs, "\n")
 	var ref store.SourceRef
-	var fields stablejson.Ordered
+	var reply mcp.Reply
 	if err := db.Update(ctx, func(tx *store.Tx) error {
 		var iErr error
 		ref, iErr = tx.IndexContent(store.IndexInput{
@@ -556,7 +555,7 @@ func (d Deps) indexDirectory(
 				ref.SourceID, filesIndexed, formatBytes(int64(ref.BytesTotal)), ref.ChunkCount)
 		}
 
-		fields = fields[:0]
+		var fields stablejson.Ordered
 		if executionReceipt != "" {
 			fields = append(fields, stablejson.Field{Key: "executionReceipt", Value: executionReceipt})
 		}
@@ -595,8 +594,7 @@ func (d Deps) indexDirectory(
 		if ref.Deduplicated {
 			evBytes = 0
 		}
-		rawJSON, _ := fields.MarshalJSON()
-		_, _ = tx.RecordEvent(store.Event{
+		reply = recordReply(c, tx.Q, newShedReply(fields), store.Event{
 			SessionID:        sessionID,
 			Worktree:         string(cr.Logical()),
 			Agent:            "antigravity",
@@ -609,7 +607,6 @@ func (d Deps) indexDirectory(
 			Bytes:            evBytes,
 			Body:             msg,
 			SandboxBytes:     evBytes,
-			ReturnedBytes:    len(rawJSON),
 		})
 		return nil
 	}); err != nil {
@@ -620,7 +617,16 @@ func (d Deps) indexDirectory(
 		_, _ = db.EnforceMaxSize(ctx, int64(cfgSnap.MaxDatabaseSizeMB)*1024*1024)
 	}
 
-	return newShedReply(fields)
+	return reply
+}
+
+func recordReply(c mcp.Call, q store.Q, reply mcp.Reply, event store.Event) mcp.Reply {
+	ready, payload := c.PrepareReply(reply)
+	if !payload.IsError {
+		event.ReturnedBytes = len(payload.Text)
+		_, _ = q.RecordEvent(event)
+	}
+	return ready
 }
 
 func matchInstructionSourceCandidates(sourceID, convID, boundWorkspace string, rules []string, incomplete bool) *handoff.UserInstructionSource {
@@ -736,6 +742,20 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 	q := db.ForSessionReads(cr)
 	includeFamily := directConvID != "" && !isReadHistorySource && !isInstructionSource
 	canWrite := scope == "session" && (directConvID != "" || isAnonymousSession(sessionID))
+	// Only the caller's writable session gets a byte count, never search text.
+	searchReply := func(reply mcp.Reply) mcp.Reply {
+		if !canWrite {
+			return reply
+		}
+		return recordReply(c, db.Q, reply, store.Event{
+			SessionID: sessionID,
+			Worktree:  string(cr.Logical()),
+			Agent:     "antigravity",
+			Kind:      "retrieval",
+			Tool:      "ctx_search",
+			OK:        true,
+		})
+	}
 	// An explicit file lookup may be expanded on the next call, even when
 	// the caller cannot write the selected session. Keep its JIT rows separate.
 	if !canWrite && (len(targetPaths) > 0 || strings.HasPrefix(sourceID, "jit_")) {
@@ -799,7 +819,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 			}
 		}
 		if win == nil || win.ChunkCount == 0 {
-			return newShedReply(stablejson.Ordered{
+			return searchReply(newShedReply(stablejson.Ordered{
 				{Key: "mode", Value: "chunk_window"},
 				{Key: "sourceId", Value: sourceID},
 				{Key: "ord", Value: *args.Ord},
@@ -807,10 +827,10 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 				{Key: "chunkCount", Value: 0},
 				{Key: "returned", Value: 0},
 				{Key: "chunks", Value: []store.Chunk{}},
-			})
+			}))
 		}
 
-		return buildChunkWindowReply(win, *args.Ord, args.ByteOffset)
+		return searchReply(buildChunkWindowReply(win, *args.Ord, args.ByteOffset))
 	}
 
 	var queries []string
@@ -866,7 +886,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 		if len(oversizedDirs) > 0 {
 			fields = append(fields, stablejson.Field{Key: "oversizedDirs", Value: oversizedDirs})
 		}
-		return newShedReply(fields)
+		return searchReply(newShedReply(fields))
 	}
 
 	res, sErr := q.Search(store.SearchQuery{
@@ -940,22 +960,90 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 		fields = append(fields, stablejson.Field{Key: "oversizedDirs", Value: oversizedDirs})
 	}
 	if res.HasTruncatedSnippet {
-		fields = append(fields, stablejson.Field{Key: "expandHint", Value: "Use ctx_search(sourceId, ord, contextChunks) to expand truncated snippets."})
+		fields = append(fields, stablejson.Field{Key: "expandHint", Value: expandSnippetHint})
 	}
-	sr := newShedReply(fields)
-	// Charge the caller session only a byte count for delivered search replies.
-	if replyJSON, mErr := fields.MarshalJSON(); mErr == nil && canWrite {
-		_, _ = db.RecordEvent(store.Event{
-			SessionID:     sessionID,
-			Worktree:      string(cr.Logical()),
-			Agent:         "antigravity",
-			Kind:          "retrieval",
-			Tool:          "ctx_search",
-			OK:            true,
-			ReturnedBytes: len(replyJSON),
-		})
+	return searchReply(mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
+		return fitSearchPage(fields, hits, queries, b)
+	}))
+}
+
+const expandSnippetHint = "Use ctx_search(sourceId, ord, contextChunks) to expand truncated snippets."
+
+// Fit a ranked prefix before shortening the first hit. Keep returned in sync
+// with the page so callers can resume at offset + returned.
+func fitSearchPage(fields stablejson.Ordered, hits []store.Hit, queries []string, b utf8cap.Budget) mcp.Payload {
+	if len(hits) == 0 {
+		return newShedReply(fields).Fit(b)
 	}
-	return sr
+	fields = cloneOrdered(fields)
+	render := func() string {
+		raw, _ := fields.MarshalJSON()
+		return string(raw)
+	}
+	var p mcp.Payload
+	fits := func() bool {
+		p.Text = render()
+		return utf8cap.EscapedLen(p.Text) <= int(b)
+	}
+	setHits := func(page []store.Hit) {
+		setField(&fields, "wireTruncated", true)
+		setField(&fields, "hits", page)
+		setField(&fields, "returned", len(page))
+	}
+
+	// The snippets alone give a lower bound. Skip impossible page sizes
+	// without serializing every combination of the remaining hits.
+	n, used := 0, 0
+	for _, hit := range hits {
+		used += utf8cap.EscapedLen(hit.Snippet)
+		if used > int(b) {
+			break
+		}
+		n++
+	}
+	hasHint := hasField(fields, "expandHint")
+	for {
+		if n > 0 && n < len(hits) {
+			setHits(hits[:n])
+		}
+		if n > 0 && fits() {
+			return p
+		}
+		setField(&fields, "wireTruncated", true)
+		// Shorten the request echo before giving up a result or its hint.
+		if echoed, _ := getFieldVal(fields, "queries").([]string); len(echoed) > 1 {
+			setField(&fields, "queries", echoed[:1])
+			continue
+		}
+		if n == 0 {
+			break
+		}
+		if hasHint {
+			setField(&fields, "expandHint", "")
+			if fits() {
+				return p
+			}
+			setField(&fields, "expandHint", expandSnippetHint)
+		}
+		n--
+	}
+
+	// Size the escaped JSON string inside a fixed envelope. Use the original
+	// queries, since the echoed list can omit the matching term entirely.
+	page := []store.Hit{hits[0]}
+	setHits(page)
+	setField(&fields, "expandHint", expandSnippetHint)
+	snippet, _ := security.Redact(page[0].Snippet)
+	page[0].Snippet = ""
+	remaining := int(b) - utf8cap.EscapedLen(render())
+	page[0].Snippet = binarySearchWireString(snippet, "", hits[0].SnippetPreview(snippet, queries), func(candidate string) bool {
+		quoted := marshalNoEscape(candidate)
+		return utf8cap.EscapedLen(quoted[1:len(quoted)-1]) <= remaining
+	})
+	if fits() {
+		return p
+	}
+	return newShedReply(fields).Fit(b)
 }
 
 func (d Deps) jitIndexTargets(
