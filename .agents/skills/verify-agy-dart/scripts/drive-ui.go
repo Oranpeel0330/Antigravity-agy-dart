@@ -988,8 +988,8 @@ func runUI() (retErr error) {
    for (const marker of ['VerifyPrivateWorkspace', 'VerifyCheckpoint', 'VerifyTranscript']) {
      if (!positive.includes(marker)) throw new Error('missing handoff control: ' + marker);
      if (isolated.includes(marker)) throw new Error('unconfirmed conversation leaked ' + marker);
+     if (aggregate.includes(marker)) throw new Error('app overview leaked ' + marker);
    }
-   if (!aggregate.includes('VerifyPrivateWorkspace')) throw new Error('missing app workspace control');
    return true;
  })()`)
 	if err != nil {
@@ -998,7 +998,7 @@ func runUI() (retErr error) {
 	if handoff != true {
 		return fmt.Errorf("handoff isolation result: %v", handoff)
 	}
-	interactions = append(interactions, map[string]any{"step": "handoff_isolation", "confirmedMarkers": 3, "conversationLeaks": 0, "appWorkspace": true, "passed": true})
+	interactions = append(interactions, map[string]any{"step": "handoff_isolation", "confirmedMarkers": 3, "conversationLeaks": 0, "appWorkspace": false, "passed": true})
 
 	// 5. Handoff Brief Drawer (#kv-handoff-btn -> #kv-handoff-drawer -> #kv-handoff-close-btn)
 	if _, err := cdp.Eval(`document.getElementById('kv-handoff-btn').click()`); err != nil {

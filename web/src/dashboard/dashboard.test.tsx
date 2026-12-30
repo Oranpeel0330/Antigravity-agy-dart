@@ -618,6 +618,9 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
     expect(document.getElementById('kv-ctx-pct')?.textContent).toBe('48%');
     expect(document.getElementById('kv-ctx-tokens')?.textContent).toContain('96k / 200k');
 
+    expect(document.getElementById('kv-kpi-busts')?.textContent).toBe('--');
+    expect(document.getElementById('kv-kpi-waste')?.textContent).toBe('--');
+
     const drawer = document.getElementById('kv-handoff-drawer')!;
     expect(drawer.classList.contains('hidden')).toBe(true);
 

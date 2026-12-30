@@ -122,10 +122,10 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
       : '--%';
   const showTtlBar =
     isTurnActive || ttlRem > 0 || ctxTokens > 0 || Boolean(island?.hasUsage);
-  const cacheBustCount = diagExtra?.bustCount ?? 0;
-  const rePrefillWaste = diagExtra?.rePrefillWasteTokens
+  const cacheBustCount = diagExtra?.bustCount ?? '--';
+  const rePrefillWaste = typeof diagExtra?.rePrefillWasteTokens === 'number'
     ? formatTokensCompact(diagExtra.rePrefillWasteTokens)
-    : '0';
+    : '--';
 
   const quotaSnap =
     state.quota && 'quota' in state.quota ? state.quota.quota : state.island?.quota;
