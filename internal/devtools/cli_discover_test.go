@@ -406,9 +406,11 @@ func TestCLIDiscoverPrefersFullTranscriptAndReportsTailTruncation(t *testing.T) 
 	}), now.Add(-time.Hour))
 
 	// Session B has ONLY compact transcript.jsonl and exceeds 2 MiB to trigger tail truncation.
-	filler := strings.Repeat("a", 8000)
-	bigLines := make([]string, 0, 320)
-	for i := 0; i < 310; i++ {
+	// Use a few large filler lines plus generous MaxBudgetMs so slow -race CI runners
+	// test tail truncation deterministically without tripping the default wall-clock budget.
+	filler := strings.Repeat("x", 256*1024)
+	bigLines := make([]string, 0, 14)
+	for i := 0; i < 10; i++ {
 		bigLines = append(bigLines, `{"type":"USER_INPUT","content":"`+filler+`"}`)
 	}
 	tailSteps := marshalStepLines(t, []map[string]any{
@@ -420,9 +422,10 @@ func TestCLIDiscoverPrefersFullTranscriptAndReportsTailTruncation(t *testing.T) 
 
 	env := config.MapEnv{HomeDir: tmp, CwdDir: tmp}
 	rep := AuditCLIDiscover(context.Background(), env, CLIAuditOptions{
-		Discover:   true,
-		BrainRoots: []string{brainRoot},
-		NowMs:      now.UnixMilli(),
+		Discover:    true,
+		BrainRoots:  []string{brainRoot},
+		NowMs:       now.UnixMilli(),
+		MaxBudgetMs: 10000,
 	})
 
 	if rep.FullSessions != 1 || rep.CompactSessions != 1 || rep.TailTruncatedSessions != 1 || !rep.Truncated {
@@ -743,6 +746,7 @@ func TestCLIDiscoverConflictResultIDPreviewSpillUppercaseCwdAndFullTailTruncatio
 		Workspace:      ws,
 		BrainRoots:     []string{brainRoot},
 		NowMs:          now.UnixMilli(),
+		MaxBudgetMs:    10000,
 	})
 	if repWS.SessionsMatched != 1 {
 		t.Fatalf("expected uppercase args.Cwd to match --workspace, got sessionsMatched=%d", repWS.SessionsMatched)
@@ -761,9 +765,10 @@ func TestCLIDiscoverConflictResultIDPreviewSpillUppercaseCwdAndFullTailTruncatio
 
 	// 2. Without workspace filter, oversized single-line transcript must still set tailTruncatedSessions=1 and Truncated=true!
 	repAll := AuditCLIDiscover(context.Background(), env, CLIAuditOptions{
-		Discover:   true,
-		BrainRoots: []string{brainRoot},
-		NowMs:      now.UnixMilli(),
+		Discover:    true,
+		BrainRoots:  []string{brainRoot},
+		NowMs:       now.UnixMilli(),
+		MaxBudgetMs: 10000,
 	})
 	if repAll.TailTruncatedSessions != 1 || !repAll.Truncated {
 		t.Fatalf("expected oversized single-line file to report tailTruncatedSessions=1 and Truncated=true, got tail=%d trunc=%v",
