@@ -58,8 +58,7 @@ func Tools(d Deps) []mcp.Tool {
 
 type trackedFileStat struct {
 	absPath string
-	mtimeNs int64
-	size    int64
+	stamp   index.FileStamp
 }
 
 type searchCacheEntry struct {
@@ -122,18 +121,16 @@ func (c *SearchCache) Get(key string, ttl time.Duration) (string, int, bool) {
 		c.mu.Unlock()
 		return "", 0, false
 	}
-	tracked := append([]trackedFileStat(nil), ent.tracked...)
+	// putLocked replaces the slice, never mutating a published snapshot.
+	tracked := ent.tracked
 	text := ent.text
 	rawBytes := ent.rawBytes
 	c.order.MoveToBack(el)
 	c.mu.Unlock()
 
-	for _, tf := range tracked {
-		st, err := os.Stat(tf.absPath)
-		if err != nil || st.ModTime().UnixNano() != tf.mtimeNs || st.Size() != tf.size {
-			c.Delete(key)
-			return "", 0, false
-		}
+	if !trackedStatsUnchanged(tracked) {
+		c.Delete(key)
+		return "", 0, false
 	}
 	return text, rawBytes, true
 }
@@ -287,19 +284,18 @@ func (d Deps) sessionID(c mcp.Call, root pathutil.ConfirmedRoot) identity.Sessio
 	return identity.AnonymousSession(string(root.Real()))
 }
 
-func (d Deps) recordEvent(ev store.Event) {
-	if d.RecordEventFn != nil {
-		d.RecordEventFn(ev)
-		return
-	}
-	if d.Store == nil {
-		return
-	}
-	db, err := d.Store()
-	if err != nil || db == nil {
-		return
-	}
-	_, _ = db.RecordEvent(ev)
+func (d Deps) eventReply(c mcp.Call, event store.Event, fit func(utf8cap.Budget) mcp.Payload) mcp.Reply {
+	return c.ObserveReply(mcp.Fitted(fit), func(p mcp.Payload) {
+		ev := event
+		ev.ReturnedBytes = len(p.Text)
+		if d.RecordEventFn != nil {
+			d.RecordEventFn(ev)
+		} else if d.Store != nil {
+			if db, err := d.Store(); err == nil && db != nil {
+				_, _ = db.RecordEvent(ev)
+			}
+		}
+	})
 }
 
 func (d Deps) recordVerification(sess identity.SessionID, v store.Verification) {

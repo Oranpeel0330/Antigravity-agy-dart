@@ -1,8 +1,10 @@
 package slice
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -13,7 +15,9 @@ import (
 	"agy-dart/internal/utf8cap"
 )
 
-const maxFileBytes = 2 << 20
+const MaxFileBytes = 2 << 20
+
+var ErrTooLarge = errors.New("file exceeds 2 MiB slice limit")
 
 type Range struct {
 	Start int `json:"start"`
@@ -101,57 +105,82 @@ func Read(ws *index.Workspace, req Request) (Response, error) {
 }
 
 func ReadSafe(ws *index.Workspace, sp pathutil.SafePath, ranges []Range, denySensitive bool) (Response, error) {
+	text, encoding, indexed, err := ReadText(ws, sp, denySensitive)
+	if err != nil {
+		return Response{}, err
+	}
+	lines := SplitLines(text)
+	return Response{
+		File:       sp.Rel(),
+		TotalLines: len(lines),
+		Segments:   segments(lines, ranges),
+		FromIndex:  indexed,
+		Encoding:   encoding,
+	}, nil
+}
+
+// ReadText applies the slice limit to the original file before decoding or using the index.
+func ReadText(ws *index.Workspace, sp pathutil.SafePath, denySensitive bool) (text, encoding string, fromIndex bool, err error) {
 	relPosix := sp.Rel()
 	if denySensitive && (security.IsSensitivePath(relPosix) || security.IsSensitivePath(string(sp.Real()))) {
-		return Response{}, errors.New("sensitive file denied")
+		return "", "", false, errors.New("sensitive file denied")
 	}
 
-	var data []byte
-	encoding := "utf-8"
-	fromIndex := false
-	if ws != nil {
-		if fid, ok := ws.LookupByRel(relPosix); ok {
-			if rec, fresh, freshOk := ws.ReadFreshContent(fid); freshOk {
-				data = fresh
-				if rec.Encoding != "" {
-					encoding = rec.Encoding
-				}
-				fromIndex = rec.Content != nil
-			}
-		}
+	realTarget := string(sp.Real())
+	if err := checkFile(os.Stat(realTarget)); err != nil {
+		return "", "", false, err
 	}
-	if data == nil {
-		realTarget := string(sp.Real())
-		st, sErr := os.Stat(realTarget)
-		if sErr != nil {
-			return Response{}, sErr
-		}
-		if !st.Mode().IsRegular() {
-			return Response{}, errors.New("target is not a regular file")
-		}
-		if st.Size() > maxFileBytes {
-			return Response{}, errors.New("file exceeds 2 MiB slice limit")
-		}
-		b, rErr := os.ReadFile(realTarget)
-		if rErr != nil {
-			return Response{}, rErr
-		}
-		dec, decErr := utf8cap.DecodeText(b)
-		if decErr != nil {
-			return Response{}, decErr
-		}
-		data = dec.Data
-		encoding = dec.Encoding
+	if rec, data, ok := ws.ReadFreshByRel(relPosix); ok {
+		return string(data), rec.Encoding, rec.Content != nil, nil
 	}
+	f, err := os.Open(realTarget)
+	if err != nil {
+		return "", "", false, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err := checkFile(info, err); err != nil {
+		return "", "", false, err
+	}
+	var raw bytes.Buffer
+	raw.Grow(int(info.Size()) + bytes.MinRead)
+	if _, err := raw.ReadFrom(io.LimitReader(f, MaxFileBytes+1)); err != nil {
+		return "", "", false, err
+	}
+	if raw.Len() > MaxFileBytes {
+		return "", "", false, ErrTooLarge
+	}
+	dec, err := utf8cap.DecodeText(raw.Bytes())
+	return dec.Text, dec.Encoding, false, err
+}
 
-	lines := strings.Split(string(data), "\n")
+func checkFile(st os.FileInfo, err error) error {
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		return errors.New("target is not a regular file")
+	}
+	if st.Size() > MaxFileBytes {
+		return ErrTooLarge
+	}
+	return nil
+}
+
+// SplitLines removes CRLF endings and the final empty item after a newline.
+func SplitLines(s string) []string {
+	lines := strings.Split(s, "\n")
 	if len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
 	for i := range lines {
 		lines[i] = strings.TrimSuffix(lines[i], "\r")
 	}
+	return lines
+}
 
+// segments returns independent copies of the requested line ranges.
+func segments(lines []string, ranges []Range) []Segment {
 	segs := make([]Segment, 0, len(ranges))
 	for _, r := range ranges {
 		s := r.Start
@@ -170,11 +199,5 @@ func ReadSafe(ws *index.Workspace, sp pathutil.SafePath, ranges []Range, denySen
 		copy(segLines, lines[s-1:e])
 		segs = append(segs, Segment{Start: s, End: e, Lines: segLines})
 	}
-	return Response{
-		File:       relPosix,
-		TotalLines: len(lines),
-		Segments:   segs,
-		FromIndex:  fromIndex,
-		Encoding:   encoding,
-	}, nil
+	return segs
 }

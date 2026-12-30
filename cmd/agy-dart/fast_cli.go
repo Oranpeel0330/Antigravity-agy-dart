@@ -19,6 +19,7 @@ import (
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/proc"
 	"agy-dart/internal/security"
+	"agy-dart/internal/store"
 	"agy-dart/internal/utf8cap"
 )
 
@@ -85,7 +86,11 @@ func runFastToolCLI(cmd cli.Command, stdio proc.Stdio, env config.Env) int {
 	rt := newFastRuntime(toolEnv)
 	defer rt.close()
 
-	res, exitCode, found := fasttools.CallForCLI(context.Background(), rt.fastDeps, toolName, rawArgs, utf8cap.Budget(utf8cap.MaxWireBytes))
+	// A CLI invocation serves one tool. Measure its event after CLI redaction.
+	deps := rt.fastDeps
+	var event *store.Event
+	deps.RecordEventFn = func(ev store.Event) { event = &ev }
+	res, exitCode, found := fasttools.CallForCLI(context.Background(), deps, toolName, rawArgs, utf8cap.Budget(utf8cap.MaxWireBytes))
 	if !found {
 		_, _ = fmt.Fprintf(stdio.Err, "agy-dart %s: tool %q not registered\n", cmd.Role, toolName)
 		return 2
@@ -99,7 +104,12 @@ func runFastToolCLI(cmd cli.Command, stdio proc.Stdio, env config.Env) int {
 		text = utf8cap.TruncateEscaped(text, utf8cap.Budget(utf8cap.MaxWireBytes))
 	}
 
-	_, _ = fmt.Fprintln(stdio.Out, strings.TrimRight(text, "\n"))
+	text = strings.TrimRight(text, "\n")
+	if event != nil {
+		event.ReturnedBytes = len(text)
+		rt.fastDeps.RecordEventFn(*event)
+	}
+	_, _ = fmt.Fprintln(stdio.Out, text)
 	return exitCode
 }
 
@@ -449,13 +459,16 @@ func buildInlineToolPayload(cmd cli.Command, effectiveCwd string) map[string]any
 }
 
 const swarmBriefText = `## agy-dart Worker CLI
-Batch ops via agy-dart (<=8.8KB UTF-8, redacted):
-- search: agy-dart search <pat> [--type text|regex|glob|fuzzy|symbol|related|git] [--path <d>] [--glob <g>]
-- slice: agy-dart slice <file:start-end> [--outline <f>] [--symbol <f::s>] [--mode outline|skeleton]
-- outline: agy-dart outline <file> [--map]
-- edit: agy-dart edit --path <f> --old <t> --new <r> [--replace-all] [--start-line N] [--end-line N] [--diff] [--dry-run] [--best-effort] [--verify <cmd>]
-- check: agy-dart check "<c1>" ["<c2>"] [--fail-fast] [--output-mode compact|full] [--concurrency N] [--timeout S]
-JSON input (search/slice/edit/check): --json '<json>' | --json-b64 <b64> | --from-file <path> | --stdin [--cwd <dir>] [--sandbox-tmp]`
+Batch tools (8.8 KB UTF-8 cap, redacted by default)
+- agy-dart search <pat> [--type text|regex|glob|fuzzy|symbol|related|git] [--path <d>] [--glob <g>]
+- agy-dart slice (<file:start-end>|--outline <f>|--symbol <f::s>)... [--mode outline|skeleton]
+- agy-dart edit --path <f> --old <t> --new <r> [--replace-all] [--start-line N] [--end-line N] [--diff] [--dry-run] [--best-effort] [--verify <cmd>]
+- agy-dart check "<c1>" ["<c2>"] [--fail-fast] [--output-mode compact|full] [--concurrency N] [--timeout S]
+Or JSON --json '<json>' | --json-b64 <b64> | --from-file <path> | --stdin
+Flags [--cwd <dir>] [--sandbox-tmp]
+
+- agy-dart outline <file>
+- agy-dart outline --map [dir] [--depth N] (may be large)`
 
 func runSwarmBrief(_ cli.Command, stdio proc.Stdio) int {
 	_, _ = fmt.Fprintln(stdio.Out, swarmBriefText)

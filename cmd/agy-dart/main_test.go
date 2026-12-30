@@ -81,7 +81,7 @@ func TestSwarmBriefUnder1KB(t *testing.T) {
 	if len(text) >= 1024 {
 		t.Fatalf("swarm-brief must be < 1024 bytes, got %d bytes:\n%s", len(text), text)
 	}
-	for _, want := range []string{"search", "slice", "edit", "check", "outline", "--json-b64", "--from-file", "--stdin", "--path", "--old", "--new"} {
+	for _, want := range []string{"search", "slice", "edit", "check", "outline <file>", "outline --map [dir]", "--json-b64", "--from-file", "--stdin", "--path", "--old", "--new"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("swarm-brief missing %q:\n%s", want, text)
 		}

@@ -21,7 +21,7 @@ func CallForCLI(ctx context.Context, d Deps, toolName string, rawArgs []byte, bu
 	if d.Workspace == nil {
 		d.Workspace = workspace.NewResolver(d.Config, nil)
 	}
-	call := mcp.Call{Args: rawArgs}
+	call := mcp.Call{Args: rawArgs, TextBudget: budget}
 	var (
 		reply  mcp.Reply
 		failed bool

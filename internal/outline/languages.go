@@ -698,11 +698,20 @@ func extractSQL(lines []string) []Symbol {
 	activeIdx := -1
 	lastCodeLine := 1
 
-	sliceBounded := func(s string, maxChars int) string {
+	// Only DDL headers contribute text to the outline. Keyword lookahead is byte-bounded.
+	sliceBounded := func(s string, maxBytes int) string { return s[:min(len(s), maxBytes)] }
+	headerLine := func(s string) string {
+		maxChars := maxSQLHeaderLineChars
 		if len(s) <= maxChars {
 			return s
 		}
-		return s[:maxChars]
+		for i := range s {
+			if maxChars == 0 {
+				return s[:i]
+			}
+			maxChars--
+		}
+		return s
 	}
 
 	for i, line := range lines {
@@ -807,10 +816,10 @@ func extractSQL(lines []string) []Symbol {
 			if atStmtStart || (!seenCode && parenDepth == 0 && beginDepth == 0) {
 				if matchesSQLKeywordAt(line, col, "CREATE") || matchesSQLKeywordAt(line, col, "ALTER") {
 					var win [4]string
-					win[0] = sliceBounded(line[col:], maxSQLHeaderLineChars)
+					win[0] = headerLine(line[col:])
 					for k := 1; k <= 3; k++ {
 						if i+k < len(lines) {
-							win[k] = sliceBounded(lines[i+k], maxSQLHeaderLineChars)
+							win[k] = headerLine(lines[i+k])
 						}
 					}
 					if k, n, ok := parseSQLDDLHeader(strings.Join(win[:], "\n")); ok {
@@ -1720,4 +1729,85 @@ type shellScanState struct {
 		delim    string
 		indented bool
 	}
+}
+
+// Ignore separators inside variable and function references. Do not expand them.
+func makeTargets(line string) []string {
+	if strings.HasPrefix(line, "\t") || !strings.Contains(line, ":") {
+		return nil
+	}
+	var names []string
+	start, depth := 0, 0
+	for i, ch := range line {
+		switch ch {
+		case '(', '{':
+			depth++
+		case ')', '}':
+			depth--
+		case ' ', '\t', ':', '=', '#':
+			if depth != 0 {
+				continue
+			}
+			if ch == '=' || ch == '#' {
+				return nil
+			}
+			name := line[start:i]
+			if ch == ':' {
+				name = strings.TrimSuffix(name, "&") // Grouped targets use &:
+			}
+			if name != "" {
+				names = append(names, name)
+			}
+			start = i + 1
+			if ch == ':' {
+				if len(names) == 0 || names[0] == ".PHONY" || strings.HasPrefix(strings.TrimLeft(line[start:], ":"), "=") {
+					return nil
+				}
+				if len(names) > 1 {
+					switch names[0] {
+					case "vpath", "include", "-include", "sinclude":
+						return nil
+					}
+				}
+				return names
+			}
+		}
+	}
+	return nil
+}
+
+func extractMakefile(lines []string) []Symbol {
+	// A continued prerequisite or recipe can span non-indented lines.
+	afterLine := func(i int) int {
+		for i+1 < len(lines) && strings.HasSuffix(lines[i], "\\") {
+			i++
+		}
+		return i + 1
+	}
+	var syms []Symbol
+	for i := 0; i < len(lines); {
+		start := i
+		i = afterLine(i)
+		header := strings.ReplaceAll(strings.Join(lines[start:i], "\n"), "\\\n", " ")
+		targets := makeTargets(header)
+		if len(targets) == 0 {
+			continue
+		}
+		end := i
+		for i < len(lines) {
+			line := lines[i]
+			if strings.HasPrefix(line, "\t") {
+				i = afterLine(i)
+				end = i
+			} else if s := strings.TrimSpace(line); s == "" || strings.HasPrefix(s, "#") {
+				i++
+			} else {
+				break
+			}
+		}
+		for _, name := range targets {
+			syms = append(syms, Symbol{Name: name, Kind: "target", StartLine: start + 1, EndLine: end})
+		}
+	}
+	return syms
 }

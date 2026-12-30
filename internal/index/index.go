@@ -16,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -82,17 +83,27 @@ type fileStatKey struct {
 	size    int64
 }
 
-type ignoreStatKey struct {
-	modTime    int64
-	size       int64
-	changeTime int64
+// FileStamp includes an opaque change time (zero when unavailable) to
+// detect edits that preserve both size and modification time.
+type FileStamp struct {
+	ModTime    int64
+	Size       int64
+	ChangeTime int64
 }
 
-func ignoreStatChanged(prev, cur ignoreStatKey) bool {
-	if prev.modTime != cur.modTime || prev.size != cur.size {
+func Stamp(path string, info fs.FileInfo) FileStamp {
+	return FileStamp{
+		ModTime:    info.ModTime().UnixNano(),
+		Size:       info.Size(),
+		ChangeTime: fileChangeTime(path, info),
+	}
+}
+
+func ignoreStatChanged(prev, cur FileStamp) bool {
+	if prev.ModTime != cur.ModTime || prev.Size != cur.Size {
 		return true
 	}
-	return prev.changeTime != 0 && cur.changeTime != 0 && prev.changeTime != cur.changeTime
+	return prev.ChangeTime != 0 && cur.ChangeTime != 0 && prev.ChangeTime != cur.ChangeTime
 }
 
 type Workspace struct {
@@ -105,7 +116,7 @@ type Workspace struct {
 	files             []FileRecord
 	byRel             map[string]int
 	skippedBinary     map[string]fileStatKey
-	ignoreFiles       map[string]ignoreStatKey
+	ignoreFiles       map[string]FileStamp
 	postings          map[uint32][]uint32
 	nonASCIIFids      []uint32
 	asciiFoldFids     []uint32
@@ -151,17 +162,13 @@ func NormalizeRoot(root pathutil.Abs) string {
 
 const gitInfoExcludeRel = ".git/info/exclude"
 
-func statGitInfoExclude(root string) (ignoreStatKey, bool) {
+func statGitInfoExclude(root string) (FileStamp, bool) {
 	abs := filepath.Join(root, ".git", "info", "exclude")
 	info, err := os.Stat(abs)
 	if err != nil || !info.Mode().IsRegular() {
-		return ignoreStatKey{}, false
+		return FileStamp{}, false
 	}
-	return ignoreStatKey{
-		modTime:    info.ModTime().UnixNano(),
-		size:       info.Size(),
-		changeTime: fileChangeTime(abs, info),
-	}, true
+	return Stamp(abs, info), true
 }
 
 func hasHiddenDirSegment(relPosix string) bool {
@@ -177,8 +184,8 @@ func hasHiddenDirSegment(relPosix string) bool {
 	return false
 }
 
-func collectIgnoreFiles(root string, matcher *ignore.Matcher) map[string]ignoreStatKey {
-	out := make(map[string]ignoreStatKey)
+func collectIgnoreFiles(root string, matcher *ignore.Matcher) map[string]FileStamp {
+	out := make(map[string]FileStamp)
 	if key, ok := statGitInfoExclude(root); ok {
 		out[gitInfoExcludeRel] = key
 	}
@@ -201,11 +208,7 @@ func collectIgnoreFiles(root string, matcher *ignore.Matcher) map[string]ignoreS
 		}
 		if ignore.IsIgnoreFile(base) {
 			if info, iErr := d.Info(); iErr == nil && info.Mode().IsRegular() {
-				out[relPosix] = ignoreStatKey{
-					modTime:    info.ModTime().UnixNano(),
-					size:       info.Size(),
-					changeTime: fileChangeTime(p, info),
-				}
+				out[relPosix] = Stamp(p, info)
 			}
 		}
 		return nil
@@ -223,7 +226,7 @@ func WalkWorkspaceFilesCtx(ctx context.Context, root pathutil.Abs, includeHidden
 	return res, err
 }
 
-func walkWorkspaceFilesCtxInternal(ctx context.Context, root pathutil.Abs, includeHidden bool, opts WalkOptions, collectIgnore bool) (WalkResult, map[string]ignoreStatKey, error) {
+func walkWorkspaceFilesCtxInternal(ctx context.Context, root pathutil.Abs, includeHidden bool, opts WalkOptions, collectIgnore bool) (WalkResult, map[string]FileStamp, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -246,9 +249,9 @@ func walkWorkspaceFilesCtxInternal(ctx context.Context, root pathutil.Abs, inclu
 	matcher := ignore.Load(rootStr, ignore.ProfileWalk)
 	matcher.SetIncludeHidden(includeHidden)
 
-	var ignoreFiles map[string]ignoreStatKey
+	var ignoreFiles map[string]FileStamp
 	if collectIgnore {
-		ignoreFiles = make(map[string]ignoreStatKey)
+		ignoreFiles = make(map[string]FileStamp)
 		if key, ok := statGitInfoExclude(rootStr); ok {
 			ignoreFiles[gitInfoExcludeRel] = key
 		}
@@ -295,11 +298,7 @@ func walkWorkspaceFilesCtxInternal(ctx context.Context, root pathutil.Abs, inclu
 		}
 		if collectIgnore && ignore.IsIgnoreFile(name) && !hasHiddenDirSegment(relPosix) {
 			if info, iErr := d.Info(); iErr == nil && info.Mode().IsRegular() {
-				ignoreFiles[relPosix] = ignoreStatKey{
-					modTime:    info.ModTime().UnixNano(),
-					size:       info.Size(),
-					changeTime: fileChangeTime(p, info),
-				}
+				ignoreFiles[relPosix] = Stamp(p, info)
 			}
 		}
 		if !includeHidden && strings.HasPrefix(name, ".") {
@@ -752,18 +751,38 @@ func (ws *Workspace) RecordHit() {
 	ws.mu.Unlock()
 }
 
-func (ws *Workspace) OrderDirty() bool {
-	ws.mu.RLock()
-	defer ws.mu.RUnlock()
-	return ws.orderDirty
+func (ws *Workspace) FilesSnapshot() []FileRecord {
+	files, _ := ws.CandidateFiles(nil, 0, "")
+	return files
 }
 
-func (ws *Workspace) FilesSnapshot() []FileRecord {
+// CandidateFiles snapshots sorted candidate IDs together with the file ordering state.
+// A nil list means a full scan. A rebuild can reassign IDs, so a stale list
+// cannot narrow the search, even if it was empty.
+func (ws *Workspace) CandidateFiles(ids []uint32, generation uint64, subPath string) ([]FileRecord, bool) {
 	ws.mu.RLock()
 	defer ws.mu.RUnlock()
-	out := make([]FileRecord, len(ws.files))
-	copy(out, ws.files)
-	return out
+	if generation != ws.generation {
+		ids = nil
+	}
+	if id, ok := ws.byRel[subPath]; ok && ws.files[id].Size >= 0 {
+		if ids != nil {
+			if _, found := slices.BinarySearch(ids, uint32(id)); !found {
+				return nil, false
+			}
+		}
+		return []FileRecord{ws.files[id]}, false
+	}
+	if ids == nil || len(ids) == len(ws.files) {
+		return slices.Clone(ws.files), ws.orderDirty
+	}
+	files := make([]FileRecord, 0, len(ids))
+	for _, id := range ids {
+		if uint(id) < uint(len(ws.files)) {
+			files = append(files, ws.files[id])
+		}
+	}
+	return files, ws.orderDirty
 }
 
 func (ws *Workspace) LookupByRel(relPosix string) (int, bool) {
@@ -899,6 +918,23 @@ func intersectSorted(a, b []uint32) []uint32 {
 	return out
 }
 
+// ReadFreshByRel selects the record under one lock, since a rebuild can
+// reassign file IDs. Disk access happens after the lock is released.
+func (ws *Workspace) ReadFreshByRel(relPosix string) (FileRecord, []byte, bool) {
+	if ws == nil {
+		return FileRecord{}, nil, false
+	}
+	ws.mu.RLock()
+	id, ok := ws.byRel[relPosix]
+	if !ok {
+		ws.mu.RUnlock()
+		return FileRecord{}, nil, false
+	}
+	rec := ws.files[id]
+	ws.mu.RUnlock()
+	return rec.ReadFreshContent()
+}
+
 func (ws *Workspace) ReadFreshContent(fid int) (FileRecord, []byte, bool) {
 	ws.mu.RLock()
 	if fid < 0 || fid >= len(ws.files) {
@@ -907,7 +943,11 @@ func (ws *Workspace) ReadFreshContent(fid int) (FileRecord, []byte, bool) {
 	}
 	rec := ws.files[fid]
 	ws.mu.RUnlock()
+	return rec.ReadFreshContent()
+}
 
+// ReadFreshContent verifies the file selected by this record, even if its index ID changed.
+func (rec FileRecord) ReadFreshContent() (FileRecord, []byte, bool) {
 	st, err := os.Stat(string(rec.AbsPath))
 	if err != nil || !st.Mode().IsRegular() || st.Size() > MaxFileBytes {
 		return rec, nil, false
@@ -1086,11 +1126,7 @@ func (ws *Workspace) collectFullWalkChanges() ([]pathutil.Abs, bool) {
 				info, iErr := d.Info()
 				if iErr == nil && info.Mode().IsRegular() {
 					absChild := joinAbsChild(task.absDir, base)
-					cur := ignoreStatKey{
-						modTime:    info.ModTime().UnixNano(),
-						size:       info.Size(),
-						changeTime: fileChangeTime(absChild, info),
-					}
+					cur := Stamp(absChild, info)
 					prev, existed := ignoreFiles[relPosix]
 					if !existed || ignoreStatChanged(prev, cur) {
 						ignoreChanged.Store(true)

@@ -709,12 +709,14 @@ func TestReadSlicesAndSearchNonUTF8Encoding(t *testing.T) {
 		"queries": []map[string]any{
 			{"type": "text", "pattern": "中文注释"},
 			{"type": "text", "pattern": "你好世界"},
+			{"type": "text", "pattern": "中文注释", "outputMode": "files_with_matches"},
+			{"type": "text", "pattern": "你好世界", "outputMode": "count"},
 		},
 	})
 	if isErr {
 		t.Fatalf("batch_search failed: %s", srchTxt)
 	}
-	if !strings.Contains(srchTxt, "u16.go [encoding: utf-16le, read-only]") || !strings.Contains(srchTxt, "gb.go [encoding: gb18030, read-only]") {
+	if strings.Count(srchTxt, "u16.go [encoding: utf-16le, read-only]") != 2 || strings.Count(srchTxt, "gb.go [encoding: gb18030, read-only]") != 2 {
 		t.Fatalf("expected encoding labels in batch_search:\n%s", srchTxt)
 	}
 }
@@ -763,7 +765,7 @@ func TestSmartSearchSymbolEnclosingAndRelated(t *testing.T) {
 			fmt.Fprintf(&bigGo, "\t_ = %d\n", i)
 		}
 	}
-	bigGo.WriteString("}\n")
+	bigGo.WriteString("}\n\nfunc 订单() {}\nfunc 订单总额() {}\n")
 	writeF("big.go", bigGo.String())
 
 	runGit := func(args ...string) {
@@ -786,11 +788,24 @@ func TestSmartSearchSymbolEnclosingAndRelated(t *testing.T) {
 		Cache:     fasttools.NewSearchCache(),
 	})
 
+	root, err := pathutil.ConfirmRoot(wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitTxt, isErr, _ := pc.callTool("batch_search", map[string]any{
+		"cwd": wsDir, "toolSummary": "List tracked files",
+		"queries": []map[string]any{{"type": "git", "pattern": "ls-files"}},
+	})
+	if isErr || !strings.Contains(gitTxt, "src/core.ts") || pool.Get(root.Real()) != nil {
+		t.Fatalf("git-only search should list files without building the code index: %s", gitTxt)
+	}
+
 	symTxt, isErr, wireN := pc.callTool("batch_search", map[string]any{
 		"cwd":         wsDir,
 		"toolSummary": "Symbol search computeScore",
 		"queries": []map[string]any{
 			{"type": "symbol", "pattern": "computeScore", "maxResults": 3},
+			{"type": "symbol", "pattern": "订单"},
 		},
 	})
 	if isErr || wireN > utf8cap.MaxWireBytes {
@@ -803,6 +818,9 @@ func TestSmartSearchSymbolEnclosingAndRelated(t *testing.T) {
 	}
 	if !strings.Contains(symTxt, "export function computeScore") {
 		t.Fatalf("expected definition line in symbol output:\n%s", symTxt)
+	}
+	if !strings.Contains(symTxt, "func 订单()") || strings.Contains(symTxt, "订单总额") {
+		t.Fatalf("expected only the complete identifier 订单:\n%s", symTxt)
 	}
 
 	encTxt, isErr, wireN := pc.callTool("batch_search", map[string]any{
@@ -823,17 +841,20 @@ func TestSmartSearchSymbolEnclosingAndRelated(t *testing.T) {
 		t.Fatalf("expected bounded >40-line Go enclosing block with ellipsis, got:\n%s", encTxt)
 	}
 
+	writeF("big.go", strings.Replace(bigGo.String(), "BigBlock", "NewBlock", 1))
 	relTxt, isErr, wireN := pc.callTool("batch_search", map[string]any{
 		"cwd":         wsDir,
 		"toolSummary": "Related files for core.ts",
 		"queries": []map[string]any{
 			{"type": "related", "pattern": "src/core.ts"},
+			{"type": "text", "pattern": "computeScoreFallback", "enclosing": true},
 		},
 	})
 	if isErr || wireN > utf8cap.MaxWireBytes {
 		t.Fatalf("related search failed (isErr=%v wire=%d): %s", isErr, wireN, relTxt)
 	}
 	for _, want := range []string{
+		"[function NewBlock L3-L54]",
 		"Imports:\n  src/dep.ts",
 		"Imported by:",
 		"src/consumer.ts",
@@ -850,7 +871,8 @@ func TestSmartSearchSymbolEnclosingAndRelated(t *testing.T) {
 	for i := 0; i < 210; i++ {
 		fmt.Fprintf(&manyUsages, "call(orphanSym_%d, orphanSym)\n", i)
 	}
-	writeF("src/many_usages.ts", manyUsages.String())
+	writeF("src/many_usages.ts", "function wrapper() {\n"+manyUsages.String()+"}\n")
+	writeF("src/late.ts", strings.Repeat("call(lateSym);\n", 65)+"export function lateSym() {}\n")
 	if _, err := pool.GetOrBuild(pathutil.Abs(wsDir)); err == nil {
 		_ = pool.Invalidate(pathutil.Abs(wsDir), nil)
 	}
@@ -859,14 +881,20 @@ func TestSmartSearchSymbolEnclosingAndRelated(t *testing.T) {
 		"toolSummary": "Symbol 200-match cap and count mode",
 		"queries": []map[string]any{
 			{"type": "symbol", "pattern": "orphanSym", "maxResults": 5},
+			{"type": "symbol", "pattern": "orphanSym", "path": "src/many_usages.ts", "maxResults": 5, "enclosing": true},
+			{"type": "symbol", "pattern": "lateSym", "path": "src/late.ts", "maxResults": 1, "enclosing": true},
 			{"type": "symbol", "pattern": "computeScore", "outputMode": "count"},
 		},
 	})
 	if isErr {
 		t.Fatalf("symbol cap/count search failed: %s", capTxt)
 	}
-	if !strings.Contains(capTxt, "200-match cap reached with 0 definitions found") || !strings.Contains(capTxt, "src/core.ts: 2 matching lines") {
-		t.Fatalf("expected 200-match cap note and count summary, got:\n%s", capTxt)
+	if strings.Count(capTxt, "200-match cap reached with 0 definitions found") != 1 ||
+		!strings.Contains(capTxt, "truncated at 200 matches") ||
+		!strings.Contains(capTxt, "0 definitions in 50 checked matches") ||
+		!strings.Contains(capTxt, "export function lateSym()") ||
+		!strings.Contains(capTxt, "src/core.ts: 2 matching lines") {
+		t.Fatalf("expected actual scan limits, the late definition and count summary, got:\n%s", capTxt)
 	}
 
 	t.Setenv("AGY_DART_SENSITIVE_FILE_GUARD", "deny")

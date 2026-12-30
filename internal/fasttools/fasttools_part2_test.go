@@ -429,9 +429,11 @@ func TestBatchSearchAndReadSlicesRedactANSISecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var returned []int
 	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
-		Workspace: workspace.NewResolver(nil, nil),
-		Cache:     fasttools.NewSearchCache(),
+		Workspace:     workspace.NewResolver(nil, nil),
+		Cache:         fasttools.NewSearchCache(),
+		RecordEventFn: func(ev store.Event) { returned = append(returned, ev.ReturnedBytes) },
 	})
 
 	searchTxt, isErr, _ := pc.callTool("batch_search", map[string]any{
@@ -473,6 +475,9 @@ func TestBatchSearchAndReadSlicesRedactANSISecrets(t *testing.T) {
 	})
 	if isErr {
 		t.Fatalf("read_slices failed: %s", sliceTxt)
+	}
+	if len(returned) != 2 || returned[0] != len(searchTxt) || returned[1] != len(sliceTxt) {
+		t.Errorf("recorded bytes %v, delivered [%d %d]", returned, len(searchTxt), len(sliceTxt))
 	}
 	for _, want := range []string{
 		"\x1b[32mOK_LABEL\x1b[0m",

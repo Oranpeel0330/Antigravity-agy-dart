@@ -2,6 +2,7 @@ package fasttools
 
 import (
 	"agy-dart/internal/lazyre"
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -21,12 +22,12 @@ import (
 	"agy-dart/internal/proc"
 	"agy-dart/internal/search"
 	"agy-dart/internal/security"
+	"agy-dart/internal/slice"
 	"agy-dart/internal/utf8cap"
 )
 
 const (
 	symbolScanCap        = 200
-	symbolCapNoDefsNote  = "[note: 200-match cap reached with 0 definitions found — narrow path/glob to locate definitions]"
 	maxEnclosingFiles    = 20
 	maxEnclosingLines    = 40
 	maxEnclosingFileSize = 2 << 20
@@ -79,53 +80,56 @@ func isCommentLine(trimmed string) bool {
 		strings.HasPrefix(trimmed, "#")
 }
 
-func newSymbolClassifier(symbol string, caseSensitive bool) func(relPath, lineText string) symbolBucket {
+// Query patterns are shared across files. Path checks are shared across lines.
+type symbolClassifier func(relPath string) func(lineText string) symbolBucket
+
+func newSymbolClassifier(symbol string, caseSensitive bool) symbolClassifier {
 	flag := ""
 	if !caseSensitive {
 		flag = "(?i)"
 	}
-	s := search.BuildSymbolRegexPattern(symbol)
+	s := regexp.QuoteMeta(symbol)
 	mod := `(?:public|private|protected|internal|static|final|abstract|sealed|partial|readonly|virtual|override|async|synchronized|inline|constexpr|explicit|extern|friend|get|set)`
 
-	impExpRE := regexp.MustCompile(flag + `^(?:import\b|export\s+(?:type\s+)?\{|export\s+\*|export\s+default\s+` + s + `(?:[^A-Za-z0-9_$]|$)|from\s+\S+\s+import\b|(?:pub(?:\([^)]*\))?\s+)?use\s+|(?:module\.)?exports(?:\.[A-Za-z0-9_$]+)?\s*=)|\brequire\s*\(`)
-	defPatterns := []string{
-		`^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\s*\*?|class|interface|type|(?:const\s+)?enum|namespace)\s+` + s + `(?:\s|[<(={:;]|$)`,
-		`^(?:export\s+)?(?:declare\s+)?(?:const|let|var)\s+` + s + `\s*(?::[^=]+)?=(?:[^=]|$)`,
-		`^(?:` + mod + `\s+)+\*?` + s + `\s*(?:<[^>]*>)?\s*\(`,
-		`^(?:(?:async\s+)?def\s+` + s + `\s*\(|class\s+` + s + `\s*(?:\(|:))`,
-		`^(?:func\s+(?:\([^)]*\)\s*)?` + s + `\s*(?:\[[^\]]*\])?\s*\(|type\s+` + s + `(?:\s|\[|$))`,
-		`^(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern(?:\s+"[^"]*")?\s+)?(?:fn|struct|enum|trait|type|mod|macro_rules!)\s+` + s + `(?:\s|[<({:;!]|$)`,
-		`^(?:(?:` + mod + `|template\s*<[^>]*>)\s+)*(?:class|interface|struct|enum|record)\s+` + s + `(?:\s|[<:{;]|$)`,
-		`^` + mod + `\s+[A-Za-z0-9_:<>,\s*&\[\]?~]+\s+(?:[A-Za-z_][A-Za-z0-9_:]*::)?` + s + `\s*(?:<[^>]*>)?\s*\(`,
+	impExpRE := lazyre.New(flag + `^(?:import\b|export\s+(?:type\s+)?\{|export\s+\*|export\s+default\s+` + s + `(?:[^A-Za-z0-9_$]|$)|from\s+\S+\s+import\b|(?:pub(?:\([^)]*\))?\s+)?use\s+|(?:module\.)?exports(?:\.[A-Za-z0-9_$]+)?\s*=)|\brequire\s*\(`)
+	defREs := []*lazyre.Regexp{
+		lazyre.New(flag + `^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\s*\*?|class|interface|type|(?:const\s+)?enum|namespace)\s+` + s + `(?:\s|[<(={:;]|$)`),
+		lazyre.New(flag + `^(?:export\s+)?(?:declare\s+)?(?:const|let|var)\s+` + s + `\s*(?::[^=]+)?=(?:[^=]|$)`),
+		lazyre.New(flag + `^(?:` + mod + `\s+)+\*?` + s + `\s*(?:<[^>]*>)?\s*\(`),
+		lazyre.New(flag + `^(?:(?:async\s+)?def\s+` + s + `\s*\(|class\s+` + s + `\s*(?:\(|:))`),
+		lazyre.New(flag + `^(?:func\s+(?:\([^)]*\)\s*)?` + s + `\s*(?:\[[^\]]*\])?\s*\(|type\s+` + s + `(?:\s|\[|$))`),
+		lazyre.New(flag + `^(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern(?:\s+"[^"]*")?\s+)?(?:fn|struct|enum|trait|type|mod|macro_rules!)\s+` + s + `(?:\s|[<({:;!]|$)`),
+		lazyre.New(flag + `^(?:(?:` + mod + `|template\s*<[^>]*>)\s+)*(?:class|interface|struct|enum|record)\s+` + s + `(?:\s|[<:{;]|$)`),
+		lazyre.New(flag + `^` + mod + `\s+[A-Za-z0-9_:<>,\s*&\[\]?~]+\s+(?:[A-Za-z_][A-Za-z0-9_:]*::)?` + s + `\s*(?:<[^>]*>)?\s*\(`),
 	}
-	defREs := make([]*regexp.Regexp, 0, len(defPatterns))
-	for _, p := range defPatterns {
-		defREs = append(defREs, regexp.MustCompile(flag+p))
-	}
-	bareMethodRE := regexp.MustCompile(flag + `^\*?` + s + `\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::[^{;]+)?\s*\{`)
-	cMethodRE := regexp.MustCompile(flag + `^[A-Za-z_~][A-Za-z0-9_:<>,\s*&\[\]?]*\s+(?:[A-Za-z_][A-Za-z0-9_:]*::)?` + s + `\s*(?:<[^>]*>)?\s*\(`)
+	bareMethodRE := lazyre.New(flag + `^\*?` + s + `\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::[^{;]+)?\s*\{`)
+	cMethodRE := lazyre.New(flag + `^[A-Za-z_~][A-Za-z0-9_:<>,\s*&\[\]?]*\s+(?:[A-Za-z_][A-Za-z0-9_:]*::)?` + s + `\s*(?:<[^>]*>)?\s*\(`)
 	isCtrl := ctrlKeywords[strings.ToLower(symbol)]
 
-	return func(relPath, lineText string) symbolBucket {
-		t := strings.TrimSpace(lineText)
-		if t == "" || isCommentLine(t) || testPathRE.MatchString(relPath) {
-			return bucketTestsComments
-		}
-		if impExpRE.MatchString(t) {
-			return bucketExportsImports
-		}
-		for _, re := range defREs {
-			if re.MatchString(t) {
+	return func(relPath string) func(string) symbolBucket {
+		isTest := testPathRE.MatchString(relPath)
+		cLike := cLikeExts[strings.ToLower(path.Ext(relPath))]
+		return func(lineText string) symbolBucket {
+			t := strings.TrimSpace(lineText)
+			if t == "" || isCommentLine(t) || isTest {
+				return bucketTestsComments
+			}
+			if impExpRE.MatchString(t) {
+				return bucketExportsImports
+			}
+			for _, re := range defREs {
+				if re.MatchString(t) {
+					return bucketDefinitions
+				}
+			}
+			if !isCtrl && bareMethodRE.MatchString(t) {
 				return bucketDefinitions
 			}
+			if cLike && !stmtKWRE.MatchString(t) && cMethodRE.MatchString(t) {
+				return bucketDefinitions
+			}
+			return bucketUsages
 		}
-		if !isCtrl && bareMethodRE.MatchString(t) {
-			return bucketDefinitions
-		}
-		if cLikeExts[strings.ToLower(path.Ext(relPath))] && !stmtKWRE.MatchString(t) && cMethodRE.MatchString(t) {
-			return bucketDefinitions
-		}
-		return bucketUsages
 	}
 }
 
@@ -172,7 +176,7 @@ func shrinkSmartLine(prefix, text string, maxB int) (string, bool) {
 }
 
 func capBucketedItems(items []smartRenderItem, maxHits int, unit string) ([]smartRenderItem, int, int) {
-	kept := make([]smartRenderItem, 0, len(items))
+	kept := make([]smartRenderItem, 0, min(len(items), maxHits))
 	keptHits := 0
 	omNonTest := 0
 	omTest := 0
@@ -199,15 +203,17 @@ func createBudgetedSmartRenderer(
 	baseOmNonTest int,
 	baseOmTest int,
 	scanTruncated bool,
-	leadNote string,
+	matchesChecked int,
 	extraFooterNote string,
 ) renderedSmartSection {
-	if len(items) == 0 {
-		msg := "(no matches)"
-		if scanTruncated {
-			msg = "(no matches before scan budget reached — narrow 'path' or 'glob')"
+	// Symbol buckets put definitions first, before the display limit is applied.
+	leadNote := ""
+	if bucketed && items[0].bucket != bucketDefinitions {
+		if matchesChecked >= symbolScanCap {
+			leadNote = fmt.Sprintf("[note: %d-match cap reached with 0 definitions found — narrow path/glob to locate definitions]", symbolScanCap)
+		} else if scanTruncated {
+			leadNote = fmt.Sprintf("[note: 0 definitions in %d checked matches — set path to a single file]", matchesChecked)
 		}
-		return renderedSmartSection{text: header + "\n" + msg}
 	}
 
 	makeFooter := func(omNonTest, omTest, shown int) string {
@@ -245,7 +251,7 @@ func createBudgetedSmartRenderer(
 			parts = append(parts, fmt.Sprintf("+%d%s hits in tests/comments", omTest, testPlus))
 		}
 		if omNonTest == 0 && omTest == 0 && scanTruncated {
-			parts = append(parts, fmt.Sprintf("truncated at %d matches", shown))
+			parts = append(parts, fmt.Sprintf("truncated at %d matches", matchesChecked))
 		}
 		if extraFooterNote != "" {
 			parts = append(parts, extraFooterNote)
@@ -403,21 +409,12 @@ func formatSnippetLine(text string) string {
 }
 
 func buildSymbolSection(header string, res search.Result, symbol string, caseSensitive bool, maxResults int) renderedSmartSection {
-	classify := newSymbolClassifier(symbol, caseSensitive)
-	buckets := map[symbolBucket][]smartRenderItem{
-		bucketDefinitions:    nil,
-		bucketExportsImports: nil,
-		bucketUsages:         nil,
-		bucketTestsComments:  nil,
-	}
-	rawMatches := 0
+	classifier := newSymbolClassifier(symbol, caseSensitive)
+	buckets := make(map[symbolBucket][]smartRenderItem)
 	for _, fm := range res.Files {
+		classify := classifier(fm.File)
 		for _, lm := range fm.Lines {
-			if !lm.IsMatch {
-				continue
-			}
-			rawMatches++
-			b := classify(fm.File, lm.Text)
+			b := classify(lm.Text)
 			prefix := fmt.Sprintf("  %d: ", lm.LineNumber)
 			buckets[b] = append(buckets[b], smartRenderItem{
 				bucket:       b,
@@ -430,32 +427,33 @@ func buildSymbolSection(header string, res search.Result, symbol string, caseSen
 			})
 		}
 	}
-	ordered := make([]smartRenderItem, 0, rawMatches)
+	ordered := make([]smartRenderItem, 0, res.TotalMatches)
 	for _, b := range symbolBucketOrder {
 		ordered = append(ordered, buckets[b]...)
 	}
 	kept, omNonTest, omTest := capBucketedItems(ordered, maxResults, "hits")
-	leadNote := ""
-	if len(buckets[bucketDefinitions]) == 0 && rawMatches > 0 && (rawMatches >= symbolScanCap || res.Truncated) {
-		leadNote = symbolCapNoDefsNote
-	}
-	return createBudgetedSmartRenderer(header, kept, true, "hits", omNonTest, omTest, res.Truncated, leadNote, "")
+	return createBudgetedSmartRenderer(header, kept, true, "hits", omNonTest, omTest, res.Truncated, res.TotalMatches, "")
 }
 
-func findInnermostSymbol(flat []outline.FlatSymbol, ln int) *outline.FlatSymbol {
-	var best *outline.FlatSymbol
-	bestSpan := int(^uint(0) >> 1)
-	for i := range flat {
-		s := &flat[i]
-		if s.StartLine > ln || ln > s.EndLine {
-			continue
-		}
-		span := s.EndLine - s.StartLine
-		if best == nil || span < bestSpan || (span == bestSpan && (s.Depth > best.Depth || (s.Depth == best.Depth && s.StartLine > best.StartLine))) {
-			best = s
-			bestSpan = span
+func findInnermostSymbol(syms []outline.Symbol, ln int) *outline.Symbol {
+	var best *outline.Symbol
+	var bestSpan, bestDepth int
+	var visit func([]outline.Symbol, int)
+	visit = func(list []outline.Symbol, depth int) {
+		for i := range list {
+			s := &list[i]
+			if s.StartLine <= ln && ln <= s.EndLine {
+				span := s.EndLine - s.StartLine
+				if best == nil || span < bestSpan || (span == bestSpan && (depth > bestDepth || (depth == bestDepth && s.StartLine > best.StartLine))) {
+					best, bestSpan, bestDepth = s, span, depth
+				}
+			}
+			if len(s.Children) > 0 {
+				visit(s.Children, depth+1)
+			}
 		}
 	}
+	visit(syms, 1)
 	return best
 }
 
@@ -474,7 +472,7 @@ func fmtCodeLine(lines []string, ln int, hit bool) string {
 	return fmt.Sprintf("%s %d: %s", mark, ln, raw)
 }
 
-func renderEnclosingBlock(sym *outline.FlatSymbol, hits []int, lines []string, fallback string) (body, compactBody, lastHitLine string) {
+func renderEnclosingBlock(sym *outline.Symbol, hits []int, lines []string, fallback string) (body, compactBody, lastHitLine string) {
 	hitSet := make(map[int]bool, len(hits))
 	sorted := make([]int, 0, len(hits))
 	for _, h := range hits {
@@ -602,71 +600,48 @@ func buildEnclosingSection(
 	root pathutil.ConfirmedRoot,
 	ws *index.Workspace,
 	res search.Result,
-	symbolMode *struct {
-		symbol        string
-		caseSensitive bool
-		maxResults    int
-	},
+	q search.Query,
 ) renderedSmartSection {
-	var classify func(string, string) symbolBucket
-	if symbolMode != nil {
-		classify = newSymbolClassifier(symbolMode.symbol, symbolMode.caseSensitive)
+	var classifier symbolClassifier
+	if q.Kind == search.KindSymbol {
+		classifier = newSymbolClassifier(strings.TrimSpace(q.Pattern), q.CaseSensitive)
 	}
 
 	type fileRank struct {
 		file     string
 		encoding string
 		bestRank int
-		order    int
 	}
-	var uniqueFiles []fileRank
+	rankFiles := classifier != nil && len(res.Files) > maxEnclosingFiles
+	uniqueFiles := make([]fileRank, 0, len(res.Files))
 	seenFiles := make(map[string]bool)
 	for _, fm := range res.Files {
 		if seenFiles[fm.File] {
 			continue
 		}
-		hasMatch := false
 		bestR := len(symbolBucketOrder)
-		for _, lm := range fm.Lines {
-			if !lm.IsMatch {
-				continue
+		if rankFiles {
+			classify := classifier(fm.File)
+			for _, lm := range fm.Lines {
+				bestR = min(bestR, bucketRank(classify(lm.Text)))
 			}
-			hasMatch = true
-			if classify != nil {
-				r := bucketRank(classify(fm.File, lm.Text))
-				if r < bestR {
-					bestR = r
-				}
-			}
-		}
-		if !hasMatch {
-			continue
 		}
 		seenFiles[fm.File] = true
 		uniqueFiles = append(uniqueFiles, fileRank{
 			file:     fm.File,
 			encoding: fm.Encoding,
 			bestRank: bestR,
-			order:    len(uniqueFiles),
 		})
 	}
-	if classify != nil {
-		sort.Slice(uniqueFiles, func(i, j int) bool {
-			if uniqueFiles[i].bestRank != uniqueFiles[j].bestRank {
-				return uniqueFiles[i].bestRank < uniqueFiles[j].bestRank
-			}
-			return uniqueFiles[i].order < uniqueFiles[j].order
-		})
+	if rankFiles {
+		sort.SliceStable(uniqueFiles, func(i, j int) bool { return uniqueFiles[i].bestRank < uniqueFiles[j].bestRank })
 	}
-	cappedFiles := false
-	if len(uniqueFiles) > maxEnclosingFiles {
-		uniqueFiles = uniqueFiles[:maxEnclosingFiles]
-		cappedFiles = true
-	}
+	totalMatchedFiles := len(uniqueFiles)
+	uniqueFiles = uniqueFiles[:min(totalMatchedFiles, maxEnclosingFiles)]
 
 	type parsedFile struct {
 		lines    []string
-		symbols  []outline.FlatSymbol
+		symbols  []outline.Symbol
 		encoding string
 	}
 	fileData := make(map[string]parsedFile, len(uniqueFiles))
@@ -677,23 +652,19 @@ func buildEnclosingSection(
 	}
 	close(jobs)
 
-	workers := min(maxEnclosingWorkers, len(uniqueFiles))
 	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range min(maxEnclosingWorkers, len(uniqueFiles)) {
+		wg.Go(func() {
 			for fr := range jobs {
 				var data []byte
-				enc := fr.encoding
-				if ws != nil {
-					if fid, ok := ws.LookupByRel(fr.file); ok {
-						if rec, fresh, freshOk := ws.ReadFreshContent(fid); freshOk {
-							data = fresh
-							if rec.Encoding != "" && rec.Encoding != "utf-8" {
-								enc = rec.Encoding
-							}
-						}
+				var key, enc string
+				stamp := outlineStamp{name: filepath.Base(fr.file)}
+				if rec, fresh, ok := ws.ReadFreshByRel(fr.file); ok {
+					data, enc = fresh, rec.Encoding
+					// On disk fallback the index record still has the old stamp.
+					if bytes.Equal(fresh, rec.Content) {
+						key = normalizeCacheKey(string(rec.AbsPath))
+						stamp.FileStamp = index.FileStamp{Size: rec.Size, ModTime: rec.ModTime, ChangeTime: rec.ChangeTime}
 					}
 				}
 				if data == nil {
@@ -705,26 +676,35 @@ func buildEnclosingSection(
 					if stErr != nil || !st.Mode().IsRegular() || st.Size() > maxEnclosingFileSize {
 						continue
 					}
-					raw, rErr := os.ReadFile(string(sp.Real()))
-					if rErr != nil {
+					key = normalizeCacheKey(string(sp.Real()))
+					stamp.FileStamp = index.Stamp(string(sp.Real()), st)
+					data, enc, sErr = loadOutlineSourceText(nil, sp)
+					if sErr != nil {
 						continue
-					}
-					dec, decErr := utf8cap.DecodeText(raw)
-					if decErr != nil {
-						continue
-					}
-					data = dec.Data
-					if dec.Encoding != "utf-8" {
-						enc = dec.Encoding
 					}
 				}
-				lines := splitLinesSlice(string(data))
-				syms := outline.Flatten(outline.Symbols(fr.file, data, 0))
+				lines := slice.SplitLines(string(data))
+				var syms []outline.Symbol
+				var hit *cachedOutline
+				if key != "" {
+					hit = outlineL1.get(key, stamp)
+				}
+				if hit != nil {
+					syms = hit.symbols
+				} else {
+					syms = outline.Symbols(fr.file, data, 0)
+					if key != "" {
+						putOutlineL1(key, stamp, len(lines), enc, syms)
+					}
+				}
+				if enc == "utf-8" {
+					enc = fr.encoding
+				}
 				fdMu.Lock()
 				fileData[fr.file] = parsedFile{lines: lines, symbols: syms, encoding: enc}
 				fdMu.Unlock()
 			}
-		}()
+		})
 	}
 	wg.Wait()
 
@@ -737,24 +717,22 @@ func buildEnclosingSection(
 	type blockAgg struct {
 		file     string
 		encoding string
-		sym      *outline.FlatSymbol
+		sym      *outline.Symbol
 		hits     []int
 		fallback string
 		bucket   symbolBucket
 	}
 	var orderKeys []blockKey
 	dedup := make(map[blockKey]*blockAgg)
-	rawMatches := 0
-	defMatches := 0
 
 	for _, fm := range res.Files {
 		fd, hasFD := fileData[fm.File]
+		var classify func(string) symbolBucket
+		if classifier != nil {
+			classify = classifier(fm.File)
+		}
 		for _, lm := range fm.Lines {
-			if !lm.IsMatch {
-				continue
-			}
-			rawMatches++
-			var sym *outline.FlatSymbol
+			var sym *outline.Symbol
 			if hasFD {
 				sym = findInnermostSymbol(fd.symbols, lm.LineNumber)
 			}
@@ -766,10 +744,7 @@ func buildEnclosingSection(
 			}
 			var b symbolBucket
 			if classify != nil {
-				b = classify(fm.File, lm.Text)
-				if b == bucketDefinitions {
-					defMatches++
-				}
+				b = classify(lm.Text)
 			}
 			if ex, ok := dedup[key]; ok {
 				ex.hits = append(ex.hits, lm.LineNumber)
@@ -814,35 +789,18 @@ func buildEnclosingSection(
 	}
 
 	omNonTest, omTest := 0, 0
-	if symbolMode != nil {
+	if classifier != nil {
 		sort.SliceStable(items, func(i, j int) bool {
 			return bucketRank(items[i].bucket) < bucketRank(items[j].bucket)
 		})
-		items, omNonTest, omTest = capBucketedItems(items, symbolMode.maxResults, "blocks")
+		items, omNonTest, omTest = capBucketedItems(items, q.MaxResults, "blocks")
 	}
 
-	leadNote := ""
-	if symbolMode != nil && defMatches == 0 && rawMatches > 0 && (rawMatches >= symbolScanCap || res.Truncated) {
-		leadNote = symbolCapNoDefsNote
-	}
 	extraNote := ""
-	if cappedFiles {
-		totalMatchedFiles := 0
-		seenAll := make(map[string]bool)
-		for _, fm := range res.Files {
-			if !seenAll[fm.File] {
-				for _, lm := range fm.Lines {
-					if lm.IsMatch {
-						seenAll[fm.File] = true
-						totalMatchedFiles++
-						break
-					}
-				}
-			}
-		}
+	if totalMatchedFiles > len(uniqueFiles) {
 		extraNote = fmt.Sprintf("enclosing expanded for %d of %d matched files", len(uniqueFiles), totalMatchedFiles)
 	}
-	return createBudgetedSmartRenderer(header, items, symbolMode != nil, "blocks", omNonTest, omTest, res.Truncated, leadNote, extraNote)
+	return createBudgetedSmartRenderer(header, items, classifier != nil, "blocks", omNonTest, omTest, res.Truncated, res.TotalMatches, extraNote)
 }
 
 // --- Related files discovery (type: "related") ---

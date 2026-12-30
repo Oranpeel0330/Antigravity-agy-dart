@@ -101,61 +101,56 @@ func scrubTailSeam(raw string) string {
 	return out
 }
 
-func combineCheckInlineOutput(o sandbox.Output) string {
-	var outNorm string
-	if o.StdoutTail != "" || (o.Truncated && o.StderrTail == "") {
-		outNorm = scrubHeadSeam(o.Stdout)
-	} else {
-		outNorm = strings.TrimRight(strings.ReplaceAll(o.Stdout, "\r\n", "\n"), "\n")
-	}
-	var errNorm string
-	if o.StderrTail != "" || (o.Truncated && o.StdoutTail == "") {
-		errNorm = scrubHeadSeam(o.Stderr)
-	} else {
-		errNorm = strings.TrimRight(strings.ReplaceAll(o.Stderr, "\r\n", "\n"), "\n")
-	}
-	if outNorm == "" {
-		return errNorm
-	}
-	if errNorm == "" {
-		return outNorm
-	}
-	return outNorm + "\n" + errNorm
-}
-
-func combineStreamWithSeam(head, tail string, truncatedNoTail bool) string {
-	if tail != "" {
-		h := scrubHeadSeam(head)
-		t := scrubTailSeam(tail)
-		switch {
-		case h != "" && t != "":
-			return h + "\n... [middle omitted] ...\n" + t
-		case h != "":
-			return h + "\n... [middle omitted] ..."
-		case t != "":
-			return "... [middle omitted] ...\n" + t
-		default:
-			return ""
+// Prepare the displayed text and recoverable output together. Only a captured
+// tail can make the archive differ from the inline text.
+func prepareCheckOutput(out sandbox.Output, spawnMsg string) (inline, archive string, partial bool, rawBytes int) {
+	clean := func(s string) string {
+		if spawnMsg != "" {
+			if strings.TrimSpace(s) == "" {
+				s = spawnMsg
+			} else {
+				s = spawnMsg + "\n" + s
+			}
 		}
+		return sanitizeCheckText(s)
 	}
-	if truncatedNoTail {
-		return scrubHeadSeam(head)
+	hasTail := out.StdoutTail != "" || out.StderrTail != ""
+	// With no captured tail, truncation can affect either stream.
+	head := func(s, tail string) string {
+		if tail != "" || (out.Truncated && !hasTail) {
+			return scrubHeadSeam(s)
+		}
+		return strings.TrimRight(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
 	}
-	return strings.TrimRight(strings.ReplaceAll(head, "\r\n", "\n"), "\n")
+	stdout, stderr := head(out.Stdout, out.StdoutTail), head(out.Stderr, out.StderrTail)
+	raw := joinCheckText(stdout, stderr)
+	inline = clean(raw)
+	archive = inline
+	if hasTail {
+		archive = clean(joinCheckText(withCheckTail(stdout, out.StdoutTail), withCheckTail(stderr, out.StderrTail)))
+	}
+	return inline, archive, out.Truncated || hasTail, len(raw)
 }
 
-func combineCheckFullOutput(o sandbox.Output) (string, bool) {
-	partial := o.Truncated || o.StdoutTail != "" || o.StderrTail != ""
-	truncNoTail := o.Truncated && o.StdoutTail == "" && o.StderrTail == ""
-	outFull := combineStreamWithSeam(o.Stdout, o.StdoutTail, truncNoTail)
-	errFull := combineStreamWithSeam(o.Stderr, o.StderrTail, truncNoTail)
-	if outFull == "" {
-		return errFull, partial
+func joinCheckText(a, b string) string {
+	if a == "" {
+		return b
 	}
-	if errFull == "" {
-		return outFull, partial
+	if b == "" {
+		return a
 	}
-	return outFull + "\n" + errFull, partial
+	return a + "\n" + b
+}
+
+func withCheckTail(head, tail string) string {
+	if tail == "" {
+		return head
+	}
+	tail = scrubTailSeam(tail)
+	if head == "" && tail == "" {
+		return ""
+	}
+	return joinCheckText(head, joinCheckText("... [middle omitted] ...", tail))
 }
 
 const overflowArchiveReserve = 128
@@ -239,10 +234,11 @@ func storeOverflowContentWithDB(
 	if err != nil || ref.SourceID == "" {
 		return "", false
 	}
+	status := "full output archived"
 	if partialCapture {
-		return fmt.Sprintf("\n... [captured output archived (middle omitted): ctx_search(sourceId: %q)]", ref.SourceID), true
+		status = "captured output archived (middle omitted)"
 	}
-	return fmt.Sprintf("\n... [full output archived: ctx_search(sourceId: %q)]", ref.SourceID), true
+	return fmt.Sprintf("\n... [%s: ctx_search(sourceId: %q) with ord: 0 or queries]", status, ref.SourceID), true
 }
 
 func appendArchiveFooterWithinBudget(text, footer string, limit int) string {

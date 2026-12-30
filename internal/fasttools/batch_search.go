@@ -3,9 +3,9 @@ package fasttools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -124,7 +124,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	if confirmed {
 		cfg = d.currentConfigFor(string(root.Logical()))
 	}
-	maxChars := clampIntPtr(args.MaxChars, 8500, 500, defaultInlineCap)
+	maxChars := sectionLimit(clampIntPtr(args.MaxChars, 8500, 500, defaultInlineCap), c.TextBudget)
 	denySensitive := denySensitiveFor(cfg)
 	sessID := d.sessionID(c, root)
 
@@ -141,11 +141,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			bypassCache = true
 		}
 		if len(summaryParts) < 3 {
-			pat := q.Pattern
-			if len(pat) > 32 {
-				pat = pat[:32]
-			}
-			summaryParts = append(summaryParts, t+":"+pat)
+			summaryParts = append(summaryParts, t+":"+utf8cap.Truncate(q.Pattern, 32))
 		}
 	}
 	typesList := make([]string, 0, len(typeSet))
@@ -153,12 +149,19 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		typesList = append(typesList, t)
 	}
 	sort.Strings(typesList)
-	queryTypesKey := strings.Join(typesList, ",")
-	queryPathSummary := utf8cap.Truncate(strings.Join(summaryParts, ", "), 120)
+	event := store.Event{
+		SessionID: sessID,
+		Worktree:  string(root.Real()),
+		Kind:      "fast_search",
+		Tool:      "batch_search",
+		Key:       strings.Join(typesList, ","),
+		Path:      utf8cap.Truncate(strings.Join(summaryParts, ", "), 120),
+	}
 
 	var ws *index.Workspace
 	var poolRev uint64
-	if d.Pool != nil {
+	gitOnly := len(typesList) == 1 && typesList[0] == "git"
+	if d.Pool != nil && !gitOnly {
 		ws = d.Pool.Get(root.Real())
 		if ws == nil {
 			poolRev = d.Pool.Revision(root.Real())
@@ -175,46 +178,32 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	var cacheKey string
 	var cacheEpoch uint64
 	var preStats []trackedFileStat
-	var preStatsOK bool
 	if ttl > 0 && d.Cache != nil {
 		canon, _ := stablejson.Marshal(args.Queries)
-		cacheKey = fmt.Sprintf("%s|%d|deny=%t|%s", pathutil.Key(root.Real()), maxChars, denySensitive, string(canon))
+		// Cache the fitted text by its effective limit and the archive owner.
+		cacheKey = fmt.Sprintf("%s|%s|%d|deny=%t|%s", pathutil.Key(root.Real()), sessID, maxChars, denySensitive, canon)
 		if ws != nil {
 			cacheKey = fmt.Sprintf("%s|ws=%d|gen=%d", cacheKey, ws.ID(), ws.Generation())
 		} else if d.Pool != nil {
 			cacheKey = fmt.Sprintf("%s|cold=%d", cacheKey, poolRev)
 		}
 		if cachedText, cachedRaw, ok := d.Cache.Get(cacheKey, ttl); ok {
-			d.recordEvent(store.Event{
-				SessionID:     sessID,
-				Worktree:      string(root.Real()),
-				Kind:          "fast_search",
-				Tool:          "batch_search",
-				Key:           queryTypesKey,
-				Path:          queryPathSummary,
-				OK:            true,
-				Bytes:         cachedRaw,
-				SandboxBytes:  cachedRaw,
-				ReturnedBytes: len(cachedText),
-			})
-			return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
-				limit := int(b)
-				if maxChars > 0 && (limit <= 0 || maxChars < limit) {
-					limit = maxChars
+			event.OK = true
+			event.Bytes, event.SandboxBytes = cachedRaw, cachedRaw
+			return d.eventReply(c, event, func(b utf8cap.Budget) mcp.Payload {
+				// A direct caller may provide a smaller budget at Fit time.
+				if b <= 0 || int(b) >= maxChars {
+					return mcp.Payload{Text: cachedText}
 				}
-				if limit > 0 && utf8cap.EscapedLen(cachedText) > limit {
-					if idx := strings.LastIndex(cachedText, "\n... [full output archived: ctx_search(sourceId: "); idx >= 0 {
-						body := cachedText[:idx]
-						footer := cachedText[idx:]
-						return mcp.Payload{Text: appendArchiveFooterWithinBudget(body, footer, limit)}
-					}
+				if idx := strings.LastIndex(cachedText, "\n... [full output archived: ctx_search(sourceId: "); idx >= 0 {
+					return mcp.Payload{Text: appendArchiveFooterWithinBudget(cachedText[:idx], cachedText[idx:], int(b))}
 				}
 				return mcp.Payload{Text: fitSectionsWaterFill([]string{cachedText}, maxChars, b, "\n\n")}
 			})
 		}
 		cacheEpoch = d.Cache.Epoch()
 		if ws == nil {
-			preStats, preStatsOK = collectTrackedStats(string(root.Real()), 512)
+			preStats = collectTrackedStats(string(root.Real()))
 		}
 	}
 
@@ -260,24 +249,14 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 
 			summaryMode := dq.Output == search.OutputCount || dq.Output == search.OutputFilesWithMatches
 			isSymbol := dq.Kind == search.KindSymbol
-			requestedMax := dq.MaxResults
+			enclosing := arg.Enclosing && (isSymbol || dq.Kind == search.KindText || dq.Kind == search.KindRegex)
 			execQuery := dq
-			if isSymbol {
-				symName := strings.TrimSpace(dq.Pattern)
-				if symName == "" {
-					errorCount.Add(1)
-					sections[idx] = header + "\nERROR: symbol 'pattern' must be a non-empty identifier"
-					return
-				}
-				execQuery.Kind = search.KindRegex
-				execQuery.Pattern = search.BuildSymbolRegexPattern(symName)
-				execQuery.Multiline = false
+			if isSymbol || enclosing {
+				// Symbol and enclosing renderers rank every returned line as a hit.
 				execQuery.ContextLines = 0
-				if !summaryMode && execQuery.MaxResults < symbolScanCap {
-					execQuery.MaxResults = symbolScanCap
-				}
-			} else if arg.Enclosing && !summaryMode && (dq.Kind == search.KindText || dq.Kind == search.KindRegex) {
-				execQuery.ContextLines = 0
+			}
+			if isSymbol && !summaryMode {
+				execQuery.MaxResults = symbolScanCap
 			}
 
 			res, rErr := search.Run(searchCtx, ws, root.Real(), execQuery)
@@ -287,147 +266,118 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 				return
 			}
 
-			if summaryMode {
+			if summaryMode || len(res.Files) == 0 || (!isSymbol && !enclosing) {
 				sections[idx] = header + "\n" + formatSearchResult(dq, res)
 				return
 			}
-
-			if arg.Enclosing && (isSymbol || dq.Kind == search.KindText || dq.Kind == search.KindRegex) {
-				var symMode *struct {
-					symbol        string
-					caseSensitive bool
-					maxResults    int
-				}
-				if isSymbol {
-					symMode = &struct {
-						symbol        string
-						caseSensitive bool
-						maxResults    int
-					}{
-						symbol:        strings.TrimSpace(dq.Pattern),
-						caseSensitive: dq.CaseSensitive,
-						maxResults:    requestedMax,
-					}
-				}
-				sec := buildEnclosingSection(header, root, ws, res, symMode)
-				sections[idx] = sec.text
-				customFits[idx] = sec.customFit
-				return
+			var sec renderedSmartSection
+			if enclosing {
+				sec = buildEnclosingSection(header, root, ws, res, dq)
+			} else {
+				sec = buildSymbolSection(header, res, strings.TrimSpace(dq.Pattern), dq.CaseSensitive, dq.MaxResults)
 			}
-
-			if isSymbol {
-				sec := buildSymbolSection(header, res, strings.TrimSpace(dq.Pattern), dq.CaseSensitive, requestedMax)
-				sections[idx] = sec.text
-				customFits[idx] = sec.customFit
-				return
-			}
-
-			sections[idx] = header + "\n" + formatSearchResult(dq, res)
+			sections[idx], customFits[idx] = sec.text, sec.customFit
 		}(i, rawQ)
 	}
 	wg.Wait()
 
 	fullJoined := strings.Join(sections, "\n\n")
 	rawBytes := len(fullJoined)
-	fullEscaped := utf8cap.EscapedLen(fullJoined)
+	errs := int(errorCount.Load())
+	event.OK = errs == 0
+	event.Bytes, event.SandboxBytes = rawBytes, rawBytes
 
-	return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
-		effLimit := int(b)
-		if maxChars > 0 && (effLimit <= 0 || maxChars < effLimit) {
-			effLimit = maxChars
+	return d.eventReply(c, event, func(b utf8cap.Budget) mcp.Payload {
+		effLimit := sectionLimit(maxChars, b)
+		text := fullJoined
+		if !fitsToolBudget(fullJoined, effLimit, effLimit) {
+			footer, _ := archiveOverflowToStore(ctx, d, root, sessID, "batch_search", fullJoined)
+			bodyLimit := effLimit - utf8cap.EscapedLen(footer)
+			if bodyLimit <= 120 {
+				footer, bodyLimit = "", effLimit
+			}
+			text = fitSectionsWaterFillCustom(sections, customFits, bodyLimit, b, "\n\n") + footer
 		}
-		text := fitSectionsWaterFillCustom(sections, customFits, maxChars, b, "\n\n")
-		cacheText := text
-		if effLimit > 0 && (fullEscaped > effLimit || utf8cap.EscapedLen(text) < fullEscaped) {
-			if footer, ok := archiveOverflowToStore(ctx, d, root, sessID, "batch_search", fullJoined); ok && effLimit > utf8cap.EscapedLen(footer)+120 {
-				footerCost := utf8cap.EscapedLen(footer)
-				packed := fitSectionsWaterFillCustom(sections, customFits, effLimit-footerCost, utf8cap.Budget(effLimit-footerCost), "\n\n")
-				text = appendArchiveFooterWithinBudget(packed, footer, effLimit)
-				cacheText = text
+		if cacheKey != "" && errs == 0 && effLimit == maxChars {
+			if ws != nil || (len(preStats) > 0 &&
+				(d.Pool == nil || d.Pool.Revision(root.Real()) == poolRev) &&
+				trackedStatsUnchanged(preStats)) {
+				d.Cache.PutIfEpoch(cacheEpoch, cacheKey, text, rawBytes, preStats)
 			}
 		}
-		errs := int(errorCount.Load())
-		allFailed := errs >= len(args.Queries)
-		if cacheKey != "" && errs == 0 && d.Cache != nil {
-			if ws != nil {
-				d.Cache.PutIfEpoch(cacheEpoch, cacheKey, cacheText, rawBytes, nil)
-			} else if preStatsOK && len(preStats) > 0 && (d.Pool == nil || d.Pool.Revision(root.Real()) == poolRev) && trackedStatsUnchanged(preStats) {
-				d.Cache.PutIfEpoch(cacheEpoch, cacheKey, cacheText, rawBytes, preStats)
-			}
-		}
-		d.recordEvent(store.Event{
-			SessionID:     sessID,
-			Worktree:      string(root.Real()),
-			Kind:          "fast_search",
-			Tool:          "batch_search",
-			Key:           queryTypesKey,
-			Path:          queryPathSummary,
-			OK:            errs == 0,
-			Bytes:         rawBytes,
-			SandboxBytes:  rawBytes,
-			ReturnedBytes: len(text),
-		})
-		return mcp.Payload{Text: text, IsError: allFailed}
+		return mcp.Payload{Text: text, IsError: errs >= len(args.Queries)}
 	})
 }
 
-func collectTrackedStats(root string, limit int) ([]trackedFileStat, bool) {
-	if limit <= 0 {
-		return nil, false
-	}
+// A complete snapshot includes the root. A nil result disables cold caching.
+func collectTrackedStats(root string) []trackedFileStat {
+	const limit = 512
 	pruned := ignore.Pruned(ignore.ProfileWalk)
 	tracked := make([]trackedFileStat, 0, 32)
-	failed := false
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	gitDir := filepath.Join(root, ".git")
+	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			failed = true
-			return filepath.SkipAll
+			return err
 		}
-		if p != root && d.IsDir() {
-			if _, skip := pruned[d.Name()]; skip {
+		var skip error
+		if p == gitDir && !d.Type().IsRegular() {
+			// Match the ignore reader without traversing .git. Worktrees use a regular file.
+			p = filepath.Join(p, "info", "exclude")
+			if d.IsDir() {
+				skip = filepath.SkipDir
+			}
+		} else if p != root && d.IsDir() {
+			if _, prunedDir := pruned[d.Name()]; prunedDir {
 				return filepath.SkipDir
 			}
 		}
-		st, sErr := os.Stat(p)
-		if sErr != nil {
-			failed = true
-			return filepath.SkipAll
+		stamp, err := readTrackedStamp(p)
+		if err != nil {
+			return err
 		}
-		tracked = append(tracked, trackedFileStat{
-			absPath: p,
-			mtimeNs: st.ModTime().UnixNano(),
-			size:    st.Size(),
-		})
+		tracked = append(tracked, trackedFileStat{absPath: p, stamp: stamp})
 		if len(tracked) > limit {
-			failed = true
 			return filepath.SkipAll
 		}
-		return nil
+		return skip
 	})
-	if failed {
-		return nil, false
+	if walkErr != nil || len(tracked) > limit {
+		return nil
 	}
-	return tracked, true
+	return tracked
+}
+
+// A missing optional exclude file must invalidate the cache when created.
+func readTrackedStamp(p string) (index.FileStamp, error) {
+	stamp, err := index.ReadStamp(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return index.FileStamp{Size: -1}, nil
+	}
+	return stamp, err
 }
 
 func trackedStatsUnchanged(tracked []trackedFileStat) bool {
 	for _, tf := range tracked {
-		st, err := os.Stat(tf.absPath)
-		if err != nil || st.ModTime().UnixNano() != tf.mtimeNs || st.Size() != tf.size {
+		stamp, err := readTrackedStamp(tf.absPath)
+		if err != nil || stamp != tf.stamp {
 			return false
 		}
 	}
 	return true
 }
 
+func sectionLimit(maxChars int, b utf8cap.Budget) int {
+	if maxChars > 0 && (b <= 0 || maxChars < int(b)) {
+		return maxChars
+	}
+	return int(b)
+}
+
 func fitSectionsWaterFillCustom(sections []string, customFits []func(int) string, maxChars int, budget utf8cap.Budget, sep string) string {
 	if len(sections) == 0 {
 		return ""
 	}
-	totalLimit := int(budget)
-	if maxChars > 0 && (totalLimit <= 0 || maxChars < totalLimit) {
-		totalLimit = maxChars
-	}
+	totalLimit := sectionLimit(maxChars, budget)
 	if totalLimit <= 0 {
 		return ""
 	}

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"agy-dart/internal/checkid"
 	"agy-dart/internal/fasttools"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/mcp"
@@ -289,6 +290,9 @@ func TestRunChecksFailFastCWatchHydrateCrashAndOverflow(t *testing.T) {
 
 	// Confirm archived content is searchable in SQLite FTS5 and secret was redacted!
 	db, _ := storeFn()
+	if stats, err := db.Stats("all", 0); err != nil || stats.TotalRawBytes < int64(220*len(bigLine)) {
+		t.Fatalf("summarizing a complete log lost its measured output: raw=%d err=%v", stats.TotalRawBytes, err)
+	}
 	sr, sErr := db.Search(store.SearchQuery{
 		Queries:  []string{"NEEDLE_ARCHIVED_LINE"},
 		SourceID: sourceID,
@@ -303,6 +307,23 @@ func TestRunChecksFailFastCWatchHydrateCrashAndOverflow(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(dbDir, "spills")); !os.IsNotExist(statErr) {
 		t.Fatalf("spills directory must never be created: %v", statErr)
+	}
+
+	diagnostic := "ERROR: cannot compile package " + strings.Repeat("module/", 7) + "core"
+	mixed, isErr, _ := pc.callTool("run_checks", map[string]any{
+		"cwd": wsDir, "maxChars": 500,
+		"commands": []string{cmdScript, failWithErrorLineCmd(diagnostic), cmdScript},
+	})
+	if isErr || !strings.Contains(mixed, "\n"+diagnostic) || !sourceIDBadgeRE.MatchString(mixed) {
+		t.Fatalf("expected the diagnostic and archive reference despite passing output:\n%s", mixed)
+	}
+	queued, isErr, _ := pc.callTool("run_checks", map[string]any{
+		"cwd": wsDir, "maxChars": 500, "failFast": true,
+		"commands": []string{failWithErrorLineCmd(diagnostic), cmdScript, cmdScript, cmdScript},
+	})
+	blocks := checkid.ParseRunCheckBlocks(queued, nil)
+	if isErr || len(blocks) != 4 || blocks[0].Body != diagnostic || blocks[3].Kind != "skipped" || !sourceIDBadgeRE.MatchString(queued) {
+		t.Fatalf("expected the diagnostic, skipped checks and archive reference:\n%s", queued)
 	}
 }
 
@@ -582,6 +603,8 @@ type A struct{}
 type B struct{}
 type Box[T any] struct{ V T }
 
+func (a *A) run() string { return "go-lowercase" }
+
 func (a *A) Run() string {
 	return "go-A"
 }
@@ -625,32 +648,50 @@ impl<T: Clone> Display for Boxed<T> {
 	if err := os.WriteFile(filepath.Join(wsDir, "t.ts"), []byte(tsSrc), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	cppSrc := `int api::Index::findAll() { return 0; }
+int api::Index::findById() { return 1; }
+int api::Index::findFirst() { return 2; }
+int api::Index::find() { return 42; }
+`
+	if err := os.WriteFile(filepath.Join(wsDir, "a.cpp"), []byte(cppSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
-	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{Budget: 30 * time.Second})
+	var recordedPath string
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Budget:        30 * time.Second,
+		RecordEventFn: func(ev store.Event) { recordedPath = ev.Path },
+	})
 
 	symTxt, isErr, wire := pc.callTool("read_slices", map[string]any{
 		"cwd":     wsDir,
-		"symbols": []string{"two.go::A.Run,B.Run", "r.rs::A.run", "t.ts::A.run"},
+		"symbols": []string{"two.go::A.Run,B.Run", "r.rs::A.run", "t.ts::A.run", "a.cpp::api::Index::find"},
 	})
 	if isErr || wire > 8800 {
 		t.Fatalf("read_slices symbols error=%v wire=%d:\n%s", isErr, wire, symTxt)
 	}
+	if recordedPath != "two.go, r.rs, t.ts, a.cpp" {
+		t.Fatalf("expected event paths in request order, got %q", recordedPath)
+	}
 	if strings.Contains(symTxt, "[not found]") {
 		t.Fatalf("expected all qualified symbols found, got:\n%s", symTxt)
 	}
-	for _, want := range []string{`return "go-A"`, `return "go-B"`, `"rust-A"`, `return "ts-A";`} {
+	for _, want := range []string{`return "go-A"`, `return "go-B"`, `"rust-A"`, `return "ts-A";`, `return 42;`} {
 		if !strings.Contains(symTxt, want) {
 			t.Fatalf("expected %q in symbol slice output:\n%s", want, symTxt)
 		}
 	}
 
-	// Bare method name Run still works cleanly in Go.
+	// Exact method names outrank partial matches even beyond the three-hit cap.
 	bareTxt, isErr, _ := pc.callTool("read_slices", map[string]any{
 		"cwd":     wsDir,
-		"symbols": []string{"two.go::Run"},
+		"symbols": []string{"two.go::Run", "a.cpp::find"},
 	})
-	if isErr || !strings.Contains(bareTxt, `return "go-A"`) || !strings.Contains(bareTxt, `return "go-B"`) {
-		t.Fatalf("expected bare Go Run query to match receiver methods:\n%s", bareTxt)
+	if isErr || !strings.Contains(bareTxt, `return "go-A"`) || !strings.Contains(bareTxt, `return "go-B"`) || strings.Contains(bareTxt, "go-lowercase") {
+		t.Fatalf("expected bare Go Run query to prefer exact receiver methods:\n%s", bareTxt)
+	}
+	if !strings.Contains(bareTxt, "return 42;") || strings.Contains(bareTxt, "findAll") {
+		t.Fatalf("expected only the exact C++ method:\n%s", bareTxt)
 	}
 }
 
@@ -811,8 +852,9 @@ func TestBatchSearchCachedArchiveFooterAndAnonymousSession(t *testing.T) {
 	storeFn := openTestStore(t, dbDir)
 
 	var sb strings.Builder
+	padding := strings.Repeat("padding_text_value ", 9)
 	for i := 0; i < 160; i++ {
-		fmt.Fprintf(&sb, "row %03d CACHE_FOOTER_NEEDLE padding_text_value\n", i)
+		fmt.Fprintf(&sb, "row %03d CACHE_FOOTER_NEEDLE %s\n", i, padding)
 	}
 	if err := os.WriteFile(filepath.Join(wsDir, "big.txt"), []byte(sb.String()), 0o644); err != nil {
 		t.Fatal(err)
@@ -856,8 +898,8 @@ func TestBatchSearchCachedArchiveFooterAndAnonymousSession(t *testing.T) {
 	}
 	txt1 := callNoMeta("batch_search", reqArgs)
 	m1 := sourceIDBadgeRE.FindStringSubmatch(txt1)
-	if m1 == nil {
-		t.Fatalf("first batch_search overflow missing archive footer:\n%s", txt1)
+	if m1 == nil || !strings.Contains(txt1, "ord: 0") {
+		t.Fatalf("first batch_search overflow missing archive lookup instructions:\n%s", txt1)
 	}
 
 	// Second identical call hits SearchCache and MUST retain the archive footer.
@@ -872,17 +914,38 @@ func TestBatchSearchCachedArchiveFooterAndAnonymousSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectedSess := identity.AnonymousSession(string(cr.Real()))
 	db, _ := storeFn()
-	sr, err := db.Search(store.SearchQuery{
-		Queries:   []string{"CACHE_FOOTER_NEEDLE"},
-		SourceID:  m1[1],
-		SessionID: expectedSess,
-		Worktree:  string(cr.Real()),
-		Scope:     "session",
-	})
-	if err != nil || len(sr.Hits) == 0 {
-		t.Fatalf("archived overflow not searchable under AnonymousSession %q (err=%v, hits=%d)", expectedSess, err, len(sr.Hits))
+	assertSearchable := func(session identity.SessionID, sourceID string) {
+		t.Helper()
+		sr, err := db.Search(store.SearchQuery{
+			Queries:   []string{"CACHE_FOOTER_NEEDLE"},
+			SourceID:  sourceID,
+			SessionID: session,
+			Worktree:  string(cr.Real()),
+			Scope:     "session",
+		})
+		if err != nil || len(sr.Hits) == 0 {
+			t.Fatalf("archive %q not searchable under %q (err=%v, hits=%d)", sourceID, session, err, len(sr.Hits))
+		}
+	}
+	assertSearchable(identity.AnonymousSession(string(cr.Real())), m1[1])
+
+	// A second session in the same server must be able to open its own result.
+	named, failed, _ := pc.callTool("batch_search", reqArgs)
+	match := sourceIDBadgeRE.FindStringSubmatch(named)
+	if failed || match == nil {
+		t.Fatalf("missing archive for named session:\n%s", named)
+	}
+	assertSearchable("test-session", match[1])
+
+	// The JSON-RPC ID grows from 9 to 10, leaving one byte less for text.
+	reqArgs["maxChars"] = 8800
+	pc.nextID = 8
+	for range 2 {
+		text := callNoMeta("batch_search", reqArgs)
+		if !strings.Contains(text, "(truncated)") || !sourceIDBadgeRE.MatchString(text) {
+			t.Fatalf("request %d lost the truncation marker or archive reference", pc.nextID)
+		}
 	}
 }
 
@@ -940,12 +1003,11 @@ func TestPartialCaptureSeamScrubbingAndFooter(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			inline := fasttools.CombineCheckInlineOutputForTest(tc.output)
+			inline, combined, partial, _ := fasttools.PrepareCheckOutputForTest(tc.output, "")
 			if strings.Contains(inline, "ghp_") {
 				t.Fatalf("inline output leaked partial secret at seam:\n%s", inline)
 			}
 
-			combined, partial := fasttools.CombineCheckFullOutputForTest(tc.output)
 			if !partial {
 				t.Fatalf("expected partial=true for tail-captured output")
 			}
@@ -1010,6 +1072,21 @@ func TestPartialCaptureSeamScrubbingAndFooter(t *testing.T) {
 		})
 	}
 
+	// A long file list must not hide a short, complete verification failure.
+	receipt := "Applied edits to 50 file(s):\n" + strings.Repeat("- 订单处理.go: updated (1 match), lines +0\n", 49) +
+		"- FinalInvoice.go: updated (1 match), lines +0"
+	const verify = "Verify [FAIL (exit 7) in 1ms] `check`:\nwrong total"
+	const budget = 1024
+	text := fasttools.FitPartialVerifyResponseForTest(context.Background(), deps, root, sessID, receipt, sandbox.Output{Stdout: verify}, verify, budget)
+	badge := sourceIDBadgeRE.FindStringSubmatch(text)
+	if !strings.HasPrefix(text, "Applied edits to 50 file(s)") || !strings.Contains(text, verify) || badge == nil || utf8cap.EscapedLen(text) > budget {
+		t.Fatalf("lost receipt, verification or archive within budget:\n%s", text)
+	}
+	hits, err := db.Search(store.SearchQuery{SourceID: badge[1], Queries: []string{"FinalInvoice"}, Worktree: string(root.Real()), Scope: "all"})
+	if err != nil || len(hits.Hits) == 0 {
+		t.Fatalf("last edited file missing from archive: %v", err)
+	}
+
 	// Non-partial overflow still keeps the full output archived wording.
 	fullFooter, ok := fasttools.ArchiveOverflowToStoreWithModeForTest(context.Background(), deps, root, sessID, "run_checks", "FULL_OUTPUT_LINE_OK\n", false)
 	if !ok || !strings.Contains(fullFooter, "full output archived: ctx_search(sourceId: ") {
@@ -1019,11 +1096,11 @@ func TestPartialCaptureSeamScrubbingAndFooter(t *testing.T) {
 	// Multi-line PEM private key split right across the Head/Tail seam must NOT leave raw key lines in SQLite.
 	pemHead := "prefix ok\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCSEAMHEAD001\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCSEAMHEAD002"
 	pemTail := "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCSEAMTAIL001\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCSEAMTAIL002\n-----END PRIVATE KEY-----\nsuffix ok\n"
-	pemCombined, pemPartial := fasttools.CombineCheckFullOutputForTest(sandbox.Output{
+	_, pemCombined, pemPartial, _ := fasttools.PrepareCheckOutputForTest(sandbox.Output{
 		Stdout:     pemHead,
 		StdoutTail: pemTail,
 		Truncated:  true,
-	})
+	}, "")
 	if !pemPartial {
 		t.Fatalf("expected partial=true for PEM seam split")
 	}
@@ -1040,11 +1117,11 @@ func TestPartialCaptureSeamScrubbingAndFooter(t *testing.T) {
 	// MUST NOT wipe normal log output across the seam.
 	bannerHead := "-----BEGIN TEST REPORT-----\n" + strings.Repeat("log line ok\n", 200) + "FAIL: important_test\npartial_tail_line"
 	bannerTail := "partial_head_line\nTAIL_KEEP_BEFORE\n-----END TEST REPORT-----\nTAIL_KEEP_AFTER\n"
-	bannerCombined, _ := fasttools.CombineCheckFullOutputForTest(sandbox.Output{
+	_, bannerCombined, _, _ := fasttools.PrepareCheckOutputForTest(sandbox.Output{
 		Stdout:     bannerHead,
 		StdoutTail: bannerTail,
 		Truncated:  true,
-	})
+	}, "")
 	for _, want := range []string{"-----BEGIN TEST REPORT-----", "FAIL: important_test", "TAIL_KEEP_BEFORE", "-----END TEST REPORT-----", "TAIL_KEEP_AFTER"} {
 		if !strings.Contains(bannerCombined, want) {
 			t.Fatalf("non-PEM banner wiped expected output %q:\n%s", want, bannerCombined)

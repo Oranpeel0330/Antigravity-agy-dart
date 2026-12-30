@@ -10,18 +10,21 @@ import (
 	"testing"
 
 	"agy-dart/internal/config"
+	"agy-dart/internal/pathutil"
 	"agy-dart/internal/proc"
+	"agy-dart/internal/store"
 	"agy-dart/internal/utf8cap"
 )
 
 func TestCLISearchAllFailAndSliceContentNotMisclassified(t *testing.T) {
 	ws := t.TempDir()
 	// Literal text mimics old Markdown header parser failure pattern.
-	doc := "header\n\n## Slice: fake.go (1 lines)\nERROR: not a real failure\n"
+	doc := "header ghp_" + strings.Repeat("a", 36) + "\n\n## Slice: fake.go (1 lines)\nERROR: not a real failure\n"
 	if err := os.WriteFile(filepath.Join(ws, "doc.txt"), []byte(doc), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	env := config.MapEnv{HomeDir: ws, CwdDir: ws}
+	dbPath := filepath.Join(t.TempDir(), "events.db")
+	env := config.MapEnv{HomeDir: ws, CwdDir: ws, Vars: map[string]string{"AGY_DART_DB_PATH": dbPath}}
 
 	var out, errBuf bytes.Buffer
 	code := runWithEnv([]string{"search", "--cwd", ws, "--type", "regex", "[unclosed"}, proc.Stdio{
@@ -43,6 +46,7 @@ func TestCLISearchAllFailAndSliceContentNotMisclassified(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("expected slice of file containing '## Slice:/ERROR:' literal to exit 0, got %d (out=%s err=%s)", code, out.String(), errBuf.String())
 	}
+	delivered := len(strings.TrimSuffix(out.String(), "\n"))
 
 	out.Reset()
 	errBuf.Reset()
@@ -53,6 +57,20 @@ func TestCLISearchAllFailAndSliceContentNotMisclassified(t *testing.T) {
 	}, env)
 	if code != 1 {
 		t.Fatalf("expected slice of missing file to exit 1, got %d (out=%s err=%s)", code, out.String(), errBuf.String())
+	}
+
+	db, err := store.Open(pathutil.Abs(dbPath), store.MustExist, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	read, err := db.GetEventBySeq(2, "all")
+	if err != nil || read == nil || !read.OK || read.ReturnedBytes != delivered {
+		t.Errorf("expected successful read of %d redacted bytes, got %+v (%v)", delivered, read, err)
+	}
+	missing, err := db.GetEventBySeq(3, "all")
+	if err != nil || missing == nil || missing.OK {
+		t.Errorf("expected failed read for missing file, got %+v (%v)", missing, err)
 	}
 }
 

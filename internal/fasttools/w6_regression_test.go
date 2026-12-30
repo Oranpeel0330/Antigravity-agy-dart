@@ -11,8 +11,11 @@ import (
 	"time"
 
 	"agy-dart/internal/config"
+	"agy-dart/internal/index"
 	"agy-dart/internal/mcp"
+	"agy-dart/internal/outline"
 	"agy-dart/internal/pathutil"
+	"agy-dart/internal/slice"
 	"agy-dart/internal/store"
 	"agy-dart/internal/workspace"
 )
@@ -30,7 +33,8 @@ func findTool(t *testing.T, d Deps, name string) mcp.Tool {
 
 func TestBatchSearchErrorTelemetryAndIsError(t *testing.T) {
 	ws := t.TempDir()
-	if err := os.WriteFile(filepath.Join(ws, "a.txt"), []byte("NEEDLE_OK\n"), 0o644); err != nil {
+	const needle = "中文会话跨窗口搜索归档"
+	if err := os.WriteFile(filepath.Join(ws, "a.txt"), []byte(needle+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var events []store.Event
@@ -61,7 +65,7 @@ func TestBatchSearchErrorTelemetryAndIsError(t *testing.T) {
 	partialRaw, _ := json.Marshal(map[string]any{
 		"cwd": ws,
 		"queries": []map[string]any{
-			{"type": "text", "pattern": "NEEDLE_OK"},
+			{"type": "text", "pattern": needle},
 			{"type": "regex", "pattern": "[unclosed"},
 		},
 	})
@@ -72,6 +76,64 @@ func TestBatchSearchErrorTelemetryAndIsError(t *testing.T) {
 	if len(events) != 2 || events[1].OK {
 		t.Fatalf("expected recorded event OK=false on partial failure, got %+v", events)
 	}
+	if events[1].Path != "text:中文会话跨窗口搜索归, regex:[unclosed" {
+		t.Fatalf("unexpected query summary %q", events[1].Path)
+	}
+}
+
+func rewritePreservingMtime(t *testing.T, path, text string) {
+	t.Helper()
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(25 * time.Millisecond) // Allow a distinct filesystem change time.
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, st.ModTime(), st.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSliceL1BudgetIncludesLineStorage(t *testing.T) {
+	dir := t.TempDir()
+	stamp := index.FileStamp{Size: maxSliceCacheFileB}
+	// Four short-line files fit by text size alone, but not with the line arrays.
+	for _, name := range []string{"a", "b", "c", "d"} {
+		key := normalizeCacheKey(filepath.Join(dir, name))
+		defer invalidateFileL1(key)
+		putSliceL1(key, stamp, "utf-8", make([]string, maxSliceCacheFileB/2), maxSliceCacheFileB)
+		// Each outline has just one top-level symbol. Its children count too.
+		putOutlineL1(key, outlineStamp{stamp, name}, 20000, "utf-8", []outline.Symbol{{Children: make([]outline.Symbol, 20000)}})
+	}
+	for _, name := range []string{"a", "d"} {
+		key := normalizeCacheKey(filepath.Join(dir, name))
+		lineHit := sliceL1.get(key, stamp) != nil
+		outlineHit := outlineL1.get(key, outlineStamp{stamp, name}) != nil
+		if want := name == "d"; lineHit != want || outlineHit != want {
+			t.Fatalf("cache after eviction for %s: slice=%t outline=%t, want %t", name, lineHit, outlineHit, want)
+		}
+	}
+}
+
+func testDepsWithStore(t *testing.T, ws string) (Deps, *store.DB) {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "state.sqlite")
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	env := config.MapEnv{HomeDir: ws, CwdDir: ws}
+	prov := config.NewProvider(env)
+	d := Deps{
+		Config:    prov,
+		Workspace: workspace.NewResolver(prov, env),
+		Store:     func() (*store.DB, error) { return db, nil },
+	}
+	return d, db
 }
 
 func TestApplyEditsInvalidatesSliceAndOutlineL1Cache(t *testing.T) {
@@ -90,9 +152,7 @@ func TestApplyEditsInvalidatesSliceAndOutlineL1Cache(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	env := config.MapEnv{HomeDir: ws, CwdDir: ws}
-	prov := config.NewProvider(env)
-	d := Deps{Config: prov, Workspace: workspace.NewResolver(prov, env)}
+	d, _ := testDepsWithStore(t, ws)
 	readTool := findTool(t, d, "read_slices")
 	editTool := findTool(t, d, "apply_edits")
 
@@ -117,7 +177,7 @@ func TestApplyEditsInvalidatesSliceAndOutlineL1Cache(t *testing.T) {
 	if res := editTool.Call(context.Background(), mcp.Call{Args: editArgs}).Fit(defaultInlineCap); res.IsError {
 		t.Fatalf("apply_edits failed: %s", res.Text)
 	}
-	// Force identical mtime and size to prove explicit L1 invalidation fired.
+	// Both the in-memory and persistent caches saw the original file.
 	if err := os.Chtimes(filePath, fixedTime, fixedTime); err != nil {
 		t.Fatal(err)
 	}
@@ -125,25 +185,33 @@ func TestApplyEditsInvalidatesSliceAndOutlineL1Cache(t *testing.T) {
 	if !strings.Contains(out2, "Bravo") || strings.Contains(out2, "Alpha") {
 		t.Fatalf("expected L1 caches invalidated after apply_edits, got:\n%s", out2)
 	}
+
+	rewritePreservingMtime(t, filePath, orig)
+	out3 := readTool.Call(context.Background(), mcp.Call{Args: readArgs}).Fit(defaultInlineCap).Text
+	if strings.Count(out3, "Alpha") != 2 || strings.Contains(out3, "Bravo") {
+		t.Fatalf("expected fresh outline and lines after external edit, got:\n%s", out3)
+	}
+	if runtime.GOOS != "windows" {
+		// A link with a different filename can select a different parser.
+		if err := os.Symlink("same_size.go", filepath.Join(ws, "alias.txt")); err != nil {
+			t.Fatal(err)
+		}
+		args, _ := json.Marshal(map[string]any{"cwd": ws, "outlines": []string{"alias.txt"}})
+		alias := readTool.Call(context.Background(), mcp.Call{Args: args}).Fit(defaultInlineCap)
+		if alias.IsError || strings.Contains(alias.Text, "Alpha") {
+			t.Fatalf("text alias inherited the Go outline: %s", alias.Text)
+		}
+		invalidateFileL1(filePath)
+		if out := readTool.Call(context.Background(), mcp.Call{Args: readArgs}).Fit(defaultInlineCap); strings.Count(out.Text, "Alpha") != 2 {
+			t.Fatalf("stored alias outline replaced the Go outline: %s", out.Text)
+		}
+	}
 }
 
 func TestRunChecksCountsSkippedSeparately(t *testing.T) {
 	ws := t.TempDir()
-	dbPath := filepath.Join(t.TempDir(), "state.sqlite")
-	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-
-	env := config.MapEnv{HomeDir: ws, CwdDir: ws}
-	prov := config.NewProvider(env)
-	d := Deps{
-		Config:    prov,
-		Workspace: workspace.NewResolver(prov, env),
-		Store:     func() (*store.DB, error) { return db, nil },
-		Budget:    10 * time.Second,
-	}
+	d, _ := testDepsWithStore(t, ws)
+	d.Budget = 10 * time.Second
 	tl := findTool(t, d, "run_checks")
 
 	failCmd := "exit 1"
@@ -168,21 +236,8 @@ func TestRunChecksCountsSkippedSeparately(t *testing.T) {
 
 func TestRunChecksBudgetSkippedDoesNotRecordFail(t *testing.T) {
 	ws := t.TempDir()
-	dbPath := filepath.Join(t.TempDir(), "state.sqlite")
-	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-
-	env := config.MapEnv{HomeDir: ws, CwdDir: ws}
-	prov := config.NewProvider(env)
-	d := Deps{
-		Config:    prov,
-		Workspace: workspace.NewResolver(prov, env),
-		Store:     func() (*store.DB, error) { return db, nil },
-		Budget:    10 * time.Millisecond,
-	}
+	d, db := testDepsWithStore(t, ws)
+	d.Budget = 10 * time.Millisecond
 	tl := findTool(t, d, "run_checks")
 	raw, _ := json.Marshal(map[string]any{
 		"cwd":      ws,
@@ -200,21 +255,8 @@ func TestRunChecksBudgetSkippedDoesNotRecordFail(t *testing.T) {
 
 func TestRunChecksRedactsSecretInEventPath(t *testing.T) {
 	ws := t.TempDir()
-	dbPath := filepath.Join(t.TempDir(), "state.sqlite")
-	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-
-	env := config.MapEnv{HomeDir: ws, CwdDir: ws}
-	prov := config.NewProvider(env)
-	d := Deps{
-		Config:    prov,
-		Workspace: workspace.NewResolver(prov, env),
-		Store:     func() (*store.DB, error) { return db, nil },
-		Budget:    10 * time.Second,
-	}
+	d, db := testDepsWithStore(t, ws)
+	d.Budget = 10 * time.Second
 	tl := findTool(t, d, "run_checks")
 
 	secretA := "sk-ant-api03-" + strings.Repeat("a", 32)
@@ -223,10 +265,16 @@ func TestRunChecksRedactsSecretInEventPath(t *testing.T) {
 		"cwd": ws,
 		"commands": []map[string]any{
 			{"name": "deploy " + secretA, "command": "echo ok"},
-			{"name": "verify " + secretB, "command": "echo ok"},
+			{"name": "verify " + secretB, "command": "echo " + secretB},
 		},
 	})
-	_ = tl.Call(context.Background(), mcp.Call{Args: raw, Meta: mcp.Meta{ConversationID: "conv-redact-name"}}).Fit(defaultInlineCap)
+	reply := tl.Call(context.Background(), mcp.Call{Args: raw, Meta: mcp.Meta{ConversationID: "conv-redact-name"}}).Fit(defaultInlineCap)
+	leaked := func(text string) bool {
+		return strings.Contains(text, "sk-ant-") || strings.Contains(text, "ghp_")
+	}
+	if leaked(reply.Text) {
+		t.Fatal("run_checks must redact names and commands before fitting the reply")
+	}
 
 	// Query event directly because delivery-only fast_check rows (bytes <= returned_bytes)
 	// are excluded from RecentEvents' resume window.
@@ -234,30 +282,31 @@ func TestRunChecksRedactsSecretInEventPath(t *testing.T) {
 	if err != nil || ev == nil {
 		t.Fatalf("GetEventBySeq(1): ev=%+v err=%v", ev, err)
 	}
-	gotPath := ev.Path
-	if strings.Contains(gotPath, secretA) || strings.Contains(gotPath, "sk-ant-") {
-		t.Fatalf("events.path leaked Anthropic secret: %q", gotPath)
+	if leaked(ev.Path) {
+		t.Fatal("events.path leaked a secret in the command name")
 	}
-	if strings.Contains(gotPath, secretB) || strings.Contains(gotPath, "ghp_") {
-		t.Fatalf("events.path leaked GitHub secret: %q", gotPath)
-	}
-	if !strings.Contains(gotPath, "[REDACTED:") {
-		t.Fatalf("expected redaction marker in events.path, got %q", gotPath)
+	if !strings.Contains(ev.Path, "[REDACTED:") {
+		t.Fatalf("expected redaction marker in events.path, got %q", ev.Path)
 	}
 }
 
 func TestBoundSliceLineAndRenderSliceRangeMarkers(t *testing.T) {
-	longLine := strings.Repeat("a", 5000) + strings.Repeat("b", 5000)
-	bounded := boundSliceLine(longLine, 4401)
-	if !strings.Contains(bounded, "...[omitted]...") {
-		t.Fatalf("expected omission marker in boundSliceLine")
-	}
-
-	ranged := renderSliceRange("## Slice: big.txt (2000 lines)\n", 2000, 1, 2000, func(ln int) string {
-		return strings.Repeat("x", 40)
-	})
+	rows := strings.Split(strings.Repeat("abcdefghij\n", 2000), "\n")
+	ranged := formatSliceBlocks("big.txt", "utf-8", rows[:2000], []slice.Range{{Start: 1, End: 2000}})[0]
 	if !strings.Contains(ranged, "lines omitted]") {
 		t.Fatalf("expected middle line omission marker in renderSliceRange")
+	}
+
+	// Equal rune counts can use very different byte budgets on each side.
+	mixed := strings.Repeat("中", 3000) + strings.Repeat("x", 9000)
+	block := formatSliceBlocks("mix.txt", "utf-8", []string{mixed}, []slice.Range{{Start: 1, End: 1}})[0]
+	if !strings.Contains(block, "...[omitted]...") {
+		t.Fatal("expected omission marker in boundSliceLine")
+	}
+	full := "## Slice: mix.txt (1 lines)\n--- L1-L1 (of 1) ---\n1: " + mixed
+	got := fitToolText(block, defaultInlineCap, defaultInlineCap, true, false)
+	if got != fitToolTextRef(full, defaultInlineCap, defaultInlineCap, true, false) {
+		t.Fatal("early clipping changed the visible ends of a mixed-language line")
 	}
 }
 

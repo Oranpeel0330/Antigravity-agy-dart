@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -271,55 +272,37 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 	var firstFailRaw string
 	var firstFailCwdRel string
 	firstFailTimedOut := false
-	anyOutputTruncated := false
+	summaryTruncated := false
 	anyOutputPartial := false
 	denySensitive := denySensitiveFor(cfg)
 
 	for i, o := range outcomes {
-		safeName := sanitizeCheckMeta(o.spec.name)
-		safeCmd := sanitizeCheckMeta(o.spec.command)
+		safeName := sanitizeCheckText(o.spec.name)
+		safeCmd := sanitizeCheckText(o.spec.command)
 		if i < 3 {
 			summaryNames = append(summaryNames, safeName)
 		}
-		if o.skippedByFailFast {
-			line := fmt.Sprintf("- [SKIPPED] %s (`%s`): skipped (failFast)", o.spec.name, o.spec.command)
-			blocks[i] = line
-			archiveBlocks[i] = fmt.Sprintf("- [SKIPPED] %s (`%s`): skipped (failFast)", safeName, safeCmd)
-			continue
-		}
-		if o.cancelledByFailFast {
-			line := fmt.Sprintf("- [CANCELLED %dms] %s (`%s`): cancelled (failFast)", o.output.Elapsed.Milliseconds(), o.spec.name, o.spec.command)
-			blocks[i] = line
-			archiveBlocks[i] = fmt.Sprintf("- [CANCELLED %dms] %s (`%s`): cancelled (failFast)", o.output.Elapsed.Milliseconds(), safeName, safeCmd)
+		if o.skippedByFailFast || o.cancelledByFailFast {
+			badge, reason := "SKIPPED", "skipped"
+			if o.cancelledByFailFast {
+				badge, reason = fmt.Sprintf("CANCELLED %dms", o.output.Elapsed.Milliseconds()), "cancelled"
+			}
+			label := fmt.Sprintf("[%s] %s", badge, safeName)
+			perCheckBodies[i] = "## " + label
+			line := fmt.Sprintf("- %s (`%s`): %s (failFast)", label, safeCmd, reason)
+			blocks[i], archiveBlocks[i] = line, line
 			continue
 		}
 		if o.skippedForBudget {
-			line := fmt.Sprintf("## [SKIPPED] %s\n$ %s\n[NOT RUN: %ds MCP call budget exhausted]", o.spec.name, o.spec.command, budgetSecDisplay)
+			line := fmt.Sprintf("## [SKIPPED] %s\n$ %s\n[NOT RUN: %ds MCP call budget exhausted]", safeName, safeCmd, budgetSecDisplay)
 			blocks[i] = line
-			archiveBlocks[i] = fmt.Sprintf("## [SKIPPED] %s\n$ %s\n[NOT RUN: %ds MCP call budget exhausted]", safeName, safeCmd, budgetSecDisplay)
+			archiveBlocks[i] = line
 			continue
 		}
 
-		combined := combineCheckInlineOutput(o.output)
-		cleanCombined := filters.StripANSIAndProgress(combined)
-		redactedCombined, _ := security.Redact(cleanCombined)
-		var isPartial bool
-		redactedArchive := redactedCombined
-		if o.output.Truncated || o.output.StdoutTail != "" || o.output.StderrTail != "" {
-			var archiveCombined string
-			archiveCombined, isPartial = combineCheckFullOutput(o.output)
-			if archiveCombined != combined {
-				cleanArchive := filters.StripANSIAndProgress(archiveCombined)
-				redactedArchive, _ = security.Redact(cleanArchive)
-			}
-		}
-		totalRawBytes += int64(len(combined))
-		if o.output.Truncated || isPartial {
-			anyOutputTruncated = true
-		}
-		if isPartial {
-			anyOutputPartial = true
-		}
+		redactedCombined, redactedArchive, partial, rawBytes := prepareCheckOutput(o.output, "")
+		anyOutputPartial = anyOutputPartial || partial
+		totalRawBytes += int64(rawBytes)
 
 		badge := fmt.Sprintf("FAIL (%s)", filters.FormatExitFailureLabel(o.output.ExitCode, o.output.Signal))
 		isSpawnErr := o.err != nil && o.output.ExitCode == 0 && !o.output.TimedOut && o.output.Signal == ""
@@ -352,23 +335,23 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 				var passTrunc bool
 				body, passTrunc = formatPassingCheckOutput(o.spec.command, redactedCombined, o.output.ExitCode, maxChars, maxChars)
 				if passTrunc {
-					anyOutputTruncated = true
+					summaryTruncated = true
 				}
 			} else {
 				if filters.HasTapDirective(redactedCombined) {
 					body = fitCompactFailure(redactedCombined, maxChars, maxChars)
 					if body != redactedCombined {
-						anyOutputTruncated = true
+						summaryTruncated = true
 					}
 				} else if compacted, compTrunc := filters.CompactFailureWithErrorAnchors(redactedCombined, maxChars); compacted != "" {
 					body = compacted
 					if compTrunc {
-						anyOutputTruncated = true
+						summaryTruncated = true
 					}
 				} else if redactedCombined != "" {
 					body = fitCompactFailure(redactedCombined, maxChars, maxChars)
 					if body != redactedCombined {
-						anyOutputTruncated = true
+						summaryTruncated = true
 					}
 				}
 			}
@@ -393,9 +376,9 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 		perCheckBodies[i] = body
 
 		if outputMode == "full" {
-			blocks[i] = fmt.Sprintf("## [%s] %s (%dms)\n$ %s\n%s%s", badge, o.spec.name, o.output.Elapsed.Milliseconds(), o.spec.command, truncNotice, body)
+			blocks[i] = fmt.Sprintf("## [%s] %s (%dms)\n$ %s\n%s%s", badge, safeName, o.output.Elapsed.Milliseconds(), safeCmd, truncNotice, body)
 		} else if o.passed {
-			prefix := fmt.Sprintf("- [PASS %dms] %s (`%s`): %s", o.output.Elapsed.Milliseconds(), o.spec.name, o.spec.command, truncNotice)
+			prefix := fmt.Sprintf("- [PASS %dms] %s (`%s`): %s", o.output.Elapsed.Milliseconds(), safeName, safeCmd, truncNotice)
 			blocks[i] = prefix + body
 			if !isSpawnErr {
 				cmdCopy := o.spec.command
@@ -422,7 +405,7 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 				}
 			}
 		} else {
-			prefix := fmt.Sprintf("## [%s %dms] %s\n$ %s\n%s", badge, o.output.Elapsed.Milliseconds(), o.spec.name, o.spec.command, truncNotice)
+			prefix := fmt.Sprintf("## [%s %dms] %s\n$ %s\n%s", badge, o.output.Elapsed.Milliseconds(), safeName, safeCmd, truncNotice)
 			blocks[i] = prefix + body
 			if !isSpawnErr {
 				rawCopy := redactedCombined
@@ -447,13 +430,13 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 
 		archBody := redactedArchive
 		if isSpawnErr {
-			archBody = sanitizeCheckMeta(fmt.Sprintf("spawn error: %v", o.err))
+			archBody = sanitizeCheckText(fmt.Sprintf("spawn error: %v", o.err))
 		} else if strings.TrimSpace(archBody) == "" {
 			archBody = "(no output)"
 		}
 		archiveBlocks[i] = fmt.Sprintf("## [%s %dms] %s\n$ %s\n%s", badge, o.output.Elapsed.Milliseconds(), safeName, safeCmd, archBody)
 
-		if !o.passed && !o.skippedForBudget && !o.skippedByFailFast && !o.cancelledByFailFast && (firstFailCmd == "" || (firstFailTimedOut && !o.output.TimedOut)) {
+		if !o.passed && (firstFailCmd == "" || (firstFailTimedOut && !o.output.TimedOut)) {
 			firstFailCmd = o.spec.command
 			firstFailExcerpt = body
 			firstFailExit = o.output.ExitCode
@@ -562,26 +545,37 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 		}
 	}
 
-	joinedLen := len(summaryHeader)
-	if len(blocks) > 0 {
-		joinedLen += 2 * len(blocks)
-		for _, blk := range blocks {
-			joinedLen += len(blk)
-		}
+	sepCost := utf8cap.EscapedLen("\n\n")
+	headerCost := utf8cap.EscapedLen(summaryHeader) + sepCost
+	joinedLen := headerCost + sepCost*(len(blocks)-1)
+	for _, block := range blocks {
+		joinedLen += utf8cap.EscapedLen(block)
 	}
 
-	return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
+	sandboxBytes := int(totalRawBytes)
+	if anyOutputPartial {
+		sandboxBytes = 0
+	}
+	events := d
+	events.Store = getDB
+	return events.eventReply(c, store.Event{
+		SessionID:    sessID,
+		Worktree:     string(root.Real()),
+		Kind:         "fast_check",
+		Tool:         "run_checks",
+		Key:          outputMode,
+		Path:         utf8cap.Truncate(strings.Join(summaryNames, ", "), 120),
+		OK:           allPassed,
+		Bytes:        int(totalRawBytes),
+		SandboxBytes: sandboxBytes,
+	}, func(b utf8cap.Budget) mcp.Payload {
 		avail := int(b)
 		if maxChars < avail || avail <= 0 {
 			avail = maxChars
 		}
 		archiveFooter := ""
 		footerCost := 0
-		needArchive := anyOutputTruncated || joinedLen > avail
-		if !needArchive {
-			fullJoinedInline := summaryHeader + "\n\n" + strings.Join(blocks, "\n\n")
-			needArchive = utf8cap.EscapedLen(fullJoinedInline) > avail
-		}
+		needArchive := anyOutputPartial || summaryTruncated || joinedLen > avail
 		if needArchive && d.Store != nil {
 			if db, _ := getDB(); db != nil {
 				fullRaw := summaryHeader + "\n\n" + strings.Join(archiveBlocks, "\n\n")
@@ -594,18 +588,24 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 			}
 		}
 
-		headerCost := utf8cap.EscapedLen(summaryHeader) + 2
 		bodyBudget := (avail - footerCost) - headerCost
 		if bodyBudget < 200 {
 			bodyBudget = 200
 		}
-		fittedBody := fitSectionsWaterFillCustom(blocks, customFits, bodyBudget, utf8cap.Budget(bodyBudget), "\n\n")
+		inline := blocks
+		sep := "\n\n"
+		if failedCount > 0 && failedCount < len(outcomes) && joinedLen > avail-footerCost {
+			sep = "\n"
+			room := bodyBudget - utf8cap.EscapedLen(sep)*(len(blocks)-1)
+			inline = fitMixedChecks(blocks, perCheckBodies, outcomes, room, outputMode == "full")
+		}
+		fittedBody := fitSectionsWaterFillCustom(inline, customFits, bodyBudget, utf8cap.Budget(bodyBudget), sep)
 		text := summaryHeader
 		if fittedBody != "" {
 			text = summaryHeader + "\n\n" + fittedBody
 		}
 		if firstFailRaw != "" && outputMode != "full" {
-			hydAvail := (avail - footerCost) - utf8cap.EscapedLen(text) - 2
+			hydAvail := (avail - footerCost) - utf8cap.EscapedLen(text) - sepCost
 			if hydAvail >= 140 {
 				if hyd := filters.HydrateErrorContext(firstFailRaw, root, firstFailCwdRel, hydAvail, denySensitive); hyd != "" {
 					text += "\n\n" + hyd
@@ -623,32 +623,72 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 			text = utf8cap.TruncateEscaped(text, b)
 		}
 
-		sandboxBytes := int(totalRawBytes)
-		if anyOutputTruncated {
-			sandboxBytes = 0
-		}
-		ev := store.Event{
-			SessionID:     sessID,
-			Worktree:      string(root.Real()),
-			Kind:          "fast_check",
-			Tool:          "run_checks",
-			Key:           outputMode,
-			Path:          utf8cap.Truncate(strings.Join(summaryNames, ", "), 120),
-			OK:            allPassed,
-			Bytes:         int(totalRawBytes),
-			SandboxBytes:  sandboxBytes,
-			ReturnedBytes: len(text),
-		}
-		if d.RecordEventFn != nil {
-			d.RecordEventFn(ev)
-		} else if db, _ := getDB(); db != nil {
-			_, _ = db.RecordEvent(ev)
-		}
 		return mcp.Payload{Text: text}
 	}), allPassed
 }
 
-func sanitizeCheckMeta(s string) string {
+// Keep the original order and status of each check. Spend the space left
+// after failures on passing output. Drop echoed failFast commands first.
+func fitMixedChecks(blocks, bodies []string, outcomes []checkOutcome, remaining int, full bool) []string {
+	wants := make([]int, len(blocks))
+	share := remaining / len(blocks)
+	out := slices.Clone(blocks)
+	for i, o := range outcomes {
+		if o.skippedByFailFast || o.cancelledByFailFast {
+			out[i] = bodies[i]
+		}
+		size := utf8cap.EscapedLen(out[i])
+		if o.passed && size > share {
+			wants[i] = size
+		} else {
+			remaining -= size
+		}
+	}
+	allocs := utf8cap.WaterFill(wants, remaining)
+	for i, want := range wants {
+		if want <= allocs[i] {
+			continue
+		}
+		o := outcomes[i]
+		safeName := sanitizeCheckText(o.spec.name)
+		title := fmt.Sprintf("- [PASS %dms] %s: ", o.output.Elapsed.Milliseconds(), safeName)
+		if full {
+			title = fmt.Sprintf("## [PASS] %s (%dms)\n", safeName, o.output.Elapsed.Milliseconds())
+		}
+		cost := utf8cap.EscapedLen(title)
+		room := allocs[i] - cost
+		var body string
+		switch {
+		case room <= 0:
+			body = "..."
+		case full:
+			body = fitToolText(bodies[i], room, room, true, false)
+		default:
+			body = formatGenericPassingOutput(bodies[i], room, room)
+		}
+		// Only borrow failure space for warnings or decisions lost in the normal fit.
+		if allocs[i] < share {
+			var evidence []string
+			missing := false
+			for line := range strings.SplitSeq(bodies[i], "\n") {
+				if scanLineHints(line, false)&(lineHintDiagWarn|lineHintDecision) == 0 {
+					continue
+				}
+				if genericDiagWarnRE.MatchString(line) || decisionLineRE.MatchString(line) {
+					evidence = append(evidence, line)
+					missing = missing || !strings.Contains(body, line)
+				}
+			}
+			if missing {
+				body = summarizePassingLines(evidence, share-cost, share-cost, "... ")
+			}
+		}
+		out[i] = title + body
+	}
+	return out
+}
+
+func sanitizeCheckText(s string) string {
 	clean := filters.StripANSIAndProgress(s)
 	redacted, _ := security.Redact(clean)
 	return redacted

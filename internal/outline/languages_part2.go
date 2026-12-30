@@ -223,6 +223,85 @@ func extractShell(lines []string) []Symbol {
 }
 
 var (
+	objcContainerRE = lazyre.New(`^@(interface|implementation|protocol)\s+([A-Za-z_]\w*)\b[^;{]*(?:\{|$)`)
+	objcMethodRE    = lazyre.New(`^\s*[-+]\s*\([^)]+\)\s*([A-Za-z_]\w*)`)
+	objcSelectorRE  = lazyre.New(`([A-Za-z_]\w*)\s*:\s*\(`)
+)
+
+// Keep C and C++ definitions outside Objective-C containers.
+func extractObjC(lines []string) []Symbol {
+	var syms []Symbol
+	prev := 0
+	appendC := func(to int) {
+		for _, s := range extractCLike(lines[prev:to]) {
+			syms = append(syms, shiftSymbolLines(s, prev))
+		}
+	}
+	var obj Symbol
+	block := false
+	for i, line := range lines {
+		was := block
+		scanCBraces(line, &block)
+		t := strings.TrimSpace(line)
+		if was || !strings.HasPrefix(t, "@") {
+			continue
+		}
+		if m := objcContainerRE.FindStringSubmatch(t); m != nil {
+			obj = Symbol{Name: m[2], Kind: m[1], StartLine: i + 1}
+		}
+		if obj.Name != "" && strings.HasPrefix(t, "@end") {
+			appendC(obj.StartLine - 1)
+			obj.EndLine = i + 1
+			obj.Children = objcMethods(lines[:i], obj.StartLine)
+			syms = append(syms, obj)
+			obj = Symbol{}
+			prev = i + 1
+		}
+	}
+	if len(syms) != 0 {
+		appendC(len(lines))
+	}
+	return syms
+}
+
+func objcMethods(lines []string, start int) []Symbol {
+	var out []Symbol
+	block := false
+	end := start
+	for i := start; i < len(lines); i++ {
+		was := block
+		scanCBraces(lines[i], &block)
+		t := strings.TrimSpace(lines[i])
+		if i < end || was || t == "" || t[0] != '+' && t[0] != '-' {
+			continue
+		}
+		hdr, last := cHeader(lines, i)
+		k := strings.IndexAny(hdr, ";{")
+		if k < 0 {
+			continue
+		}
+		m := objcMethodRE.FindStringSubmatch(hdr[:k])
+		if m == nil {
+			continue
+		}
+		var name strings.Builder
+		for _, p := range objcSelectorRE.FindAllStringSubmatch(hdr[:k], -1) {
+			name.WriteString(p[1])
+			name.WriteByte(':')
+		}
+		if name.Len() == 0 {
+			name.WriteString(m[1])
+		}
+		end = last + 1
+		if hdr[k] == '{' {
+			end = findBraceEnd(lines, last)
+		}
+		out = append(out, Symbol{Kind: "method", Name: name.String(), StartLine: i + 1, EndLine: end})
+	}
+	return out
+}
+
+var (
 	cssAtRuleRE      = lazyre.New(`(?i)^@(layer|media|keyframes|supports|container|font-face|theme|mixin)\b([^{;]*)`)
 	cssTokenBlockRE  = lazyre.New(`^(:root\b|html(?:\[[^\]]+\]|\.[A-Za-z_-][\w-]*)?(?:\s|[,{])|\[data-theme[^\]]*\]|body\b)[^{;]*\{`)
 	cssSectionCmtRE  = lazyre.New(`^/\*\s*[=\-*#]*\s*([^*/=][^*/]{1,70}?)\s*[=\-*#]*\s*\*/$`)
@@ -1563,4 +1642,58 @@ func hasBraceSoon(lines []string, startIdx int) bool {
 		}
 	}
 	return false
+}
+
+var luaTokenRE = lazyre.New(`(?:--)?\[=*\[|--|['"]|\b(?:if|do|end|function(?:\s+([A-Za-z_][\w.:]*))?|([A-Za-z_][\w.]*)\s*=\s*function)\b`)
+
+func extractLua(lines []string) []Symbol {
+	var syms []Symbol
+	var blocks []int
+	var closing string
+	for i, line := range lines {
+		for len(line) > 0 {
+			if closing != "" {
+				before, rest, found := strings.Cut(line, closing)
+				if !found {
+					break
+				}
+				// Only short quotes can be escaped by an odd run of backslashes.
+				if len(closing) > 1 || (len(before)-len(strings.TrimRight(before, "\\")))%2 == 0 {
+					closing = ""
+				}
+				line = rest
+				continue
+			}
+			m := luaTokenRE.FindStringSubmatchIndex(line)
+			if m == nil || line[m[0]:m[1]] == "--" {
+				break
+			}
+			token := line[m[0]:m[1]]
+			switch {
+			case token == "'" || token == "\"":
+				closing = token
+			case strings.HasSuffix(token, "["):
+				open := strings.TrimPrefix(token, "--")
+				closing = "]" + open[1:len(open)-1] + "]"
+			case token == "end":
+				if n := len(blocks); n > 0 {
+					if id := blocks[n-1]; id >= 0 {
+						syms[id].EndLine = i + 1
+					}
+					blocks = blocks[:n-1]
+				}
+			default:
+				// if, do (including for/while) and anonymous functions also consume an end.
+				id := -1
+				if start := max(m[2], m[4]); start >= 0 {
+					name := line[start:max(m[3], m[5])]
+					id = len(syms)
+					syms = append(syms, Symbol{Name: name, Kind: "function", StartLine: i + 1, EndLine: len(lines)})
+				}
+				blocks = append(blocks, id)
+			}
+			line = line[m[1]:]
+		}
+	}
+	return syms
 }

@@ -10,8 +10,7 @@ import (
 )
 
 var (
-	CombineCheckFullOutputForTest          = combineCheckFullOutput
-	CombineCheckInlineOutputForTest        = combineCheckInlineOutput
+	PrepareCheckOutputForTest              = prepareCheckOutput
 	ArchiveOverflowToStoreWithModeForTest  = archiveOverflowToStoreWithMode
 	AppendArchiveFooterWithinBudgetForTest = appendArchiveFooterWithinBudget
 )
@@ -28,13 +27,13 @@ func FitPartialVerifyResponseForTest(
 	bodyText string,
 	budget utf8cap.Budget,
 ) string {
-	archiveCombined, partial := combineCheckFullOutput(out)
+	_, archiveCombined, partial, _ := prepareCheckOutput(out, "")
 	vo := &applyEditsVerifyOutput{
 		section:        bodyText,
 		fullArchive:    archiveCombined,
 		rawCombined:    archiveCombined,
-		truncated:      true,
+		truncated:      partial,
 		partialArchive: partial,
 	}
-	return fitApplyEditsResponse(ctx, d, root, sessID, receiptText, []string{receiptText, bodyText}, vo, nil, budget, true)
+	return fitApplyEditsResponse(ctx, d, root, sessID, []string{receiptText, bodyText}, vo, nil, budget, true)
 }

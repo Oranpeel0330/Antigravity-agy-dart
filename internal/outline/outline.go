@@ -1,8 +1,11 @@
 package outline
 
 import (
+	"agy-dart/internal/ignore"
 	"agy-dart/internal/lazyre"
+	"bytes"
 	"fmt"
+	"go/token"
 	"path"
 	"strconv"
 	"strings"
@@ -18,28 +21,6 @@ type Symbol struct {
 	StartLine int
 	EndLine   int
 	Children  []Symbol
-}
-
-// FlatSymbol pairs a Symbol with its 1-based nesting depth for enclosing lookups.
-type FlatSymbol struct {
-	Symbol
-	Depth int
-}
-
-// Flatten flattens a hierarchical symbol slice while preserving nesting depth.
-func Flatten(syms []Symbol) []FlatSymbol {
-	var out []FlatSymbol
-	var walk func(list []Symbol, depth int)
-	walk = func(list []Symbol, depth int) {
-		for _, s := range list {
-			out = append(out, FlatSymbol{Symbol: s, Depth: depth})
-			if len(s.Children) > 0 {
-				walk(s.Children, depth+1)
-			}
-		}
-	}
-	walk(syms, 1)
-	return out
 }
 
 func Symbols(relPath string, src []byte, maxDepth int) []Symbol {
@@ -69,7 +50,14 @@ func Symbols(relPath string, src []byte, maxDepth int) []Symbol {
 		syms = extractRust(lines)
 	case ".java", ".kt", ".kts":
 		syms = extractJavaKotlin(lines)
-	case ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".cs":
+	case ".m", ".mm", ".h":
+		if bytes.Contains(src, []byte("@end")) {
+			syms = extractObjC(lines)
+		}
+		if len(syms) == 0 && (ext != ".m" || bytes.Contains(src, []byte("#import"))) {
+			syms = extractCLike(lines)
+		}
+	case ".c", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".cs":
 		syms = extractCLike(lines)
 	case ".dart":
 		syms = extractDart(lines)
@@ -91,6 +79,8 @@ func Symbols(relPath string, src []byte, maxDepth int) []Symbol {
 		syms = extractDockerfile(lines)
 	case ".sh", ".bash", ".zsh":
 		syms = extractShell(lines)
+	case ".lua":
+		syms = extractLua(lines)
 	case ".css", ".scss", ".less", ".pcss":
 		syms = extractCSS(lines, false)
 	case ".html", ".htm":
@@ -106,7 +96,10 @@ func Symbols(relPath string, src []byte, maxDepth int) []Symbol {
 	case ".patch", ".diff":
 		syms = extractDiff(lines)
 	default:
-		return nil
+		if !ignore.IsMakefile(base) {
+			return nil
+		}
+		syms = extractMakefile(lines)
 	}
 	if maxDepth > 0 {
 		syms = pruneDepth(syms, 1, maxDepth)
@@ -356,11 +349,7 @@ func compactSig(name string, lines []string, startLine, endLine int) string {
 			ret = " " + ret
 		}
 	}
-	sig := name + params + ret
-	if len(sig) > 96 {
-		return sig[:93] + "..."
-	}
-	return sig
+	return capSkelLine(name+params+ret, 96)
 }
 
 func extractRetType(s string) string {
@@ -389,11 +378,12 @@ func collapseSpaces(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+// Capture a whole candidate cheaply. token.IsIdentifier checks Go's Unicode rules.
+const goIdentCandidate = `[\w\x{80}-\x{10FFFF}]+`
+
 var (
-	goFuncRE   = lazyre.New(`^func\s+(?:\(([^)]+)\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*\(`)
-	goTypeRE   = lazyre.New(`^type\s+([A-Za-z_]\w*)\s+(struct|interface)\b`)
-	goTypeAlRE = lazyre.New(`^type\s+([A-Za-z_]\w*)\b`)
-	goIdentRE  = lazyre.New(`^[A-Za-z_]\w*$`)
+	goFuncRE = lazyre.New(`^func\s+(?:\(([^)]+)\)\s*)?(` + goIdentCandidate + `)\s*(?:\[[^\]]*\])?\s*\(`)
+	goTypeRE = lazyre.New(`^type\s+(` + goIdentCandidate + `)(?:\s+(struct|interface)(?:[\s{/]|$))?`)
 )
 
 func extractGoReceiverType(recv string) string {
@@ -412,7 +402,7 @@ func extractGoReceiverType(recv string) string {
 	if dot := strings.LastIndexByte(last, '.'); dot >= 0 {
 		last = last[dot+1:]
 	}
-	if goIdentRE.MatchString(last) {
+	if token.IsIdentifier(last) {
 		return last
 	}
 	return ""
@@ -425,7 +415,7 @@ func extractGo(lines []string) []Symbol {
 		if trimmed == "" || strings.HasPrefix(trimmed, "//") {
 			continue
 		}
-		if m := goFuncRE.FindStringSubmatch(lines[i]); m != nil {
+		if m := goFuncRE.FindStringSubmatch(lines[i]); m != nil && token.IsIdentifier(m[2]) {
 			end := findBraceEnd(lines, i)
 			kind := "function"
 			symName := m[2]
@@ -447,24 +437,15 @@ func extractGo(lines []string) []Symbol {
 			i = end - 1
 			continue
 		}
-		if m := goTypeRE.FindStringSubmatch(lines[i]); m != nil {
-			end := findBraceEnd(lines, i)
-			syms = append(syms, Symbol{
-				Name:      m[1],
-				Kind:      m[2],
-				StartLine: i + 1,
-				EndLine:   end,
-			})
+		if m := goTypeRE.FindStringSubmatch(lines[i]); m != nil && token.IsIdentifier(m[1]) {
+			kind, end := m[2], i+1
+			if kind == "" {
+				kind = "type"
+			} else {
+				end = findBraceEnd(lines, i)
+			}
+			syms = append(syms, Symbol{Name: m[1], Kind: kind, StartLine: i + 1, EndLine: end})
 			i = end - 1
-			continue
-		}
-		if m := goTypeAlRE.FindStringSubmatch(lines[i]); m != nil {
-			syms = append(syms, Symbol{
-				Name:      m[1],
-				Kind:      "type",
-				StartLine: i + 1,
-				EndLine:   i + 1,
-			})
 		}
 	}
 	return syms
@@ -769,6 +750,7 @@ func extractPython(lines []string) []Symbol {
 }
 
 var (
+	rsIdentRE     = lazyre.New(`^[A-Za-z_]\w*$`)
 	rsStructRE    = lazyre.New(`^(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z_]\w*)`)
 	rsEnumRE      = lazyre.New(`^(?:pub(?:\([^)]*\))?\s+)?enum\s+([A-Za-z_]\w*)`)
 	rsTraitRE     = lazyre.New(`^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+([A-Za-z_]\w*)`)
@@ -925,7 +907,7 @@ func parseRustImplTarget(lines []string, startIdx int) (string, bool) {
 		s = s[col+2:]
 	}
 	s = strings.TrimSpace(s)
-	if !goIdentRE.MatchString(s) {
+	if !rsIdentRE.MatchString(s) {
 		return "", false
 	}
 	return s, true
@@ -1042,9 +1024,18 @@ func extractJavaKotlin(lines []string) []Symbol {
 }
 
 var (
-	cTypeRE = lazyre.New(`^(?:(?:public|private|protected|internal|abstract|sealed|static|partial)\s+)*(class|struct|interface|enum|namespace)\s+([A-Za-z_]\w*)`)
-	cFuncRE = lazyre.New(`^(?:[A-Za-z_][\w:*&<>, \t]*?\s+)?([A-Za-z_]\w*(?:::[A-Za-z_]\w*)?)\s*\([^;]*\)\s*(?:const\s*)?(?:\{|$)`)
+	cTypeRE = lazyre.New(`^(?:(?:public|private|protected|internal|abstract|sealed|static|partial)\s+)*(class|struct|union|interface|enum|namespace)\s+(?:(?:class|struct)\s+)?([A-Za-z_]\w*)\s*(?:final\s*)?([;{:<./]|\(\s*[\w)]|$)`)
+	cFuncRE = lazyre.New(`^(?:[A-Za-z_][\w:*&<>, \t]*?[\s*&]+)?([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\s*\([^;]*\)[^;{}]*(?:\{|$)`)
 )
+
+func cHeader(lines []string, i int) (string, int) {
+	// Use the same seven-line window as compactSig for split declarations.
+	last := i
+	for last+1 < min(i+7, len(lines)) && !strings.ContainsAny(lines[last], ";{}") {
+		last++
+	}
+	return strings.Join(lines[i:last+1], " "), last
+}
 
 func extractCLike(lines []string) []Symbol {
 	var syms []Symbol
@@ -1053,13 +1044,17 @@ func extractCLike(lines []string) []Symbol {
 		if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if m := cTypeRE.FindStringSubmatch(lines[i]); m != nil {
-			end := findBraceEnd(lines, i)
+		header, last := cHeader(lines, i)
+		if m := cTypeRE.FindStringSubmatch(header); m != nil {
+			end := last + 1
+			if m[3] != ";" {
+				end = findBraceEnd(lines, i)
+			}
 			syms = append(syms, Symbol{Name: m[2], Kind: m[1], StartLine: i + 1, EndLine: end})
 			i = end - 1
 			continue
 		}
-		if m := cFuncRE.FindStringSubmatch(lines[i]); m != nil && !jsControlKW[m[1]] {
+		if m := cFuncRE.FindStringSubmatch(header); m != nil && !jsControlKW[m[1]] {
 			end := findBraceEnd(lines, i)
 			syms = append(syms, Symbol{
 				Name:      m[1],

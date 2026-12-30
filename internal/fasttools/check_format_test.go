@@ -7,6 +7,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"agy-dart/internal/checkid"
 	"agy-dart/internal/utf8cap"
 )
 
@@ -52,6 +53,22 @@ func TestFormatGenericPassingOutputShortVerbatimAndDecisions(t *testing.T) {
 	idxApproved := strings.Index(out, "deploy: approved")
 	if !(idxDenied < idxZH && idxZH < idxApproved) {
 		t.Fatalf("expected original order preserved (denied=%d, zh=%d, approved=%d):\n%s", idxDenied, idxZH, idxApproved, out)
+	}
+
+	important := "WARNING: skipped integration tests\ndeploy: approved\ndeploy: denied"
+	blocks := []string{important + "\n" + raw, strings.Repeat("compile error\n", 40)}
+	outcomes := []checkOutcome{{passed: true, spec: normalizedCheck{name: "unit"}}, {}}
+	mixed := fitMixedChecks(blocks, blocks, outcomes, 500, true)
+	if !strings.Contains(mixed[0], important) || !strings.Contains(mixed[0], "allowed: true") {
+		t.Errorf("mixed checks dropped or reordered warnings and decisions: %q", mixed[0])
+	}
+	blocks[0] = strings.Repeat("ordinary log\n", 40)
+	for _, full := range []bool{false, true} {
+		pass := fitMixedChecks(blocks, blocks, outcomes, 500, full)[0]
+		got := checkid.ParseRunCheckBlocks(pass, nil)
+		if len(got) != 1 || got[0].Kind != "pass" || got[0].Name != "unit" {
+			t.Errorf("cannot recover successful check from %q", pass)
+		}
 	}
 }
 

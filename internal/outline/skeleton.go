@@ -1,14 +1,18 @@
 package outline
 
 import (
-	"agy-dart/internal/lazyre"
+	"bytes"
+	"go/scanner"
+	"go/token"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"agy-dart/internal/ignore"
+	"agy-dart/internal/lazyre"
 )
 
 type TreeNode struct {
@@ -160,7 +164,7 @@ func collectSourceFiles(root string, m *ignore.Matcher, maxFiles, maxDepth int) 
 		if err != nil {
 			return
 		}
-		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+		// ReadDir is already name-sorted. Only priority tiers need reordering.
 		for _, e := range entries {
 			if len(files) >= maxFiles {
 				return
@@ -203,8 +207,6 @@ func collectSourceFiles(root string, m *ignore.Matcher, maxFiles, maxDepth int) 
 	dirsVisited++
 	enqueue(root, "", 1, false, nil, nil)
 	sortDirs(qPrio)
-	sort.Slice(qNorm, func(i, j int) bool { return qNorm[i].name < qNorm[j].name })
-	sort.Slice(qLow, func(i, j int) bool { return qLow[i].name < qLow[j].name })
 
 	drain := func(q *[]bfsDir, isLow bool) {
 		for head := 0; head < len(*q) && len(files) < maxFiles && dirsVisited < maxDirs; head++ {
@@ -216,10 +218,7 @@ func collectSourceFiles(root string, m *ignore.Matcher, maxFiles, maxDepth int) 
 				sortDirs(nextSame)
 				*q = append(*q, nextSame...)
 			}
-			if len(nextLow) > 0 {
-				sort.Slice(nextLow, func(i, j int) bool { return nextLow[i].name < nextLow[j].name })
-				qLow = append(qLow, nextLow...)
-			}
+			qLow = append(qLow, nextLow...)
 		}
 	}
 
@@ -229,21 +228,45 @@ func collectSourceFiles(root string, m *ignore.Matcher, maxFiles, maxDepth int) 
 	return files
 }
 
+// HubSources records the ordered inputs to a repository's core hub ranking.
+type HubSources struct {
+	Root                  string
+	Files                 []string
+	GoModule, DartPackage string
+}
+
 func BuildCoreHubs(root string, m *ignore.Matcher) ([]HubEntry, error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
 	}
+	hubs, _ := CollectHubSources(absRoot, m).Build()
+	return hubs, nil
+}
+
+func CollectHubSources(absRoot string, m *ignore.Matcher) HubSources {
 	if m == nil {
 		m = ignore.Load(absRoot, ignore.ProfileWalk)
 	}
 	rels := collectSourceFiles(absRoot, m, defaultMaxSourceFiles, defaultMaxBFSDepth)
 	if len(rels) == 0 {
-		return nil, nil
+		return HubSources{}
 	}
+	return HubSources{
+		Root: absRoot, Files: rels,
+		GoModule: readGoModName(absRoot), DartPackage: readDartPkgName(absRoot),
+	}
+}
 
+// Build returns the best available ranking and whether all sources were read.
+func (src HubSources) Build() ([]HubEntry, bool) {
+	rels := src.Files
+	if len(rels) == 0 {
+		return nil, true
+	}
+	complete := true
 	fileSet := make(map[string]bool, len(rels))
-	goByDir := make(map[string][]string)
+	goByDir := make(map[string]string)
 	for _, rel := range rels {
 		fileSet[rel] = true
 		if path.Ext(rel) == ".go" {
@@ -251,26 +274,28 @@ func BuildCoreHubs(root string, m *ignore.Matcher) ([]HubEntry, error) {
 			if dir == "." {
 				dir = ""
 			}
-			goByDir[dir] = append(goByDir[dir], rel)
+			// Use the first file in directory order, preferring non-test sources.
+			if prev := goByDir[dir]; prev == "" || strings.HasSuffix(prev, "_test.go") && !strings.HasSuffix(rel, "_test.go") {
+				goByDir[dir] = rel
+			}
 		}
 	}
-	for d := range goByDir {
-		sort.Strings(goByDir[d])
-	}
 
-	goModPath := readGoModName(absRoot)
-	dartPkgName := readDartPkgName(absRoot)
 	inDegree := make(map[string]int, len(rels))
 
 	for _, rel := range rels {
-		data, err := os.ReadFile(filepath.Join(absRoot, filepath.FromSlash(rel)))
-		if err != nil || len(data) == 0 || ignore.LikelyBinary(data) {
+		data, err := os.ReadFile(filepath.Join(src.Root, filepath.FromSlash(rel)))
+		if err != nil {
+			complete = false
 			continue
 		}
-		specs := extractImportSpecs(rel, string(data))
+		if len(data) == 0 || ignore.LikelyBinary(data) {
+			continue
+		}
+		specs := extractImportSpecs(rel, data)
 		seenTargets := make(map[string]bool, len(specs))
 		for _, spec := range specs {
-			target := resolveImport(rel, spec, goModPath, dartPkgName, fileSet, goByDir)
+			target := resolveImport(rel, spec, src.GoModule, src.DartPackage, fileSet, goByDir)
 			if target == "" || target == rel || seenTargets[target] {
 				continue
 			}
@@ -281,9 +306,7 @@ func BuildCoreHubs(root string, m *ignore.Matcher) ([]HubEntry, error) {
 
 	hubs := make([]HubEntry, 0, len(inDegree))
 	for rel, deg := range inDegree {
-		if deg > 0 {
-			hubs = append(hubs, HubEntry{RelPosix: rel, InDegree: deg})
-		}
+		hubs = append(hubs, HubEntry{RelPosix: rel, InDegree: deg})
 	}
 	sort.Slice(hubs, func(i, j int) bool {
 		if hubs[i].InDegree != hubs[j].InDegree {
@@ -291,7 +314,7 @@ func BuildCoreHubs(root string, m *ignore.Matcher) ([]HubEntry, error) {
 		}
 		return hubs[i].RelPosix < hubs[j].RelPosix
 	})
-	return hubs, nil
+	return hubs, complete
 }
 
 func readGoModName(root string) string {
@@ -299,7 +322,7 @@ func readGoModName(root string) string {
 	if err != nil {
 		return ""
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "module ") {
 			return strings.TrimSpace(strings.TrimPrefix(line, "module "))
@@ -313,7 +336,7 @@ func readDartPkgName(root string) string {
 	if err != nil {
 		return ""
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "name:") {
 			return strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "name:")), `"'`)
@@ -325,7 +348,6 @@ func readDartPkgName(root string) string {
 var (
 	jsImportRE   = lazyre.New(`(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]`)
 	jsRequireRE  = lazyre.New(`\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)`)
-	goImportRE   = lazyre.New(`"([^"\s]+)"`)
 	pyFromRE     = lazyre.New(`(?m)^[ \t]*from\s+(\.+[A-Za-z0-9_.]*|[A-Za-z0-9_.]+)\s+import\b`)
 	pyImportRE   = lazyre.New(`(?m)^[ \t]*import\s+([A-Za-z0-9_.]+)`)
 	rsModRE2     = lazyre.New(`(?m)^[ \t]*(?:pub\s+)?mod\s+([A-Za-z0-9_]+)\s*;`)
@@ -334,63 +356,51 @@ var (
 	javaImportRE = lazyre.New(`(?m)^[ \t]*import\s+(?:static\s+)?([A-Za-z0-9_.]+)\s*;`)
 )
 
-func extractImportSpecs(rel, content string) []string {
+func extractImportSpecs(rel string, data []byte) []string {
 	ext := strings.ToLower(path.Ext(rel))
 	var out []string
+	if ext == ".go" {
+		var scan scanner.Scanner
+		scan.Init(token.NewFileSet().AddFile(rel, -1, len(data)), data, nil, 0)
+		// Go imports precede all other declarations. The scanner skips comments.
+		inImports := false
+		for {
+			_, tok, lit := scan.Scan()
+			switch tok {
+			case token.EOF, token.CONST, token.TYPE, token.VAR, token.FUNC:
+				return out
+			case token.IMPORT:
+				inImports = true
+			case token.STRING:
+				if name, err := strconv.Unquote(lit); inImports && err == nil {
+					out = append(out, name)
+				}
+			}
+		}
+	}
+	collect := func(re *lazyre.Regexp, prefix string) {
+		for _, m := range re.Get().FindAllSubmatch(data, -1) {
+			out = append(out, prefix+string(m[1]))
+		}
+	}
 	switch ext {
-	case ".go":
-		inBlock := false
-		for _, line := range strings.Split(content, "\n") {
-			t := strings.TrimSpace(line)
-			if strings.HasPrefix(t, "import (") {
-				inBlock = true
-				continue
-			}
-			if inBlock {
-				if t == ")" {
-					inBlock = false
-					continue
-				}
-				if m := goImportRE.FindStringSubmatch(t); m != nil {
-					out = append(out, m[1])
-				}
-				continue
-			}
-			if strings.HasPrefix(t, "import ") {
-				if m := goImportRE.FindStringSubmatch(t); m != nil {
-					out = append(out, m[1])
-				}
-			}
-		}
 	case ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".vue", ".svelte":
-		for _, m := range jsImportRE.FindAllStringSubmatch(content, -1) {
-			out = append(out, m[1])
+		if bytes.Contains(data, []byte("import")) || bytes.Contains(data, []byte("export")) {
+			collect(jsImportRE, "")
 		}
-		for _, m := range jsRequireRE.FindAllStringSubmatch(content, -1) {
-			out = append(out, m[1])
+		if bytes.Contains(data, []byte("require")) {
+			collect(jsRequireRE, "")
 		}
 	case ".py":
-		for _, m := range pyFromRE.FindAllStringSubmatch(content, -1) {
-			out = append(out, m[1])
-		}
-		for _, m := range pyImportRE.FindAllStringSubmatch(content, -1) {
-			out = append(out, m[1])
-		}
+		collect(pyFromRE, "")
+		collect(pyImportRE, "")
 	case ".rs":
-		for _, m := range rsModRE2.FindAllStringSubmatch(content, -1) {
-			out = append(out, "mod:"+m[1])
-		}
-		for _, m := range rsUseRE.FindAllStringSubmatch(content, -1) {
-			out = append(out, "crate:"+m[1])
-		}
+		collect(rsModRE2, "mod:")
+		collect(rsUseRE, "crate:")
 	case ".dart":
-		for _, m := range dartImportRE.FindAllStringSubmatch(content, -1) {
-			out = append(out, m[1])
-		}
+		collect(dartImportRE, "")
 	case ".java":
-		for _, m := range javaImportRE.FindAllStringSubmatch(content, -1) {
-			out = append(out, m[1])
-		}
+		collect(javaImportRE, "")
 	}
 	return out
 }
@@ -400,7 +410,7 @@ var jsExtCandidates = []string{
 	"/index.js", "/index.ts", "/index.tsx", "/index.jsx", "/index.mjs", "/index.cjs",
 }
 
-func resolveImport(selfRel, spec, goModPath, dartPkgName string, fileSet map[string]bool, goByDir map[string][]string) string {
+func resolveImport(selfRel, spec, goModPath, dartPkgName string, fileSet map[string]bool, goByDir map[string]string) string {
 	fromDir := path.Dir(selfRel)
 	if fromDir == "." {
 		fromDir = ""
@@ -421,15 +431,7 @@ func resolveImport(selfRel, spec, goModPath, dartPkgName string, fileSet map[str
 		if relDir == "." {
 			relDir = ""
 		}
-		if files := goByDir[relDir]; len(files) > 0 {
-			for _, f := range files {
-				if !strings.HasSuffix(f, "_test.go") {
-					return f
-				}
-			}
-			return files[0]
-		}
-		return ""
+		return goByDir[relDir]
 
 	case ".py":
 		baseDir := fromDir

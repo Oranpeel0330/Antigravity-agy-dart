@@ -9,7 +9,9 @@ import (
 	"unicode/utf8"
 
 	"agy-dart/internal/fasttools"
+	"agy-dart/internal/index"
 	"agy-dart/internal/mcp"
+	"agy-dart/internal/pathutil"
 	"agy-dart/internal/utf8cap"
 )
 
@@ -34,7 +36,10 @@ func TestReadSlicesBoundedWideRangeAndGiantUnicodeLine(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	pool := index.NewPool(1, index.DefaultFullBudgetBytes)
+	t.Cleanup(pool.Close)
 	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Pool:  pool,
 		Cache: fasttools.NewSearchCache(),
 	})
 
@@ -86,5 +91,20 @@ func TestReadSlicesBoundedWideRangeAndGiantUnicodeLine(t *testing.T) {
 	}
 	if fitTxt != strings.Join(wantLines, "\n") {
 		t.Fatalf("fits output mismatch (len=%d vs want=%d)", len(fitTxt), len(strings.Join(wantLines, "\n")))
+	}
+
+	src := "package demo\nfunc Big() {}\n// "
+	src += strings.Repeat("x", (2<<20)+1-len(src))
+	if err := os.WriteFile(filepath.Join(wsDir, "big.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.GetOrBuild(pathutil.Abs(wsDir)); err != nil {
+		t.Fatal(err)
+	}
+	txt, _, _ = pc.callTool("read_slices", map[string]any{
+		"cwd": wsDir, "lineRanges": []string{"big.go:2"}, "symbols": []string{"big.go::Big"},
+	})
+	if strings.Count(txt, "file exceeds 2 MiB slice limit") != 2 {
+		t.Fatalf("expected the same limit for indexed lines and symbols, got %s", txt)
 	}
 }

@@ -620,6 +620,8 @@ var fileTypeExts = map[string][]string{
 	"ps1":    {".ps1", ".psm1"},
 	"c":      {".c", ".h"},
 	"cpp":    {".cpp", ".cc", ".cxx", ".hpp", ".hh", ".h"},
+	"objc":   {".m", ".mm", ".h", ".objc"},
+	"objcpp": {".mm", ".h", ".objcpp"},
 	"java":   {".java"},
 	"kt":     {".kt", ".kts"},
 	"kotlin": {".kt", ".kts"},
@@ -629,6 +631,11 @@ var fileTypeExts = map[string][]string{
 	"css":    {".css", ".scss", ".less"},
 	"sql":    {".sql"},
 	"txt":    {".txt"},
+}
+
+func IsMakefile(relPosix string) bool {
+	base := strings.ToLower(path.Base(relPosix))
+	return base == "makefile" || base == "gnumakefile" || strings.HasSuffix(base, ".mk") || strings.HasSuffix(base, ".mak")
 }
 
 func MatchesFileType(relPosix, fileType string) bool {
@@ -644,6 +651,9 @@ func MatchesFileType(relPosix, fileType string) bool {
 			}
 		}
 		return false
+	}
+	if (ft == "make" || ft == "makefile") && IsMakefile(relPosix) {
+		return true
 	}
 	return ext == "."+ft
 }

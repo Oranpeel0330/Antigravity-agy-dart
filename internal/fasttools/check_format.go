@@ -315,57 +315,6 @@ func fitsToolBudget(s string, maxChars, maxBytes int) bool {
 	return utf8.RuneCountInString(s) <= maxChars && utf8cap.EscapedLen(s) <= maxBytes
 }
 
-func decodeHeadRunesWithPos(s string, maxRunes int) ([]rune, int) {
-	if maxRunes <= 0 || len(s) == 0 {
-		return nil, 0
-	}
-	capHint := maxRunes
-	if len(s) < capHint {
-		capHint = len(s)
-	}
-	out := make([]rune, 0, capHint)
-	pos := 0
-	for len(out) < maxRunes && pos < len(s) {
-		b := s[pos]
-		if b < utf8.RuneSelf {
-			out = append(out, rune(b))
-			pos++
-			continue
-		}
-		r, sz := utf8.DecodeRuneInString(s[pos:])
-		out = append(out, r)
-		pos += sz
-	}
-	return out, pos
-}
-
-func decodeTailRunesWithPos(s string, maxRunes int) ([]rune, int) {
-	if maxRunes <= 0 || len(s) == 0 {
-		return nil, len(s)
-	}
-	capHint := maxRunes
-	if len(s) < capHint {
-		capHint = len(s)
-	}
-	rev := make([]rune, 0, capHint)
-	pos := len(s)
-	for len(rev) < maxRunes && pos > 0 {
-		b := s[pos-1]
-		if b < utf8.RuneSelf {
-			rev = append(rev, rune(b))
-			pos--
-			continue
-		}
-		r, sz := utf8.DecodeLastRuneInString(s[:pos])
-		rev = append(rev, r)
-		pos -= sz
-	}
-	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
-		rev[i], rev[j] = rev[j], rev[i]
-	}
-	return rev, pos
-}
-
 func fitToolText(text string, maxChars, maxBytes int, keepTail, inline bool) string {
 	if maxChars <= 0 || maxBytes <= 0 {
 		return ""
@@ -373,90 +322,45 @@ func fitToolText(text string, maxChars, maxBytes int, keepTail, inline bool) str
 	if fitsToolBudget(text, maxChars, maxBytes) {
 		return text
 	}
-	limit := maxChars
-	if maxBytes < limit {
-		limit = maxBytes
-	}
+
+	limit := min(maxChars, maxBytes)
 	marker := ""
 	if !inline && limit >= 64 {
 		marker = "\n... [truncated] ...\n"
 	} else if limit >= 6 {
 		marker = "..."
 	}
-	markerRunes := utf8.RuneCountInString(marker)
-	markerEsc := utf8cap.EscapedLen(marker)
-	if markerRunes > maxChars || markerEsc > maxBytes {
-		return utf8cap.TruncateEscaped(text, utf8cap.Budget(maxBytes))
-	}
 
-	maxAvail := maxChars - markerRunes
-	if maxByteAvail := maxBytes - markerEsc; maxByteAvail < maxAvail {
-		maxAvail = maxByteAvail
-	}
-
-	if !keepTail {
-		headRunes, headEnd := decodeHeadRunesWithPos(text, maxAvail)
-		hi := maxAvail
-		if headEnd == len(text) {
-			hi = len(headRunes) - 1
-		}
-		lo := 0
-		fitted := marker
-		for lo <= hi {
-			size := (lo + hi) / 2
-			cand := string(headRunes[:size]) + marker
-			if fitsToolBudget(cand, maxChars, maxBytes) {
-				fitted = cand
-				lo = size + 1
-			} else {
-				hi = size - 1
-			}
-		}
-		return fitted
-	}
-
-	maxHead := maxAvail / 2
-	maxTail := maxAvail - maxHead
-	headRunes, headEnd := decodeHeadRunesWithPos(text, maxHead)
-	var tailRunes []rune
-	var hi int
-	splitMode := false
-	if headEnd == len(text) {
-		hi = len(headRunes) - 1
-	} else {
-		rest := text[headEnd:]
-		var tailStart int
-		tailRunes, tailStart = decodeTailRunesWithPos(rest, maxTail)
-		if tailStart == 0 {
-			headRunes = append(headRunes, tailRunes...)
-			tailRunes = nil
-			hi = len(headRunes) - 1
+	// The tail gets the odd rune. Each step adds exactly one rune to the
+	// previous candidate, so the first one over budget ends the search.
+	remaining := maxBytes - utf8cap.EscapedLen(marker)
+	count := min(maxChars-utf8.RuneCountInString(marker), remaining)
+	left, right := 0, len(text)
+	for i := range count {
+		var r rune
+		var size int
+		tail := keepTail && i%2 == 0
+		if tail {
+			r, size = utf8.DecodeLastRuneInString(text[left:right])
 		} else {
-			splitMode = true
-			hi = maxAvail
+			r, size = utf8.DecodeRuneInString(text[left:right])
+		}
+		remaining -= utf8cap.EscapedRuneLen(r)
+		if remaining < 0 || right-left == size { // Truncation omits at least one rune.
+			break
+		}
+		if tail {
+			right -= size
+		} else {
+			left += size
 		}
 	}
-
-	lo := 0
-	fitted := marker
-	for lo <= hi {
-		size := (lo + hi) / 2
-		headSize := size / 2
-		tailSize := size - headSize
-		var cand string
-		if splitMode {
-			cand = string(headRunes[:headSize]) + marker + string(tailRunes[len(tailRunes)-tailSize:])
-		} else {
-			cand = string(headRunes[:headSize]) + marker + string(headRunes[len(headRunes)-tailSize:])
-		}
-		if fitsToolBudget(cand, maxChars, maxBytes) {
-			fitted = cand
-			lo = size + 1
-		} else {
-			hi = size - 1
-		}
+	// Match rune decoding independently, even if the marker is empty.
+	head, tail := text[:left], text[right:]
+	if !utf8.ValidString(head) || !utf8.ValidString(tail) {
+		return string([]rune(head)) + marker + string([]rune(tail))
 	}
-	return fitted
+	return head + marker + tail
 }
 
 func normalizeDecisionKey(s string) string {
@@ -489,11 +393,7 @@ func formatGenericPassingOutput(output string, maxBytes, maxChars int) string {
 	if fitsToolBudget(output, maxChars, maxBytes) {
 		return output
 	}
-	norm := output
-	if strings.Contains(norm, "\r\n") {
-		norm = strings.ReplaceAll(norm, "\r\n", "\n")
-	}
-	rawLines := strings.Split(norm, "\n")
+	rawLines := strings.Split(output, "\n")
 	lines := rawLines[:0]
 	for _, l := range rawLines {
 		t := strings.TrimSpace(l)
@@ -501,19 +401,19 @@ func formatGenericPassingOutput(output string, maxBytes, maxChars int) string {
 			lines = append(lines, t)
 		}
 	}
-	if len(lines) == 0 {
-		return ""
-	}
-
-	limit := maxChars
-	if maxBytes < limit {
-		limit = maxBytes
-	}
+	limit := min(maxBytes, maxChars)
 	notice := "..."
 	if limit >= 120 {
 		notice = "[output omitted, run_checks outputMode=full if safe]\n"
 	} else if limit >= 40 {
 		notice = "[omitted]\n"
+	}
+	return summarizePassingLines(lines, maxBytes, maxChars, notice)
+}
+
+func summarizePassingLines(lines []string, maxBytes, maxChars int, notice string) string {
+	if len(lines) == 0 {
+		return ""
 	}
 	chars := maxChars - utf8.RuneCountInString(notice)
 	bytes := maxBytes - utf8cap.EscapedLen(notice)
@@ -554,13 +454,18 @@ func formatGenericPassingOutput(output string, maxBytes, maxChars int) string {
 			latest[fieldKey] = i
 		}
 		hints := scanLineHints(line, hasField)
-		var matches []string
+		var matches [][]int
 		if hints&lineHintDecision != 0 {
-			matches = decisionLineRE.FindAllString(line, -1)
+			matches = decisionLineRE.FindAllStringIndex(line, -1)
 		}
 		if len(matches) > 0 {
+			if !fitsToolBudget(line, chars, bytes) {
+				// Keep the original qualifier, e.g. "disallowed" must not become "allowed".
+				line = line[:matches[len(matches)-1][1]] + " ..."
+				lines[i] = line
+			}
 			for _, m := range matches {
-				key := normalizeDecisionKey(m)
+				key := normalizeDecisionKey(line[m[0]:m[1]])
 				if span, ok := decisions[key]; ok {
 					span.last = i
 				} else {

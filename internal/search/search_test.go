@@ -177,6 +177,18 @@ func TestOutputModesContextSortAndSensitive(t *testing.T) {
 		t.Fatalf("expected 3 lines with ContextLines=1, got %+v", resCtx.Files)
 	}
 
+	limited, err := ColdSearch(dir, Query{Kind: KindRegex, Pattern: "Project|package|func|return", ContextLines: 1, MaxResults: 3, DenySensitive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !limited.Truncated || limited.TotalMatches != 3 || len(limited.Files) != 2 {
+		t.Fatalf("expected two files sharing three matches, got %+v", limited)
+	}
+	lines := limited.Files[1].Lines
+	if len(lines) != 4 || lines[3].LineNumber != 4 || lines[3].IsMatch {
+		t.Fatalf("expected the return line as context for the last match, got %+v", lines)
+	}
+
 	resMtime, err := ColdSearch(dir, Query{Kind: KindText, Pattern: "hello world", Sort: SortMtime, DenySensitive: true})
 	if err != nil {
 		t.Fatal(err)
@@ -393,11 +405,15 @@ func TestRegexTrigramCandidateNarrowingSoundness(t *testing.T) {
 	if _, ok := lookupRegexCandidates(ws, `(?i)a.*b|[0-9]{4}`); ok {
 		t.Fatalf("expected unconstrained alternation to fall back to full scan")
 	}
+	if ids, ok := lookupRegexCandidates(ws, `(?i)中文註解`); !ok || len(ids) != 1 || snap[ids[0]].RelPosix != "gamma.go" {
+		t.Fatalf("expected uncased literal to narrow to gamma.go, got ok=%v ids=%v", ok, ids)
+	}
 
 	cases := []Query{
 		{Kind: KindRegex, Pattern: `SiblingDataRoot|ResolveRepoPath`, Output: OutputFilesWithMatches},
 		{Kind: KindRegex, Pattern: `func\s+SiblingDataRoot\(`, Output: OutputFilesWithMatches},
 		{Kind: KindSymbol, Pattern: `ResolveRepoPath`, Output: OutputFilesWithMatches},
+		{Kind: KindSymbol, Pattern: `中文註解與無關內容`, Output: OutputFilesWithMatches},
 		{Kind: KindRegex, Pattern: `kelvin`, CaseSensitive: false, Output: OutputFilesWithMatches},
 		{Kind: KindRegex, Pattern: `symbol`, CaseSensitive: false, Output: OutputFilesWithMatches},
 		{Kind: KindRegex, Pattern: `[0-9]{5}`, Output: OutputFilesWithMatches},
@@ -426,7 +442,7 @@ func TestRegexTrigramCandidateNarrowingSoundness(t *testing.T) {
 func TestZeroAllocByteScannerCRLFContextAndUnicodeFoldParity(t *testing.T) {
 	dir := t.TempDir()
 	crlfBody := "line1\r\nfunc AlphaHit() {}\r\nline3\r\nfunc BetaHit() {}\r\nline5\r\n"
-	unicodeBody := "Turkish \u0130stanbul\nKelvin \u212aelvin_mark\nLong \u017fymbol_mark\n"
+	unicodeBody := "Turkish \u0130stanbul\nKelvin \u212aelvin_mark\nLong \u017fymbol_mark\n缓存line3 line3预览\n"
 	if err := os.WriteFile(filepath.Join(dir, "crlf.go"), []byte(crlfBody), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -468,8 +484,10 @@ func TestZeroAllocByteScannerCRLFContextAndUnicodeFoldParity(t *testing.T) {
 		want string
 	}{
 		{Query{Kind: KindText, Pattern: "istanbul", CaseSensitive: false, Output: OutputFilesWithMatches}, "uni.txt"},
+		{Query{Kind: KindText, Pattern: "İ", SubPath: "crlf.go", Output: OutputFilesWithMatches}, "crlf.go"},
 		{Query{Kind: KindText, Pattern: "kelvin_mark", CaseSensitive: false, Output: OutputFilesWithMatches}, "uni.txt"},
 		{Query{Kind: KindRegex, Pattern: "kelvin_mark|symbol_mark", CaseSensitive: false, Output: OutputFilesWithMatches}, "uni.txt"},
+		{Query{Kind: KindSymbol, Pattern: "line3", Output: OutputFilesWithMatches}, "crlf.go"},
 	} {
 		idxR, err := RunIndexed(ws, tc.kind)
 		if err != nil || len(idxR.Files) != 1 || idxR.Files[0].File != tc.want {

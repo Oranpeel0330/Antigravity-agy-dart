@@ -263,7 +263,6 @@ func runApplyEdits(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	}
 
 	receipt := edit.Commit(plan, mode)
-	receiptText := receipt.Markdown()
 	isErr := receipt.Aborted || len(receipt.RolledBack) > 0 || (args.BestEffort && len(receipt.Errors) > 0)
 
 	var appliedPaths []string
@@ -296,7 +295,7 @@ func runApplyEdits(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		d.recordModifiedFiles(sessID, appliedPaths, string(root.Real()), "apply_edits")
 	}
 
-	sections := []string{receiptText}
+	sections := []string{receipt.Markdown()}
 	var verifyOut *applyEditsVerifyOutput
 
 	if !args.DryRun && vSpec != nil {
@@ -330,19 +329,15 @@ func runApplyEdits(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		}
 	}
 
-	return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
-		text := fitApplyEditsResponse(ctx, d, root, sessID, receiptText, sections, verifyOut, diffBlocks, b, denySensitive)
-		d.recordEvent(store.Event{
-			SessionID:     sessID,
-			Worktree:      string(root.Real()),
-			Kind:          "fast_edit",
-			Tool:          "apply_edits",
-			Path:          utf8cap.Truncate(strings.Join(appliedPaths, ", "), 120),
-			OK:            !isErr,
-			Bytes:         0,
-			SandboxBytes:  0,
-			ReturnedBytes: len(text),
-		})
+	return d.eventReply(c, store.Event{
+		SessionID: sessID,
+		Worktree:  string(root.Real()),
+		Kind:      "fast_edit",
+		Tool:      "apply_edits",
+		Path:      utf8cap.Truncate(strings.Join(appliedPaths, ", "), 120),
+		OK:        !isErr,
+	}, func(b utf8cap.Budget) mcp.Payload {
+		text := fitApplyEditsResponse(ctx, d, root, sessID, sections, verifyOut, diffBlocks, b, denySensitive)
 		return mcp.Payload{Text: text, IsError: isErr}
 	})
 }
@@ -405,92 +400,39 @@ func fitApplyEditsResponse(
 	d Deps,
 	root pathutil.ConfirmedRoot,
 	sessID identity.SessionID,
-	receiptText string,
 	sections []string,
 	verifyOut *applyEditsVerifyOutput,
 	diffBlocks []string,
 	b utf8cap.Budget,
 	denySensitive bool,
 ) string {
-	limit := int(b)
-	if limit <= 0 || defaultInlineCap < limit {
-		limit = defaultInlineCap
-	}
+	limit := sectionLimit(defaultInlineCap, b)
 
-	if verifyOut == nil || verifyOut.notRunNotice {
-		text := fitSectionsWaterFill(sections, limit, utf8cap.Budget(limit), "\n\n")
-		if len(diffBlocks) > 0 {
-			text = appendDiffBlocksWithinBudget(text, diffBlocks, limit)
-		}
-		return text
-	}
-
-	text := receiptText
-	verifyAvail := limit - utf8cap.EscapedLen(text) - 2
-	verifyStr := verifyOut.section
-	wasTruncated := verifyOut.truncated || utf8cap.EscapedLen(verifyStr) > verifyAvail
-
-	hyd := ""
-	if verifyOut.failed && !verifyOut.timedOut && !wasTruncated {
-		hydBudget := verifyAvail - utf8cap.EscapedLen(verifyStr) - 2
-		if hydBudget >= 140 {
-			hyd = filters.HydrateErrorContext(verifyOut.rawCombined, root, verifyOut.verifyRel, hydBudget, denySensitive)
+	const sep = "\n\n"
+	var fits []func(int) string
+	var footer string
+	if verifyOut != nil && !verifyOut.notRunNotice {
+		fits = []func(int) string{nil, verifyOut.fitSection}
+		// File rows and verification share the response. Keep both recoverable if either is clipped.
+		if d.Store != nil && (verifyOut.truncated ||
+			utf8cap.EscapedLen(sections[0])+utf8cap.EscapedLen(sep)+utf8cap.EscapedLen(verifyOut.section) > limit) {
+			footer, _ = archiveOverflowToStoreWithMode(ctx, d, root, sessID, "apply_edits_verify", verifyOut.fullArchive+sep+sections[0], verifyOut.partialArchive)
 		}
 	}
-
-	archiveFooter := ""
-	if wasTruncated && d.Store != nil {
-		if f, ok := archiveOverflowToStoreWithMode(ctx, d, root, sessID, "apply_edits_verify", verifyOut.fullArchive, verifyOut.partialArchive); ok {
-			archiveFooter = f
+	available := limit - utf8cap.EscapedLen(footer)
+	if available <= 0 {
+		footer, available = "", limit
+	}
+	text := fitSectionsWaterFillCustom(sections, fits, available, b, sep)
+	if verifyOut != nil && verifyOut.failed && !verifyOut.timedOut {
+		remaining := available - utf8cap.EscapedLen(text) - utf8cap.EscapedLen(sep)
+		if h := filters.HydrateErrorContext(verifyOut.rawCombined, root, verifyOut.verifyRel, remaining, denySensitive); h != "" {
+			text += sep + h
 		}
 	}
-
-	if verifyAvail > 0 {
-		reserve := utf8cap.EscapedLen(archiveFooter)
-		if hyd != "" && utf8cap.EscapedLen(verifyStr)+2+utf8cap.EscapedLen(hyd)+reserve <= verifyAvail {
-			verifyStr += "\n\n" + hyd
-		}
-		if reserve > 0 && reserve < verifyAvail {
-			targetBudget := verifyAvail - reserve
-			if utf8cap.EscapedLen(verifyStr) > targetBudget {
-				if verifyOut.fitSection != nil {
-					verifyStr = verifyOut.fitSection(targetBudget)
-				}
-				if utf8cap.EscapedLen(verifyStr) > targetBudget {
-					verifyStr = utf8cap.TruncateEscaped(verifyStr, utf8cap.Budget(targetBudget))
-				}
-			}
-			verifyStr += archiveFooter
-		} else if utf8cap.EscapedLen(verifyStr) > verifyAvail {
-			if verifyOut.fitSection != nil {
-				verifyStr = verifyOut.fitSection(verifyAvail)
-			}
-			if utf8cap.EscapedLen(verifyStr) > verifyAvail {
-				verifyStr = utf8cap.TruncateEscaped(verifyStr, utf8cap.Budget(verifyAvail))
-			}
-		}
-		text += "\n\n" + verifyStr
-	}
-
-	if verifyOut.failed && !verifyOut.timedOut && hyd == "" {
-		hydBudget := limit - utf8cap.EscapedLen(text) - 2
-		if hydBudget >= 140 {
-			if h := filters.HydrateErrorContext(verifyOut.rawCombined, root, verifyOut.verifyRel, hydBudget, denySensitive); h != "" {
-				if archiveFooter != "" && strings.HasSuffix(text, archiveFooter) {
-					base := strings.TrimSuffix(text, archiveFooter)
-					text = appendArchiveFooterWithinBudget(base+"\n\n"+h, archiveFooter, limit)
-				} else {
-					text += "\n\n" + h
-				}
-			}
-		}
-	}
-
+	text += footer
 	if len(diffBlocks) > 0 {
 		text = appendDiffBlocksWithinBudget(text, diffBlocks, limit)
-	}
-	if utf8cap.EscapedLen(text) > int(b) {
-		text = utf8cap.TruncateEscaped(text, b)
 	}
 	return text
 }
@@ -570,6 +512,7 @@ func runApplyEditsVerify(
 	}
 
 	isSpawnErr := execErr != nil && !out.TimedOut && out.ExitCode == 0
+	var spawnMsg string
 	status := "PASS"
 	outcome := "pass"
 	failed := false
@@ -579,6 +522,7 @@ func runApplyEditsVerify(
 		failed = true
 	} else if isSpawnErr {
 		status = "ERROR (spawn)"
+		spawnMsg = fmt.Sprintf("spawn error: %v", execErr)
 		outcome = "fail"
 		failed = true
 	} else if !out.OK || out.ExitCode != 0 {
@@ -587,27 +531,9 @@ func runApplyEditsVerify(
 		failed = true
 	}
 
-	combined := combineCheckInlineOutput(out)
-	archiveCombined, partialArchive := combineCheckFullOutput(out)
-	if isSpawnErr {
-		spawnMsg := fmt.Sprintf("spawn error: %v", execErr)
-		if strings.TrimSpace(combined) == "" {
-			combined = spawnMsg
-		} else {
-			combined = spawnMsg + "\n" + combined
-		}
-		if strings.TrimSpace(archiveCombined) == "" {
-			archiveCombined = spawnMsg
-		} else {
-			archiveCombined = spawnMsg + "\n" + archiveCombined
-		}
-	}
-	cleanCombined := filters.StripANSIAndProgress(combined)
-	redactedCombined, _ := security.Redact(cleanCombined)
-	cleanArchive := filters.StripANSIAndProgress(archiveCombined)
-	redactedArchive, _ := security.Redact(cleanArchive)
+	redactedCombined, redactedArchive, partialArchive, _ := prepareCheckOutput(out, spawnMsg)
 	var body string
-	truncated := out.Truncated || partialArchive
+	truncated := partialArchive
 	if out.ExitCode == 0 && !out.TimedOut && !isSpawnErr {
 		var passTrunc bool
 		body, passTrunc = formatPassingCheckOutput(spec.Command, redactedCombined, out.ExitCode, maxVerifyChars, maxVerifyChars)

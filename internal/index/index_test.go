@@ -252,6 +252,12 @@ func TestIgnoreFileInvalidationReloadsMatcherAndRebuilds(t *testing.T) {
 	if _, ok := ws.LookupByRel("gen/out.go"); !ok {
 		t.Fatal("expected gen/out.go to be indexed initially")
 	}
+	gen := ws.Generation()
+	ids, _ := ws.LookupCandidates("keepToken", true)
+	selected, _ := ws.CandidateFiles(ids, gen, "")
+	if len(selected) != 1 || selected[0].RelPosix != "main.go" {
+		t.Fatalf("expected main.go before rebuilding, got %v", selected)
+	}
 
 	gi := filepath.Join(dir, ".gitignore")
 	if err := os.WriteFile(gi, []byte("gen/\n"), 0o644); err != nil {
@@ -263,8 +269,16 @@ func TestIgnoreFileInvalidationReloadsMatcherAndRebuilds(t *testing.T) {
 	if _, ok := ws.LookupByRel("gen/out.go"); ok {
 		t.Fatal("expected gen/out.go to be excluded after .gitignore invalidation")
 	}
-	if _, ok := ws.LookupByRel("main.go"); !ok {
-		t.Fatal("expected main.go to remain indexed")
+	if _, data, ok := ws.ReadFreshByRel("main.go"); !ok || !bytes.Contains(data, []byte("keepToken")) {
+		t.Fatal("expected main.go to remain readable by path")
+	}
+	rec, data, ok := selected[0].ReadFreshContent()
+	if !ok || rec.RelPosix != "main.go" || !bytes.Contains(data, []byte("keepToken")) {
+		t.Fatalf("search result changed identity across rebuild: %q %q", rec.RelPosix, data)
+	}
+	current, _ := ws.CandidateFiles(ids, gen, "")
+	if len(current) != 1 || current[0].RelPosix != "main.go" {
+		t.Fatalf("stale IDs excluded main.go after rebuild: %v", current)
 	}
 }
 

@@ -29,8 +29,9 @@ END;
 $$ LANGUAGE plpgsql;
 
 CREATE INDEX idx_users_email ON public.users(email);
+CREATE TABLE /* ` + strings.Repeat("说明", 80) + ` */ "中文数据表" (id INT);
 `,
-			contains: []string{"users", "get_user", "idx_users_email"},
+			contains: []string{"users", "get_user", "idx_users_email", "中文数据表"},
 		},
 		{
 			name:    "proto",
@@ -227,6 +228,39 @@ public final class UserStore: StoreProtocol {
 }
 `,
 			contains: []string{"StoreProtocol", "UserStore", "fetch"},
+		},
+		{
+			name:    "objc",
+			relPath: "App.mm",
+			src: `@implementation App
+- (void)load:(NSString *)key
+      options:(NSDictionary *)opts {
+    [self fetch:key];
+}
+@end
+int helper() { return 1; }
+`,
+			contains: []string{"L1-6 implementation App", "L2-5 method load:options:", "L7 function helper"},
+		},
+		{
+			name:    "lua",
+			relPath: "src/tools.lua",
+			src: `-- function fake() end
+local function run(xs)
+  for _, x in ipairs(xs) do
+    if x then print("end") end -- end
+  end
+end
+function M:tick() end
+M.emit = function() return [=[ end ]=] end
+`,
+			contains: []string{"L2-6 function run", "L7 function M:tick", "L8 function M.emit"},
+		},
+		{
+			name:     "makefile",
+			relPath:  "build/Makefile",
+			src:      "GO := go\n.PHONY: test lint\ntest: build\n\t$(GO) test ./...\nlint::\n\t$(GO) vet ./...\n",
+			contains: []string{"L3-4 target test", "L5-6 target lint"},
 		},
 		{
 			name:    "dart_and_diff_intact",

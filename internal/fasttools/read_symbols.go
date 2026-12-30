@@ -50,7 +50,7 @@ func parseSymbolSpec(raw string) (symbolSpec, error) {
 }
 
 type indexedSymbol struct {
-	sym      outline.Symbol
+	sym      *outline.Symbol
 	qualName string
 	bareName string
 }
@@ -89,7 +89,8 @@ func normalizeContainerName(name string) string {
 }
 
 func flattenIndexedSymbols(syms []outline.Symbol, parentQual string, out *[]indexedSymbol) {
-	for _, sym := range syms {
+	for i := range syms {
+		sym := &syms[i]
 		bare := stripGenericSuffix(sym.Name)
 		if bare == "" {
 			bare = sym.Name
@@ -101,6 +102,7 @@ func flattenIndexedSymbols(syms []outline.Symbol, parentQual string, out *[]inde
 		} else if dot := strings.LastIndexByte(bare, '.'); dot > 0 && dot+1 < len(bare) {
 			bareName = bare[dot+1:]
 		}
+		qual = strings.ReplaceAll(qual, "::", ".")
 		*out = append(*out, indexedSymbol{
 			sym:      sym,
 			qualName: qual,
@@ -121,31 +123,37 @@ func matchSymbolQuery(all []indexedSymbol, rawQuery string) []indexedSymbol {
 	qBare := stripGenericSuffix(q)
 	hasDot := strings.Contains(q, ".")
 
-	var exact, ciExact, fuzzy []indexedSymbol
-	for _, item := range all {
-		switch {
-		case item.qualName == q || item.sym.Name == q || (!hasDot && item.bareName == qBare):
-			exact = append(exact, item)
-		case strings.EqualFold(item.qualName, q) || strings.EqualFold(item.sym.Name, q) || (!hasDot && strings.EqualFold(item.bareName, qBare)):
-			ciExact = append(ciExact, item)
-		case item.sym.Detail != "" && strings.Contains(strings.ToLower(item.sym.Detail), strings.ToLower(q)):
-			fuzzy = append(fuzzy, item)
-		case strings.Contains(strings.ToLower(item.qualName), strings.ToLower(q)):
-			fuzzy = append(fuzzy, item)
+	lower := strings.ToLower(q)
+	suffix := "." + q
+	// Keep declaration order and try weaker matches only if no stronger ones exist.
+	for _, matches := range []func(indexedSymbol) bool{
+		func(item indexedSymbol) bool {
+			return item.qualName == q || item.sym.Name == q || (!hasDot && item.bareName == qBare)
+		},
+		func(item indexedSymbol) bool {
+			return strings.EqualFold(item.qualName, q) || strings.EqualFold(item.sym.Name, q) || (!hasDot && strings.EqualFold(item.bareName, qBare))
+		},
+		// Prefer Index::find over findAll, but keep a standalone find first.
+		func(item indexedSymbol) bool { return strings.HasSuffix(item.qualName, suffix) },
+		func(item indexedSymbol) bool {
+			return strings.Contains(strings.ToLower(item.qualName), lower) || strings.Contains(strings.ToLower(item.sym.Detail), lower)
+		},
+	} {
+		var hits []indexedSymbol
+		for _, item := range all {
+			if !matches(item) {
+				continue
+			}
+			hits = append(hits, item)
+			if len(hits) == maxSymbolHitsPerQuery {
+				return hits
+			}
+		}
+		if len(hits) > 0 {
+			return hits
 		}
 	}
-
-	picked := exact
-	if len(picked) == 0 {
-		picked = ciExact
-	}
-	if len(picked) == 0 {
-		picked = fuzzy
-	}
-	if len(picked) > maxSymbolHitsPerQuery {
-		picked = picked[:maxSymbolHitsPerQuery]
-	}
-	return picked
+	return nil
 }
 
 func readOneSymbolSpec(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, spec symbolSpec, denySensitive bool, guardReason string, useOutlineDB bool) ([]string, string, int64, string, int, int) {
@@ -155,16 +163,16 @@ func readOneSymbolSpec(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace,
 		return []string{msg}, "", 0, "", 0, 1
 	}
 
-	var all []indexedSymbol
+	all := make([]indexedSymbol, 0, len(res.symbols))
 	flattenIndexedSymbols(res.symbols, "", &all)
 
-	type matchedSpan struct {
-		item indexedSymbol
-		rng  slice.Range
+	type symbolSpan struct {
+		indexedSymbol
+		slice.Range
 	}
-	var spans []matchedSpan
+	var spans []symbolSpan
 	var notFound []string
-	seenSpan := make(map[string]bool)
+	seenSpan := make(map[slice.Range]bool)
 
 	for _, name := range spec.Names {
 		hits := matchSymbolQuery(all, name)
@@ -174,50 +182,38 @@ func readOneSymbolSpec(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace,
 		}
 		for _, h := range hits {
 			sLine := max(1, h.sym.StartLine)
-			eLine := max(sLine, h.sym.EndLine)
-			key := fmt.Sprintf("%d:%d", sLine, eLine)
-			if seenSpan[key] {
+			rng := slice.Range{Start: sLine, End: max(sLine, h.sym.EndLine)}
+			if seenSpan[rng] {
 				continue
 			}
-			seenSpan[key] = true
-			spans = append(spans, matchedSpan{
-				item: h,
-				rng:  slice.Range{Start: sLine, End: eLine},
-			})
+			seenSpan[rng] = true
+			spans = append(spans, symbolSpan{h, rng})
 		}
 	}
 
 	var blocks []string
 	if len(spans) > 0 {
-		ranges := make([]slice.Range, len(spans))
-		for i, sp := range spans {
-			ranges[i] = sp.rng
-		}
-		resp, err := slice.ReadSafe(ws, res.safePath, ranges, denySensitive)
+		lines, encoding, err := loadSliceLines(ws, res.safePath, res.cacheKey, res.stamp, res.data, res.encoding, denySensitive)
 		if err != nil {
 			return []string{fmt.Sprintf("## Symbol Slice: %s\nERROR: %v", res.relPath, err)}, "", 0, "", 0, 1
 		}
 		encSuffix := ""
-		if tag := utf8cap.FormatReadOnlyEncodingTag(resp.Encoding); tag != "" {
+		if tag := utf8cap.FormatReadOnlyEncodingTag(encoding); tag != "" {
 			encSuffix = " " + tag
 		}
-		for i, seg := range resp.Segments {
+		for i, m := range spans {
 			var b strings.Builder
 			if i == 0 {
-				fmt.Fprintf(&b, "## Symbol Slice: %s (%d lines)%s\n", resp.File, resp.TotalLines, encSuffix)
+				fmt.Fprintf(&b, "## Symbol Slice: %s (%d lines)%s\n", res.relPath, len(lines), encSuffix)
 			}
-			m := spans[i].item
+			end := max(m.Start, min(m.End, len(lines)))
 			detail := ""
 			if m.sym.Detail != "" {
 				detail = " " + m.sym.Detail
 			}
 			fmt.Fprintf(&b, "--- [%s] %s%s L%d-L%d (of %d) ---",
-				m.sym.Kind, m.qualName, detail, seg.Start, seg.End, resp.TotalLines)
-			width := len(fmt.Sprintf("%d", seg.End))
-			for j, line := range seg.Lines {
-				fmt.Fprintf(&b, "\n%*d: %s", width, seg.Start+j, line)
-			}
-			blocks = append(blocks, b.String())
+				m.sym.Kind, m.qualName, detail, m.Start, end, len(lines))
+			blocks = append(blocks, renderSliceRange(&b, lines, m.Start, end))
 		}
 	}
 
@@ -238,5 +234,5 @@ func readOneSymbolSpec(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace,
 		blocks = append(blocks, b.String())
 	}
 
-	return blocks, res.cacheKey, res.fileSize, res.relPath, len(spans), len(notFound)
+	return blocks, res.cacheKey, res.stamp.Size, res.relPath, len(spans), len(notFound)
 }

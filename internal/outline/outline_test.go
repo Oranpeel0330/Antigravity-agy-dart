@@ -3,6 +3,7 @@ package outline
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,8 +21,8 @@ func (s *Server) Start(addr string) error {
 	return nil
 }
 
-func Helper(x int) int {
-	return x + 1
+func Helper(请求编号, 用户编号, 工作区路径, 目标文件路径, 读取范围, 编码格式 string) int {
+	return len(目标文件路径)
 }
 `
 	syms := Symbols("server.go", []byte(goSrc), 0)
@@ -34,6 +35,9 @@ func Helper(x int) int {
 	if syms[1].Kind != "method" || syms[1].Name != "Server.Start" || !strings.Contains(syms[1].Signature, "Start(addr string) error") {
 		t.Fatalf("unexpected go method symbol: %+v", syms[1])
 	}
+	if sig := syms[2].Signature; !strings.HasSuffix(sig, "编码...") {
+		t.Fatalf("expected truncation after the last complete character, got %q", sig)
+	}
 
 	twoGoSrc := `package demo
 
@@ -44,10 +48,21 @@ type Box[T any] struct{ v T }
 func (a *A) Run() int { return 1 }
 func (b B) Run() int { return 2 }
 func (x *Box[T]) Run() {}
+
+type 订单 struct{}
+type Price金额 = int
+func (单 *订单) 获取详情() Price金额 { return 0 }
+func 中文函数() {}
 `
 	twoSyms := Symbols("two.go", []byte(twoGoSrc), 0)
-	if len(twoSyms) != 6 || twoSyms[3].Name != "A.Run" || twoSyms[4].Name != "B.Run" || twoSyms[5].Name != "Box.Run" {
-		t.Fatalf("unexpected qualified Go receiver methods: %+v", twoSyms)
+	wantNames := []string{"A", "B", "Box", "A.Run", "B.Run", "Box.Run", "订单", "Price金额", "订单.获取详情", "中文函数"}
+	if len(twoSyms) != len(wantNames) {
+		t.Fatalf("unexpected Go declarations: %+v", twoSyms)
+	}
+	for i, want := range wantNames {
+		if twoSyms[i].Name != want {
+			t.Errorf("Go symbol %d = %q, want %q", i, twoSyms[i].Name, want)
+		}
 	}
 
 	tsSrc := `export class Widget {
@@ -79,6 +94,23 @@ def main():
 	pySyms := Symbols("worker.py", []byte(pySrc), 0)
 	if len(pySyms) != 2 || len(pySyms[0].Children) != 1 || pySyms[0].Children[0].Name != "run" {
 		t.Fatalf("py symbols = %+v", pySyms)
+	}
+
+	cpp := []byte(`struct Item { int id; };
+union Value { int number; };
+struct Item current;
+union Value pending;
+struct Item *next(int id) { return &current; }
+std::vector<std::pair<int, int>>
+api::Index::find(
+    int id) const { return {}; }
+`)
+	cSyms := Symbols("index.cpp", cpp, 0)
+	if len(cSyms) != 4 || cSyms[0].Name != "Item" || cSyms[1].Kind != "union" || cSyms[2].Name != "next" {
+		t.Fatalf("unexpected C++ declarations: %+v", cSyms)
+	}
+	if fn := cSyms[3]; fn.Name != "api::Index::find" || fn.StartLine != 6 || fn.EndLine != 8 {
+		t.Fatalf("expected the full multiline definition, got %+v", fn)
 	}
 
 	rsSrc := `pub struct Store {
@@ -167,10 +199,17 @@ func TestRepoMapAndBuildCoreHubs(t *testing.T) {
 	}
 
 	mustWrite("go.mod", "module example.com/demo\n\ngo 1.26\n")
+	mustWrite("internal/core/a_test.go", "package core\n")
 	mustWrite("internal/core/core.go", "package core\nfunc Core() {}\n")
 	mustWrite("internal/a/a.go", "package a\nimport \"example.com/demo/internal/core\"\n")
-	mustWrite("internal/b/b.go", "package b\nimport \"example.com/demo/internal/core\"\n")
+	mustWrite("internal/b/b.go", "package b\nimport `example.com/demo/internal/core`\n")
+	mustWrite("internal/docs/docs.go", "package docs\n")
+	mustWrite("cmd/extra.go", "package main\n/*\nimport \"example.com/demo/internal/docs\"\n*/\nimport (_ \"example.com/demo/internal/a\")\n")
 	mustWrite("cmd/main.go", "package main\nimport (\n\t\"example.com/demo/internal/a\"\n\t\"example.com/demo/internal/core\"\n)\n")
+	mustWrite("web/shared.js", "export const value = 1")
+	mustWrite("web/app.ts", "import { value } from './shared'")
+	mustWrite("web/api.mjs", "export { value } from './shared.js'")
+	mustWrite("web/load.cjs", "const shared = require('./shared')")
 
 	tree, err := RepoMap(dir, nil, 3)
 	if err != nil {
@@ -184,10 +223,18 @@ func TestRepoMapAndBuildCoreHubs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(hubs) < 2 {
-		t.Fatalf("expected at least 2 hubs, got %+v", hubs)
+	want := []HubEntry{{"internal/core/core.go", 3}, {"web/shared.js", 3}, {"internal/a/a.go", 2}}
+	if !slices.Equal(hubs, want) {
+		t.Fatalf("got hubs %v, want %v", hubs, want)
 	}
-	if hubs[0].RelPosix != "internal/core/core.go" || hubs[0].InDegree != 3 {
-		t.Fatalf("expected internal/core/core.go with inDegree 3 as top hub, got %+v", hubs[0])
+
+	src := CollectHubSources(dir, nil)
+	p := filepath.Join(dir, "web", "load.cjs")
+	if err := os.Rename(p, p+".old"); err != nil {
+		t.Fatal(err)
+	}
+	want = []HubEntry{{"internal/core/core.go", 3}, {"internal/a/a.go", 2}, {"web/shared.js", 2}}
+	if partial, complete := src.Build(); complete || !slices.Equal(partial, want) {
+		t.Fatalf("expected a partial ranking after a source disappeared, got %v complete=%v", partial, complete)
 	}
 }

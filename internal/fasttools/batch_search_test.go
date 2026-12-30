@@ -17,6 +17,10 @@ import (
 func TestBatchSearchColdCachePostReadStatRace(t *testing.T) {
 	t.Run("external_write_between_cold_read_and_fit", func(t *testing.T) {
 		wsDir := t.TempDir()
+		infoDir := filepath.Join(wsDir, ".git", "info")
+		if err := os.MkdirAll(infoDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
 		filePath := filepath.Join(wsDir, "a.txt")
 		if err := os.WriteFile(filePath, []byte("COLD_RACE_V1\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -49,6 +53,20 @@ func TestBatchSearchColdCachePostReadStatRace(t *testing.T) {
 		payload2 := reply2.Fit(utf8cap.Budget(8500))
 		if strings.Contains(payload2.Text, "COLD_RACE_V1") || !strings.Contains(payload2.Text, "COLD_RACE_V2_UPDATED") {
 			t.Fatalf("stale ColdSearch cache entry served after concurrent write:\n%s", payload2.Text)
+		}
+
+		rewritePreservingMtime(t, filePath, "COLD_RACE_V3_UPDATED\n")
+		if got := runBatchSearch(context.Background(), deps, call).Fit(8500).Text; !strings.Contains(got, "COLD_RACE_V3_UPDATED") {
+			t.Fatalf("stale search after external edit with preserved mtime:\n%s", got)
+		}
+		if len(deps.Cache.items) == 0 {
+			t.Fatal("expected a cold cache entry before adding local git exclusions")
+		}
+		if err := os.WriteFile(filepath.Join(infoDir, "exclude"), []byte("a.txt\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := runBatchSearch(context.Background(), deps, call).Fit(8500).Text; !strings.Contains(got, "(no matches)") {
+			t.Fatalf("stale search after local git exclusion:\n%s", got)
 		}
 	})
 

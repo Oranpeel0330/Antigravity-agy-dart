@@ -52,7 +52,7 @@ func TestReadBoundarySensitiveBinaryAndSize(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "bin.dat"), []byte("ab\x00cd"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	big := make([]byte, maxFileBytes+1)
+	big := make([]byte, MaxFileBytes+1)
 	for i := range big {
 		big[i] = 'a'
 	}
@@ -93,10 +93,6 @@ func TestReadBoundarySensitiveBinaryAndSize(t *testing.T) {
 		t.Fatalf("expected binary file error, got %v", err)
 	}
 
-	if _, err := Read(nil, Request{Root: root, Path: "big.txt", Ranges: []Range{{1, 1}}}); err == nil || !strings.Contains(err.Error(), "2 MiB") {
-		t.Fatalf("expected 2 MiB limit error, got %v", err)
-	}
-
 	resp, err := Read(nil, Request{Root: root, Path: "notes.txt", Ranges: []Range{{2, 3}, {4, 10}}})
 	if err != nil {
 		t.Fatalf("Read failed: %v", err)
@@ -114,6 +110,11 @@ func TestReadBoundarySensitiveBinaryAndSize(t *testing.T) {
 	ws, err := index.BuildWorkspace(root.Real(), 32<<20)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, src := range []*index.Workspace{nil, ws} {
+		if _, err := Read(src, Request{Root: root, Path: "big.txt", Ranges: []Range{{1, 1}}}); err == nil || !strings.Contains(err.Error(), "2 MiB") {
+			t.Fatalf("indexed=%t expected 2 MiB limit error, got %v", src != nil, err)
+		}
 	}
 	respIdx, err := Read(ws, Request{Root: root, Path: "notes.txt", Ranges: []Range{{1, 2}}})
 	if err != nil {
