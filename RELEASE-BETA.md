@@ -1,54 +1,54 @@
-## agy-dart v2.0.1
+## agy-dart v2.0.2
 
 ### 本次更新了什么
 
-- 多项检查一起跑时，摘要会保留长日志里相互矛盾的决定。重试通过后，恢复会话时不再显示上一次的失败。
-- 多个智能体同时工作时，子任务结束后，主会话的测试失败能正常显示。两个任务使用相同编号时，一条结果只结清一次调用。
-- 改进了大项目中的搜索、分段读取和长会话恢复。索引重建时按路径读取文件，避免读到别的文件。查找 C++ 方法时，优先匹配准确名称。新增 Lua、Makefile 和 Objective-C 大纲支持。
-- 节省统计分开计算工具是否生效和最终净收益。即使后续读取抵消了先前节省的 Token，面板仍会记录那次有效触发。缓存数据缺失时，面板显示 `--`。
-- Windows 灵动岛复制交接提示、实时简报和压缩指令时，都会向服务端标明复制用途。实时简报仍使用完整模式。
+- 大批量报错自动按规则分组：当 TypeScript、ESLint、Ruff、Rust 或 Go 编译与检查失败并刷屏时，相同错误会自动合并计数，保留首条完整错误与代表位置，既不丢关键线索又能大幅压缩篇幅；小输出保持原样。
+- 终端过滤规则节省与回查率账单：新增 `agy-dart audit cli` 命令，并在侧边栏节省账单的折叠区域按规则展示拦截节省量与显式回查率，帮你一眼看清哪些过滤规则真正省流量、哪些可能压得过重。
+- 只读离线终端日志机会扫描：新增 `agy-dart audit cli --discover` 与 `--suggest-filters`，可只读扫描本机历史会话日志，找出尚未被过滤覆盖的高噪命令并给出规则草稿建议，零写盘、不改动本地数据库。
+- Windows 进程与管道加固：修复 Windows PowerShell 管道收尾及进程处理问题，并补强只读审计对老版本数据库的零写入保护与面板清理后的数据刷新。
 
 ### 怎么更新
 
-**Go v2.0.1 已转为正式版。** 已经安装 Go v2.0.1 的用户无需重装。升级前请备份插件目录和 `~/.agy-dart`。
+升级前请先备份插件目录和 `~/.agy-dart`，再退出宿主。
 
-**从 v1.22.17 升级**　标准全局安装或项目安装可在 agy-dart Context 面板点击「检查更新」→「立即更新」。跨大版本需要确认一次。面板重新启动后会自动下载、校验并安装对应系统的 Go 程序。保持面板开启，看到安装完成提示后重启 Antigravity。下载失败时仍可使用旧面板，重启面板即可重试。
-
-**其他安装方式**　自定义目录、同步副本及没有更新按钮的旧版请手动迁移。先备份并停用原副本，按下面的方式选择全局或项目安装。兼容包 `agy-dart-2.0.1.tgz` 供旧面板使用，手动安装请选择对应系统的程序。兼容面板显示的版本号代表目标版本，迁移结果以安装完成提示为准。
-
-**先在测试项目试用**　从 [v2.0.1 下载页](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.1) 选择与系统和处理器相符的文件，用 `SHA256SUMS.txt` 核对校验值。Windows 选择 `.exe`，macOS 和 Linux 先用 `chmod +x` 添加执行权限。在项目目录运行下载的程序，传入 `install --project`。试用结束可运行 `uninstall --project`。如果宿主优先加载全局插件，请核对实际加载的版本。
-
-**手动全局更新**　请先退出宿主。下方命令会替换本机同名插件，可能同步到已有的 GEMINI_HOME 和 T3 配置。安装器会保留本地 `*.local.md` 规则。需要回到 1.x 时，卸载 Go 版后重新安装 [v1.22.17](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v1.22.17)。
+**一步安装或从 Go v2.0.1 更新**　下方命令会下载当前系统对应版本、按 `SHA256SUMS.txt` 校验并替换全局插件，同时自动保留你本地的 `*.local.md` 规则（并可能同步到已有的 GEMINI_HOME 和 T3 配置）。
 
 Windows PowerShell
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.1/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.2/install.ps1 | iex
 ```
 
 macOS / Linux
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.1/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.2/install.sh | sh
 ```
+
+**先在单个项目试用**　从 [v2.0.2 下载页](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.2) 选择适配系统和架构的文件，用 `SHA256SUMS.txt` 核对校验值（macOS 和 Linux 先执行 `chmod +x`），在项目目录运行 `install --project`。试用结束可运行 `uninstall --project`。
+
+**从 1.x 升级或回退**　v1.14.0+ 标准安装仍可通过 1.x 面板自动经由 v1.22.18 迁移到 Go v2.0.1，也可直接运行上方命令一步升级到 v2.0.2。需要回到 1.x 时，先关闭自动安装、卸载 Go 版，再重新安装 [v1.22.17](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v1.22.17)。
 
 ### English Summary
 
-Go v2.0.1 is now stable. If you already have Go v2.0.1, no reinstall is needed. Back up the plugin and `~/.agy-dart`. In a standard global or project installation of v1.22.17, check for updates and confirm the major upgrade once. Keep the dashboard open until it verifies and installs Go, then restart Antigravity. Reopen the dashboard to retry a failed download. For custom paths or secondary copies, use the manual installer. The `.tgz` is for the old dashboard.
+Go v2.0.2 is the latest stable release for Windows, macOS, and Linux (x64 / ARM64). Back up your plugin directory and `~/.agy-dart`, quit Antigravity, and run the one-line installer above (or download a prebuilt binary from the release page and verify `SHA256SUMS.txt`). Your local `*.local.md` rules are preserved.
 
-- Mixed check summaries retain warnings and conflicting decisions. Successful retries clear stale failures, and concurrent worker results stay separate.
-- Indexed reads keep the requested file during rebuilds. C++ method lookup favors exact names, and outlines now cover Lua, Makefiles and Objective-C.
-- Activity counts now stay independent of net token savings. The dashboard distinguishes missing cache data from a reported zero.
-- All three Windows Dynamic Island copy buttons now mark their requests as copy actions. Live Brief still requests the full brief.
+- **Structured diagnostic grouping**: Large failing outputs from TypeScript, ESLint, Ruff, Rust, and Go automatically group identical diagnostics while preserving the first full error, representative locations, and critical crash/timeout lines; small outputs stay untouched.
+- **Rule-level CLI savings & recall ledger**: Run `agy-dart audit cli` or open the expandable CLI filter ledger in the dashboard to inspect per-rule token savings alongside explicit FTS5 recall rates—with zero database schema migration.
+- **Read-only offline discovery**: Run `agy-dart audit cli --discover` and `--suggest-filters` to scan local session transcripts for high-noise unfiltered commands and draft filter candidates without writing to disk.
+- **Reliability fixes**: Hardened Windows PowerShell process/pipe handling, enforced zero-write read-only DB opening for `audit cli`, and fixed dashboard CLI-stats refresh after cache purge.
 
 <details>
 <summary>技术细节与验证 / Technical Details & Verification</summary>
 
-- `run_checks` 保留可回读的成功标题，在预算紧张时复用摘要逻辑补回警告和决定。交接恢复和检索共用 Unicode 字节位置换算。
-- 净收益统计在同一次事件扫描中计算有效触发和净节省。增加这项统计会带来少量计算开销。
-- [#55](https://github.com/zou172866/Antigravity-agy-dart/pull/55) 为三个原生复制请求设置 `forCopy: true`，实时简报保持 `mode: "full"`。
-- 回归验证覆盖混合检查、会话归属、索引读取、统计和复制行为。发布前按同一提交核对 Linux、Windows、macOS、界面、灵动岛和六个平台安装包的持续集成结果。
-- 安装包覆盖 Windows、macOS、Linux 的 amd64 和 arm64。下载后可按 `SHA256SUMS.txt` 校验文件。
-- 原始 Go 程序和标签保持不变。旧面板使用签名更新清单校验兼容包，随后按包内固定的 SHA-256 校验 Go 程序。Windows x64 已在隔离目录验证全局与项目迁移、校验失败后重试和本地规则保留。
+- **P0 + P1 (`224cba3`)**：
+  - `internal/filters/diag_group.go`：公共结构化报错分组引擎，接入 `cli-filter`、`fasttools/run_checks`、`fasttools/apply_edits(verify)` 与 `check_format.go`，严格按规范化错误签名聚合（保留完整 TypeScript/Go 嵌套原因链与 Rust 多行 `= note: expected/found` 块，避免不同错误误合并），完整保留首错、代表位置、TAP 跳过/待办/`Bail out!` 指令与崩溃/超时提示并严守 `<= 8.8 KB` 预算。
+  - 零数据库迁移回查归因：复用既有 `events.source_id`（`schema_version = 3`、`user_version = 156` 不变），在 `internal/contexttools/index_search.go` 仅对显式 `sourceId` 且成功命中（`found == true`）且满足写权限的回查记录事件，绝不存储搜索词或正文；`internal/store/cli_stats.go` 按唯一来源口径计算规则级回查率，并透出至 `agy-dart audit cli`、Sidecar `/api/cli-stats` 与 `SavingsBand` 按需折叠账单。
+  - `store.OpenReadOnly` 确保 `agy-dart audit cli` 在空目录或旧版数据库上严格零写入；`agy-dart benchmark cli` 与 CLI 规则级统计全链路就绪；Turn-0 常驻前缀 0 增长（`withinBudget: true`, `totalTokens: 1788`）。
+- **P2 (`7a260d6`)**：
+  - `internal/devtools/cli_discover.go`：只读离线解析会话 JSONL（支持 `agy` 与 `claude` 轨迹、`callId` 配对与冲突去重、截断/溢出检测），输出 Top 未过滤高噪命令与候选过滤规则草稿。
+- **Windows 管道加固 (`77a371b`)**：强化 Windows PowerShell 进程与管道收尾稳定性。
+- **验证与产物**：
+  - 纯 Go（`CGO_ENABLED=0`）、MIT 净室实现；发布前核对 `gofmt`、`go vet`、跨平台 `go test`、`web` 侧 `bun run verify`（59/59）、`desktope2e --check-features` 以及 GitHub Actions 全 7 项任务全绿，并逐字节比对本地与 CI 生成的 6 平台二进制 `SHA256SUMS.txt`（Windows / macOS / Linux × amd64 / arm64）。
 
 </details>
