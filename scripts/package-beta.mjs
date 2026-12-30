@@ -12,7 +12,7 @@ const native = process.argv[3] === '--native'
 const windows = process.argv[3] === '--windows'
 assert.ok(process.argv[3] === undefined || native || windows)
 const version = JSON.parse(readFileSync('plugin.json')).version
-assert.match(version, /^2\.0\.0-beta\.\d+$/)
+assert.match(version, /^2\.0\.(?:0-beta\.\d+|[1-9]\d*)$/)
 for (const script of ['install.sh', 'install.ps1']) {
   assert.ok(readFileSync(script, 'utf8').includes('/releases/download/v' + version), script)
 }

@@ -1,4 +1,4 @@
-## agy-dart v2.0.0-beta.8
+## agy-dart v2.0.1
 
 ### 本次更新了什么
 
@@ -10,25 +10,29 @@
 
 ### 怎么更新
 
-这是自愿试用的 Go 预发布版。已使用旧版 Beta 的用户可手动更新。使用 [v1.22.17 正式版](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v1.22.17) 的用户无需操作，自动更新仍走正式版渠道。
+Go 版的版本号是 `2.0.1`，通过 GitHub 预发布渠道提供。请手动下载安装。原有 [v1.22.17](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v1.22.17) 更新渠道保持不变。
 
-**先在测试项目试用**　从 [Beta.8 下载页](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.0-beta.8) 选择与系统和处理器相符的文件，用 `SHA256SUMS.txt` 核对校验值。Windows 选择 `.exe`，macOS 和 Linux 先用 `chmod +x` 添加执行权限。在项目目录运行下载的程序，传入 `install --project`。试用结束可运行 `uninstall --project`。如果宿主优先加载全局插件，请核对实际加载的版本。
+此版本可使用自动更新开关，默认关闭，已有设置会保留。当前更新清单仍指向 1.x，无法通过该开关升级到本版。
 
-**全局更新**　下方命令会替换本机同名插件，可能同步到已有的 GEMINI_HOME 和 T3 配置。请先退出宿主，备份插件目录和 `~/.agy-dart`。安装器会保留本地 `*.local.md` 规则。需要回到正式版时，卸载 Beta 后重新安装正式版。
+**先在测试项目试用**　从 [v2.0.1 下载页](https://github.com/zou172866/Antigravity-agy-dart/releases/tag/v2.0.1) 选择与系统和处理器相符的文件，用 `SHA256SUMS.txt` 核对校验值。Windows 选择 `.exe`，macOS 和 Linux 先用 `chmod +x` 添加执行权限。在项目目录运行下载的程序，传入 `install --project`。试用结束可运行 `uninstall --project`。如果宿主优先加载全局插件，请核对实际加载的版本。
+
+**全局更新**　下方命令会替换本机同名插件，可能同步到已有的 GEMINI_HOME 和 T3 配置。请先退出宿主，备份插件目录和 `~/.agy-dart`。安装器会保留本地 `*.local.md` 规则。需要回到 1.x 时，卸载 Go 版后重新安装 v1.22.17。
 
 Windows PowerShell
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.8/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.1/install.ps1 | iex
 ```
 
 macOS / Linux
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.0-beta.8/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v2.0.1/install.sh | sh
 ```
 
 ### English Summary
+
+Go v2.0.1 is a manual download on the GitHub prerelease channel. The 1.x update feed remains unchanged.
 
 - Mixed check summaries retain warnings and conflicting decisions. Successful retries clear stale failures, and concurrent worker results stay separate.
 - Indexed reads keep the requested file during rebuilds. C++ method lookup favors exact names, and outlines now cover Lua, Makefiles and Objective-C.
