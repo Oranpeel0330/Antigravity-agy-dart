@@ -6,33 +6,18 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"sync"
 	"syscall"
 )
-
-var (
-	silenceOnce sync.Once
-	silencedErr *os.File
-)
-
-func SilenceStderr() {
-	silenceOnce.Do(func() {
-		f, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
-		if err != nil {
-			return
-		}
-		silencedErr = f
-		_ = syscall.Dup2(int(f.Fd()), int(os.Stderr.Fd()))
-		os.Stderr = f
-	})
-}
 
 func ProcessAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
 	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	if err != nil && !errors.Is(err, syscall.EPERM) {
+		return false
+	}
+	return !isZombieProcess(pid)
 }
 
 func StartDetached(binPath string, args []string, env []string) (int, error) {
@@ -50,7 +35,12 @@ func StartDetached(binPath string, args []string, env []string) (int, error) {
 		return 0, err
 	}
 	pid := cmd.Process.Pid
-	_ = cmd.Process.Release()
+	// Reap the detached daemon if it exits while this launcher (e.g. agy-dart-shim)
+	// is still alive, preventing Unix zombie processes that make kill(pid, 0) return alive.
+	// If this launcher exits first, PID 1 adopts and reaps the daemon cleanly.
+	go func() {
+		_ = cmd.Wait()
+	}()
 	return pid, nil
 }
 

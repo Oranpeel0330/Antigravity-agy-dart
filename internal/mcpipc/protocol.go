@@ -74,6 +74,33 @@ func DefaultStateDir(home string) string {
 	return filepath.Join(h, ".agy-dart", "mcp-daemon")
 }
 
+func evalSymlinksBestEffort(p string) string {
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		return real
+	}
+	// Resolve the nearest existing ancestor so paths that do not exist yet
+	// (e.g. context.db before first open) still expand Windows 8.3 short names
+	// and macOS /var -> /private/var consistently before and after creation.
+	cur := p
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, real)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...)
+		}
+	}
+}
+
 func StateKey(home, dbPath, configPath string, sandboxTmp bool, daemonBin string) string {
 	norm := func(s string) string {
 		s = strings.TrimSpace(s)
@@ -83,9 +110,7 @@ func StateKey(home, dbPath, configPath string, sandboxTmp bool, daemonBin string
 		if abs, err := filepath.Abs(s); err == nil {
 			s = abs
 		}
-		if real, err := filepath.EvalSymlinks(s); err == nil {
-			s = real
-		}
+		s = evalSymlinksBestEffort(s)
 		s = filepath.Clean(s)
 		if runtime.GOOS == "windows" {
 			s = strings.ToLower(s)

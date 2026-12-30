@@ -35,6 +35,23 @@ func TestStateKeyDeterminismAndIsolation(t *testing.T) {
 	if k1 == kOtherDB || k1 == kSandbox {
 		t.Fatalf("expected distinct keys for different db/sandbox: %q, %q, %q", k1, kOtherDB, kSandbox)
 	}
+
+	// Creating the DB file under an existing temp directory must not change StateKey
+	// (guards against Windows 8.3 short-path / macOS /var symlink drift).
+	tmpHome := t.TempDir()
+	dbFile := filepath.Join(tmpHome, ".agy-dart", "context.db")
+	cfgFile := filepath.Join(tmpHome, ".agy-dart", "config.json")
+	before := StateKey(tmpHome, dbFile, cfgFile, false, "/bin/agy-dart")
+	if err := os.MkdirAll(filepath.Dir(dbFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dbFile, []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	after := StateKey(tmpHome, dbFile, cfgFile, false, "/bin/agy-dart")
+	if before != after {
+		t.Fatalf("StateKey drifted after creating db file: before=%q after=%q", before, after)
+	}
 }
 
 func TestStateRoundTripAndOwnerRemove(t *testing.T) {
