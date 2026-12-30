@@ -69,6 +69,9 @@ func Control(stateFile, action string) (mcpipc.HandshakeResponse, mcpipc.DaemonS
 	if !resp.OK {
 		return resp, st, errors.New(resp.Error)
 	}
+	if action != "" && resp.AckControl != action {
+		return resp, st, fmt.Errorf("daemon does not support control action %q", action)
+	}
 	return resp, st, nil
 }
 

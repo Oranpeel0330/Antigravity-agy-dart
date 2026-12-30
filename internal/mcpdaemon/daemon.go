@@ -221,6 +221,7 @@ func handleConn(
 		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		_ = mcpipc.WriteLine(conn, mcpipc.HandshakeResponse{
 			OK:          true,
+			AckControl:  "status",
 			Version:     version,
 			PID:         pid,
 			ActiveConns: activeConns.Load(),
@@ -230,6 +231,7 @@ func handleConn(
 		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		_ = mcpipc.WriteLine(conn, mcpipc.HandshakeResponse{
 			OK:          true,
+			AckControl:  "shutdown",
 			Version:     version,
 			PID:         pid,
 			ActiveConns: activeConns.Load(),

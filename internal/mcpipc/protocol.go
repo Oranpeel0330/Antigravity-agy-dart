@@ -51,6 +51,7 @@ type HandshakeRequest struct {
 
 type HandshakeResponse struct {
 	OK          bool   `json:"ok"`
+	AckControl  string `json:"ackControl,omitempty"`
 	Version     string `json:"version,omitempty"`
 	PID         int    `json:"pid,omitempty"`
 	ActiveConns int64  `json:"activeConns,omitempty"`
