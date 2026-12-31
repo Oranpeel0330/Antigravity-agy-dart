@@ -84,6 +84,7 @@ var (
 		netip.MustParsePrefix("224.0.0.0/3"),
 	}
 
+	fakeIPv4Prefix       = netip.MustParsePrefix("198.18.0.0/15")
 	ipv4MappedPrefix     = netip.MustParsePrefix("::ffff:0:0/96")
 	ipv4TranslatedPrefix = netip.MustParsePrefix("::ffff:0:0:0/96")
 	nat64WellKnownPrefix = netip.MustParsePrefix("64:ff9b::/96")
@@ -113,6 +114,16 @@ func isPrivateOrReservedIPv4Bytes(b []byte) bool {
 		if prefix.Contains(addr) {
 			return true
 		}
+	}
+	return false
+}
+
+func isFakeIPProxyAddr(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return fakeIPv4Prefix.Contains(netip.AddrFrom4([4]byte(v4)))
 	}
 	return false
 }
@@ -203,7 +214,7 @@ func validateFetchTargetWithLookup(ctx context.Context, rawURL string, allowPriv
 		return nil, nil, fmt.Errorf("DNS lookup returned no addresses for %q", host)
 	}
 	for _, ip := range ips {
-		if !allowPrivate && IsPrivateOrReservedIP(ip) {
+		if !allowPrivate && IsPrivateOrReservedIP(ip) && !isFakeIPProxyAddr(ip) {
 			return nil, nil, fmt.Errorf("blocked SSRF DNS resolution for %q -> %q", host, ip.String())
 		}
 	}
@@ -249,7 +260,7 @@ func Dial(policy NetPolicy) func(ctx context.Context, network, addr string) (net
 			return nil, fmt.Errorf("DNS lookup returned no addresses for %q", host)
 		}
 		for _, ip := range ips {
-			if !policy.AllowPrivate && IsPrivateOrReservedIP(ip) {
+			if !policy.AllowPrivate && IsPrivateOrReservedIP(ip) && !isFakeIPProxyAddr(ip) {
 				return nil, fmt.Errorf("blocked SSRF DNS resolution for %q -> %q", host, ip.String())
 			}
 		}

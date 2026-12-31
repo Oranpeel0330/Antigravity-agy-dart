@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -499,11 +500,26 @@ func defaultHTTPFetch(ctx context.Context, rawURL string, maxBytes int64) ([]byt
 	if err != nil {
 		return nil, err
 	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "agy-dart")
+
+	transport := &http.Transport{
+		DialContext: security.Dial(security.NetPolicy{Timeout: 10 * time.Second}),
+	}
+	if proxyURL, err := http.ProxyFromEnvironment(req); err == nil && proxyURL != nil {
+		transport = &http.Transport{
+			Proxy:       http.ProxyFromEnvironment,
+			DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+		}
+	}
+	defer transport.CloseIdleConnections()
+
 	client := &http.Client{
-		Timeout: 30 * time.Second,
-		Transport: &http.Transport{
-			DialContext: security.Dial(security.NetPolicy{Timeout: 10 * time.Second}),
-		},
+		Timeout:   30 * time.Second,
+		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > 4 {
 				return ErrDisallowedURL
@@ -514,12 +530,6 @@ func defaultHTTPFetch(ctx context.Context, rawURL string, maxBytes int64) ([]byt
 			return nil
 		},
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "agy-dart")
 
 	resp, err := client.Do(req)
 	if err != nil {
