@@ -35,7 +35,7 @@ if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/go.mod" ] && [ -f "$SCRIPT_DIR/cmd/
   echo "[agy-dart] Building pure Go binary..." >&2
   (cd "$SCRIPT_DIR" && CGO_ENABLED=0 go build -ldflags="-s -w" -o "$BIN_PATH" ./cmd/agy-dart)
 else
-  RELEASE="https://github.com/zou172866/Antigravity-agy-dart/releases/download/v2.0.4"
+  RELEASE="https://github.com/zou172866/Antigravity-agy-dart/releases/download/v2.0.5"
   case "$(uname -s)" in
     Linux) os=linux ;;
     Darwin) os=darwin ;;
