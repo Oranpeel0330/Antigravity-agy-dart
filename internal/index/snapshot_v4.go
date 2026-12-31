@@ -17,20 +17,6 @@ import (
 	"agy-dart/internal/security"
 )
 
-func isLegacySnapshotFile(filePath string) bool {
-	f, err := os.Open(filePath)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = f.Close() }()
-	var hdr [8]byte
-	if _, err := io.ReadFull(f, hdr[:]); err != nil {
-		return false
-	}
-	m := string(hdr[:])
-	return m == snapshotMagic || m == snapshotMagicV2
-}
-
 const (
 	snapshotMagicV4      = "AGYFST04"
 	snapshotChangeTimeID = "CT01"

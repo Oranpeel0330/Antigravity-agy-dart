@@ -92,7 +92,6 @@ type convMemState struct {
 	LastNotifyTs                 int64
 	LastKeepaliveExhaustedAnchor int64
 	Keepalive                    keepalive.State
-	ShortCliffBlocked            bool
 	Distilled                    bool
 }
 
@@ -368,10 +367,8 @@ func decideKeepalive(cid identity.ConvID, l lease.Lease, obs convObservation, me
 	})
 
 	var kaState keepalive.State
-	var shortCliff bool
 	if mem != nil {
 		kaState = mem.Keepalive
-		shortCliff = mem.ShortCliffBlocked
 	}
 
 	effectiveTTLSec := 0
@@ -394,19 +391,18 @@ func decideKeepalive(cid identity.ConvID, l lease.Lease, obs convObservation, me
 	}
 
 	dec := keepalive.Decide(kaState, keepalive.Inputs{
-		Lease:             l,
-		Policy:            policy,
-		Manual:            false,
-		SleepJump:         in.SleepJumpMs != 0,
-		ShortCliffBlocked: shortCliff,
-		EffectiveTTLSec:   effectiveTTLSec,
-		LeadSec:           in.Config.TTLKeepaliveLeadSec,
-		MinRemainSec:      in.Config.TTLKeepaliveMinRemainSec,
-		DeliveryCompSec:   5,
-		IntervalSec:       intervalSec,
-		MinTokens:         in.Config.TTLKeepaliveMinTokens,
-		Killed:            obs.Killed,
-		Archived:          obs.Archived,
+		Lease:           l,
+		Policy:          policy,
+		Manual:          false,
+		SleepJump:       in.SleepJumpMs != 0,
+		EffectiveTTLSec: effectiveTTLSec,
+		LeadSec:         in.Config.TTLKeepaliveLeadSec,
+		MinRemainSec:    in.Config.TTLKeepaliveMinRemainSec,
+		DeliveryCompSec: 5,
+		IntervalSec:     intervalSec,
+		MinTokens:       in.Config.TTLKeepaliveMinTokens,
+		Killed:          obs.Killed,
+		Archived:        obs.Archived,
 	}, in.NowMs)
 
 	return dec, policy, kaState

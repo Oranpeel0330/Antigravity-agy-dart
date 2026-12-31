@@ -1270,7 +1270,6 @@ var uiTexts = map[string]uiText{
 	"tipKeepPlus":       {zh: "增加当前会话最大自动保活次数（最多 20 次）", en: "Increase max auto-keepalive rounds for this session (max 20)"},
 	"copyBusy":          {zh: "生成中…", en: "Working…"},
 	"copied":            {zh: "\u2713 已复制", en: "\u2713 Copied"},
-	"copiedCompat":      {zh: "\u2713 已复制简版", en: "\u2713 Copied Brief"},
 	"copiedGeneric":     {zh: "\u2713 已复制通用", en: "\u2713 Generic"},
 	"copyFail":          {zh: "暂无会话", en: "No Session"},
 	"copyErr":           {zh: "请求失败", en: "Req Failed"},

@@ -751,7 +751,7 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 	if s.IncludeFamily && scope == "session" && !isAnon {
 		family = q.relatedSessions(sid, wtNorm)
 	}
-	// Keep Porter, trigram, seam and short CJK searches on the same scope.
+	// Keep Porter, trigram and short CJK searches on the same scope.
 	sourceScope := func(porter bool) ([]string, []any, bool) {
 		var scopeConds []string
 		var scopeBindings []any
@@ -827,7 +827,6 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 	var porterTerms []string
 	var rankedStreams []string
 	var bindings []any
-	var triScope *trigramScopeInfo
 
 	type streamSpec struct {
 		table    string
@@ -844,25 +843,14 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 				terms = append(terms, tok)
 			}
 		}
+		if len(terms) == 0 {
+			continue
+		}
 		if spec.isPorter {
-			if len(terms) == 0 {
-				continue
-			}
 			porterTerms = terms
 		}
 
 		scopeConds, scopeBindings, joinSources := sourceScope(spec.isPorter)
-
-		if !spec.isPorter {
-			triScope = &trigramScopeInfo{
-				filters:      append([]string(nil), scopeConds...),
-				params:       append([]any(nil), scopeBindings...),
-				singleSource: len(targetSourceIDs) == 1,
-			}
-		}
-		if len(terms) == 0 {
-			continue
-		}
 
 		porterCol := "NULL"
 		triCol := "c.rowid"
@@ -952,9 +940,6 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 	}
 
 	if len(rankedStreams) == 0 {
-		if triScope != nil && len(s.Queries) == 1 {
-			return q.splitWordHits(s.Queries[0], triScope, skipHits, maxHits)
-		}
 		return SearchResult{Hits: []Hit{}, Offset: skipHits, Limit: maxHits}, nil
 	}
 
@@ -1098,10 +1083,6 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 			hit.Context = scopeCtx
 		}
 		hits = append(hits, hit)
-	}
-
-	if totalMatches == 0 && triScope != nil && len(s.Queries) == 1 {
-		return q.splitWordHits(s.Queries[0], triScope, skipHits, maxHits)
 	}
 
 	return SearchResult{

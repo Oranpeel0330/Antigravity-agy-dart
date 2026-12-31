@@ -485,9 +485,8 @@ type IslandHost struct {
 	copyCtrl          *CopyActionController
 	copyDeadlineOpSeq int
 
-	nextPostID    int
-	pendingPosts  map[int]postCallback
-	legacyPollGen int
+	nextPostID   int
+	pendingPosts map[int]postCallback
 
 	// trimDue is set while the working set still holds pages that only startup,
 	// the card or a Direct2D rebuild needed; trimTimerActive guards its timer.
@@ -1242,47 +1241,6 @@ func (h *IslandHost) requestQuotaRefresh(reason string) {
 	})
 }
 
-// pollLegacyTelemetry rebuilds a snapshot from the three older endpoints of
-// sidecars without /api/island-state. A newer poll supersedes this one.
-func (h *IslandHost) pollLegacyTelemetry() {
-	if h.state.IsDemoMode || h.net == nil {
-		return
-	}
-	h.legacyPollGen++
-	gen := h.legacyPollGen
-	post := func(route string, payload map[string]any, next postCallback) {
-		h.postAPI(route, payload, apiPostTimeoutMs, func(res map[string]any) {
-			if gen == h.legacyPollGen {
-				next(res)
-			}
-		})
-	}
-	scoped := func(convID string) map[string]any {
-		body := map[string]any{"scope": "conversation"}
-		if convID != "" {
-			body["conversationId"] = convID
-		}
-		return body
-	}
-	post("/api/popout", map[string]any{"action": "status"}, func(status map[string]any) {
-		if !jAsBool(status["ok"], false) {
-			h.handleNetError()
-			return
-		}
-		post("/api/watchdog", scoped(h.state.ResolveTargetConvID()), func(wd map[string]any) {
-			pick := h.state.PickConversationFromWatchdog(wd, status)
-			post("/api/cache-diag", scoped(pick.BestID), func(kv map[string]any) {
-				merged, err := json.Marshal(h.state.BuildLegacyMergedSnapshot(status, pick, kv))
-				if err != nil {
-					LogCrash("Host.LegacyPoll", err.Error())
-					return
-				}
-				h.applySnapshot(string(merged))
-			})
-		})
-	})
-}
-
 func (h *IslandHost) handleNetError() {
 	h.state.ConsecutiveErrors++
 	if h.cfg.ParentPID > 1 {
@@ -1365,8 +1323,6 @@ func (h *IslandHost) handleNetEvents() {
 		switch ev.Kind {
 		case NetEventSnapshot:
 			h.applySnapshot(ev.Payload)
-		case NetEventLegacyFallback:
-			h.pollLegacyTelemetry()
 		case NetEventError:
 			h.handleNetError()
 		case NetEventPostResult:

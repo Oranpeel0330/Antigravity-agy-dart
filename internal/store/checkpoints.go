@@ -1194,54 +1194,6 @@ func firstPipeStageFast(clause string) string {
 	return strings.TrimSpace(clause)
 }
 
-func tokenizeStageSimple(stage string) []string {
-	var out []string
-	var cur strings.Builder
-	inSingle := false
-	inDouble := false
-	escaped := false
-	flush := func() {
-		if cur.Len() > 0 {
-			out = append(out, cur.String())
-			cur.Reset()
-		}
-	}
-	for i := 0; i < len(stage); i++ {
-		ch := stage[i]
-		if escaped {
-			cur.WriteByte(ch)
-			escaped = false
-			continue
-		}
-		if ch == '\\' && !inSingle {
-			if i+1 < len(stage) {
-				next := stage[i+1]
-				if next == '"' || next == '\'' || (!inDouble && (next == ' ' || next == '\t')) {
-					escaped = true
-					continue
-				}
-			}
-			cur.WriteByte(ch)
-			continue
-		}
-		if ch == '\'' && !inDouble {
-			inSingle = !inSingle
-			continue
-		}
-		if ch == '"' && !inSingle {
-			inDouble = !inDouble
-			continue
-		}
-		if !inSingle && !inDouble && (ch == ' ' || ch == '\t') {
-			flush()
-			continue
-		}
-		cur.WriteByte(ch)
-	}
-	flush()
-	return out
-}
-
 func stripEnvPrefixSimple(stage string) string {
 	s := strings.TrimSpace(stage)
 	for {
@@ -1286,21 +1238,6 @@ func isSetupStageSimple(stage string) bool {
 		strings.HasPrefix(low, "export ") ||
 		strings.HasPrefix(low, "set ") ||
 		strings.HasPrefix(low, "$env:")
-}
-
-func normalizeExeHead(raw string) string {
-	h := strings.ToLower(strings.TrimSpace(raw))
-	if idx := strings.LastIndexAny(h, `/\`); idx >= 0 {
-		h = h[idx+1:]
-	}
-	for _, ext := range []string{".exe", ".cmd", ".bat", ".ps1"} {
-		h = strings.TrimSuffix(h, ext)
-	}
-	return h
-}
-
-func isDartTool(tool string) bool {
-	return checkid.IsDartTool(tool)
 }
 
 func countUnresolvedFailures(items []UnresolvedFailure) int {

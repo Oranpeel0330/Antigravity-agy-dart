@@ -3,7 +3,6 @@ package islandwin
 import (
 	"encoding/json"
 	"math"
-	"strings"
 	"testing"
 )
 
@@ -96,29 +95,11 @@ func TestThemesAndFormatters(t *testing.T) {
 	expect(FormatQuotaCountdown(now+(3*3600+6*60)*1000, 50, now, false) == "3h06m", "quota 3h06m")
 	expect(FormatQuotaCountdown(now+(2*86400+19*3600)*1000, 50, now, false) == "2d19h", "quota 2d19h")
 
-	// ResolvePromptFromHandoff
-	hSnap := mustSnap(t, `{"ok":true,"scope":"conversation","conversationId":"conv-123","confirmedConversation":true,`+
-		`"anchors":{"confirmed":true,"conversationId":"conv-123","workspace":"e:/work","branch":"main","gitHead":"abc1234","gitDirtyEntries":2,"nextTasks":["T1","T2"],"modifiedFiles":["a.cpp"]}}`)
-	legacyRes := ResolvePromptFromHandoff(hSnap, "conv-123", false)
-	expect(legacyRes.Status == PromptStatusLegacyCompat, "legacy status")
-	expect(strings.Contains(legacyRes.Text, "conv-123"), "legacy prompt has conv id")
-	expect(strings.Contains(legacyRes.Text, "`a.cpp`"), "legacy prompt has modified file")
-	expect(strings.Contains(legacyRes.Text, "T1; T2"), "legacy prompt has tasks")
-	expect(strings.Contains(legacyRes.Text, "`abc1234`"), "legacy gitHead wrapped as commit")
-	expect(strings.Contains(legacyRes.Text, "`2`"), "legacy dirty count")
-
-	// Unknown git status & backtick escaping in legacy compat prompt. The
-	// wording comes from handoff.FormatSemanticPrompt, not the native
-	// compat builder.
-	hUnknownGit := mustSnap(t, `{"ok":true,"scope":"conversation","conversationId":"conv-123","confirmedConversation":true,`+
-		`"anchors":{"confirmed":true,"conversationId":"conv-123","gitHeadStatus":"unknown","gitHead":"","gitDirtyEntries":null,`+
-		`"nextTasks":["check `+"```"+`js\nline2"],"modifiedFiles":["src/a`+"`"+`b.cpp"]}}`)
-	unkZh := ResolvePromptFromHandoff(hUnknownGit, "conv-123", true)
-	expect(unkZh.Status == PromptStatusLegacyCompat, "unknown git legacy status")
-	expect(strings.Contains(unkZh.Text, "HEAD 未知；"), "unknown git head")
-	expect(strings.Contains(unkZh.Text, "：未知\n"), "unknown dirty count")
-	expect(strings.Contains(unkZh.Text, "``src/a`b.cpp``"), "modified file backtick escaped")
-	expect(strings.Contains(unkZh.Text, "````check ```js line2````"), "task fence escaped")
+	// ResolvePromptFromHandoff: missing handoffPrompt is rejected strictly (no legacy compat fallback).
+	hMissingPrompt := mustSnap(t, `{"ok":true,"scope":"conversation","conversationId":"conv-123","confirmedConversation":true,`+
+		`"anchors":{"confirmed":true,"conversationId":"conv-123","workspace":"e:/work"}}`)
+	missingRes := ResolvePromptFromHandoff(hMissingPrompt, "conv-123", false)
+	expect(missingRes.Status == PromptStatusInvalidOrMissing && missingRes.Text == "", "missing handoffPrompt rejected")
 
 	// Server handoffPrompt priority & strict rejection when present-but-empty or wrong owner
 	hServer := mustSnap(t, `{"ok":true,"scope":"conversation","conversationId":"conv-123","confirmedConversation":true,`+
@@ -148,7 +129,7 @@ func TestThemesAndFormatters(t *testing.T) {
 var uiTextKeys = []string{
 	"autoFollow", "locked", "keepOn", "keepOff", "ttlTitle", "ttlExpired", "ttlCold",
 	"copyPrompt", "copyBrief", "copyCompact", "tipCopyPrompt", "tipCopyBrief", "tipCopyCompact",
-	"tipKeepMinus", "tipKeepPlus", "copyBusy", "copied", "copiedCompat", "copiedGeneric",
+	"tipKeepMinus", "tipKeepPlus", "copyBusy", "copied", "copiedGeneric",
 	"copyFail", "copyErr", "copyTimeout", "copyClipErr", "wmOk", "wmWarn", "wmCrit",
 	"tipAuto", "tipKeep", "tipLock", "tipTheme", "tipRefresh", "tipClose",
 	"quota5h", "quotaWk", "quotaFull", "quotaSoon", "tipQuota", "tipQuotaBusy",
@@ -178,9 +159,8 @@ func TestThemeKeysAndUIText(t *testing.T) {
 		}
 	}
 
-	// themes.cpp GetUiText lists 48 keys.
-	if len(uiTextKeys) != 48 || len(uiTexts) != len(uiTextKeys) {
-		t.Fatalf("ui text keys: list=%d table=%d, want 48", len(uiTextKeys), len(uiTexts))
+	if len(uiTextKeys) != 47 || len(uiTexts) != len(uiTextKeys) {
+		t.Fatalf("ui text keys: list=%d table=%d, want 47", len(uiTextKeys), len(uiTexts))
 	}
 	for _, key := range uiTextKeys {
 		for _, isZh := range []bool{true, false} {

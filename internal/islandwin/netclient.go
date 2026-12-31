@@ -31,7 +31,7 @@ const (
 	streamBackoffStep     = 400 * time.Millisecond
 	streamBackoffMax      = 5000 * time.Millisecond
 	streamHealthyDuration = 5 * time.Second
-	legacyPollInterval    = 1500 * time.Millisecond
+	pollFallbackInterval  = 1500 * time.Millisecond
 	snapshotFetchTimeout  = 2500 * time.Millisecond
 	defaultPostTimeout    = 2500 * time.Millisecond
 	minPostTimeoutMs      = 500
@@ -261,7 +261,6 @@ type NetEventKind int
 
 const (
 	NetEventSnapshot NetEventKind = iota
-	NetEventLegacyFallback
 	NetEventError
 	NetEventPostResult
 )
@@ -270,8 +269,6 @@ func (k NetEventKind) String() string {
 	switch k {
 	case NetEventSnapshot:
 		return "snapshot"
-	case NetEventLegacyFallback:
-		return "legacy-fallback"
 	case NetEventError:
 		return "error"
 	case NetEventPostResult:
@@ -290,7 +287,7 @@ type NetEvent struct {
 }
 
 // NetClient talks to the loopback sidecar: one background SSE stream on
-// /api/island-stream (with legacy polling of /api/island-state when the
+// /api/island-stream (falling back to polling /api/island-state when the
 // stream route is missing) plus fire-and-forget snapshot fetches and tagged
 // POSTs. Results are queued and drained by the owner; onNotify, when set, is
 // called after each push so a UI thread can wake up.
@@ -661,7 +658,7 @@ func (c *NetClient) fetchSnapshotSync(parentCtx context.Context, myGen int64, de
 	if c.stopped.Load() || c.streamGen.Load() != myGen {
 		return false
 	}
-	status, payload, ok := c.httpRequestWithContext(parentCtx, http.MethodGet, buildStatePath("/api/island-state", autoFollow, lockedConvID), nil, snapshotFetchTimeout)
+	_, payload, ok := c.httpRequestWithContext(parentCtx, http.MethodGet, buildStatePath("/api/island-state", autoFollow, lockedConvID), nil, snapshotFetchTimeout)
 	if c.stopped.Load() || c.streamGen.Load() != myGen {
 		return false
 	}
@@ -670,10 +667,6 @@ func (c *NetClient) fetchSnapshotSync(parentCtx context.Context, myGen int64, de
 			c.pushEvent(NetEvent{Kind: NetEventSnapshot, OK: true, Payload: payload})
 		}
 		return true
-	}
-	if status == http.StatusNotFound || status == http.StatusMethodNotAllowed {
-		c.pushEvent(NetEvent{Kind: NetEventLegacyFallback})
-		return false
 	}
 	c.dedupe.Reset()
 	c.pushEvent(NetEvent{Kind: NetEventError})
@@ -788,7 +781,7 @@ func (c *NetClient) streamLoop() {
 				if c.stopped.Load() || c.streamGen.Load() != myGen {
 					break
 				}
-				c.waitWake(legacyPollInterval)
+				c.waitWake(pollFallbackInterval)
 			}
 			backoff = streamBackoffStart
 			continue

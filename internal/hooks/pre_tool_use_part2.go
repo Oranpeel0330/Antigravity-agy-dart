@@ -175,8 +175,8 @@ func extractFileDumpTargets(cmdAfterVerb, verb string) []string {
 			ch := cmdAfterVerb[i]
 			if ch == '$' && i+1 < n && cmdAfterVerb[i+1] == '\'' {
 				wasQuoted = true
-				dec, end, _ := decodeANSICQuoted(cmdAfterVerb, i)
-				tok.WriteString(dec)
+				end := scanANSICQuotedEnd(cmdAfterVerb, i)
+				tok.WriteString(cmdAfterVerb[i:end])
 				i = end
 			} else if ch == '"' || ch == '\'' {
 				wasQuoted = true

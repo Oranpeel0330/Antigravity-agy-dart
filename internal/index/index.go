@@ -31,8 +31,6 @@ const (
 	MaxFileBytes           = 4 * 1024 * 1024
 	DefaultWalkTimeout     = 12 * time.Second
 	DefaultWalkMaxDirs     = 20_000
-	snapshotMagicV2        = "AGYFST02"
-	snapshotMagic          = "AGYFST03"
 )
 
 type Mode string
@@ -1552,79 +1550,6 @@ func (ws *Workspace) saveSnapshotWithLimit(filePath string, maxBytes int) error 
 	return ws.saveSnapshotV4WithLimit(filePath, maxBytes)
 }
 
-func (ws *Workspace) saveSnapshotV3WithLimit(filePath string, maxBytes int) error {
-	ws.mu.RLock()
-	rootStr := string(ws.root)
-	var totalPostings uint64
-	totalBytes := len(snapshotMagic) + 4 + len(rootStr) + 4
-	for _, rec := range ws.files {
-		totalBytes += 4 + len(rec.RelPosix) + 17
-	}
-	totalBytes += 12
-	for _, fids := range ws.postings {
-		totalPostings += uint64(len(fids))
-		totalBytes += 8 + 4*len(fids)
-	}
-	totalBytes += 4
-	for rel := range ws.skippedBinary {
-		totalBytes += 4 + len(rel) + 16
-	}
-	if maxBytes > 0 && totalBytes > maxBytes {
-		ws.mu.RUnlock()
-		_ = os.Remove(filePath)
-		return ErrSnapshotTooLarge
-	}
-
-	buf := make([]byte, totalBytes)
-	pos := copy(buf, snapshotMagic)
-	binary.LittleEndian.PutUint32(buf[pos:], uint32(len(rootStr)))
-	pos += 4
-	pos += copy(buf[pos:], rootStr)
-
-	binary.LittleEndian.PutUint32(buf[pos:], uint32(len(ws.files)))
-	pos += 4
-	for _, rec := range ws.files {
-		binary.LittleEndian.PutUint32(buf[pos:], uint32(len(rec.RelPosix)))
-		pos += 4
-		pos += copy(buf[pos:], rec.RelPosix)
-		binary.LittleEndian.PutUint64(buf[pos:], uint64(rec.Size))
-		binary.LittleEndian.PutUint64(buf[pos+8:], uint64(rec.ModTime))
-		var flags uint8
-		if rec.HasNonASCII {
-			flags |= 1
-		}
-		buf[pos+16] = flags
-		pos += 17
-	}
-
-	binary.LittleEndian.PutUint32(buf[pos:], uint32(len(ws.postings)))
-	binary.LittleEndian.PutUint64(buf[pos+4:], totalPostings)
-	pos += 12
-	for tri, fids := range ws.postings {
-		binary.LittleEndian.PutUint32(buf[pos:], tri)
-		binary.LittleEndian.PutUint32(buf[pos+4:], uint32(len(fids)))
-		pos += 8
-		for _, fid := range fids {
-			binary.LittleEndian.PutUint32(buf[pos:], fid)
-			pos += 4
-		}
-	}
-
-	binary.LittleEndian.PutUint32(buf[pos:], uint32(len(ws.skippedBinary)))
-	pos += 4
-	for rel, sk := range ws.skippedBinary {
-		binary.LittleEndian.PutUint32(buf[pos:], uint32(len(rel)))
-		pos += 4
-		pos += copy(buf[pos:], rel)
-		binary.LittleEndian.PutUint64(buf[pos:], uint64(sk.size))
-		binary.LittleEndian.PutUint64(buf[pos+8:], uint64(sk.modTime))
-		pos += 16
-	}
-	ws.mu.RUnlock()
-
-	return writeSnapshotAtomic(filePath, buf)
-}
-
 var snapshotRenameStripes [64]sync.Mutex
 
 func snapshotRenameLock(goos, filePath string) *sync.Mutex {
@@ -1713,11 +1638,10 @@ func readSnapshotRootHeader(filePath string) (string, bool) {
 	if _, err := io.ReadFull(f, hdr[:]); err != nil {
 		return "", false
 	}
-	magic := string(hdr[:len(snapshotMagic)])
-	if magic != snapshotMagicV4 && magic != snapshotMagic && magic != snapshotMagicV2 {
+	if string(hdr[:len(snapshotMagicV4)]) != snapshotMagicV4 {
 		return "", false
 	}
-	rootLen := binary.LittleEndian.Uint32(hdr[len(snapshotMagic):])
+	rootLen := binary.LittleEndian.Uint32(hdr[len(snapshotMagicV4):])
 	if rootLen == 0 || rootLen > 16*1024 {
 		return "", false
 	}

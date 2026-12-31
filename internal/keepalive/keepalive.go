@@ -101,19 +101,18 @@ type State struct {
 }
 
 type Inputs struct {
-	Lease             lease.Lease
-	Policy            Policy
-	Manual            bool
-	SleepJump         bool
-	ShortCliffBlocked bool
-	EffectiveTTLSec   int
-	LeadSec           int
-	MinRemainSec      int
-	DeliveryCompSec   int
-	IntervalSec       int
-	MinTokens         int
-	Killed            bool
-	Archived          bool
+	Lease           lease.Lease
+	Policy          Policy
+	Manual          bool
+	SleepJump       bool
+	EffectiveTTLSec int
+	LeadSec         int
+	MinRemainSec    int
+	DeliveryCompSec int
+	IntervalSec     int
+	MinTokens       int
+	Killed          bool
+	Archived        bool
 }
 
 type DecisionKind uint8
@@ -121,7 +120,6 @@ type DecisionKind uint8
 const (
 	Skip DecisionKind = iota
 	Fire
-	PauseShortCliff
 	TripColdMiss
 	Exhausted
 	NarrowMargin
@@ -133,8 +131,6 @@ func (k DecisionKind) String() string {
 		return "skip"
 	case Fire:
 		return "fire"
-	case PauseShortCliff:
-		return "pause_short_cliff"
 	case TripColdMiss:
 		return "trip_cold_miss"
 	case Exhausted:
@@ -323,10 +319,6 @@ func Decide(st State, in Inputs, nowMs int64) Decision {
 	}
 	if lastCooldownTs > 0 && nowMs-lastCooldownTs < cooldownMs {
 		return Decision{Kind: Skip, Reason: "cooldown", Timing: timing}
-	}
-
-	if in.ShortCliffBlocked {
-		return Decision{Kind: PauseShortCliff, Reason: "short_cliff_churn", Timing: timing}
 	}
 
 	if !isFixed {

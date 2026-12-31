@@ -321,22 +321,6 @@ func TestSQLLikeWildcardsEscaped(t *testing.T) {
 	}
 }
 
-func TestSplitWordHitsPropagatesQueryError(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "t065.db")
-	db, err := Open(pathutil.Abs(dbPath), CreateIfMissing, ServerProfile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := db.Q.qe.Exec(`DROP TABLE chunks_tri`); err != nil {
-		t.Fatal(err)
-	}
-	_, err = db.Q.splitWordHits("SEAMWORDXYZ", &trigramScopeInfo{}, 0, 5)
-	if err == nil {
-		t.Fatal("expected splitWordHits to propagate chunks_tri query error")
-	}
-}
-
 func TestStatsSourceCollisionAndErrors(t *testing.T) {
 	db := openTestDB(t)
 	now := time.Now().UTC()

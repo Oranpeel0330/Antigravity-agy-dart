@@ -397,8 +397,6 @@ func TestSseCapAndCancel(t *testing.T) {
 		}
 		c.pushEvent(NetEvent{Kind: NetEventError})
 		c.pushEvent(NetEvent{Kind: NetEventError})
-		c.pushEvent(NetEvent{Kind: NetEventLegacyFallback})
-		c.pushEvent(NetEvent{Kind: NetEventLegacyFallback})
 		c.pushEvent(NetEvent{Kind: NetEventPostResult, ReqID: 1, OK: true, Payload: "p1"})
 		c.pushEvent(NetEvent{Kind: NetEventSnapshot, OK: true, Payload: `{"n":99}`})
 		c.pushEvent(NetEvent{Kind: NetEventPostResult, ReqID: 2, OK: true, Payload: "p2"})
@@ -406,7 +404,6 @@ func TestSseCapAndCancel(t *testing.T) {
 		evs := c.DrainEvents()
 		want := []NetEvent{
 			{Kind: NetEventError},
-			{Kind: NetEventLegacyFallback},
 			{Kind: NetEventPostResult, ReqID: 1, OK: true, Payload: "p1"},
 			{Kind: NetEventSnapshot, OK: true, Payload: `{"n":99}`},
 			{Kind: NetEventPostResult, ReqID: 2, OK: true, Payload: "p2"},
@@ -741,8 +738,8 @@ func TestSseCapAndCancel(t *testing.T) {
 
 		stateStatus.Store(http.StatusMethodNotAllowed)
 		c.FetchSnapshotNowAsync(false)
-		if _, seen, ok := w.waitFor(2*time.Second, isKind(NetEventLegacyFallback)); !ok {
-			t.Fatalf("405 did not yield LegacyFallback: %+v", seen)
+		if _, seen, ok := w.waitFor(2*time.Second, isKind(NetEventError)); !ok {
+			t.Fatalf("405 did not yield Error: %+v", seen)
 		}
 		stateStatus.Store(http.StatusInternalServerError)
 		c.FetchSnapshotNowAsync(false)

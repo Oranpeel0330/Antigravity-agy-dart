@@ -1,7 +1,6 @@
 package islandwin
 
 import (
-	"agy-dart/internal/handoff"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -71,7 +70,6 @@ type PromptResolveStatus int
 
 const (
 	PromptStatusServer PromptResolveStatus = iota
-	PromptStatusLegacyCompat
 	PromptStatusUnconfirmed
 	PromptStatusInvalidOrMissing
 )
@@ -124,53 +122,6 @@ func trimmedString(m map[string]any, key string) string {
 	return trimASCII(s)
 }
 
-func stringList(v any) []string {
-	arr, ok := v.([]any)
-	if !ok || len(arr) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(arr))
-	for _, item := range arr {
-		s, _ := jsonString(item)
-		out = append(out, s)
-	}
-	return out
-}
-
-// legacyPromptInput converts a pre-handoffPrompt anchors object into the
-// shared handoff.PromptInput so the island reuses handoff.FormatSemanticPrompt.
-func legacyPromptInput(anchors map[string]any, isZh bool) handoff.PromptInput {
-	a := &handoff.PromptAnchors{
-		Confirmed:      isConfirmed(anchors, "confirmed"),
-		ConversationID: trimmedString(anchors, "conversationId"),
-		SessionID:      trimmedString(anchors, "sessionId"),
-		Workspace:      trimmedString(anchors, "workspace"),
-		Branch:         trimmedString(anchors, "branch"),
-		SampledAt:      trimmedString(anchors, "sampledAt"),
-		GitHeadStatus:  trimmedString(anchors, "gitHeadStatus"),
-		GitHead:        trimmedString(anchors, "gitHead"),
-		NextTasks:      stringList(anchors["nextTasks"]),
-		ModifiedFiles:  stringList(anchors["modifiedFiles"]),
-	}
-	if a.GitHeadStatus == "" && a.GitHead != "" {
-		a.GitHeadStatus = "commit"
-	}
-	if f, ok := jsonNumber(anchors["gitDirtyEntries"]); ok && !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 {
-		n := int(math.Floor(f))
-		a.GitDirtyEntries = &n
-	}
-	lang := "en"
-	if isZh {
-		lang = "zh"
-	}
-	return handoff.PromptInput{
-		ConfirmedConversation: true,
-		Lang:                  lang,
-		Greeting:              handoff.GreetingPref{Mode: "none"},
-		Anchors:               a,
-	}
-}
-
 // serverPrompt returns the non-empty localized handoffPrompt string, if any.
 func serverPrompt(snap map[string]any, isZh bool) (string, bool) {
 	hp, ok := jsonObject(snap["handoffPrompt"])
@@ -189,11 +140,10 @@ func serverPrompt(snap map[string]any, isZh bool) (string, bool) {
 }
 
 // ResolvePromptFromHandoff picks the prompt to copy from a /handoff snapshot
-// decoded by encoding/json. The snapshot must belong to expectedConvID and be
-// confirmed. A present handoffPrompt is authoritative: when it is empty or
-// malformed the result is PromptStatusInvalidOrMissing and the markdown field
-// is never used. Without handoffPrompt the anchors are formatted through
-// handoff.FormatSemanticPrompt.
+// decoded by encoding/json. The snapshot must belong to expectedConvID, be
+// confirmed, and carry a non-empty localized handoffPrompt; otherwise the
+// result is PromptStatusUnconfirmed or PromptStatusInvalidOrMissing and the
+// markdown field is never used.
 func ResolvePromptFromHandoff(snap map[string]any, expectedConvID string, isZh bool) PromptResolveResult {
 	res := PromptResolveResult{Status: PromptStatusInvalidOrMissing}
 	if snap == nil {
@@ -215,15 +165,9 @@ func ResolvePromptFromHandoff(snap map[string]any, expectedConvID string, isZh b
 		res.Status = PromptStatusUnconfirmed
 		return res
 	}
-	if _, present := snap["handoffPrompt"]; present {
-		text, ok := serverPrompt(snap, isZh)
-		if !ok {
-			return res
-		}
-		return PromptResolveResult{Status: PromptStatusServer, Text: text}
+	text, ok := serverPrompt(snap, isZh)
+	if !ok {
+		return res
 	}
-	return PromptResolveResult{
-		Status: PromptStatusLegacyCompat,
-		Text:   handoff.FormatSemanticPrompt(legacyPromptInput(anchors, isZh)),
-	}
+	return PromptResolveResult{Status: PromptStatusServer, Text: text}
 }

@@ -258,7 +258,7 @@ func TestCASSidecarHealSuccessAndConflictAbort(t *testing.T) {
 			ExpectPhase:     lease.LLMInflight,
 			StopReason:      "transcript_terminal_self_heal",
 		},
-	}, now+10_000, 0)
+	}, now+10_000)
 
 	got2, ok, err := store.GetMeta(db.Q, store.KeyWatchdogLease(cid2))
 	if err != nil || !ok {

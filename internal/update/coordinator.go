@@ -24,7 +24,6 @@ const (
 	LatestManifestRawURL   = "https://raw.githubusercontent.com/" + Repo + "/main/latest.json"
 	LatestManifestJsdelivr = "https://cdn.jsdelivr.net/gh/" + Repo + "@main/latest.json"
 	DefaultPublicKeyPEM    = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAvNHsUNkBkPc5D7eJcphxEOnR4PV/5n6kvmcZHIz8utc=\n-----END PUBLIC KEY-----"
-	UpdateMarkerFilename   = ".update-in-progress"
 	MaxManifestBytes       = 64 * 1024
 )
 
@@ -79,7 +78,6 @@ type Option func(*Coordinator)
 
 func WithCurrentVersion(v string) Option   { return func(c *Coordinator) { c.currentVersion = v } }
 func WithExecutablePath(p string) Option   { return func(c *Coordinator) { c.executablePath = p } }
-func WithInstallDir(d string) Option       { return func(c *Coordinator) { c.installDir = d } }
 func WithPublicKeyPEM(pem string) Option   { return func(c *Coordinator) { c.publicKeyPEM = pem } }
 func WithLang(lang string) Option          { return func(c *Coordinator) { c.lang = lang } }
 func WithFetcher(fn FetchFunc) Option      { return func(c *Coordinator) { c.fetchFn = fn } }
@@ -92,7 +90,6 @@ func WithRequireSignature(req bool) Option {
 type Coordinator struct {
 	currentVersion   string
 	executablePath   string
-	installDir       string
 	publicKeyPEM     string
 	lang             string
 	fetchFn          FetchFunc
@@ -339,14 +336,14 @@ func (c *Coordinator) doApply(ctx context.Context, release Release) error {
 		return dlErr
 	}
 
-	if c.executablePath != "" && !release.SingleBinary {
+	if !release.SingleBinary {
 		return ErrNonSingleBinaryRelease
 	}
+	if c.executablePath == "" {
+		return errors.New("update: executablePath is required for single-binary update")
+	}
 
-	if release.SingleBinary && !isGzipStream(payload) {
-		if c.executablePath == "" {
-			return errors.New("update: executablePath is required for single-binary update")
-		}
+	if !isGzipStream(payload) {
 		return SwapBinary(c.executablePath, payload, runtime.GOOS == "windows")
 	}
 
@@ -358,18 +355,11 @@ func (c *Coordinator) doApply(ctx context.Context, release Release) error {
 		return ErrUnsafeArchive
 	}
 
-	if release.SingleBinary {
-		binBytes, ok := findSingleBinaryInArchive(files, c.executablePath)
-		if !ok {
-			return ErrUnsafeArchive
-		}
-		return SwapBinary(c.executablePath, binBytes, runtime.GOOS == "windows")
+	binBytes, ok := findSingleBinaryInArchive(files, c.executablePath)
+	if !ok {
+		return ErrUnsafeArchive
 	}
-
-	if c.installDir == "" {
-		return errors.New("update: installDir is required for archive layout update")
-	}
-	return applyArchiveFiles(c.installDir, files)
+	return SwapBinary(c.executablePath, binBytes, runtime.GOOS == "windows")
 }
 
 func SwapBinary(exePath string, newBytes []byte, windowsMode bool) error {
@@ -412,31 +402,6 @@ func SwapBinary(exePath string, newBytes []byte, windowsMode bool) error {
 		return err
 	}
 	cleanupTmp = false
-	return nil
-}
-
-func applyArchiveFiles(installDir string, files map[string][]byte) error {
-	if err := os.MkdirAll(installDir, 0o755); err != nil {
-		return err
-	}
-	markerPath := filepath.Join(installDir, UpdateMarkerFilename)
-	_ = os.WriteFile(markerPath, []byte(`{"phase":"applying"}`), 0o600)
-	defer os.Remove(markerPath)
-
-	for relPosix, content := range files {
-		dst := filepath.Join(installDir, filepath.FromSlash(relPosix))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return err
-		}
-		tmp := dst + fmt.Sprintf(".tmp.%d", os.Getpid())
-		if err := os.WriteFile(tmp, content, 0o644); err != nil {
-			return err
-		}
-		if err := os.Rename(tmp, dst); err != nil {
-			_ = os.Remove(tmp)
-			return err
-		}
-	}
 	return nil
 }
 

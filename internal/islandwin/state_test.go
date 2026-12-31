@@ -263,8 +263,6 @@ func TestStateMachineAndSse(t *testing.T) {
 
 	testComputeLiveTTL(t)
 	testApplyDemoSeed(t)
-	testPickConversationFromWatchdog(t)
-	testBuildLegacyMergedSnapshot(t)
 }
 
 func testComputeLiveTTL(t *testing.T) {
@@ -310,95 +308,6 @@ func testApplyDemoSeed(t *testing.T) {
 	}
 	if !st.ShouldShowQuotaRow() || st.CheckQuotaResetCrossed(st.Quota5hResetAtMs+1) {
 		t.Error("demo shows quota row but never triggers a quota refresh")
-	}
-}
-
-func testPickConversationFromWatchdog(t *testing.T) {
-	st := NewIslandState()
-	st.ActiveConvID = "conv-old"
-	wd := mustJSONObject(t, `{
-		"lastHostFocused":{"conversationId":"conv-focus","ts":100,"title":"Focused"},
-		"sessions":[
-			{"conversationId":"conv-sub","isSubagent":true,"lastUserTurnTs":999},
-			{"conversationId":"conv-cli","isCliSession":true,"lastUserTurnTs":999},
-			{"conversationId":"conv-stale","subphase":"stale_cleanup","lastUserTurnTs":999},
-			{"conversationId":"conv-synth","lastTurnSynthetic":true,"startedTs":900},
-			{"conversationId":"conv-new","lastUserTurnTs":0,"startedTs":500,"workspaceLabel":"ws-new","phase":"TOOL_RUNNING"},
-			{"conversationId":"conv-mid","lastActivityTs":300,"convTitle":"Mid"}
-		]}`)
-	pick := st.PickConversationFromWatchdog(wd, nil)
-	if pick.BestID != "conv-new" || pick.BestTitle != "ws-new" || pick.ActivePhase != "TOOL_RUNNING" {
-		t.Errorf("newest real user turn wins: %+v", pick)
-	}
-
-	status := mustJSONObject(t, `{"lastHostFocused":{"conversationId":"conv-focus","ts":100,"title":"Focused"}}`)
-	wd2 := mustJSONObject(t, `{"sessions":[{"conversationId":"conv-focus","phase":"THINKING"},{"conversationId":"conv-older","lastUserTurnTs":50}]}`)
-	pick = st.PickConversationFromWatchdog(wd2, status)
-	if pick.BestID != "conv-focus" || pick.BestTitle != "Focused" || pick.ActivePhase != "THINKING" {
-		t.Errorf("host focus from status fallback wins: %+v", pick)
-	}
-
-	st.AutoFollow = false
-	st.LockedConvID = "conv-lock"
-	wd3 := mustJSONObject(t, `{"sessions":[{"conversationId":"conv-new","lastUserTurnTs":500},{"conversationId":"conv-lock","phase":"LLM_INFLIGHT","convTitle":"Locked"}]}`)
-	pick = st.PickConversationFromWatchdog(wd3, nil)
-	if pick.BestID != "conv-lock" || pick.BestTitle != "Locked" || pick.ActivePhase != "LLM_INFLIGHT" {
-		t.Errorf("locked target ignores newer sessions: %+v", pick)
-	}
-
-	pick = NewIslandState().PickConversationFromWatchdog(nil, nil)
-	if pick.BestID != "" || pick.BestTitle != "" || pick.ActivePhase != "IDLE" {
-		t.Errorf("no watchdog: %+v", pick)
-	}
-}
-
-func testBuildLegacyMergedSnapshot(t *testing.T) {
-	st := NewIslandState()
-	status := mustJSONObject(t, `{"alwaysOnTop":true,"prefsSeq":3}`)
-	kv := mustJSONObject(t, `{"modelProfile":{"windowTokens":100000},"transcriptFound":true,"turnsWithUsage":2,
-		"currentContextTokens":33333,"watermark":"WARN","cacheTtlSec":20,"ttlRemainingSec":12.9,
-		"ttlKeepalive":{"enabled":true,"usedCount":2,"maxCount":4}}`)
-	pick := WatchdogPickResult{BestID: "conv-1", BestTitle: "One", ActivePhase: "THINKING"}
-	merged := st.BuildLegacyMergedSnapshot(status, pick, kv)
-
-	want := map[string]any{
-		"ok": true, "autoFollow": true, "activeConversationId": "conv-1", "activeConversationTitle": "One",
-		"activePhase": "THINKING", "isBusy": true, "hasUsage": true, "contextTokens": 33333, "windowTokens": 100000,
-		"contextPct": 33, "watermark": "warn", "ttlRemainingSec": 12, "ttlMaxSec": 30,
-	}
-	for k, v := range want {
-		if merged[k] != v {
-			t.Errorf("merged[%q] = %#v, want %#v", k, merged[k], v)
-		}
-	}
-	ka, _ := merged["keepalive"].(map[string]any)
-	if ka["enabled"] != true || ka["usedCount"] != 2 || ka["maxCount"] != 4 {
-		t.Errorf("keepalive = %#v", ka)
-	}
-	if _, ok := merged["status"].(map[string]any); !ok {
-		t.Error("status must be carried over")
-	}
-
-	raw, err := json.Marshal(merged)
-	if err != nil {
-		t.Fatal(err)
-	}
-	st.HasGaugeRendered = true
-	oc := st.ApplySnapshotJSON(string(raw), testNowMs)
-	if !oc.Applied || st.ActiveConvID != "conv-1" || st.ContextPct != 33 || st.Watermark != "warn" || st.TTLMax != 30 || st.KeepaliveMax != 4 {
-		t.Errorf("merged snapshot round trip: %+v state=%+v", oc, st)
-	}
-
-	empty := NewIslandState().BuildLegacyMergedSnapshot(nil, WatchdogPickResult{ActivePhase: "IDLE"}, nil)
-	if _, ok := empty["status"]; ok {
-		t.Error("nil status must be omitted")
-	}
-	if empty["hasUsage"] != false || empty["contextPct"] != 0 || empty["ttlRemainingSec"] != -1 ||
-		empty["ttlMaxSec"] != 300 || empty["windowTokens"] != 200000 || empty["isBusy"] != false {
-		t.Errorf("empty merge: %#v", empty)
-	}
-	if ka, _ := empty["keepalive"].(map[string]any); ka["enabled"] != false || ka["usedCount"] != 0 || ka["maxCount"] != 1 {
-		t.Errorf("empty keepalive: %#v", ka)
 	}
 }
 
@@ -518,19 +427,14 @@ func TestCopyControllerAndTooltips(t *testing.T) {
 		}
 	}
 
-	// 4. Legacy server (no handoffPrompt) formats anchors -> copiedCompat;
-	// an empty handoffPrompt is authoritative -> copyErr, clipboard kept.
-	eLeg := ctrl.Trigger(FlashButtonCopyPrompt, st, true, writeClip)
-	legResp := mustJSONObject(t, `{"ok":true,"scope":"conversation","mode":"agent","confirmedConversation":true,"conversationId":"conv-A",`+
-		`"anchors":{"confirmed":true,"conversationId":"conv-A","gitHeadStatus":"unknown","gitDirtyEntries":null}}`)
-	eLegDone := ctrl.OnHTTPResponse(eLeg.Request.OpSeq, legResp, st, writeClip)
-	if eLegDone.FlashText != zh("copiedCompat") {
-		t.Errorf("legacy prompt flash = %q", eLegDone.FlashText)
-	}
-	if !strings.Contains(clipBuf, "HEAD 未知；") || !strings.Contains(clipBuf, "：未知") {
-		t.Errorf("legacy prompt must report unknown HEAD and dirty entries:\n%s", clipBuf)
-	}
+	// 4. Missing or empty handoffPrompt -> copyErr, clipboard kept.
 	clipBuf = "KEEP_EMPTY_PROMPT"
+	eMissingHP := ctrl.Trigger(FlashButtonCopyPrompt, st, true, writeClip)
+	missingHP := mustJSONObject(t, `{"ok":true,"scope":"conversation","mode":"agent","confirmedConversation":true,"conversationId":"conv-A",`+
+		`"anchors":{"confirmed":true,"conversationId":"conv-A"}}`)
+	if done := ctrl.OnHTTPResponse(eMissingHP.Request.OpSeq, missingHP, st, writeClip); done.FlashText != zh("copyErr") || clipBuf != "KEEP_EMPTY_PROMPT" {
+		t.Errorf("missing handoffPrompt: flash=%q clip=%q", done.FlashText, clipBuf)
+	}
 	eEmptyHP := ctrl.Trigger(FlashButtonCopyPrompt, st, true, writeClip)
 	emptyHP := mustJSONObject(t, `{"ok":true,"scope":"conversation","confirmedConversation":true,"conversationId":"conv-A",`+
 		`"anchors":{"confirmed":true},"handoffPrompt":{"zh":"  ","en":""},"markdown":"# fallback must not be used"}`)
@@ -786,29 +690,6 @@ func TestApplySnapshotClearsTitleOnInvalidConvIDAndClampsFloats(t *testing.T) {
 	pctNeg, _, _ := quotaBucket(map[string]any{"remainingPct": float64(-1e20)})
 	if pct5h != 100 || pctWk != 100 || pctNeg != 0 {
 		t.Fatalf("quotaBucket overflow clamp: 2^31=%d 1e20=%d -1e20=%d, want 100/100/0", pct5h, pctWk, pctNeg)
-	}
-
-	merged := st.BuildLegacyMergedSnapshot(nil, WatchdogPickResult{BestID: "c1"}, map[string]any{
-		"transcriptFound":      true,
-		"turnsWithUsage":       1,
-		"currentContextTokens": float64(21474837),
-		"modelProfile":         map[string]any{"windowTokens": float64(1)},
-		"ttlRemainingSec":      float64(1e20),
-	})
-	if got := merged["contextPct"]; got != 100 {
-		t.Fatalf("BuildLegacyMergedSnapshot contextPct=%v, want 100", got)
-	}
-	if got := merged["ttlRemainingSec"]; got != 2147483647 {
-		t.Fatalf("BuildLegacyMergedSnapshot ttlRemainingSec=%v, want 2147483647", got)
-	}
-	mergedHuge := st.BuildLegacyMergedSnapshot(nil, WatchdogPickResult{BestID: "c1"}, map[string]any{
-		"transcriptFound":      true,
-		"turnsWithUsage":       1,
-		"currentContextTokens": float64(2147483648),
-		"modelProfile":         map[string]any{"windowTokens": float64(200000)},
-	})
-	if got := mergedHuge["contextPct"]; got != 100 {
-		t.Fatalf("BuildLegacyMergedSnapshot huge currentContextTokens contextPct=%v, want 100", got)
 	}
 }
 

@@ -401,8 +401,19 @@ func IsRealVerifyCommand(cmd string) bool {
 		if stage == "" || isSetupClause(stage) {
 			continue
 		}
-		if verifyCommandRE.MatchString(stage) {
-			low := strings.ToLower(stage)
+		normStage := stage
+		if toks := tokenizeArgs(stage); len(toks) > 0 {
+			if idx := strings.LastIndexAny(toks[0], `/\`); idx >= 0 {
+				if base := toks[0][idx+1:]; base != "" {
+					normStage = base
+					if len(toks) > 1 {
+						normStage += " " + strings.Join(toks[1:], " ")
+					}
+				}
+			}
+		}
+		if verifyCommandRE.MatchString(normStage) {
+			low := strings.ToLower(normStage)
 			if strings.Contains(low, " --version") || strings.HasSuffix(low, " -v") {
 				continue
 			}

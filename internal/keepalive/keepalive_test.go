@@ -163,18 +163,6 @@ func TestDecide(t *testing.T) {
 		}
 	})
 
-	t.Run("short_cliff_churn pauses without consuming quota", func(t *testing.T) {
-		d := Decide(State{}, Inputs{
-			Lease:             baseLease,
-			Policy:            basePolicy,
-			ShortCliffBlocked: true,
-			EffectiveTTLSec:   300,
-		}, 100_000+250_000)
-		if d.Kind != PauseShortCliff || d.Reason != "short_cliff_churn" {
-			t.Fatalf("expected PauseShortCliff, got %+v", d)
-		}
-	})
-
 	t.Run("auto 25s vs manual 15s cooldown", func(t *testing.T) {
 		now := int64(100_000 + 250_000)
 		st := State{LastSentTs: now - 20_000, LastIdleAnchorTs: 50_000}

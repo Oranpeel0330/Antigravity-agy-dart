@@ -1707,3 +1707,84 @@ func TestCrossSlotClearingHeadGuard(t *testing.T) {
 
 	_ = passedFalse
 }
+
+func TestCompoundAbsolutePathFlutterTwoDirFailureIsolation(t *testing.T) {
+	ws := t.TempDir()
+	failCode := 1
+	zero := 0
+	passedFalse := false
+	passedTrue := true
+
+	for _, tc := range []struct {
+		name string
+		bin  string
+	}{
+		{"posix_abs_flutter", "/opt/flutter/bin/flutter"},
+		{"win_abs_flutter_bat", `C:\flutter\bin\flutter.bat`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := Open(pathutil.Abs(filepath.Join(t.TempDir(), "s.db")), CreateIfMissing, ServerProfile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			sess := identity.SessionID("abs-flutter-" + tc.name)
+			compound := "cd a && " + tc.bin + " test && cd ../b && " + tc.bin + " test"
+			cpFail, err := db.RecordVerification(sess, Verification{
+				Kind:           "test",
+				Command:        compound,
+				ExitCode:       &failCode,
+				Passed:         &passedFalse,
+				Outcome:        "fail",
+				FailureExcerpt: "FAIL a",
+				Worktree:       ws,
+				Cwd:            ws,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cpFail.LastTest == nil || cpFail.LastTest.UnresolvedCount != 2 {
+				t.Fatalf("expected 2 unresolved failures for compound %q, got %+v", compound, cpFail.LastTest)
+			}
+			// Standalone pass in dir b must never falsely clear dir a.
+			cpDirectB, err := db.RecordVerification(sess, Verification{
+				Kind:     "test",
+				Command:  "cd b && " + tc.bin + " test",
+				ExitCode: &zero,
+				Passed:   &passedTrue,
+				Outcome:  "pass",
+				Worktree: ws,
+				Cwd:      ws,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cpDirectB.LastTest == nil || cpDirectB.LastTest.UnresolvedCount == 0 {
+				t.Fatalf("passing dir b must never clear dir a, got %+v", cpDirectB.LastTest)
+			}
+			// Batch pass for dir b resolves only dir b and keeps dir a unresolved.
+			cpPassB, err := db.RecordVerification(sess, Verification{
+				Kind:     "test",
+				RuleID:   "run_checks",
+				ExitCode: &zero,
+				Passed:   &passedTrue,
+				Outcome:  "pass",
+				PassedCommands: []BatchCheckItem{
+					{Name: "only-b", Command: "cd b && " + tc.bin + " test", Cwd: ws},
+				},
+				Worktree: ws,
+				Cwd:      ws,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cpPassB.LastTest == nil || cpPassB.LastTest.UnresolvedCount != 1 {
+				t.Fatalf("passing dir b must keep dir a unresolved (want 1), got %+v", cpPassB.LastTest)
+			}
+			dirAKey := checkid.CheckDirectoryKey(filepath.Join(ws, "a"), ws)
+			if !strings.HasPrefix(cpPassB.LastTest.UnresolvedFailures[0].CheckKey, dirAKey) {
+				t.Fatalf("expected remaining unresolved failure to belong to dir a (%q), got %+v", dirAKey, cpPassB.LastTest.UnresolvedFailures[0])
+			}
+		})
+	}
+}

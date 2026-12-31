@@ -4,12 +4,8 @@ import (
 	"agy-dart/internal/checkid"
 	"agy-dart/internal/security"
 	"agy-dart/internal/utf8cap"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 )
@@ -81,8 +77,8 @@ func unmarshalVerificationSlot(raw, sid string, stripPrivate bool) (*Verificatio
 	return &slot, nil
 }
 
-// ExtractCheckIdentity extracts a normalized check identity including Dart/Flutter suite
-// targets and the no-pipe fast path before delegating other tools to checkid.
+// ExtractCheckIdentity redacts name/cmd and delegates normalized identity
+// extraction (including Dart/Flutter suite targets) to internal/checkid.
 func ExtractCheckIdentity(kind, name, cmd string) checkid.Identity {
 	if kind == "" {
 		kind = "test"
@@ -92,69 +88,6 @@ func ExtractCheckIdentity(kind, name, cmd string) checkid.Identity {
 	}
 	if cmd != "" {
 		cmd, _ = security.Redact(cmd)
-	}
-	trimmed := strings.TrimSpace(cmd)
-	clauses, _ := checkid.SplitShellClauses(trimmed)
-	var chosen string
-	for _, c := range clauses {
-		stage := stripEnvPrefixSimple(firstPipeStageFast(c))
-		if stage == "" || isSetupStageSimple(stage) {
-			continue
-		}
-		chosen = stage
-	}
-	if chosen == "" {
-		chosen = strings.TrimSpace(name)
-	}
-	toks := tokenizeStageSimple(chosen)
-	if len(toks) > 0 {
-		head := normalizeExeHead(toks[0])
-		rest := toks[1:]
-		if isDartTool(head) && slices.Contains(rest, "test") {
-			id := checkid.Identity{
-				Kind:       kind,
-				Tool:       head,
-				Subcommand: "test",
-			}
-			hasFlagOrPipe := false
-			for _, arg := range rest {
-				if strings.HasPrefix(arg, "-") || strings.ContainsRune(arg, '|') {
-					hasFlagOrPipe = true
-					break
-				}
-			}
-			if len(rest) > 0 && rest[0] == "test" && !hasFlagOrPipe {
-				if len(rest) == 1 {
-					id.PathTargets = []string{"test"}
-				} else {
-					seen := make(map[string]bool)
-					for _, p := range rest[1:] {
-						np := strings.ReplaceAll(p, "\\", "/")
-						np = strings.TrimPrefix(np, "./")
-						np = strings.TrimRight(np, "/")
-						if np != "" && !seen[np] {
-							seen[np] = true
-							id.PathTargets = append(id.PathTargets, np)
-						}
-					}
-					sort.Strings(id.PathTargets)
-				}
-			} else {
-				rawRest, _ := json.Marshal(rest)
-				sum := sha256.Sum256(rawRest)
-				id.Filters = []string{"filter:selection-" + hex.EncodeToString(sum[:])[:24]}
-			}
-			targets := append([]string(nil), id.PathTargets...)
-			targets = append(targets, id.Filters...)
-			sort.Strings(targets)
-			targetStr := "*"
-			if len(targets) > 0 {
-				targetStr = strings.Join(targets, "|")
-			}
-			id.IsBroad = len(id.PathTargets) == 0 && len(id.ScopeSelectors) == 0 && len(id.Filters) == 0
-			id.CheckKey = fmt.Sprintf("%s:%s:suite:%s", kind, id.Tool, targetStr)
-			return id
-		}
 	}
 	return checkid.ExtractCheckIdentity(kind, name, cmd)
 }
@@ -168,24 +101,6 @@ func ExtractCheckIdentityWithCwd(kind, name, cmd, cwdKey string) checkid.Identit
 	return id
 }
 
-func isRealVerifyStageOrCommand(cmd string) bool {
-	if checkid.IsRealVerifyCommand(cmd) {
-		return true
-	}
-	clauses, _ := checkid.SplitShellClauses(strings.TrimSpace(cmd))
-	for _, c := range clauses {
-		stage := stripEnvPrefixSimple(firstPipeStageFast(c))
-		toks := tokenizeStageSimple(stage)
-		if len(toks) > 0 {
-			head := normalizeExeHead(toks[0])
-			if isDartTool(head) && slices.Contains(toks[1:], "test") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func extractCompoundPassIdentities(kind, name, cmd string) []checkid.Identity {
 	trimmed := strings.TrimSpace(cmd)
 	if trimmed == "" {
@@ -197,7 +112,7 @@ func extractCompoundPassIdentities(kind, name, cmd string) []checkid.Identity {
 	clauses, hasOr := checkid.SplitShellClauses(trimmed)
 	if hasOr || len(clauses) <= 1 {
 		id := ExtractCheckIdentity(kind, name, trimmed)
-		if hasOr && !isRealVerifyStageOrCommand(firstPipeStageFast(clauses[len(clauses)-1])) {
+		if hasOr && !checkid.IsRealVerifyCommand(firstPipeStageFast(clauses[len(clauses)-1])) {
 			return nil
 		}
 		return []checkid.Identity{id}
@@ -209,7 +124,7 @@ func extractCompoundPassIdentities(kind, name, cmd string) []checkid.Identity {
 		if stage == "" || isSetupStageSimple(stage) {
 			continue
 		}
-		if !isRealVerifyStageOrCommand(stage) {
+		if !checkid.IsRealVerifyCommand(stage) {
 			continue
 		}
 		id := ExtractCheckIdentity(kind, name, stage)
@@ -247,7 +162,7 @@ func extractCompoundFailUnresolved(kind string, slot VerificationSlot, cmd, cwd,
 	seen := make(map[string]bool)
 	for _, item := range checkid.ResolveClauseCwds(trimmed, cwd, baseWorktree) {
 		stage := item.Stage
-		if stage == "" || isSetupStageSimple(stage) || !isRealVerifyStageOrCommand(stage) {
+		if stage == "" || isSetupStageSimple(stage) || !checkid.IsRealVerifyCommand(stage) {
 			continue
 		}
 		fKind := checkid.ClassifyCheckKind("", stage)
@@ -287,7 +202,7 @@ func extractCompoundPassIdentitiesWithRawCwd(kind, name, cmd, cwd, baseWorktree 
 	seen := make(map[string]bool)
 	for _, item := range checkid.ResolveClauseCwds(trimmed, cwd, baseWorktree) {
 		stage := item.Stage
-		if stage == "" || isSetupStageSimple(stage) || !isRealVerifyStageOrCommand(stage) {
+		if stage == "" || isSetupStageSimple(stage) || !checkid.IsRealVerifyCommand(stage) {
 			continue
 		}
 		cwdKey := checkid.CheckDirectoryKey(item.Cwd, baseWorktree)

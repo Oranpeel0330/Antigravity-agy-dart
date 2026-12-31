@@ -151,17 +151,9 @@ type ActionResult struct {
 	Error          string          `json:"error,omitempty"`
 }
 
-type shortCliffResult struct {
-	blocked     bool
-	postCompact bool
-}
-
 type shortCliffEntry struct {
-	blocked        bool
-	postCompact    bool
-	checkedAt      int64
-	alertCheckedAt int64
-	alertOnly      bool
+	postCompact bool
+	checkedAt   int64
 }
 
 const maxShortCliffCacheEntries = 256
@@ -698,7 +690,7 @@ func (m *Monitor) observe(
 				// Inspect a newly stopped keepalive once. The pre-send guard
 				// retries if the planner had not been flushed at Stop.
 				if checkReply {
-					m.evaluateShortCliffGuard(cid, l.TranscriptPath, l.IdleAnchorTs, nowWall, false)
+					m.evaluateShortCliffGuard(cid, l.TranscriptPath, l.IdleAnchorTs, nowWall)
 				}
 				var convEnabled *bool
 				var convMax *int
@@ -822,7 +814,7 @@ func (m *Monitor) apply(ctx context.Context, acts []action, nowWall int64) {
 	for _, act := range acts {
 		switch a := act.(type) {
 		case casLease:
-			m.applyCASLease(ctx, a, nowWall, 0)
+			m.applyCASLease(ctx, a, nowWall)
 		case sendNotify:
 			m.applyNotify(ctx, a, nowWall)
 		case fireKeepalive:
@@ -835,15 +827,13 @@ func (m *Monitor) apply(ctx context.Context, acts []action, nowWall int64) {
 	}
 }
 
-func (m *Monitor) applyCASLease(ctx context.Context, a casLease, nowWall int64, retryDepth int) {
+func (m *Monitor) applyCASLease(ctx context.Context, a casLease, nowWall int64) {
 	if m.deps.DB == nil {
 		return
 	}
 	var updated bool
-	var current lease.Lease
 	err := m.deps.DB.Update(ctx, func(tx *store.Tx) error {
 		return store.UpdateLease(tx, a.Conv, func(old lease.Lease) (lease.Lease, bool) {
-			current = old
 			next, changed := lease.Transition(old, a.Event, nowWall)
 			if !changed {
 				return old, false
@@ -867,26 +857,7 @@ func (m *Monitor) applyCASLease(ctx context.Context, a casLease, nowWall int64, 
 		st.LastTranscriptGrowthTs = 0
 		st.LastNotifyKey = ""
 		m.mu.Unlock()
-		return
 	}
-
-	if sr, ok := shouldRetryActiveCASConflict(current, a.Event, retryDepth, nowWall, m.staleLeaseMs); ok {
-		a.Event = sr
-		m.applyCASLease(ctx, a, nowWall, retryDepth+1)
-	}
-}
-
-func shouldRetryActiveCASConflict(current lease.Lease, event lease.Event, retryDepth int, nowWall, staleLeaseMs int64) (lease.StaleRetire, bool) {
-	if current.Phase == lease.Idle || retryDepth >= 1 {
-		return lease.StaleRetire{}, false
-	}
-	sr, ok := event.(lease.StaleRetire)
-	if !ok || nowWall-current.UpdatedTs < staleLeaseMs {
-		return lease.StaleRetire{}, false
-	}
-	sr.ExpectUpdatedTs = current.UpdatedTs
-	sr.ExpectPhase = current.Phase
-	return sr, true
 }
 
 func (m *Monitor) applyNotify(ctx context.Context, a sendNotify, nowWall int64) {
@@ -932,46 +903,25 @@ func (m *Monitor) removeShortCliffOrderLocked(key string) {
 	m.shortCliffOrder = m.shortCliffOrder[:n]
 }
 
-// /compact does not advance the idle anchor. Persist postCompact and full blocked verdicts
-// across ticks; negative results stay scoped to the current tick only, and an alertOnly
-// probe never overwrites a cached full analysis.
-func (m *Monitor) evaluateShortCliffGuard(convID identity.ConvID, transcriptPath string, idleAnchorTs, nowWall int64, alertOnly bool) shortCliffResult {
+// /compact does not advance the idle anchor. Persist positive postCompact
+// verdicts across ticks; negative results stay scoped to the current tick only.
+func (m *Monitor) evaluateShortCliffGuard(convID identity.ConvID, transcriptPath string, idleAnchorTs, nowWall int64) bool {
 	txRaw := strings.TrimSpace(transcriptPath)
 	if convID == "" || txRaw == "" {
-		return shortCliffResult{}
+		return false
 	}
 	key := shortCliffCacheKey(convID, idleAnchorTs)
 
 	m.mu.RLock()
 	cached, hasCached := m.shortCliffCache[key]
 	m.mu.RUnlock()
-	if hasCached {
-		hit := cached.postCompact
-		if !hit {
-			if alertOnly {
-				hit = cached.alertCheckedAt == nowWall || cached.checkedAt == nowWall
-			} else {
-				hit = !cached.alertOnly && (cached.blocked || cached.checkedAt == nowWall)
-			}
-		}
-		if hit {
-			if alertOnly && !cached.postCompact {
-				return shortCliffResult{}
-			}
-			return shortCliffResult{blocked: cached.blocked, postCompact: cached.postCompact}
-		}
+	if hasCached && (cached.postCompact || cached.checkedAt == nowWall) {
+		return cached.postCompact
 	}
 
-	remember := func(res shortCliffResult) shortCliffResult {
+	remember := func(postCompact bool) bool {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		if alertOnly && !res.postCompact {
-			if existing, ok := m.shortCliffCache[key]; ok && !existing.alertOnly {
-				existing.alertCheckedAt = nowWall
-				m.shortCliffCache[key] = existing
-				return res
-			}
-		}
 		if _, exists := m.shortCliffCache[key]; !exists && len(m.shortCliffCache) >= maxShortCliffCacheEntries {
 			for len(m.shortCliffOrder) > 0 && len(m.shortCliffCache) >= maxShortCliffCacheEntries {
 				oldest := m.shortCliffOrder[0]
@@ -984,24 +934,21 @@ func (m *Monitor) evaluateShortCliffGuard(convID identity.ConvID, transcriptPath
 			m.shortCliffOrder = append(m.shortCliffOrder, key)
 		}
 		m.shortCliffCache[key] = shortCliffEntry{
-			blocked:        res.blocked,
-			postCompact:    res.postCompact,
-			checkedAt:      nowWall,
-			alertCheckedAt: nowWall,
-			alertOnly:      alertOnly,
+			postCompact: postCompact,
+			checkedAt:   nowWall,
 		}
-		return res
+		return postCompact
 	}
 
 	tail, err := m.readTail(txRaw, 131072)
 	if err != nil || len(tail.Steps) == 0 {
-		return remember(shortCliffResult{})
+		return remember(false)
 	}
 	info := transcript.InspectLatestTurn(tail.Steps)
 	if info.KeepaliveCacheRead != nil {
 		m.recordKeepaliveRead(convID, idleAnchorTs, info.KeepalivePlannerAt, *info.KeepaliveCacheRead)
 	}
-	return remember(shortCliffResult{postCompact: info.HasCompactionAfterLastPlanner})
+	return remember(info.HasCompactionAfterLastPlanner)
 }
 
 // Match explicit cache usage to this conversation's latest successful dispatch.
@@ -1037,8 +984,7 @@ func (m *Monitor) clearCompactedContext(ctx context.Context, convID identity.Con
 }
 
 func (m *Monitor) skipCompactedAlert(ctx context.Context, l lease.Lease, idleAnchorTs, nowWall int64) bool {
-	guard := m.evaluateShortCliffGuard(l.ConversationID, l.TranscriptPath, idleAnchorTs, nowWall, true)
-	if !guard.postCompact {
+	if !m.evaluateShortCliffGuard(l.ConversationID, l.TranscriptPath, idleAnchorTs, nowWall) {
 		return false
 	}
 	m.clearCompactedContext(ctx, l.ConversationID, l)
@@ -1090,12 +1036,8 @@ func (m *Monitor) applyKeepalive(ctx context.Context, a fireKeepalive, nowWall i
 			keepalive.ComputeTiming(cur, a.EffectiveTTLSec, nowWall).IdleAnchorTs != a.Anchor {
 			return errors.New("watchdog: keepalive aborted because lease changed")
 		}
-		guard := m.evaluateShortCliffGuard(a.Conv, cur.TranscriptPath, a.Anchor, nowWall, false)
-		if guard.postCompact {
+		if m.evaluateShortCliffGuard(a.Conv, cur.TranscriptPath, a.Anchor, nowWall) {
 			m.clearCompactedContext(ctx, a.Conv, cur)
-			return nil
-		}
-		if guard.blocked {
 			return nil
 		}
 	}

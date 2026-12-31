@@ -634,35 +634,6 @@ func TestPoolSnapshotPersistenceAndWaitBrief(t *testing.T) {
 	}
 }
 
-func buildTestV2Snapshot(root string, files []struct {
-	rel     string
-	size    int64
-	modTime int64
-	flags   uint8
-}, postings map[uint32][]uint32) []byte {
-	var b []byte
-	b = append(b, "AGYFST02"...)
-	b = binary.LittleEndian.AppendUint32(b, uint32(len(root)))
-	b = append(b, root...)
-	b = binary.LittleEndian.AppendUint32(b, uint32(len(files)))
-	for _, f := range files {
-		b = binary.LittleEndian.AppendUint32(b, uint32(len(f.rel)))
-		b = append(b, f.rel...)
-		b = binary.LittleEndian.AppendUint64(b, uint64(f.size))
-		b = binary.LittleEndian.AppendUint64(b, uint64(f.modTime))
-		b = append(b, f.flags)
-	}
-	b = binary.LittleEndian.AppendUint32(b, uint32(len(postings)))
-	for tri, fids := range postings {
-		b = binary.LittleEndian.AppendUint32(b, tri)
-		b = binary.LittleEndian.AppendUint32(b, uint32(len(fids)))
-		for _, fid := range fids {
-			b = binary.LittleEndian.AppendUint32(b, fid)
-		}
-	}
-	return b
-}
-
 func TestSnapshotCorruptAndTruncatedRejectedCleanly(t *testing.T) {
 	dir := t.TempDir()
 	aPath := filepath.Join(dir, "a.go")
@@ -701,117 +672,14 @@ func TestSnapshotCorruptAndTruncatedRejectedCleanly(t *testing.T) {
 	writeAndExpectErr("empty", nil)
 	writeAndExpectErr("short_magic", []byte("AGY"))
 	writeAndExpectErr("bad_magic", []byte("AGYFST9900000000"))
+	writeAndExpectErr("legacy_v2_rejected", []byte("AGYFST0200000000"))
+	writeAndExpectErr("legacy_v3_rejected", []byte("AGYFST0300000000"))
 
 	// Every prefix truncation of a valid snapshot must return an error without panicking.
 	for _, cut := range []int{8, 10, 12, len(goodBytes) / 4, len(goodBytes) / 2, len(goodBytes) - 1} {
 		if cut > 0 && cut < len(goodBytes) {
 			writeAndExpectErr(fmt.Sprintf("trunc_%d", cut), goodBytes[:cut])
 		}
-	}
-
-	// Excessive fileCount.
-	var badFileCount []byte
-	badFileCount = append(badFileCount, "AGYFST02"...)
-	badFileCount = binary.LittleEndian.AppendUint32(badFileCount, uint32(len(root)))
-	badFileCount = append(badFileCount, string(root)...)
-	badFileCount = binary.LittleEndian.AppendUint32(badFileCount, 500001)
-	writeAndExpectErr("excessive_file_count", badFileCount)
-
-	// Excessive triCount.
-	var badTriCount []byte
-	badTriCount = append(badTriCount, "AGYFST02"...)
-	badTriCount = binary.LittleEndian.AppendUint32(badTriCount, uint32(len(root)))
-	badTriCount = append(badTriCount, string(root)...)
-	badTriCount = binary.LittleEndian.AppendUint32(badTriCount, 0)
-	badTriCount = binary.LittleEndian.AppendUint32(badTriCount, 2000001)
-	writeAndExpectErr("excessive_tri_count", badTriCount)
-
-	// fid out of range.
-	outOfRange := buildTestV2Snapshot(string(root), []struct {
-		rel     string
-		size    int64
-		modTime int64
-		flags   uint8
-	}{{rel: "a.go", size: 32, modTime: 1}}, map[uint32][]uint32{
-		uint32('v')<<16 | uint32('a')<<8 | uint32('l'): {1},
-	})
-	writeAndExpectErr("fid_out_of_range", outOfRange)
-
-	// Posting list length exceeds fileCount.
-	tooManyPostings := buildTestV2Snapshot(string(root), []struct {
-		rel     string
-		size    int64
-		modTime int64
-		flags   uint8
-	}{{rel: "a.go", size: 32, modTime: 1}}, map[uint32][]uint32{
-		uint32('v')<<16 | uint32('a')<<8 | uint32('l'): {0, 0},
-	})
-	writeAndExpectErr("posting_len_gt_filecount", tooManyPostings)
-
-	// Path traversal in relative path.
-	traversal := buildTestV2Snapshot(string(root), []struct {
-		rel     string
-		size    int64
-		modTime int64
-		flags   uint8
-	}{{rel: "../escape.go", size: 10, modTime: 1}}, nil)
-	writeAndExpectErr("path_traversal", traversal)
-
-	// V3 totalPostings mismatch (header declares 2 postings but only 1 exists).
-	var badV3Total []byte
-	badV3Total = append(badV3Total, snapshotMagic...)
-	badV3Total = binary.LittleEndian.AppendUint32(badV3Total, uint32(len(root)))
-	badV3Total = append(badV3Total, string(root)...)
-	badV3Total = binary.LittleEndian.AppendUint32(badV3Total, 1)
-	badV3Total = binary.LittleEndian.AppendUint32(badV3Total, uint32(len("a.go")))
-	badV3Total = append(badV3Total, "a.go"...)
-	badV3Total = binary.LittleEndian.AppendUint64(badV3Total, 10)
-	badV3Total = binary.LittleEndian.AppendUint64(badV3Total, 1)
-	badV3Total = append(badV3Total, 0)
-	badV3Total = binary.LittleEndian.AppendUint32(badV3Total, 1)
-	badV3Total = binary.LittleEndian.AppendUint64(badV3Total, 2)
-	badV3Total = binary.LittleEndian.AppendUint32(badV3Total, uint32('v')<<16|uint32('a')<<8|uint32('l'))
-	badV3Total = binary.LittleEndian.AppendUint32(badV3Total, 1)
-	badV3Total = binary.LittleEndian.AppendUint32(badV3Total, 0)
-	badV3Total = binary.LittleEndian.AppendUint32(badV3Total, 0)
-	writeAndExpectErr("v3_total_postings_mismatch", badV3Total)
-
-	// V3 excessive skippedBinary count.
-	var badV3Skipped []byte
-	badV3Skipped = append(badV3Skipped, snapshotMagic...)
-	badV3Skipped = binary.LittleEndian.AppendUint32(badV3Skipped, uint32(len(root)))
-	badV3Skipped = append(badV3Skipped, string(root)...)
-	badV3Skipped = binary.LittleEndian.AppendUint32(badV3Skipped, 0)
-	badV3Skipped = binary.LittleEndian.AppendUint32(badV3Skipped, 0)
-	badV3Skipped = binary.LittleEndian.AppendUint64(badV3Skipped, 0)
-	badV3Skipped = binary.LittleEndian.AppendUint32(badV3Skipped, 500001)
-	writeAndExpectErr("v3_excessive_skipped_count", badV3Skipped)
-
-	// Valid legacy AGYFST02 snapshot remains readable.
-	st, err := os.Stat(aPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	v2Payload := buildTestV2Snapshot(string(root), []struct {
-		rel     string
-		size    int64
-		modTime int64
-		flags   uint8
-	}{{rel: "a.go", size: st.Size(), modTime: st.ModTime().UnixNano()}}, map[uint32][]uint32{
-		uint32('v')<<16 | uint32('a')<<8 | uint32('l'): {0},
-		uint32('a')<<16 | uint32('l')<<8 | uint32('i'): {0},
-		uint32('l')<<16 | uint32('i')<<8 | uint32('d'): {0},
-	})
-	v2Path := filepath.Join(t.TempDir(), "legacy_v2.agyfst")
-	if err := os.WriteFile(v2Path, v2Payload, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	v2WS, err := LoadSnapshot(v2Path, root, DefaultFullBudgetBytes)
-	if err != nil {
-		t.Fatalf("expected legacy AGYFST02 snapshot to load, got error: %v", err)
-	}
-	if cands, ok := v2WS.LookupCandidates("valid", true); !ok || len(cands) != 1 || cands[0] != 0 {
-		t.Fatalf("unexpected candidates from legacy AGYFST02 snapshot: ok=%v cands=%v", ok, cands)
 	}
 }
 
@@ -1089,28 +957,17 @@ func TestSnapshotV4CodecRoundTripIntegrityAndCompressionRatio(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	v3Path := filepath.Join(t.TempDir(), "snap_v3.agyfst")
 	v4Path := filepath.Join(t.TempDir(), "snap_v4.agyfst")
-	if err := ws.saveSnapshotV3WithLimit(v3Path, defaultMaxSnapshotBytes); err != nil {
-		t.Fatalf("saveSnapshotV3WithLimit: %v", err)
-	}
 	if err := ws.SaveSnapshot(v4Path); err != nil {
 		t.Fatalf("SaveSnapshot (V4): %v", err)
 	}
 
-	v3Bytes, err := os.ReadFile(v3Path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	v4Bytes, err := os.ReadFile(v4Path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(string(v4Bytes), snapshotMagicV4) {
 		t.Fatalf("expected AGYFST04 header, got %q", string(v4Bytes[:min(8, len(v4Bytes))]))
-	}
-	if len(v4Bytes)*2 >= len(v3Bytes) {
-		t.Fatalf("expected AGYFST04 (%d B) to be <50%% of AGYFST03 (%d B)", len(v4Bytes), len(v3Bytes))
 	}
 
 	restored, err := LoadSnapshot(v4Path, root, DefaultFullBudgetBytes)
@@ -1187,32 +1044,6 @@ func TestSnapshotV4CodecRoundTripIntegrityAndCompressionRatio(t *testing.T) {
 	if len(emptyRestored.files) != 0 || len(emptyRestored.postings) != 0 {
 		t.Fatalf("expected empty restored workspace, got files=%d postings=%d", len(emptyRestored.files), len(emptyRestored.postings))
 	}
-
-	// Legacy V3 snapshot auto-upgrades to V4 via Pool.
-	snapDir := t.TempDir()
-	pool := NewPool(4, DefaultFullBudgetBytes)
-	pool.SetSnapshotDir(snapDir)
-	poolSnapPath := snapshotPathForKey(snapDir, NormalizeRoot(root))
-	if err := ws.saveSnapshotV3WithLimit(poolSnapPath, defaultMaxSnapshotBytes); err != nil {
-		t.Fatal(err)
-	}
-	if !isLegacySnapshotFile(poolSnapPath) {
-		t.Fatal("expected V3 file to be detected as legacy")
-	}
-	if _, err := pool.GetOrBuild(root); err != nil {
-		t.Fatalf("Pool.GetOrBuild from legacy V3: %v", err)
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if !isLegacySnapshotFile(poolSnapPath) {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	if isLegacySnapshotFile(poolSnapPath) {
-		t.Fatal("expected Pool background upgrade to rewrite legacy V3 snapshot to AGYFST04")
-	}
-	t.Logf("AGYFST03=%d B -> AGYFST04=%d B (%.1f%%)", len(v3Bytes), len(v4Bytes), 100*float64(len(v4Bytes))/float64(len(v3Bytes)))
 }
 
 func TestExtractFileTrigramsFastEquivalence(t *testing.T) {

@@ -261,33 +261,21 @@ func TestShortCliffCacheAlertOnlyAndNegativeSameTick(t *testing.T) {
 		},
 	})
 
-	// Seed a full blocked:true analysis entry.
-	key := shortCliffCacheKey(cid, anchor)
-	m.mu.Lock()
-	m.shortCliffCache[key] = shortCliffEntry{blocked: true, checkedAt: t0, alertCheckedAt: t0, alertOnly: false}
-	m.shortCliffOrder = append(m.shortCliffOrder, key)
-	m.mu.Unlock()
-
-	// Subsequent alertOnly tick checks for compaction without overwriting blocked:true.
-	if g := m.evaluateShortCliffGuard(cid, txPath, anchor, t0+5_000, true); g.postCompact {
+	// Before compaction, check reads once per tick and reuses same-tick result.
+	if m.evaluateShortCliffGuard(cid, txPath, anchor, t0+5_000) {
 		t.Fatalf("expected postCompact=false before compaction")
 	}
 	if reads != 1 {
-		t.Fatalf("expected 1 read on alertOnly check, got %d", reads)
+		t.Fatalf("expected 1 read on initial check, got %d", reads)
 	}
-	// Same-tick alertOnly reuses the check with 0 extra reads.
-	if g := m.evaluateShortCliffGuard(cid, txPath, anchor, t0+5_000, true); g.postCompact {
-		t.Fatalf("expected postCompact=false on same-tick alertOnly")
+	if m.evaluateShortCliffGuard(cid, txPath, anchor, t0+5_000) {
+		t.Fatalf("expected postCompact=false on same-tick recheck")
 	}
 	if reads != 1 {
-		t.Fatalf("expected 0 extra reads on same-tick alertOnly, got %d", reads)
-	}
-	// Full check on later tick MUST still hit cached blocked:true with 0 extra reads.
-	if g := m.evaluateShortCliffGuard(cid, txPath, anchor, t0+10_000, false); !g.blocked || reads != 1 {
-		t.Fatalf("alertOnly clobbered blocked:true analysis: g=%+v reads=%d", g, reads)
+		t.Fatalf("expected 0 extra reads on same-tick recheck, got %d", reads)
 	}
 
-	// Compaction arriving on a later alertOnly tick upgrades cache to postCompact:true and clears lease tokens.
+	// Compaction arriving on a later tick upgrades cache to postCompact:true and clears lease tokens.
 	steps = append(steps, json.RawMessage(`{"type":"CHECKPOINT"}`))
 	if !m.skipCompactedAlert(context.Background(), l, anchor, t0+15_000) {
 		t.Fatalf("expected skipCompactedAlert to return true after CHECKPOINT")
@@ -299,26 +287,26 @@ func TestShortCliffCacheAlertOnlyAndNegativeSameTick(t *testing.T) {
 	if gotLease.ContextTokens != 0 {
 		t.Fatalf("expected lease ContextTokens cleared to 0, got %d", gotLease.ContextTokens)
 	}
-	if g := m.evaluateShortCliffGuard(cid, txPath, anchor, t0+20_000, false); !g.postCompact || reads != 2 {
-		t.Fatalf("expected persistent postCompact cache hit, got g=%+v reads=%d", g, reads)
+	if !m.evaluateShortCliffGuard(cid, txPath, anchor, t0+20_000) || reads != 2 {
+		t.Fatalf("expected persistent postCompact cache hit, got reads=%d", reads)
 	}
 
-	// Negative full results stay scoped to the current tick only.
+	// Negative results stay scoped to the current tick only.
 	cid2 := identity.ConvID("conv-neg-tick")
-	if g := m.evaluateShortCliffGuard(cid2, txPath, anchor, t0, false); !g.postCompact {
+	if !m.evaluateShortCliffGuard(cid2, txPath, anchor, t0) {
 		t.Fatalf("expected postCompact=true")
 	}
 	steps = steps[:2]
 	cid3 := identity.ConvID("conv-neg-same-tick")
-	if g := m.evaluateShortCliffGuard(cid3, txPath, anchor, t0, false); g.postCompact || g.blocked {
-		t.Fatalf("expected clean negative result, got %+v", g)
+	if m.evaluateShortCliffGuard(cid3, txPath, anchor, t0) {
+		t.Fatalf("expected clean negative result")
 	}
 	prevReads := reads
-	if g := m.evaluateShortCliffGuard(cid3, txPath, anchor, t0, false); g.postCompact || reads != prevReads {
-		t.Fatalf("expected same-tick negative cache hit, got g=%+v reads=%d (was %d)", g, reads, prevReads)
+	if m.evaluateShortCliffGuard(cid3, txPath, anchor, t0) || reads != prevReads {
+		t.Fatalf("expected same-tick negative cache hit, got reads=%d (was %d)", reads, prevReads)
 	}
-	if g := m.evaluateShortCliffGuard(cid3, txPath, anchor, t0+1_000, false); reads != prevReads+1 || g.postCompact {
-		t.Fatalf("expected next-tick re-read for negative cache entry, got g=%+v reads=%d (was %d)", g, reads, prevReads)
+	if m.evaluateShortCliffGuard(cid3, txPath, anchor, t0+1_000) || reads != prevReads+1 {
+		t.Fatalf("expected next-tick re-read for negative cache entry, got reads=%d (was %d)", reads, prevReads)
 	}
 }
 
@@ -533,7 +521,7 @@ func TestShortCliffOrderSliceRemainsBounded(t *testing.T) {
 	cid := identity.ConvID("retry-conv")
 	for i := 0; i < maxShortCliffCacheEntries+100; i++ {
 		ts := int64(1_000_000 + i)
-		m.evaluateShortCliffGuard(cid, txPath, 100, ts, false)
+		m.evaluateShortCliffGuard(cid, txPath, 100, ts)
 		m.deleteShortCliffCache(cid, 100)
 	}
 	m.mu.RLock()
@@ -544,7 +532,7 @@ func TestShortCliffOrderSliceRemainsBounded(t *testing.T) {
 	}
 
 	for i := 0; i < maxShortCliffCacheEntries+50; i++ {
-		m.evaluateShortCliffGuard(identity.ConvID(fmt.Sprintf("conv-%d", i)), txPath, int64(i), 2_000_000, false)
+		m.evaluateShortCliffGuard(identity.ConvID(fmt.Sprintf("conv-%d", i)), txPath, int64(i), 2_000_000)
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()

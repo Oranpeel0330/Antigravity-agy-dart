@@ -244,19 +244,20 @@ func TestSHA256AndEd25519Verification(t *testing.T) {
 func TestCoordinatorSingleFlightCheckAndBusyApply(t *testing.T) {
 	pubPEM, priv := generateTestEd25519Keypair(t)
 	tgz := buildTestTarGz(t, []tarEntrySpec{
-		{name: "pkg/plugin.json", body: []byte(`{"version":"1.22.0"}`)},
+		{name: "pkg/agy-dart", body: []byte("new-single-binary-v2")},
 	})
 	sum := sha256.Sum256(tgz)
 	hexSum := hex.EncodeToString(sum[:])
 
 	rel := Release{
-		Version:        "1.22.0",
-		Tag:            "v1.22.0",
-		AssetName:      "agy-dart-1.22.0.tar.gz",
-		AssetURL:       "https://github.com/zou172866/Antigravity-agy-dart/releases/download/v1.22.0/agy-dart-1.22.0.tar.gz",
+		Version:        "2.0.1",
+		Tag:            "v2.0.1",
+		AssetName:      "agy-dart-2.0.1.tar.gz",
+		AssetURL:       "https://github.com/zou172866/Antigravity-agy-dart/releases/download/v2.0.1/agy-dart-2.0.1.tar.gz",
 		AssetSHA256:    hexSum,
 		SignatureAlg:   ManifestSignatureAlg,
 		SignatureKeyID: ManifestKeyID,
+		SingleBinary:   true,
 	}
 	payload, _ := BuildManifestSigningPayload(rel)
 	rel.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(payload)))
@@ -264,13 +265,16 @@ func TestCoordinatorSingleFlightCheckAndBusyApply(t *testing.T) {
 
 	var manifestCalls atomic.Int32
 	gate := make(chan struct{})
-	installDir := filepath.Join(t.TempDir(), "install")
+	exePath := filepath.Join(t.TempDir(), "agy-dart")
+	if err := os.WriteFile(exePath, []byte("old-single-binary-v1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	coord := NewCoordinator(
-		WithCurrentVersion("1.21.12"),
+		WithCurrentVersion("2.0.0"),
 		WithPublicKeyPEM(pubPEM),
 		WithRequireSignature(true),
-		WithInstallDir(installDir),
+		WithExecutablePath(exePath),
 		WithFetcher(func(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
 			if rawURL == LatestManifestRawURL || rawURL == LatestManifestJsdelivr || bytes.Contains([]byte(rawURL), []byte("latest.json")) {
 				manifestCalls.Add(1)
@@ -307,9 +311,9 @@ func TestCoordinatorSingleFlightCheckAndBusyApply(t *testing.T) {
 	if err := coord.Apply(context.Background(), results[0]); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	got, err := os.ReadFile(filepath.Join(installDir, "plugin.json"))
-	if err != nil || string(got) != `{"version":"1.22.0"}` {
-		t.Fatalf("unexpected installed file: %q err=%v", string(got), err)
+	got, err := os.ReadFile(exePath)
+	if err != nil || string(got) != "new-single-binary-v2" {
+		t.Fatalf("unexpected installed binary: %q err=%v", string(got), err)
 	}
 	if !coord.State().RestartRequired || coord.Busy() {
 		t.Fatalf("unexpected coordinator state after apply: %+v", coord.State())
@@ -347,7 +351,6 @@ func TestApplyRefusesNonSingleBinaryForGoExecutable(t *testing.T) {
 	sum := sha256.Sum256(payload)
 	coord := NewCoordinator(
 		WithExecutablePath(exePath),
-		WithInstallDir(dir),
 		WithRequireSignature(false),
 		WithFetcher(func(context.Context, string, int64) ([]byte, error) {
 			return payload, nil

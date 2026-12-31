@@ -338,6 +338,45 @@ func resolveSearchDirs(cmd string, opts MatchOptions) []string {
 	return dirs
 }
 
+// visitCustomRuleLayers visits project `.agy-dart/filters.json` rules first
+// (in resolveSearchDirs order) and then unshadowed global `~/.agy-dart/filters.json`
+// rules, stopping early if visit returns true on the project layer.
+func visitCustomRuleLayers(cmd string, opts MatchOptions, visit func(rules []Rule) bool) {
+	searchDirs := resolveSearchDirs(cmd, opts)
+	projectIDs := make(map[string]bool)
+	searchedFiles := make(map[string]bool)
+	var projAll []Rule
+
+	for _, dir := range searchDirs {
+		absFile := filepath.Join(dir, ".agy-dart", "filters.json")
+		searchedFiles[NormalizeFilterPathKey(absFile)] = true
+		projRules, _, _ := loadFilterRulesCached(absFile)
+		for _, r := range projRules {
+			projectIDs[r.RawID] = true
+			projAll = append(projAll, r)
+		}
+	}
+	if len(projAll) > 0 && visit(projAll) {
+		return
+	}
+
+	if !opts.ExcludeGlobal {
+		globalPath := GlobalFilterRulesPath(opts.Env, opts.GlobalFiltersPath)
+		if globalPath != "" && !searchedFiles[NormalizeFilterPathKey(globalPath)] {
+			globalRules, _, _ := loadFilterRulesCached(globalPath)
+			var unshadowed []Rule
+			for _, r := range globalRules {
+				if !projectIDs[r.RawID] {
+					unshadowed = append(unshadowed, r)
+				}
+			}
+			if len(unshadowed) > 0 {
+				visit(unshadowed)
+			}
+		}
+	}
+}
+
 // ResolveRulesForCommand returns all candidate rules in strict precedence order:
 // Built-in FIRST, then project `.agy-dart/filters.json` (unwrapped `cd`/`Set-Location`
 // target dir first, then caller cwd / fallback cwd), then user-global `~/.agy-dart/filters.json`
@@ -350,33 +389,10 @@ func ResolveRulesForCommand(cmd string, opts MatchOptions) []Rule {
 	if opts.BuiltinOnly {
 		return out
 	}
-
-	searchDirs := resolveSearchDirs(cmd, opts)
-	projectIDs := make(map[string]bool)
-	searchedFiles := make(map[string]bool)
-
-	for _, dir := range searchDirs {
-		absFile := filepath.Join(dir, ".agy-dart", "filters.json")
-		searchedFiles[NormalizeFilterPathKey(absFile)] = true
-		projRules, _, _ := loadFilterRulesCached(absFile)
-		for _, r := range projRules {
-			projectIDs[r.RawID] = true
-			out = append(out, r)
-		}
-	}
-
-	if !opts.ExcludeGlobal {
-		globalPath := GlobalFilterRulesPath(opts.Env, opts.GlobalFiltersPath)
-		if globalPath != "" && !searchedFiles[NormalizeFilterPathKey(globalPath)] {
-			globalRules, _, _ := loadFilterRulesCached(globalPath)
-			for _, r := range globalRules {
-				if projectIDs[r.RawID] {
-					continue
-				}
-				out = append(out, r)
-			}
-		}
-	}
+	visitCustomRuleLayers(cmd, opts, func(rules []Rule) bool {
+		out = append(out, rules...)
+		return false
+	})
 	return out
 }
 
@@ -429,35 +445,20 @@ func EvaluateCommand(cmd string, opts MatchOptions) CommandEvaluation {
 		return CommandEvaluation{Status: EvalUnmatched, Inner: inner, CDDir: cdDir}
 	}
 
-	searchDirs := resolveSearchDirs(trimmed, opts)
-	projectIDs := make(map[string]bool)
-	searchedFiles := make(map[string]bool)
-
-	for _, dir := range searchDirs {
-		absFile := filepath.Join(dir, ".agy-dart", "filters.json")
-		searchedFiles[NormalizeFilterPathKey(absFile)] = true
-		projRules, _, _ := loadFilterRulesCached(absFile)
-		for _, r := range projRules {
-			projectIDs[r.RawID] = true
+	var matched Rule
+	found := false
+	visitCustomRuleLayers(trimmed, opts, func(rules []Rule) bool {
+		for _, r := range rules {
 			if r.MatchPattern != nil && r.MatchPattern.MatchString(inner) {
-				return CommandEvaluation{Status: EvalMatched, Rule: r, Inner: inner, CDDir: cdDir}
+				matched = r
+				found = true
+				return true
 			}
 		}
-	}
-
-	if !opts.ExcludeGlobal {
-		globalPath := GlobalFilterRulesPath(opts.Env, opts.GlobalFiltersPath)
-		if globalPath != "" && !searchedFiles[NormalizeFilterPathKey(globalPath)] {
-			globalRules, _, _ := loadFilterRulesCached(globalPath)
-			for _, r := range globalRules {
-				if projectIDs[r.RawID] {
-					continue
-				}
-				if r.MatchPattern != nil && r.MatchPattern.MatchString(inner) {
-					return CommandEvaluation{Status: EvalMatched, Rule: r, Inner: inner, CDDir: cdDir}
-				}
-			}
-		}
+		return false
+	})
+	if found {
+		return CommandEvaluation{Status: EvalMatched, Rule: matched, Inner: inner, CDDir: cdDir}
 	}
 
 	return CommandEvaluation{Status: EvalUnmatched, Inner: inner, CDDir: cdDir}
@@ -495,62 +496,30 @@ func ResolveRuleByID(ruleID, cmd string, opts MatchOptions) Rule {
 	}
 	canTestInner := innerCmd != "" && len(innerCmd) <= maxCustomCmdChars
 
-	searchDirs := resolveSearchDirs(cmd, opts)
-	projectIDs := make(map[string]bool)
-	searchedFiles := make(map[string]bool)
-	loadedByDir := make([][]Rule, 0, len(searchDirs))
-
-	for _, dir := range searchDirs {
-		absFile := filepath.Join(dir, ".agy-dart", "filters.json")
-		searchedFiles[NormalizeFilterPathKey(absFile)] = true
-		projRules, _, _ := loadFilterRulesCached(absFile)
-		loadedByDir = append(loadedByDir, projRules)
-		for _, r := range projRules {
-			projectIDs[r.RawID] = true
-		}
-	}
-
 	matchesID := func(r Rule) bool {
 		return r.ID == ruleID || r.RawID == ruleID
 	}
 
-	if canTestInner {
-		for _, projRules := range loadedByDir {
-			for _, r := range projRules {
+	resolved := Rule{ID: ruleID}
+	visitCustomRuleLayers(cmd, opts, func(rules []Rule) bool {
+		if canTestInner {
+			for _, r := range rules {
 				if matchesID(r) && r.MatchPattern != nil && r.MatchPattern.MatchString(innerCmd) {
-					return r
+					resolved = r
+					return true
 				}
 			}
 		}
-	}
-	for _, projRules := range loadedByDir {
-		for _, r := range projRules {
+		for _, r := range rules {
 			if matchesID(r) {
-				return r
+				resolved = r
+				return true
 			}
 		}
-	}
+		return false
+	})
 
-	if !opts.ExcludeGlobal {
-		globalPath := GlobalFilterRulesPath(opts.Env, opts.GlobalFiltersPath)
-		if globalPath != "" && !searchedFiles[NormalizeFilterPathKey(globalPath)] {
-			globalRules, _, _ := loadFilterRulesCached(globalPath)
-			if canTestInner {
-				for _, r := range globalRules {
-					if !projectIDs[r.RawID] && matchesID(r) && r.MatchPattern != nil && r.MatchPattern.MatchString(innerCmd) {
-						return r
-					}
-				}
-			}
-			for _, r := range globalRules {
-				if !projectIDs[r.RawID] && matchesID(r) {
-					return r
-				}
-			}
-		}
-	}
-
-	return Rule{ID: ruleID}
+	return resolved
 }
 
 func Apply(r Rule, out []byte, exitCode int, b utf8cap.Budget) string {

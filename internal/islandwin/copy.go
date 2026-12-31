@@ -313,8 +313,6 @@ func (c *CopyActionController) OnHTTPResponse(opSeq int, snap map[string]any, st
 		switch {
 		case pr.Status == PromptStatusServer && pr.Text != "":
 			finishClip(pr.Text, "copied")
-		case pr.Status == PromptStatusLegacyCompat && pr.Text != "":
-			finishClip(pr.Text, "copiedCompat")
 		case pr.Status == PromptStatusUnconfirmed:
 			finishError("copyFail")
 		default:

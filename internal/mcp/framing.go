@@ -177,95 +177,39 @@ func isASCIIDigits(s string) bool {
 	return true
 }
 
-func joinPrefixBytes(chunks [][]byte, skip, maxBytes int) []byte {
-	out := make([]byte, 0, maxBytes)
-	remSkip := skip
-	for _, c := range chunks {
-		if remSkip >= len(c) {
-			remSkip -= len(c)
-			continue
-		}
-		c = c[remSkip:]
-		remSkip = 0
-		need := maxBytes - len(out)
-		if len(c) >= need {
-			out = append(out, c[:need]...)
-			return out
-		}
-		out = append(out, c...)
-	}
-	return out
-}
-
-func joinChunks(chunks [][]byte, totalLen int) []byte {
-	if len(chunks) == 1 {
-		return chunks[0]
-	}
-	out := make([]byte, 0, totalLen)
-	for _, c := range chunks {
-		out = append(out, c...)
-	}
-	return out
-}
-
 func (f *framer) readNDJSONLine() ([]byte, error) {
-	var chunks [][]byte
-	totalLen := 0
+	var buf bytes.Buffer
 	oversized := false
-	isHeader := false
-	headerDecided := false
-	seenNonSpace := false
-	leadingWS := 0
+	firstFrag := true
 	for {
 		frag, err := f.r.ReadSlice('\n')
-		if !oversized {
-			if !seenNonSpace {
-				nonWS := bytes.TrimLeft(frag, " \t")
-				if len(nonWS) > 0 {
-					leadingWS += len(frag) - len(nonWS)
-					seenNonSpace = true
-				} else {
-					leadingWS += len(frag)
-				}
-				if leadingWS > maxHeaderBytes {
+		if firstFrag {
+			firstFrag = false
+			// The 64 KiB reader buffer exceeds maxHeaderBytes (16 KiB), so the
+			// first fragment always covers any header-like prefix in one slice.
+			if len(frag) > maxHeaderBytes {
+				trimmed := bytes.TrimLeft(frag, " \t")
+				if len(frag)-len(trimmed) > maxHeaderBytes || hasHeaderLikeNamePrefix(trimmed) {
 					return nil, &framingErr{code: -32600, message: "Invalid Request: oversized header", useContentLength: true, fatal: true}
 				}
 			}
-			if totalLen+len(frag) > maxFrameBytes {
+			if err == nil && len(frag) <= maxFrameBytes {
+				return bytes.Clone(frag), nil
+			}
+		}
+		if !oversized {
+			if buf.Len()+len(frag) > maxFrameBytes {
 				oversized = true
-				chunks = nil
-				totalLen = 0
+				buf.Reset()
 			} else if len(frag) > 0 {
-				if err == nil && len(chunks) == 0 {
-					if !headerDecided && seenNonSpace && len(frag) > maxHeaderBytes && hasHeaderLikeNamePrefix(frag[leadingWS:]) {
-						return nil, &framingErr{code: -32600, message: "Invalid Request: oversized header", useContentLength: true, fatal: true}
-					}
-					out := make([]byte, len(frag))
-					copy(out, frag)
-					return out, nil
-				}
-				chunk := make([]byte, len(frag))
-				copy(chunk, frag)
-				chunks = append(chunks, chunk)
-				totalLen += len(frag)
-				if !headerDecided && seenNonSpace {
-					tailLen := totalLen - leadingWS
-					if tailLen >= len("content-length")+utf8.UTFMax || err != bufio.ErrBufferFull {
-						probe := joinPrefixBytes(chunks, leadingWS, len("content-length")+utf8.UTFMax)
-						isHeader = hasHeaderLikeNamePrefix(probe)
-						headerDecided = true
-					}
-				}
-				if isHeader && totalLen > maxHeaderBytes {
-					return nil, &framingErr{code: -32600, message: "Invalid Request: oversized header", useContentLength: true, fatal: true}
-				}
+				buf.Write(frag)
 			}
 		}
 		if err == nil {
 			if oversized {
 				return nil, &framingErr{code: -32600, message: "Invalid Request: frame exceeds size limit", useContentLength: false}
 			}
-			return joinChunks(chunks, totalLen), nil
+			return buf.Bytes(), nil
 		}
 		if err == bufio.ErrBufferFull {
 			continue
@@ -274,8 +218,8 @@ func (f *framer) readNDJSONLine() ([]byte, error) {
 			if oversized {
 				return nil, &framingErr{code: -32600, message: "Invalid Request: frame exceeds size limit", useContentLength: false}
 			}
-			if totalLen > 0 {
-				return joinChunks(chunks, totalLen), nil
+			if buf.Len() > 0 {
+				return buf.Bytes(), nil
 			}
 			return nil, io.EOF
 		}

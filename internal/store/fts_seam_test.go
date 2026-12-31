@@ -13,76 +13,22 @@ import (
 	"agy-dart/internal/pathutil"
 )
 
-func TestWordSafeCutAndSplitWordSeamSearch(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "seam.db")
-	db, err := Open(pathutil.Abs(dbPath), CreateIfMissing, ServerProfile)
-	if err != nil {
-		t.Fatal(err)
+func TestWordSafeCutPreservesIdentifier(t *testing.T) {
+	prefix := strings.Repeat("a ", MaxChunkBytes/2-4)
+	content := prefix + "SEAMWORDXYZ " + strings.Repeat("b", 200)
+	parts := splitOversizedLine(content, MaxChunkBytes)
+	if len(parts) < 2 {
+		t.Fatalf("expected >= 2 chunks, got %d", len(parts))
 	}
-	defer db.Close()
-
-	// Construct an oversized single line (> MaxChunkBytes) where a dense token or
-	// CJK 2-char phrase crosses the chunk seam.
-	densePrefix := strings.Repeat("A", MaxChunkBytes-3)
-	content := densePrefix + "SEAMWORDXYZ" + strings.Repeat("B", 200)
-	sess := identity.SessionID("conv-seam")
-	var srcID string
-	err = db.Update(context.Background(), func(tx *Tx) error {
-		ref, iErr := tx.IndexContent(IndexInput{
-			SessionID: sess,
-			Worktree:  "/repo",
-			Kind:      "execution",
-			Label:     "seam-test",
-			Content:   content,
-		})
-		srcID = ref.SourceID
-		return iErr
-	})
-	if err != nil {
-		t.Fatal(err)
+	found := false
+	for _, p := range parts {
+		if strings.Contains(p, "SEAMWORDXYZ") {
+			found = true
+			break
+		}
 	}
-	res, err := db.Search(SearchQuery{
-		Queries:   []string{"SEAMWORDXYZ"},
-		SourceID:  srcID,
-		SessionID: sess,
-		Limit:     5,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(res.Hits) == 0 {
-		t.Fatalf("expected splitWordHits to find SEAMWORDXYZ across chunk seam")
-	}
-
-	// Verify CJK 2-char term split across oversized line seam is found.
-	cjkPrefix := strings.Repeat("x", MaxChunkBytes-3)
-	cjkContent := cjkPrefix + "安全边界" + strings.Repeat("y", 100)
-	var cjkSrc string
-	err = db.Update(context.Background(), func(tx *Tx) error {
-		ref, iErr := tx.IndexContent(IndexInput{
-			SessionID: sess,
-			Worktree:  "/repo",
-			Kind:      "execution",
-			Label:     "cjk-seam",
-			Content:   cjkContent,
-		})
-		cjkSrc = ref.SourceID
-		return iErr
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cjkRes, err := db.Search(SearchQuery{
-		Queries:   []string{"安全"},
-		SourceID:  cjkSrc,
-		SessionID: sess,
-		Limit:     5,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cjkRes.Hits) == 0 {
-		t.Fatalf("expected CJK seam search to find '安全'")
+	if !found {
+		t.Fatalf("expected wordSafeCut to keep SEAMWORDXYZ intact inside a single chunk")
 	}
 }
 
