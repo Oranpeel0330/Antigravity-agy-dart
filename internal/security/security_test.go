@@ -520,6 +520,37 @@ func TestSSRFIPsAndFetch(t *testing.T) {
 		t.Errorf("expected private DNS resolution to be blocked")
 	}
 
+	// Direct IP in 198.18.0.0/15 must still be blocked, while a non-internal
+	// hostname resolved to 198.18.0.0/15 (TUN/Fake-IP proxy) must be allowed.
+	if _, _, err := ValidateFetchTarget(context.Background(), "https://198.18.0.14/", false); err == nil {
+		t.Errorf("expected direct 198.18.0.14 IP target to be blocked")
+	}
+	if _, _, err := validateFetchTargetWithLookup(context.Background(), "https://raw.githubusercontent.com/org/repo/main/latest.json", false, func(context.Context, string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("198.18.0.14")}, nil
+	}); err != nil {
+		t.Errorf("expected Fake-IP DNS resolution for public hostname to be allowed, got: %v", err)
+	}
+	if _, _, err := validateFetchTargetWithLookup(context.Background(), "https://service.internal/", false, func(context.Context, string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("198.18.0.14")}, nil
+	}); err == nil {
+		t.Errorf("expected blocked internal hostname to remain blocked even when resolving to Fake-IP")
+	}
+
+	dialFakeIP := Dial(NetPolicy{
+		Timeout: time.Second,
+		LookupFunc: func(context.Context, string) ([]net.IP, error) {
+			return []net.IP{net.ParseIP("198.18.0.14")}, nil
+		},
+	})
+	if _, err := dialFakeIP(context.Background(), "tcp", "198.18.0.14:443"); err == nil || !strings.Contains(err.Error(), "blocked SSRF target IP") {
+		t.Errorf("expected Dial to block direct 198.18.0.14 IP, got: %v", err)
+	}
+	ctxCanceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := dialFakeIP(ctxCanceled, "tcp", "raw.githubusercontent.com:443"); err != nil && strings.Contains(err.Error(), "blocked SSRF") {
+		t.Errorf("expected Dial to allow Fake-IP DNS resolution for public hostname, got SSRF block: %v", err)
+	}
+
 	hops := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
