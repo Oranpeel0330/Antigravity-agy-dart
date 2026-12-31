@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -494,16 +495,41 @@ func (c *Coordinator) persistState(status string) {
 	})
 }
 
+// A GitHub redirect can cross NO_PROXY in either direction. Only a configured
+// proxy may use the ordinary dialer; direct downloads keep the DNS checks.
+type updateTransport struct {
+	direct, proxied *http.Transport
+}
+
+func (t updateTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	proxy, err := t.proxied.Proxy(req)
+	if err != nil {
+		return nil, err
+	}
+	if proxy != nil {
+		return t.proxied.RoundTrip(req)
+	}
+	return t.direct.RoundTrip(req)
+}
+
 func defaultHTTPFetch(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
 	u, err := ValidateDownloadURL(rawURL)
 	if err != nil {
 		return nil, err
 	}
+	direct := &http.Transport{
+		DialContext: security.Dial(security.NetPolicy{Timeout: 10 * time.Second, AllowFakeIP: true}),
+	}
+	proxied := &http.Transport{
+		Proxy:       http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+	}
+	defer direct.CloseIdleConnections()
+	defer proxied.CloseIdleConnections()
+
 	client := &http.Client{
-		Timeout: 30 * time.Second,
-		Transport: &http.Transport{
-			DialContext: security.Dial(security.NetPolicy{Timeout: 10 * time.Second}),
-		},
+		Timeout:   30 * time.Second,
+		Transport: updateTransport{direct, proxied},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > 4 {
 				return ErrDisallowedURL

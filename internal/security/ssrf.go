@@ -21,6 +21,7 @@ const (
 
 type NetPolicy struct {
 	AllowPrivate bool
+	AllowFakeIP  bool // Only for DNS answers after validating an update URL.
 	Timeout      time.Duration
 	LookupFunc   func(ctx context.Context, host string) ([]net.IP, error)
 }
@@ -67,6 +68,7 @@ func IsBlockedHostname(host string) bool {
 }
 
 var (
+	fakeIPv4Prefix                = netip.MustParsePrefix("198.18.0.0/15")
 	privateOrReservedIPv4Prefixes = []netip.Prefix{
 		netip.MustParsePrefix("0.0.0.0/8"),
 		netip.MustParsePrefix("10.0.0.0/8"),
@@ -78,7 +80,7 @@ var (
 		netip.MustParsePrefix("192.0.2.0/24"),
 		netip.MustParsePrefix("192.88.99.0/24"),
 		netip.MustParsePrefix("192.168.0.0/16"),
-		netip.MustParsePrefix("198.18.0.0/15"),
+		fakeIPv4Prefix,
 		netip.MustParsePrefix("198.51.100.0/24"),
 		netip.MustParsePrefix("203.0.113.0/24"),
 		netip.MustParsePrefix("224.0.0.0/3"),
@@ -250,6 +252,10 @@ func Dial(policy NetPolicy) func(ctx context.Context, network, addr string) (net
 		}
 		for _, ip := range ips {
 			if !policy.AllowPrivate && IsPrivateOrReservedIP(ip) {
+				addr, _ := netip.AddrFromSlice(ip)
+				if policy.AllowFakeIP && fakeIPv4Prefix.Contains(addr.Unmap()) {
+					continue
+				}
 				return nil, fmt.Errorf("blocked SSRF DNS resolution for %q -> %q", host, ip.String())
 			}
 		}

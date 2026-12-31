@@ -2,6 +2,7 @@ package security
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -518,6 +519,27 @@ func TestSSRFIPsAndFetch(t *testing.T) {
 	})
 	if err == nil {
 		t.Errorf("expected private DNS resolution to be blocked")
+	}
+
+	fakeLookup := func(context.Context, string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("198.18.0.14")}, nil
+	}
+	if _, _, err := validateFetchTargetWithLookup(t.Context(), "https://example.org/", false, fakeLookup); err == nil {
+		t.Error("web fetch accepted a reserved Fake-IP address")
+	}
+	ctxCanceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	policy := NetPolicy{LookupFunc: fakeLookup}
+	if _, err := Dial(policy)(ctxCanceled, "tcp", "example.org:443"); err == nil || !strings.Contains(err.Error(), "blocked SSRF DNS") {
+		t.Errorf("default dialer should block Fake-IP, got %v", err)
+	}
+	policy.AllowFakeIP = true
+	dial := Dial(policy)
+	if _, err := dial(ctxCanceled, "tcp", "raw.githubusercontent.com:443"); !errors.Is(err, context.Canceled) {
+		t.Errorf("update dial should reach canceled connection, got %v", err)
+	}
+	if _, err := dial(ctxCanceled, "tcp", "198.18.0.14:443"); err == nil || !strings.Contains(err.Error(), "blocked SSRF target IP") {
+		t.Errorf("Fake-IP exception must be DNS-only, got %v", err)
 	}
 
 	hops := 0
