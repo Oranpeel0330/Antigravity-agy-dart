@@ -333,30 +333,6 @@ func runMCP(cmd cli.Command, io proc.Stdio, env config.Env) int {
 	return mcp.Serve(context.Background(), io, opts)
 }
 
-type daemonOverlayEnv struct {
-	base config.Env
-	cwd  string
-	vars map[string]string
-}
-
-func (e daemonOverlayEnv) Lookup(key string) (string, bool) {
-	if e.vars != nil {
-		if v, ok := e.vars[key]; ok {
-			return v, true
-		}
-	}
-	return e.base.Lookup(key)
-}
-
-func (e daemonOverlayEnv) Home() string { return e.base.Home() }
-
-func (e daemonOverlayEnv) Cwd() string {
-	if strings.TrimSpace(e.cwd) != "" {
-		return e.cwd
-	}
-	return e.base.Cwd()
-}
-
 func runMCPDaemon(cmd cli.Command, io proc.Stdio, env config.Env) int {
 	baseEnv := config.WithSandboxTmp(env, cmd.SandboxTmp)
 
@@ -442,10 +418,11 @@ func runMCPDaemon(cmd cli.Command, io proc.Stdio, env config.Env) int {
 			if server == "" {
 				server = "unified"
 			}
-			connEnv := config.WithSandboxTmp(daemonOverlayEnv{
-				base: baseEnv,
-				cwd:  req.Cwd,
-				vars: req.Env,
+			// Missing client settings must not fall back to the shim that launched the daemon.
+			connEnv := config.WithSandboxTmp(config.MapEnv{
+				HomeDir: baseEnv.Home(),
+				CwdDir:  req.Cwd,
+				Vars:    req.Env,
 			}, req.SandboxTmp || cmd.SandboxTmp)
 
 			allowedNames, _, err := resolveAllowedToolNames(
@@ -488,6 +465,7 @@ func runMCPDaemon(cmd cli.Command, io proc.Stdio, env config.Env) int {
 
 			connFastDeps := fasttools.Deps{
 				Config:        connCfgProv,
+				Env:           connEnv,
 				Pool:          rt.fastDeps.Pool,
 				Workspace:     connWS,
 				Store:         rt.fastDeps.Store,

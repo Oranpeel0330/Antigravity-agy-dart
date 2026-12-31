@@ -3,7 +3,6 @@ package fasttools
 import (
 	"container/list"
 	"context"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -30,6 +29,7 @@ const (
 
 type Deps struct {
 	Config        *config.Provider
+	Env           config.Env
 	Pool          *index.Pool
 	Workspace     *workspace.Resolver
 	Store         func() (*store.DB, error)
@@ -274,8 +274,12 @@ func (d Deps) sessionID(c mcp.Call, root pathutil.ConfirmedRoot) identity.Sessio
 	if id.Session != "" && id.Session != "default" {
 		return id.Session
 	}
+	env := d.Env
+	if env == nil {
+		env = config.OSEnv()
+	}
 	for _, k := range mcp.SessionEnvKeys() {
-		if v, ok := os.LookupEnv(k); ok {
+		if v, ok := env.Lookup(k); ok {
 			if cid := identity.SanitizeConvID(v); cid != "" {
 				return identity.SessionID(cid)
 			}

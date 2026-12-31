@@ -234,10 +234,13 @@ func ForwardableEnv(environ []string) map[string]string {
 		if !ok || k == "" {
 			continue
 		}
-		upper := strings.ToUpper(k)
-		if strings.HasPrefix(upper, "ANTIGRAVITY_") ||
-			strings.HasPrefix(upper, "AGY_DART_") ||
-			strings.HasPrefix(upper, "CONTEXT_MODE_") {
+		if runtime.GOOS == "windows" {
+			k = strings.ToUpper(k)
+		}
+		if strings.HasPrefix(k, "ANTIGRAVITY_") ||
+			strings.HasPrefix(k, "AGY_DART_") ||
+			strings.HasPrefix(k, "CONTEXT_MODE_") ||
+			k == "VSCODE_CWD" || k == "CONVERSATION_ID" || k == "GEMINI_CONFIG_DIR" {
 			out[k] = v
 		}
 	}

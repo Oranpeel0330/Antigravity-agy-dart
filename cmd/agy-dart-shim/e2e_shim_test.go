@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,8 @@ import (
 	"time"
 
 	"agy-dart/internal/mcpipc"
+	"agy-dart/internal/pathutil"
+	"agy-dart/internal/store"
 )
 
 type syncBuf struct {
@@ -108,27 +111,20 @@ func buildTestBinaries(t *testing.T) (mainBin, shimBin string) {
 }
 
 func isolatedShimEnv(homeDir, dbPath, cfgPath, stateDir string, extra ...string) []string {
-	skip := map[string]bool{
-		"HOME":                             true,
-		"USERPROFILE":                      true,
-		"HOMEDRIVE":                        true,
-		"HOMEPATH":                         true,
-		"AGY_DART_DB_PATH":                 true,
-		"AGY_DART_CONFIG_PATH":             true,
-		"AGY_DART_MCP_DAEMON_DIR":          true,
-		"AGY_DART_MCP_DAEMON_IDLE_MS":      true,
-		"AGY_DART_SHIM_DIRECT":             true,
-		"AGY_DART_DAEMON_BIN":              true,
-		"AGY_DART_SANDBOX_TMP":             true,
-		"AGY_DART_SHIM_NO_DIRECT_FALLBACK": true,
-	}
 	var out []string
-	for _, kv := range os.Environ() {
+	environ := os.Environ()
+	forwarded := mcpipc.ForwardableEnv(environ)
+	for _, kv := range environ {
 		k, _, ok := strings.Cut(kv, "=")
 		if !ok {
 			continue
 		}
-		if skip[strings.ToUpper(k)] {
+		k = strings.ToUpper(k)
+		if _, skip := forwarded[k]; skip {
+			continue
+		}
+		switch k {
+		case "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH":
 			continue
 		}
 		out = append(out, kv)
@@ -242,7 +238,14 @@ func (c *shimClient) call(method string, params any) map[string]any {
 	ch := make(chan res, 1)
 	go func() {
 		fr := mcpipc.NewFramer(c.outR)
-		m, _, err := fr.Next()
+		m, useCL, err := fr.Next()
+		// The server may ask for roots before returning the tool result.
+		if req := mcpipc.InspectMessage(m); req.Method == "roots/list" {
+			reply := fmt.Appendf(nil, `{"jsonrpc":"2.0","id":%s,"result":{"roots":[]}}`, req.IDRaw)
+			if err = mcpipc.WriteFramed(c.inW, reply, useCL); err == nil {
+				m, _, err = fr.Next()
+			}
+		}
 		ch <- res{msg: m, err: err}
 	}()
 	select {
@@ -253,6 +256,9 @@ func (c *shimClient) call(method string, params any) map[string]any {
 		var doc map[string]any
 		if err := json.Unmarshal(r.msg, &doc); err != nil {
 			c.t.Fatalf("unmarshal response for %s: %v\nraw=%s", method, err, string(r.msg))
+		}
+		if doc["id"] != float64(c.nextID) {
+			c.t.Fatalf("expected response to %s id=%d, got %s", method, c.nextID, r.msg)
 		}
 		return doc
 	case <-time.After(15 * time.Second):
@@ -348,6 +354,86 @@ func TestShimRoutesUnifiedFastContextAndZeroStderr(t *testing.T) {
 				t.Fatalf("expected all routes to reuse single daemon PID %d, got %d", daemonPID, states[0].PID)
 			}
 		})
+	}
+}
+
+func TestShimSharedDaemonKeepsClientEnvironmentSeparate(t *testing.T) {
+	mainBin, shimBin := buildTestBinaries(t)
+	home, wsA, wsB := t.TempDir(), t.TempDir(), t.TempDir()
+	stateDir := filepath.Join(home, "daemon")
+	t.Cleanup(func() { killDaemonInStateDir(stateDir) })
+	dbPath := filepath.Join(home, "context.db")
+	env := isolatedShimEnv(home, dbPath, filepath.Join(home, "config.json"), stateDir)
+	for path, name := range map[string]string{wsA: "first.txt", wsB: "second.txt"} {
+		if err := os.WriteFile(filepath.Join(path, name), []byte("needle\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		extra []string
+		count int
+		file  string
+	}{
+		{[]string{"AGY_DART_TOOLS=batch_search", "ANTIGRAVITY_WORKSPACE_ROOT=" + wsA, "ANTIGRAVITY_CONVERSATION_ID=sessionA"}, 1, "first.txt"},
+		{[]string{"VSCODE_CWD=" + wsB, "CONVERSATION_ID=sessionB"}, 4, "second.txt"},
+	} {
+		c := startShimClient(t, shimBin, append(env, tc.extra...), wsA, false, "fast")
+		c.call("initialize", map[string]any{"protocolVersion": "2025-03-26"})
+		list := c.call("tools/list", nil)
+		if got := len(list["result"].(map[string]any)["tools"].([]any)); got != tc.count {
+			t.Errorf("%s: got %d tools, want %d", tc.file, got, tc.count)
+		}
+		resp := c.call("tools/call", map[string]any{
+			"name":      "batch_search",
+			"arguments": map[string]any{"queries": []any{map[string]any{"pattern": "needle"}}},
+		})
+		if !strings.Contains(fmt.Sprint(resp), tc.file) {
+			t.Errorf("expected %s in search results: %v", tc.file, resp)
+		}
+	}
+	if states := readActiveDaemonStates(stateDir); len(states) != 1 {
+		t.Fatalf("expected one daemon, got %d", len(states))
+	}
+	// Wait for the daemon to flush queued events before checking session attribution.
+	stop := exec.Command(mainBin, "mcp-daemon", "stop")
+	stop.Env = env
+	if err := stop.Run(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(pathutil.Abs(dbPath), store.MustExist, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if event, err := db.GetEventBySeq(2, "sessionB"); err != nil || event == nil || event.Tool != "batch_search" {
+		t.Fatalf("second session missing its search: event=%v err=%v", event, err)
+	}
+}
+
+func TestDaemonStopLeavesUnrelatedProcessWithReusedPIDAlone(t *testing.T) {
+	mainBin, shimBin := buildTestBinaries(t)
+	home := t.TempDir()
+	stateDir := filepath.Join(home, "daemon")
+	env := isolatedShimEnv(home, filepath.Join(home, "context.db"), filepath.Join(home, "config.json"), stateDir)
+	// Simulate an old state file whose PID now belongs to an idle test child.
+	child := startShimClient(t, shimBin, env, home, false, "fast")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.Close()
+	stateFile, _, _ := mcpipc.StatePaths(stateDir, "stale")
+	if err := mcpipc.WriteStateAtomic(stateFile, mcpipc.DaemonState{
+		Protocol: mcpipc.ProtocolVersion, PID: child.cmd.Process.Pid,
+		Addr: ln.Addr().String(), Token: strings.Repeat("x", 64),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stop := exec.Command(mainBin, "mcp-daemon", "stop", "--state-key", "stale")
+	stop.Env = env
+	raw, err := stop.CombinedOutput()
+	if err == nil || !mcpipc.ProcessAlive(child.cmd.Process.Pid) {
+		t.Fatalf("stop must report failure and leave the test child alive: %s (%v)", raw, err)
 	}
 }
 

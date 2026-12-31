@@ -101,18 +101,9 @@ func StopDaemon(stateDir, stateKey string, waitTimeout time.Duration) (oldPID in
 	stateFile, _, _ := mcpipc.StatePaths(stateDir, stateKey)
 	resp, st, cerr := Control(stateFile, "shutdown")
 	if cerr != nil {
-		// If state file exists with a live PID that didn't understand control (e.g. pre-reload daemon),
-		// send terminate gracefully via Process.Kill only when PID is alive and still owns stateFile.
-		if st.PID > 0 && mcpipc.ProcessAlive(st.PID) {
-			if p, ferr := os.FindProcess(st.PID); ferr == nil {
-				_ = p.Kill()
-				deadline := time.Now().Add(waitTimeout)
-				for mcpipc.ProcessAlive(st.PID) && time.Now().Before(deadline) {
-					time.Sleep(20 * time.Millisecond)
-				}
-				mcpipc.RemoveStateIfOwned(stateFile, st.PID, st.Token)
-				return st.PID, 0, true, nil
-			}
+		// A stale state file cannot identify the process now using that PID.
+		if mcpipc.ProcessAlive(st.PID) {
+			return st.PID, 0, false, cerr
 		}
 		return 0, 0, false, nil
 	}
