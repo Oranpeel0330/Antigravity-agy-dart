@@ -31,6 +31,7 @@ const (
 	RoleCheck
 	RoleSwarmBrief
 	RoleMCPConfig
+	RoleMCPDaemon
 )
 
 func (r Role) String() string {
@@ -77,13 +78,15 @@ func (r Role) String() string {
 		return "swarm-brief"
 	case RoleMCPConfig:
 		return "mcp-config"
+	case RoleMCPDaemon:
+		return "mcp-daemon"
 	default:
 		return "unknown"
 	}
 }
 
 func (r Role) SilentStderr() bool {
-	return r == RoleHook || r == RoleMCP
+	return r == RoleHook || r == RoleMCP || r == RoleMCPDaemon
 }
 
 type Command struct {
@@ -105,6 +108,13 @@ type Command struct {
 	MCPConfigServer string
 	Rules           bool
 	RulesOnly       bool
+	Direct          bool
+
+	StateDir     string
+	StateKey     string
+	IdleTimeout  string
+	DaemonAction string
+	MCPTopology  string
 
 	NoSyncHosts bool
 	BinShim     bool
@@ -296,6 +306,8 @@ func Parse(args []string) (Command, error) {
 		cmd.MCPConfigServer = "unified"
 		cmd.SchemaProfile = "full"
 		cmd.SchemaCompat = "standard"
+	case "mcp-daemon":
+		cmd.Role = RoleMCPDaemon
 	default:
 		return Command{Role: RoleUnknown}, fmt.Errorf("unknown command %q", sub)
 	}
@@ -391,6 +403,36 @@ func Parse(args []string) (Command, error) {
 			cmd.RulesOnly = true
 		case "--no-sync-hosts":
 			cmd.NoSyncHosts = true
+		case "--direct":
+			cmd.Direct = true
+		case "--state-dir":
+			v, err := nextVal()
+			if err != nil {
+				return cmd, err
+			}
+			cmd.StateDir = v
+		case "--state-key":
+			v, err := nextVal()
+			if err != nil {
+				return cmd, err
+			}
+			cmd.StateKey = v
+		case "--idle-timeout":
+			v, err := nextVal()
+			if err != nil {
+				return cmd, err
+			}
+			cmd.IdleTimeout = v
+		case "--mcp-topology":
+			v, err := nextVal()
+			if err != nil {
+				return cmd, err
+			}
+			norm := strings.ToLower(strings.TrimSpace(v))
+			if norm != "split" && norm != "unified" {
+				return cmd, fmt.Errorf("invalid --mcp-topology %q (want split|unified)", v)
+			}
+			cmd.MCPTopology = norm
 		case "--bin-shim":
 			cmd.BinShim = true
 		case "--bin-shim-dir":
@@ -669,6 +711,18 @@ func Parse(args []string) (Command, error) {
 				return cmd, fmt.Errorf("invalid --profile %q (want full|readonly|minimal)", cmd.Profile)
 			}
 			cmd.Profile = p
+		}
+	case RoleMCPDaemon:
+		if len(cmd.Positionals) > 0 {
+			action := strings.ToLower(strings.TrimSpace(cmd.Positionals[0]))
+			switch action {
+			case "serve", "status", "stop", "reload":
+				if action != "serve" {
+					cmd.DaemonAction = action
+				}
+			default:
+				return cmd, fmt.Errorf("unknown mcp-daemon action %q (want serve|status|stop|reload)", cmd.Positionals[0])
+			}
 		}
 	case RoleSwarmBrief:
 		if len(cmd.Positionals) > 0 {

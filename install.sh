@@ -30,10 +30,11 @@ TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agy-dart-bootstrap.XXXXXXXXXX")"
 trap 'rm -rf "$TMP_DIR"' EXIT
 trap 'exit 1' HUP INT TERM
 BIN_PATH="$TMP_DIR/agy-dart"
+SHIM_BIN_PATH="$TMP_DIR/agy-dart-shim"
 if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/go.mod" ] && [ -f "$SCRIPT_DIR/cmd/agy-dart/main.go" ]; then
   command -v go >/dev/null 2>&1 || fail "Install Go to build from a local checkout."
-  echo "[agy-dart] Building pure Go binary..." >&2
-  (cd "$SCRIPT_DIR" && CGO_ENABLED=0 go build -ldflags="-s -w" -o "$BIN_PATH" ./cmd/agy-dart)
+  echo "[agy-dart] Building pure Go binaries (agy-dart + zero-crypto agy-dart-shim)..." >&2
+  (cd "$SCRIPT_DIR" && CGO_ENABLED=0 go build -ldflags="-s -w" -o "$BIN_PATH" ./cmd/agy-dart && CGO_ENABLED=0 go build -ldflags="-s -w" -o "$SHIM_BIN_PATH" ./cmd/agy-dart-shim)
 else
   RELEASE="https://github.com/zou172866/Antigravity-agy-dart/releases/download/v2.0.5"
   case "$(uname -s)" in

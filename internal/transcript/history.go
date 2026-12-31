@@ -289,7 +289,8 @@ func extractReadTargets(cm map[string]any, workspaceRoot pathutil.Abs, ig *ignor
 		args = mapField(cm, "input")
 	}
 	if name == "call_mcp_tool" {
-		if strField(args, "ServerName") == "agy-dart_fast" && strField(args, "ToolName") == "read_slices" {
+		srv := strField(args, "ServerName")
+		if (srv == "agy-dart_fast" || srv == "agy-dart" || srv == "agy-dart_unified" || srv == "agy-dart_agy-dart") && strField(args, "ToolName") == "read_slices" {
 			name = "read_slices"
 			if inner := mapField(args, "Arguments"); inner != nil {
 				args = inner
@@ -306,7 +307,15 @@ func extractReadTargets(cm map[string]any, workspaceRoot pathutil.Abs, ig *ignor
 				break
 			}
 		}
-	case "read_slices", "mcp_agy-dart_fast_read_slices", "mcp__agy-dart_fast__read_slices":
+	case "read_slices",
+		"mcp_agy-dart_fast_read_slices",
+		"mcp__agy-dart_fast__read_slices",
+		"mcp_agy-dart_unified_read_slices",
+		"mcp__agy-dart_unified__read_slices",
+		"mcp_agy-dart_agy-dart_read_slices",
+		"mcp__agy-dart_agy-dart__read_slices",
+		"mcp_agy-dart_read_slices",
+		"mcp__agy-dart__read_slices":
 		if lr, ok := args["lineRanges"].([]any); ok {
 			for _, item := range lr {
 				if s, ok := item.(string); ok {

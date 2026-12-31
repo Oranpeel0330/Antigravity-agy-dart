@@ -1077,7 +1077,22 @@ func isCheckOrVerifyCall(bare string, args map[string]any) bool {
 
 func unprefixFastCheckTool(name string) string {
 	n := strings.TrimSpace(name)
-	for _, p := range []string{"mcp__agy-dart_fast__", "mcp_agy-dart_fast_", "mcp__agy_dart_fast__", "mcp_agy_dart_fast_"} {
+	for _, p := range []string{
+		"mcp__agy-dart_fast__",
+		"mcp_agy-dart_fast_",
+		"mcp__agy-dart_unified__",
+		"mcp_agy-dart_unified_",
+		"mcp__agy-dart_agy-dart__",
+		"mcp_agy-dart_agy-dart_",
+		"mcp__agy-dart__",
+		"mcp_agy-dart_",
+		"mcp__agy_dart_fast__",
+		"mcp_agy_dart_fast_",
+		"mcp__agy_dart_unified__",
+		"mcp_agy_dart_unified_",
+		"mcp__agy_dart__",
+		"mcp_agy_dart_",
+	} {
 		if strings.HasPrefix(n, p) {
 			rest := strings.TrimPrefix(n, p)
 			if rest == "run_checks" || rest == "apply_edits" {

@@ -386,11 +386,11 @@ func (codexTarget) Precondition(l Layout, _ Options, readFile func(pathutil.Abs)
 
 func (codexTarget) Desired(l Layout, o Options) []Artifact {
 	binPath := pathutil.Abs(claudeRuntimeBin(l))
-	body := codexBlockBody(string(binPath))
+	artifacts, mcpBinStr, alternate := mcpBinaries(binPath, o)
+	body := codexBlockBody(mcpBinStr)
 	configTOML := pathutil.Abs(filepath.Join(string(l.Home), ".codex", "config.toml"))
 
-	return []Artifact{
-		Binary{Dst: binPath, SrcPath: o.SourceBinary},
+	artifacts = append(artifacts,
 		Block{
 			Path:   configTOML,
 			Open:   managedBlockStart,
@@ -406,11 +406,10 @@ func (codexTarget) Desired(l Layout, o Options) []Artifact {
 			},
 			Verify: func(gotBody []byte) (bool, error) {
 				normGot := strings.TrimRight(strings.ReplaceAll(string(gotBody), "\r\n", "\n"), "\n")
-				normWant := strings.TrimRight(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
-				if normGot != normWant {
+				if normGot != body && normGot != codexBlockBody(alternate) {
 					return false, errors.New("conflicting agy-dart TOML block")
 				}
-				return true, nil
+				return normGot == body, nil
 			},
 			Remove: func(fileBytes []byte, undo *BlockUndo) ([]byte, error) {
 				return removeCodexBlock(fileBytes, undo, true)
@@ -421,5 +420,6 @@ func (codexTarget) Desired(l Layout, o Options) []Artifact {
 			Src:       agydart.Bundle(),
 			SrcPrefix: "skills/agy-dart",
 		},
-	}
+	)
+	return artifacts
 }

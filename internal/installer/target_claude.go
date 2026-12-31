@@ -56,23 +56,28 @@ func claudeRuntimeBin(l Layout) string {
 	return filepath.Join(string(l.Runtime), "bin", binaryFileName())
 }
 
+func runtimeShimBin(l Layout) pathutil.Abs {
+	if l.ShimBin != "" {
+		return l.ShimBin
+	}
+	return pathutil.Abs(filepath.Join(string(l.Runtime), "bin", shimBinaryFileName()))
+}
+
 func (claudeTarget) Desired(l Layout, o Options) []Artifact {
 	binPath := pathutil.Abs(claudeRuntimeBin(l))
-	out := []Artifact{
-		Binary{Dst: binPath, SrcPath: o.SourceBinary},
-		Tree{
-			Dst:       pathutil.Abs(filepath.Join(string(l.Home), ".claude", "skills", "agy-dart")),
-			Src:       agydart.Bundle(),
-			SrcPrefix: "skills/agy-dart",
-		},
-	}
-	for _, e := range claudeEntries(l, string(binPath), false) {
+	out, mcpBinStr, alternate := mcpBinaries(binPath, o)
+	out = append(out, Tree{
+		Dst:       pathutil.Abs(filepath.Join(string(l.Home), ".claude", "skills", "agy-dart")),
+		Src:       agydart.Bundle(),
+		SrcPrefix: "skills/agy-dart",
+	})
+	for _, e := range claudeEntries(l, string(binPath), mcpBinStr, alternate, false) {
 		out = append(out, e)
 	}
 	return out
 }
 
-func claudeEntries(l Layout, exe string, node bool) []JSONEntry {
+func claudeEntries(l Layout, exe, mcpExe, alternate string, node bool) []JSONEntry {
 	settings := pathutil.Abs(filepath.Join(string(l.Home), ".claude", "settings.json"))
 	hook := func(name, matcher, event string) JSONEntry {
 		cmd := hookCommandString(exe, event)
@@ -82,16 +87,24 @@ func claudeEntries(l Layout, exe string, node bool) []JSONEntry {
 		item := map[string]any{"matcher": matcher, "hooks": []any{map[string]any{"type": "command", "command": cmd}}}
 		return JSONEntry{Path: settings, Pointer: []string{"hooks", name}, IsArray: true, ArrayItems: []any{item}}
 	}
-	server := func(name, script string) map[string]any {
+	server := func(command, name, script string) map[string]any {
 		args := []string{"mcp", name}
 		if node {
 			args = []string{filepath.Join(string(l.Runtime), script)}
 		}
-		return map[string]any{"command": exe, "args": args}
+		return map[string]any{"command": command, "args": args}
+	}
+	servers := func(command string) JSONEntry {
+		return JSONEntry{Path: pathutil.Abs(filepath.Join(string(l.Home), ".claude.json")), Pointer: []string{"mcpServers"},
+			Value: map[string]any{"agy-dart_fast": server(command, "fast", "fast/mcp-server.mjs"), "agy-dart_context": server(command, "context", "context/server.js")}}
+	}
+	mcp := servers(mcpExe)
+	if alternate != "" {
+		previous := servers(alternate)
+		mcp.previous = &previous
 	}
 	return []JSONEntry{
-		{Path: pathutil.Abs(filepath.Join(string(l.Home), ".claude.json")), Pointer: []string{"mcpServers"},
-			Value: map[string]any{"agy-dart_fast": server("fast", "fast/mcp-server.mjs"), "agy-dart_context": server("context", "context/server.js")}},
+		mcp,
 		hook("PreToolUse", "Read|Bash", "pre-tool-use"),
 		hook("PostToolUse", "Read", "post-tool-use"),
 		hook("PostToolUseFailure", "Read", "post-tool-use"),

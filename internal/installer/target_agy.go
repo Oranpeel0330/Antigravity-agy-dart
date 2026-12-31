@@ -175,6 +175,39 @@ func BuildAgyMCPConfigJSON(binPath string, loading ToolLoading) ([]byte, error) 
 	return append(out, '\n'), nil
 }
 
+func BuildAgyUnifiedMCPConfigJSON(binPath string, loading ToolLoading) ([]byte, error) {
+	norm := NormalizeToolLoading(string(loading))
+	if norm == "" {
+		norm = ToolLoadingFastEager
+	}
+
+	entry := map[string]any{
+		"command":        binPath,
+		"args":           []string{"mcp", "unified", "--schema-profile", "compact"},
+		"timeoutSeconds": 310,
+	}
+	switch norm {
+	case ToolLoadingFastEager:
+		entry["tools"] = buildEagerToolsMap(FastMCPToolNames)
+	case ToolLoadingEager:
+		all := make([]string, 0, len(FastMCPToolNames)+len(ContextMCPToolNames))
+		all = append(all, FastMCPToolNames...)
+		all = append(all, ContextMCPToolNames...)
+		entry["tools"] = buildEagerToolsMap(all)
+	}
+
+	doc := map[string]any{
+		"mcpServers": map[string]any{
+			"agy-dart": entry,
+		},
+	}
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(out, '\n'), nil
+}
+
 func BuildAgySidecarJSON(binPath string) ([]byte, error) {
 	doc := map[string]any{
 		"command":        binPath,
@@ -214,6 +247,8 @@ func (agyTarget) Desired(l Layout, o Options) []Artifact {
 		binStr = string(pluginBin)
 	}
 
+	artifacts, mcpBinStr, _ := mcpBinaries(pluginBin, o)
+
 	mode := o.Mode
 	if mode == "" {
 		mode = ModeHost45k
@@ -224,11 +259,15 @@ func (agyTarget) Desired(l Layout, o Options) []Artifact {
 	}
 
 	hooksBytes, _ := BuildAgyHooksJSON(binStr, mode)
-	mcpBytes, _ := BuildAgyMCPConfigJSON(binStr, loading)
+	var mcpBytes []byte
+	if o.MCPTopology == "unified" {
+		mcpBytes, _ = BuildAgyUnifiedMCPConfigJSON(mcpBinStr, loading)
+	} else {
+		mcpBytes, _ = BuildAgyMCPConfigJSON(mcpBinStr, loading)
+	}
 	sidecarBytes, _ := BuildAgySidecarJSON(binStr)
 
-	artifacts := []Artifact{
-		Binary{Dst: pluginBin, SrcPath: o.SourceBinary},
+	artifacts = append(artifacts,
 		File{
 			Path:    pathutil.Abs(filepath.Join(string(l.PluginRoot), "hooks.json")),
 			Content: hooksBytes,
@@ -249,7 +288,7 @@ func (agyTarget) Desired(l Layout, o Options) []Artifact {
 			Content: agydart.PopoutIslandMacScript(),
 			Mode:    0o755,
 		},
-	}
+	)
 
 	bundle := agydart.Bundle()
 	for _, name := range []string{"plugin.json", "assets/logo.svg"} {

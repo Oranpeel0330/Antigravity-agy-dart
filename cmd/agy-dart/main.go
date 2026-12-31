@@ -26,6 +26,8 @@ import (
 	"agy-dart/internal/installer"
 	"agy-dart/internal/islandwin"
 	"agy-dart/internal/mcp"
+	"agy-dart/internal/mcpdaemon"
+	"agy-dart/internal/mcpipc"
 	"agy-dart/internal/outline"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/proc"
@@ -36,8 +38,20 @@ import (
 	"agy-dart/internal/workspace"
 )
 
+func isMCPDaemonServerArgs(args []string) bool {
+	if len(args) == 0 || args[0] != "mcp-daemon" {
+		return false
+	}
+	for _, a := range args[1:] {
+		if a == "status" || a == "stop" || a == "reload" {
+			return false
+		}
+	}
+	return true
+}
+
 func main() {
-	if len(os.Args) > 1 && (os.Args[1] == "mcp" || os.Args[1] == "hook") {
+	if len(os.Args) > 1 && (os.Args[1] == "mcp" || isMCPDaemonServerArgs(os.Args[1:]) || os.Args[1] == "hook") {
 		proc.SilenceStderr()
 	}
 	os.Exit(run(os.Args[1:], proc.Std()))
@@ -48,7 +62,7 @@ func run(args []string, io proc.Stdio) int {
 }
 
 func runWithEnv(args []string, io proc.Stdio, env config.Env) int {
-	if len(args) > 0 && (args[0] == "mcp" || args[0] == "hook") {
+	if len(args) > 0 && (args[0] == "mcp" || isMCPDaemonServerArgs(args) || args[0] == "hook") {
 		isOSSerr := io.Err == os.Stderr
 		proc.SilenceStderr()
 		if isOSSerr {
@@ -56,7 +70,7 @@ func runWithEnv(args []string, io proc.Stdio, env config.Env) int {
 		}
 	}
 	cmd, err := cli.Parse(args)
-	if cmd.Role.SilentStderr() {
+	if cmd.Role.SilentStderr() && !(cmd.Role == cli.RoleMCPDaemon && cmd.DaemonAction != "") {
 		isOSSerr := io.Err == os.Stderr
 		proc.SilenceStderr()
 		if isOSSerr {
@@ -82,6 +96,8 @@ func runWithEnv(args []string, io proc.Stdio, env config.Env) int {
 		return clifilter.Main(cmd.RawArgs, io, env)
 	case cli.RoleMCP:
 		return runMCP(cmd, io, env)
+	case cli.RoleMCPDaemon:
+		return runMCPDaemon(cmd, io, env)
 	case cli.RoleSidecar:
 		browser := ""
 		if cmd.Browser {
@@ -135,9 +151,10 @@ func runHook(cmd cli.Command, io proc.Stdio, env config.Env) int {
 }
 
 type fastRuntime struct {
-	cfgProv  *config.Provider
-	fastDeps fasttools.Deps
-	closeFn  func()
+	cfgProv         *config.Provider
+	fastDeps        fasttools.Deps
+	existingStoreFn func() (*store.DB, error)
+	closeFn         func()
 }
 
 func (r *fastRuntime) close() {
@@ -184,9 +201,10 @@ func newFastRuntime(toolEnv config.Env) *fastRuntime {
 	storeFn := func() (*store.DB, error) {
 		return storeOpenFn(store.CreateIfMissing)
 	}
-	ws.SetExistingStore(func() (*store.DB, error) {
+	existingStoreFn := func() (*store.DB, error) {
 		return storeOpenFn(store.MustExist)
-	})
+	}
+	ws.SetExistingStore(existingStoreFn)
 
 	var (
 		evMu     sync.Mutex
@@ -240,7 +258,8 @@ func newFastRuntime(toolEnv config.Env) *fastRuntime {
 			Store:         storeFn,
 			RecordEventFn: recordEventAsync,
 		},
-		closeFn: closeFn,
+		existingStoreFn: existingStoreFn,
+		closeFn:         closeFn,
 	}
 }
 
@@ -314,6 +333,189 @@ func runMCP(cmd cli.Command, io proc.Stdio, env config.Env) int {
 	return mcp.Serve(context.Background(), io, opts)
 }
 
+func runMCPDaemon(cmd cli.Command, io proc.Stdio, env config.Env) int {
+	baseEnv := config.WithSandboxTmp(env, cmd.SandboxTmp)
+
+	stateDir := strings.TrimSpace(cmd.StateDir)
+	if stateDir == "" {
+		stateDir = mcpipc.DefaultStateDir(baseEnv.Home())
+	}
+	binPath := resolveExecutablePath()
+	stateKey := strings.TrimSpace(cmd.StateKey)
+	if stateKey == "" {
+		dbPath, _ := baseEnv.Lookup("AGY_DART_DB_PATH")
+		cfgPath, _ := baseEnv.Lookup("AGY_DART_CONFIG_PATH")
+		stateKey = mcpipc.StateKey(baseEnv.Home(), dbPath, cfgPath, cmd.SandboxTmp, binPath)
+	}
+
+	switch cmd.DaemonAction {
+	case "status":
+		st := mcpdaemon.QueryStatus(stateDir, stateKey)
+		if cmd.JSON {
+			b, _ := json.MarshalIndent(st, "", "  ")
+			_, _ = fmt.Fprintln(io.Out, string(b))
+		} else if st.Running {
+			_, _ = fmt.Fprintf(io.Out, "running pid=%d addr=%s version=%s activeConns=%d\n", st.PID, st.Addr, st.Version, st.ActiveConns)
+		} else {
+			_, _ = fmt.Fprintf(io.Out, "stopped stateFile=%s\n", st.StateFile)
+		}
+		return 0
+	case "stop":
+		oldPID, prevConns, stopped, err := mcpdaemon.StopDaemon(stateDir, stateKey, 0)
+		if err != nil {
+			_, _ = fmt.Fprintf(io.Err, "agy-dart mcp-daemon stop: %v\n", err)
+			return 1
+		}
+		if cmd.JSON {
+			b, _ := json.MarshalIndent(map[string]any{
+				"ok":                  true,
+				"stopped":             stopped,
+				"oldPid":              oldPID,
+				"previousActiveConns": prevConns,
+			}, "", "  ")
+			_, _ = fmt.Fprintln(io.Out, string(b))
+		} else if stopped {
+			_, _ = fmt.Fprintf(io.Out, "stopped pid=%d previousActiveConns=%d\n", oldPID, prevConns)
+		} else {
+			_, _ = fmt.Fprintln(io.Out, "not running")
+		}
+		return 0
+	case "reload":
+		res, err := mcpdaemon.Reload(mcpdaemon.ReloadOptions{
+			StateDir:    stateDir,
+			StateKey:    stateKey,
+			BinaryPath:  binPath,
+			IdleTimeout: cmd.IdleTimeout,
+			SandboxTmp:  cmd.SandboxTmp,
+		})
+		if err != nil {
+			_, _ = fmt.Fprintf(io.Err, "agy-dart mcp-daemon reload: %v\n", err)
+			return 1
+		}
+		if cmd.JSON {
+			b, _ := json.MarshalIndent(res, "", "  ")
+			_, _ = fmt.Fprintln(io.Out, string(b))
+		} else {
+			_, _ = fmt.Fprintf(io.Out, "reloaded oldPid=%d newPid=%d addr=%s version=%s previousActiveConns=%d\n",
+				res.OldPID, res.NewPID, res.Addr, res.Version, res.PreviousActiveConns)
+		}
+		return 0
+	}
+
+	rt := newFastRuntime(baseEnv)
+	defer rt.close()
+	host := hostapi.New(hostapi.Options{})
+	idleTimeout := mcpdaemon.ResolveIdleTimeout(cmd.IdleTimeout, baseEnv.Lookup)
+
+	err := mcpdaemon.Serve(context.Background(), mcpdaemon.Options{
+		StateDir:    stateDir,
+		StateKey:    stateKey,
+		BinaryPath:  binPath,
+		Version:     buildinfo.Version,
+		IdleTimeout: idleTimeout,
+		BuildServer: func(req mcpipc.HandshakeRequest) (*mcp.Server, error) {
+			server := strings.ToLower(strings.TrimSpace(req.Server))
+			if server == "" {
+				server = "unified"
+			}
+			// Missing client settings must not fall back to the shim that launched the daemon.
+			connEnv := config.WithSandboxTmp(config.MapEnv{
+				HomeDir: baseEnv.Home(),
+				CwdDir:  req.Cwd,
+				Vars:    req.Env,
+			}, req.SandboxTmp || cmd.SandboxTmp)
+
+			allowedNames, _, err := resolveAllowedToolNames(
+				server,
+				req.Profile,
+				req.Tools,
+				req.ToolsSet,
+				connEnv,
+				true,
+			)
+			if err != nil {
+				return nil, err
+			}
+
+			fakeCmd := cli.Command{
+				SchemaCompat:    req.SchemaCompat,
+				SchemaCompatSet: req.SchemaCompatSet,
+			}
+			schemaCompat, _, err := resolveSchemaCompat(fakeCmd, connEnv, true)
+			if err != nil {
+				return nil, err
+			}
+
+			schemaProf := strings.ToLower(strings.TrimSpace(req.SchemaProfile))
+			if !req.SchemaProfileSet && schemaProf == "" {
+				if server == "unified" {
+					schemaProf = "full"
+				} else {
+					schemaProf = "compact"
+				}
+			}
+			profile := mcp.Compact
+			if schemaProf == "full" {
+				profile = mcp.Full
+			}
+
+			connCfgProv := config.NewProvider(connEnv)
+			connWS := workspace.NewResolver(connCfgProv, connEnv)
+			connWS.SetExistingStore(rt.existingStoreFn)
+
+			connFastDeps := fasttools.Deps{
+				Config:        connCfgProv,
+				Env:           connEnv,
+				Pool:          rt.fastDeps.Pool,
+				Workspace:     connWS,
+				Store:         rt.fastDeps.Store,
+				RecordEventFn: rt.fastDeps.RecordEventFn,
+			}
+			connCtxDeps := contexttools.Deps{
+				Config:    connCfgProv,
+				Workspace: connWS,
+				Store:     rt.fastDeps.Store,
+				Host:      host,
+				Profile:   profile,
+				Env:       connEnv,
+			}
+			instructions := contexttools.CompactInstructions
+			if profile == mcp.Full {
+				instructions = contexttools.FullInstructions
+			}
+
+			opts := mcp.Options{
+				Version:      buildinfo.Version,
+				Profile:      profile,
+				SchemaCompat: schemaCompat,
+			}
+			switch server {
+			case "fast":
+				opts.Name = "agy-dart_fast"
+				opts.Tools = filterMCPTools(fasttools.Tools(connFastDeps), allowedNames)
+			case "context":
+				opts.Name = "agy-dart_context"
+				opts.Instructions = instructions
+				opts.Tools = filterMCPTools(contexttools.Tools(connCtxDeps), allowedNames)
+				opts.Resources = contexttools.Resources(buildinfo.Version)
+			case "unified":
+				opts.Name = "agy-dart"
+				opts.Instructions = instructions
+				all := append(fasttools.Tools(connFastDeps), contexttools.Tools(connCtxDeps)...)
+				opts.Tools = filterMCPTools(all, allowedNames)
+				opts.Resources = contexttools.Resources(buildinfo.Version)
+			default:
+				return nil, fmt.Errorf("unknown mcp server %q", server)
+			}
+			return mcp.NewServer(opts), nil
+		},
+	})
+	if err != nil {
+		return 1
+	}
+	return 0
+}
+
 func runInstaller(cmd cli.Command, io proc.Stdio, env config.Env) int {
 	var action installer.Action
 	switch cmd.Role {
@@ -363,6 +565,7 @@ func runInstaller(cmd cli.Command, io proc.Stdio, env config.Env) int {
 		MCPOnly:     cmd.MCPOnly,
 		Mode:        installer.ReadMode(cmd.Mode),
 		ToolLoading: tl,
+		MCPTopology: cmd.MCPTopology,
 		Project:     projectAbs,
 		JSON:        cmd.JSON,
 		Purge:       cmd.Purge,

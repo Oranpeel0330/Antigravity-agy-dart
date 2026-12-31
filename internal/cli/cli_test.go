@@ -404,6 +404,33 @@ func TestParseRolesAndFlags(t *testing.T) {
 			args:    []string{"benchmark", "cli", "--iterations", "0"},
 			wantErr: true,
 		},
+		{
+			name: "mcp-daemon flags and silent stderr",
+			args: []string{"mcp-daemon", "--state-dir", "/tmp/d", "--state-key", "abc", "--idle-timeout", "30s", "--sandbox-tmp"},
+			check: func(t *testing.T, c Command) {
+				if c.Role != RoleMCPDaemon || !c.Role.SilentStderr() || c.StateDir != "/tmp/d" || c.StateKey != "abc" || c.IdleTimeout != "30s" || !c.SandboxTmp {
+					t.Fatalf("unexpected mcp-daemon cmd: %+v", c)
+				}
+			},
+		},
+		{
+			name: "install mcp-topology and mcp-config direct",
+			args: []string{"install", "--mcp-topology", "unified"},
+			check: func(t *testing.T, c Command) {
+				if c.Role != RoleInstall || c.MCPTopology != "unified" {
+					t.Fatalf("unexpected install cmd: %+v", c)
+				}
+			},
+		},
+		{
+			name: "mcp-config direct flag",
+			args: []string{"mcp-config", "--direct"},
+			check: func(t *testing.T, c Command) {
+				if c.Role != RoleMCPConfig || !c.Direct || c.MCPConfigServer != "unified" {
+					t.Fatalf("unexpected mcp-config cmd: %+v", c)
+				}
+			},
+		},
 	}
 
 	for _, tc := range tests {

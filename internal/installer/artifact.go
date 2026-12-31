@@ -89,7 +89,7 @@ func (Binary) isArtifact()                  {}
 func (b Binary) artifactPath() pathutil.Abs { return b.Dst }
 
 type JSONEntry struct {
-	previous     *JSONEntry // verified Node entry to replace without reordering user hooks
+	previous     *JSONEntry // exact previous managed entry, never arbitrary user settings
 	Path         pathutil.Abs
 	Pointer      []string
 	Value        map[string]any
@@ -289,7 +289,24 @@ func writeFileAtomic(dst string, data []byte, mode fs.FileMode) error {
 		_ = os.Remove(tmp)
 		return cerr
 	}
+	return replaceTempFile(tmp, dst)
+}
+
+func replaceTempFile(tmp, dst string) error {
 	if err := os.Rename(tmp, dst); err != nil {
+		if runtime.GOOS == "windows" {
+			// On Windows a running binary cannot be overwritten directly, but it can be renamed aside.
+			backup := dst + "." + newUUIDv4() + ".old"
+			if bErr := os.Rename(dst, backup); bErr == nil {
+				if rErr := os.Rename(tmp, dst); rErr == nil {
+					_ = os.Remove(backup)
+					return nil
+				} else {
+					_ = os.Rename(backup, dst)
+					err = rErr
+				}
+			}
+		}
 		_ = os.Remove(tmp)
 		return err
 	}
@@ -329,11 +346,7 @@ func copyBinaryAtomic(srcPath, dst string) error {
 		_ = os.Remove(tmp)
 		return closeErr
 	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return replaceTempFile(tmp, dst)
 }
 
 func expandTree(t Tree) ([]File, error) {
@@ -525,7 +538,7 @@ func diffWithScope(desired []Artifact, owned *Journal, readFile func(pathutil.Ab
 		if exists {
 			for _, e := range entries {
 				ok, verr := verifyJSONEntry(before, e)
-				if verr != nil || !ok || e.previous != nil {
+				if verr != nil || !ok || (e.IsArray && e.previous != nil) {
 					allVerified = false
 					break
 				}
@@ -573,6 +586,7 @@ func diffWithScope(desired []Artifact, owned *Journal, readFile func(pathutil.Ab
 			}
 		}
 
+		base := before
 		if exists {
 			body, found, err := extractBlockBody(before, blk.Open, blk.Close)
 			if err != nil {
@@ -599,12 +613,12 @@ func diffWithScope(desired []Artifact, owned *Journal, readFile func(pathutil.Ab
 					if rerr != nil {
 						return nil, rerr
 					}
-					before = cleaned
+					base = cleaned
 				}
 			}
 		}
 
-		after, undo, serr := spliceBlock(before, blk)
+		after, undo, serr := spliceBlock(base, blk)
 		if serr != nil {
 			return nil, serr
 		}
