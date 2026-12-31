@@ -14,6 +14,9 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -21,6 +24,37 @@ import (
 	"testing"
 	"time"
 )
+
+func TestUpdateTransportSelectsRoutePerRequest(t *testing.T) {
+	direct, proxied := errors.New("direct"), errors.New("proxied")
+	tr := updateTransport{
+		direct: &http.Transport{
+			DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, direct },
+		},
+		proxied: &http.Transport{
+			Proxy: func(r *http.Request) (*url.URL, error) {
+				if r.URL.Hostname() == "github.com" { // NO_PROXY
+					return nil, nil
+				}
+				return url.Parse("http://proxy.example")
+			},
+			DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, proxied },
+		},
+	}
+	for _, tc := range []struct {
+		host string
+		want error
+	}{
+		{"raw.githubusercontent.com", proxied},
+		{"github.com", direct},
+		{"release-assets.githubusercontent.com", proxied},
+	} {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+tc.host, nil)
+		if _, err := tr.RoundTrip(req); !errors.Is(err, tc.want) {
+			t.Errorf("%s: got %v, want %v", tc.host, err, tc.want)
+		}
+	}
+}
 
 func TestSemVerParseAndCompare(t *testing.T) {
 	v1, err := ParseSemVer("v1.21.12")

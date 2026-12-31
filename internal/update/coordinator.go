@@ -495,31 +495,41 @@ func (c *Coordinator) persistState(status string) {
 	})
 }
 
+// A GitHub redirect can cross NO_PROXY in either direction. Only a configured
+// proxy may use the ordinary dialer; direct downloads keep the DNS checks.
+type updateTransport struct {
+	direct, proxied *http.Transport
+}
+
+func (t updateTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	proxy, err := t.proxied.Proxy(req)
+	if err != nil {
+		return nil, err
+	}
+	if proxy != nil {
+		return t.proxied.RoundTrip(req)
+	}
+	return t.direct.RoundTrip(req)
+}
+
 func defaultHTTPFetch(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
 	u, err := ValidateDownloadURL(rawURL)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, err
+	direct := &http.Transport{
+		DialContext: security.Dial(security.NetPolicy{Timeout: 10 * time.Second, AllowFakeIP: true}),
 	}
-	req.Header.Set("User-Agent", "agy-dart")
-
-	transport := &http.Transport{
-		DialContext: security.Dial(security.NetPolicy{Timeout: 10 * time.Second}),
+	proxied := &http.Transport{
+		Proxy:       http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 	}
-	if proxyURL, err := http.ProxyFromEnvironment(req); err == nil && proxyURL != nil {
-		transport = &http.Transport{
-			Proxy:       http.ProxyFromEnvironment,
-			DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-		}
-	}
-	defer transport.CloseIdleConnections()
+	defer direct.CloseIdleConnections()
+	defer proxied.CloseIdleConnections()
 
 	client := &http.Client{
 		Timeout:   30 * time.Second,
-		Transport: transport,
+		Transport: updateTransport{direct, proxied},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > 4 {
 				return ErrDisallowedURL
@@ -530,6 +540,12 @@ func defaultHTTPFetch(ctx context.Context, rawURL string, maxBytes int64) ([]byt
 			return nil
 		},
 	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "agy-dart")
 
 	resp, err := client.Do(req)
 	if err != nil {

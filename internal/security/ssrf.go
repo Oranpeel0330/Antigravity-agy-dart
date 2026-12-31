@@ -21,6 +21,7 @@ const (
 
 type NetPolicy struct {
 	AllowPrivate bool
+	AllowFakeIP  bool // Only for DNS answers after validating an update URL.
 	Timeout      time.Duration
 	LookupFunc   func(ctx context.Context, host string) ([]net.IP, error)
 }
@@ -67,6 +68,7 @@ func IsBlockedHostname(host string) bool {
 }
 
 var (
+	fakeIPv4Prefix                = netip.MustParsePrefix("198.18.0.0/15")
 	privateOrReservedIPv4Prefixes = []netip.Prefix{
 		netip.MustParsePrefix("0.0.0.0/8"),
 		netip.MustParsePrefix("10.0.0.0/8"),
@@ -78,13 +80,12 @@ var (
 		netip.MustParsePrefix("192.0.2.0/24"),
 		netip.MustParsePrefix("192.88.99.0/24"),
 		netip.MustParsePrefix("192.168.0.0/16"),
-		netip.MustParsePrefix("198.18.0.0/15"),
+		fakeIPv4Prefix,
 		netip.MustParsePrefix("198.51.100.0/24"),
 		netip.MustParsePrefix("203.0.113.0/24"),
 		netip.MustParsePrefix("224.0.0.0/3"),
 	}
 
-	fakeIPv4Prefix       = netip.MustParsePrefix("198.18.0.0/15")
 	ipv4MappedPrefix     = netip.MustParsePrefix("::ffff:0:0/96")
 	ipv4TranslatedPrefix = netip.MustParsePrefix("::ffff:0:0:0/96")
 	nat64WellKnownPrefix = netip.MustParsePrefix("64:ff9b::/96")
@@ -114,16 +115,6 @@ func isPrivateOrReservedIPv4Bytes(b []byte) bool {
 		if prefix.Contains(addr) {
 			return true
 		}
-	}
-	return false
-}
-
-func isFakeIPProxyAddr(ip net.IP) bool {
-	if ip == nil {
-		return false
-	}
-	if v4 := ip.To4(); v4 != nil {
-		return fakeIPv4Prefix.Contains(netip.AddrFrom4([4]byte(v4)))
 	}
 	return false
 }
@@ -214,7 +205,7 @@ func validateFetchTargetWithLookup(ctx context.Context, rawURL string, allowPriv
 		return nil, nil, fmt.Errorf("DNS lookup returned no addresses for %q", host)
 	}
 	for _, ip := range ips {
-		if !allowPrivate && IsPrivateOrReservedIP(ip) && !isFakeIPProxyAddr(ip) {
+		if !allowPrivate && IsPrivateOrReservedIP(ip) {
 			return nil, nil, fmt.Errorf("blocked SSRF DNS resolution for %q -> %q", host, ip.String())
 		}
 	}
@@ -260,7 +251,11 @@ func Dial(policy NetPolicy) func(ctx context.Context, network, addr string) (net
 			return nil, fmt.Errorf("DNS lookup returned no addresses for %q", host)
 		}
 		for _, ip := range ips {
-			if !policy.AllowPrivate && IsPrivateOrReservedIP(ip) && !isFakeIPProxyAddr(ip) {
+			if !policy.AllowPrivate && IsPrivateOrReservedIP(ip) {
+				addr, _ := netip.AddrFromSlice(ip)
+				if policy.AllowFakeIP && fakeIPv4Prefix.Contains(addr.Unmap()) {
+					continue
+				}
 				return nil, fmt.Errorf("blocked SSRF DNS resolution for %q -> %q", host, ip.String())
 			}
 		}
