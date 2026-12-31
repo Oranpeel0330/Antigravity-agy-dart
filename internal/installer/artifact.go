@@ -290,6 +290,20 @@ func writeFileAtomic(dst string, data []byte, mode fs.FileMode) error {
 		return cerr
 	}
 	if err := os.Rename(tmp, dst); err != nil {
+		if runtime.GOOS == "windows" {
+			// On Windows a running binary cannot be overwritten directly, but it can be renamed aside.
+			backup := dst + "." + newUUIDv4() + ".old"
+			if bErr := os.Rename(dst, backup); bErr == nil {
+				if rErr := os.Rename(tmp, dst); rErr == nil {
+					_ = os.Remove(backup)
+					return nil
+				} else {
+					_ = os.Rename(backup, dst)
+					_ = os.Remove(tmp)
+					return rErr
+				}
+			}
+		}
 		_ = os.Remove(tmp)
 		return err
 	}
@@ -330,6 +344,20 @@ func copyBinaryAtomic(srcPath, dst string) error {
 		return closeErr
 	}
 	if err := os.Rename(tmp, dst); err != nil {
+		if runtime.GOOS == "windows" {
+			// On Windows a running binary cannot be overwritten directly, but it can be renamed aside.
+			backup := dst + "." + newUUIDv4() + ".old"
+			if bErr := os.Rename(dst, backup); bErr == nil {
+				if rErr := os.Rename(tmp, dst); rErr == nil {
+					_ = os.Remove(backup)
+					return nil
+				} else {
+					_ = os.Rename(backup, dst)
+					_ = os.Remove(tmp)
+					return rErr
+				}
+			}
+		}
 		_ = os.Remove(tmp)
 		return err
 	}

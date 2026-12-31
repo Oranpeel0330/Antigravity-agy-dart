@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"agy-dart/internal/cli"
@@ -161,6 +162,22 @@ func resolveExecutablePath() string {
 	return "agy-dart"
 }
 
+func resolveMCPCommandPath(direct bool) string {
+	exe := resolveExecutablePath()
+	if direct {
+		return exe
+	}
+	shimName := "agy-dart-shim"
+	if runtime.GOOS == "windows" {
+		shimName = "agy-dart-shim.exe"
+	}
+	cand := filepath.Join(filepath.Dir(exe), shimName)
+	if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+		return cand
+	}
+	return exe
+}
+
 func runMCPConfig(cmd cli.Command, stdio proc.Stdio, env config.Env) int {
 	allowedNames, explicitTools, err := resolveAllowedToolNames(
 		cmd.MCPConfigServer,
@@ -181,7 +198,7 @@ func runMCPConfig(cmd cli.Command, stdio proc.Stdio, env config.Env) int {
 		return 2
 	}
 
-	exe := resolveExecutablePath()
+	exe := resolveMCPCommandPath(cmd.Direct)
 	args := []string{"mcp", cmd.MCPConfigServer}
 	if cmd.Profile != "" && cmd.Profile != "full" {
 		args = append(args, "--profile", cmd.Profile)
@@ -198,6 +215,8 @@ func runMCPConfig(cmd cli.Command, stdio proc.Stdio, env config.Env) int {
 	}
 	if cmd.SchemaProfileSet && cmd.SchemaProfile != "" && cmd.SchemaProfile != defaultSchemaProfile {
 		args = append(args, "--schema-profile", cmd.SchemaProfile)
+	} else if !cmd.SchemaProfileSet && cmd.Host == "agy" && cmd.MCPConfigServer == "unified" {
+		args = append(args, "--schema-profile", "compact")
 	}
 
 	if !cmd.RulesOnly {

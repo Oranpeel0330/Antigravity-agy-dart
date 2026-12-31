@@ -311,9 +311,11 @@ func (dshTarget) Precondition(l Layout, o Options, readFile func(pathutil.Abs) (
 	}
 	if found {
 		binStr := claudeRuntimeBin(l)
-		expected := dshExpectedEntries(binStr, string(l.Runtime), o.MCPOnly, false)
+		shimBinStr := string(runtimeShimBin(l))
+		expectedMain := dshExpectedEntries(binStr, string(l.Runtime), o.MCPOnly, false)
+		expectedShim := dshExpectedEntries(shimBinStr, string(l.Runtime), o.MCPOnly, false)
 		parsed, ok := ParseYAMLBlock(string(body))
-		if !ok || !DeepEqualYAML(parsed, expected) {
+		if !ok || (!DeepEqualYAML(parsed, expectedMain) && !DeepEqualYAML(parsed, expectedShim)) {
 			return errors.New("conflicting agy-dart DSH patch block")
 		}
 		_, err := removeDSHBlock(raw, nil)
@@ -337,14 +339,23 @@ func (dshTarget) desiredChecked(l Layout, o Options) ([]Artifact, error) {
 	}
 	binPath := pathutil.Abs(claudeRuntimeBin(l))
 	binStr := string(binPath)
+	shimSrc := resolveSourceShimBinary(o)
+	shimBinPath := runtimeShimBin(l)
+	mcpBinStr := binStr
+	if shimSrc != "" {
+		mcpBinStr = string(shimBinPath)
+	}
 	runtimeDir := string(l.Runtime)
 	patchFile := pathutil.Abs(filepath.Join(string(l.Home), ".dsh", "profiles", profile, "cordis.patch.yml"))
 
-	body := dshBlockBody(binStr, runtimeDir, o.MCPOnly)
-	expected := dshExpectedEntries(binStr, runtimeDir, o.MCPOnly, false)
+	body := dshBlockBody(mcpBinStr, runtimeDir, o.MCPOnly)
+	expected := dshExpectedEntries(mcpBinStr, runtimeDir, o.MCPOnly, false)
 
 	artifacts := []Artifact{
 		Binary{Dst: binPath, SrcPath: o.SourceBinary},
+	}
+	if shimSrc != "" {
+		artifacts = append(artifacts, Binary{Dst: shimBinPath, SrcPath: shimSrc})
 	}
 	if !o.MCPOnly {
 		pluginJS, rerr := fs.ReadFile(agydart.Bundle(), "dsh/plugin.mjs")

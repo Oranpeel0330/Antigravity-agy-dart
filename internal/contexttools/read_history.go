@@ -293,7 +293,15 @@ func rhIsNativeReadName(name string) bool {
 
 func rhIsFastReadName(name string) bool {
 	switch name {
-	case "read_slices", "mcp_agy-dart_fast_read_slices", "mcp__agy-dart_fast__read_slices":
+	case "read_slices",
+		"mcp_agy-dart_fast_read_slices",
+		"mcp__agy-dart_fast__read_slices",
+		"mcp_agy-dart_unified_read_slices",
+		"mcp__agy-dart_unified__read_slices",
+		"mcp_agy-dart_agy-dart_read_slices",
+		"mcp__agy-dart_agy-dart__read_slices",
+		"mcp_agy-dart_read_slices",
+		"mcp__agy-dart__read_slices":
 		return true
 	}
 	return false

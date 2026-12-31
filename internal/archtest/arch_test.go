@@ -32,6 +32,7 @@ var pkgLayer = map[string]int{
 	"agy-dart/internal/cli":          0,
 	"agy-dart/internal/checkid":      0,
 	"agy-dart/internal/coexist":      0,
+	"agy-dart/internal/mcpipc":       0,
 	"agy-dart/internal/lease":        1,
 	"agy-dart/internal/keepalive":    1,
 	"agy-dart/internal/sqlite":       2,
@@ -58,6 +59,7 @@ var pkgLayer = map[string]int{
 	"agy-dart/internal/update":       4,
 	"agy-dart/internal/quota":        4,
 	"agy-dart/internal/workspace":    4,
+	"agy-dart/internal/mcpdaemon":    4,
 	"agy-dart/internal/hooks":        5,
 	"agy-dart/internal/fasttools":    5,
 	"agy-dart/internal/contexttools": 5,
@@ -66,6 +68,7 @@ var pkgLayer = map[string]int{
 	"agy-dart/internal/devtools":     5,
 	"agy-dart/internal/islandwin":    5,
 	"agy-dart/cmd/agy-dart":          6,
+	"agy-dart/cmd/agy-dart-shim":     6,
 	"agy-dart/cmd/gen-ui-types":      6,
 	"agy-dart/internal/archtest":     6,
 }

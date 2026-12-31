@@ -36,28 +36,32 @@ const (
 )
 
 type Options struct {
-	Action       Action
-	Targets      []TargetName
-	Profile      string
-	MCPOnly      bool
-	NoSyncHosts  bool
-	Mode         ReadMode
-	ToolLoading  ToolLoading
-	Project      pathutil.Abs
-	JSON         bool
-	Purge        bool
-	BinShim      bool
-	BinShimDir   string
-	SourceBinary string
-	ProbePID     func(int) bool
+	Action           Action
+	Targets          []TargetName
+	Profile          string
+	MCPOnly          bool
+	NoSyncHosts      bool
+	Mode             ReadMode
+	ToolLoading      ToolLoading
+	MCPTopology      string
+	Project          pathutil.Abs
+	JSON             bool
+	Purge            bool
+	BinShim          bool
+	BinShimDir       string
+	SourceBinary     string
+	SourceShimBinary string
+	ProbePID         func(int) bool
 }
 
 type Layout struct {
-	Home       pathutil.Abs
-	PluginRoot pathutil.Abs
-	Runtime    pathutil.Abs
-	Bin        pathutil.Abs
-	PluginBin  pathutil.Abs
+	Home          pathutil.Abs
+	PluginRoot    pathutil.Abs
+	Runtime       pathutil.Abs
+	Bin           pathutil.Abs
+	ShimBin       pathutil.Abs
+	PluginBin     pathutil.Abs
+	PluginShimBin pathutil.Abs
 }
 
 type Target interface {
@@ -141,6 +145,36 @@ func binaryFileName() string {
 	return "agy-dart"
 }
 
+func shimBinaryFileName() string {
+	if runtime.GOOS == "windows" {
+		return "agy-dart-shim.exe"
+	}
+	return "agy-dart-shim"
+}
+
+func resolveSourceShimBinary(o Options) string {
+	if s := strings.TrimSpace(o.SourceShimBinary); s != "" {
+		if st, err := os.Stat(s); err == nil && !st.IsDir() {
+			return s
+		}
+		return ""
+	}
+	srcBin := strings.TrimSpace(o.SourceBinary)
+	if srcBin == "" {
+		if exe, err := os.Executable(); err == nil {
+			srcBin = exe
+		}
+	}
+	if srcBin == "" {
+		return ""
+	}
+	cand := filepath.Join(filepath.Dir(srcBin), shimBinaryFileName())
+	if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+		return cand
+	}
+	return ""
+}
+
 func allTargets() []Target {
 	return []Target{
 		agyTarget{},
@@ -198,14 +232,18 @@ func ResolveLayout(env config.Env, opts Options) (Layout, error) {
 
 	rt := pathutil.Abs(filepath.Join(string(home), ".agy-dart", "runtime"))
 	bin := pathutil.Abs(filepath.Join(string(rt), "bin", binaryFileName()))
+	shimBin := pathutil.Abs(filepath.Join(string(rt), "bin", shimBinaryFileName()))
 	pluginBin := pathutil.Abs(filepath.Join(string(pluginRoot), "bin", binaryFileName()))
+	pluginShimBin := pathutil.Abs(filepath.Join(string(pluginRoot), "bin", shimBinaryFileName()))
 
 	return Layout{
-		Home:       home,
-		PluginRoot: pluginRoot,
-		Runtime:    rt,
-		Bin:        bin,
-		PluginBin:  pluginBin,
+		Home:          home,
+		PluginRoot:    pluginRoot,
+		Runtime:       rt,
+		Bin:           bin,
+		ShimBin:       shimBin,
+		PluginBin:     pluginBin,
+		PluginShimBin: pluginShimBin,
 	}, nil
 }
 
@@ -350,6 +388,13 @@ func validateOptions(opts *Options) error {
 			return fmt.Errorf("invalid tool-loading %q (expected fast-eager, lazy, or eager)", opts.ToolLoading)
 		}
 		opts.ToolLoading = norm
+	}
+	if opts.MCPTopology != "" {
+		topo := strings.ToLower(strings.TrimSpace(opts.MCPTopology))
+		if topo != "split" && topo != "unified" {
+			return fmt.Errorf("invalid mcp-topology %q (expected split or unified)", opts.MCPTopology)
+		}
+		opts.MCPTopology = topo
 	}
 	return nil
 }
@@ -622,7 +667,7 @@ func uninstallTarget(ctx context.Context, l Layout, t Target, opts Options) (int
 				continue
 			}
 			handledKeys[k] = true
-			if !hasManagedInstall || !inScope(b.Dst) || normFileKey(b.Dst) == normFileKey(l.Bin) {
+			if !hasManagedInstall || !inScope(b.Dst) || normFileKey(b.Dst) == normFileKey(l.Bin) || normFileKey(b.Dst) == normFileKey(l.ShimBin) {
 				continue
 			}
 			if _, rerr := os.Lstat(string(b.Dst)); rerr == nil {
@@ -670,7 +715,7 @@ func uninstallTarget(ctx context.Context, l Layout, t Target, opts Options) (int
 		if !opts.Purge && strings.HasSuffix(strings.ToLower(string(p)), ".local.md") {
 			continue
 		}
-		if normFileKey(p) == normFileKey(l.Bin) {
+		if normFileKey(p) == normFileKey(l.Bin) || normFileKey(p) == normFileKey(l.ShimBin) {
 			continue
 		}
 		if _, rerr := os.Lstat(string(p)); rerr == nil {
@@ -754,6 +799,7 @@ func cleanupSharedRuntimeIfUnused(l Layout) {
 		}
 	}
 	_ = os.Remove(string(l.Bin))
+	_ = os.Remove(string(l.ShimBin))
 	_ = os.Remove(filepath.Join(string(l.Runtime), "dsh", "plugin.mjs"))
 	pruneEmptyParents(filepath.Dir(string(l.Bin)), string(l.Home))
 	pruneEmptyParents(filepath.Join(string(l.Runtime), "dsh"), string(l.Home))
@@ -794,6 +840,11 @@ func SetMode(ctx context.Context, env config.Env, opts Options) (Result, error) 
 			if detected, ok := detectToolLoadingFromMCPConfig(l); ok {
 				opts.ToolLoading = detected
 			}
+			if opts.MCPTopology == "" {
+				if topo := detectMCPTopologyFromMCPConfig(l); topo != "" {
+					opts.MCPTopology = topo
+				}
+			}
 		}
 	}
 	res, err := Install(ctx, env, opts)
@@ -819,6 +870,11 @@ func SetToolLoading(ctx context.Context, env config.Env, opts Options) (Result, 
 				}
 			} else if detected, ok := detectEffectiveMode(env, l); ok {
 				opts.Mode = detected
+			}
+			if opts.MCPTopology == "" {
+				if topo := detectMCPTopologyFromMCPConfig(l); topo != "" {
+					opts.MCPTopology = topo
+				}
 			}
 		}
 	}
@@ -893,37 +949,82 @@ func detectModeFromHooks(l Layout) (ReadMode, bool) {
 	return ModeHost45k, true
 }
 
+func detectMCPTopologyFromMCPConfig(l Layout) string {
+	raw, err := readFileSafe(pathutil.Abs(filepath.Join(string(l.PluginRoot), "mcp_config.json")))
+	if err != nil {
+		return ""
+	}
+	var doc struct {
+		MCPServers map[string]json.RawMessage `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return ""
+	}
+	_, hasFast := doc.MCPServers["fast"]
+	_, hasCtx := doc.MCPServers["context"]
+	if !hasFast && !hasCtx {
+		if _, hasUni := doc.MCPServers["agy-dart"]; hasUni {
+			return "unified"
+		}
+	}
+	return ""
+}
+
 func detectToolLoadingFromMCPConfig(l Layout) (ToolLoading, bool) {
 	raw, err := readFileSafe(pathutil.Abs(filepath.Join(string(l.PluginRoot), "mcp_config.json")))
 	if err != nil {
 		return "", false
 	}
 	var doc struct {
-		MCPServers struct {
-			Fast struct {
-				Tools map[string]struct {
-					Eager bool `json:"eager"`
-				} `json:"tools"`
-			} `json:"fast"`
-			Context struct {
-				Tools map[string]struct {
-					Eager bool `json:"eager"`
-				} `json:"tools"`
-			} `json:"context"`
+		MCPServers map[string]struct {
+			Tools map[string]struct {
+				Eager bool `json:"eager"`
+			} `json:"tools"`
 		} `json:"mcpServers"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return "", false
 	}
+	fastSrv, hasFast := doc.MCPServers["fast"]
+	ctxSrv, hasCtx := doc.MCPServers["context"]
+	if !hasFast && !hasCtx {
+		uniSrv, hasUni := doc.MCPServers["agy-dart"]
+		if !hasUni {
+			uniSrv, hasUni = doc.MCPServers["unified"]
+		}
+		if !hasUni {
+			return ToolLoadingLazy, true
+		}
+		fastEager := false
+		ctxEager := false
+		for name, t := range uniSrv.Tools {
+			if !t.Eager {
+				continue
+			}
+			if strings.HasPrefix(name, "ctx_") {
+				ctxEager = true
+			} else {
+				fastEager = true
+			}
+		}
+		switch {
+		case fastEager && ctxEager:
+			return ToolLoadingEager, true
+		case fastEager:
+			return ToolLoadingFastEager, true
+		default:
+			return ToolLoadingLazy, true
+		}
+	}
 	fastEager := false
-	for _, t := range doc.MCPServers.Fast.Tools {
+	for _, t := range fastSrv.Tools {
 		if t.Eager {
 			fastEager = true
 			break
 		}
 	}
 	ctxEager := false
-	for _, t := range doc.MCPServers.Context.Tools {
+	for _, t := range ctxSrv.Tools {
 		if t.Eager {
 			ctxEager = true
 			break
