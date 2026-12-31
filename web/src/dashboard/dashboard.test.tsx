@@ -2590,4 +2590,55 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
     expect(cols[1]!.getAttribute('data-level')).toBe('ok');
     document.documentElement.removeAttribute('data-popout');
   });
+
+  it('shows up-to-date banner after manual version check returns current, and keeps it hidden on silent load', async () => {
+    const baseFetch = createMockBackend([]);
+    const customFetch: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/version')) {
+        return jsonResp({
+          ok: true,
+          status: 'current',
+          currentVersion: '2.5.0',
+          latestVersion: '2.5.0',
+        });
+      }
+      return baseFetch(input, init);
+    };
+
+    const api = new ApiClient({ fetchImpl: customFetch, doc: document, locationSearch: '' });
+    const store = createDashboardStore({
+      api,
+      doc: document,
+      storage: localStorage,
+      locationSearch: '',
+      pollIntervalMs: 60_000,
+    });
+    const container = document.createElement('div');
+    container.id = 'app';
+    document.body.appendChild(container);
+    root = container;
+    activeStore = store;
+    render(<App store={store} />, container);
+    store.start();
+    await flushUi();
+
+    // Initial passive load must not show an up-to-date banner.
+    expect(document.getElementById('version-update-banner')).toBeNull();
+
+    // Clicking "Check Update" manually must display the up-to-date banner.
+    (document.getElementById('version-check-btn') as HTMLButtonElement).click();
+    await flushUi();
+    const banner = document.getElementById('version-update-banner');
+    expect(banner).not.toBeNull();
+    expect(banner?.textContent).toContain('2.5.0');
+    expect(banner?.textContent).not.toContain('vv2.5.0');
+
+    // Dismissing hides the banner again.
+    const dismissBtn = banner?.querySelector('button.btn-ghost') as HTMLButtonElement;
+    expect(dismissBtn).not.toBeNull();
+    dismissBtn.click();
+    await flushUi();
+    expect(document.getElementById('version-update-banner')).toBeNull();
+  });
 });

@@ -184,6 +184,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     versionInstalledMessage: '',
     versionUpdateError: '',
     versionBannerDismissed: false,
+    versionManualCheckCompleted: false,
     quotaRefreshing: false,
     quotaRefreshFailed: false,
     popoutState: 'idle',
@@ -955,6 +956,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       patch({
         versionChecking: true,
         versionBannerDismissed: false,
+        versionManualCheckCompleted: false,
         versionUpdateError: '',
         versionInstalledMessage: '',
       });
@@ -966,7 +968,11 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
           lang: state.locale,
           ...(state.updateSource !== 'auto' ? { source: state.updateSource } : {}),
         });
-        patch({ versionStatus: res, versionChecking: false });
+        patch({
+          versionStatus: res,
+          versionChecking: false,
+          versionManualCheckCompleted: true,
+        });
       } catch (err) {
         const msg = err instanceof Error ? err.message : t(state.locale, 'versionCheckFailed');
         patch({
@@ -1025,6 +1031,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     dismissVersionBanner: () => {
       patch({
         versionBannerDismissed: true,
+        versionManualCheckCompleted: false,
         versionInstalledMessage: '',
         versionUpdateError: '',
       });
