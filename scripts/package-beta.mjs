@@ -1,7 +1,7 @@
 // Release tooling only. Run from the Go repository root with a new output directory.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import assert from 'node:assert/strict'
@@ -42,10 +42,16 @@ function verifyInstall(bin) {
     const target = join(root, '.agents', 'plugins', 'agy-dart')
     const manifest = JSON.parse(readFileSync(join(target, 'plugin.json')))
     assert.equal(manifest.version, version)
+    const shim = join(target, 'bin', host === 'windows' ? 'agy-dart-shim.exe' : 'agy-dart-shim')
+    const { mcpServers } = JSON.parse(readFileSync(join(target, 'mcp_config.json')))
+    assert.equal(realpathSync(mcpServers.fast.command), realpathSync(shim))
+    assert.equal(realpathSync(mcpServers.context.command), realpathSync(shim))
+    assert.equal(execFileSync(shim, ['--version'], { cwd: root, env, encoding: 'utf8' }).trim(), version)
     assert.deepEqual(readFileSync(join(target, manifest.logo)), readFileSync('assets/logo.svg'))
     assert.equal(existsSync(join(root, '.gemini', 'config', 'plugins', 'agy-dart')), false)
     run('uninstall', '--project')
     assert.equal(existsSync(join(target, 'plugin.json')), false)
+    assert.equal(existsSync(shim), false)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -59,11 +65,22 @@ for (const os of ['darwin', 'linux', 'windows']) {
     if ((native && !local) || (windows && os !== 'windows')) continue
     const name = 'agy-dart-' + os + '-' + cpu + (os === 'windows' ? '.exe' : '')
     const dest = join(out, name)
-    execFileSync('go', ['build', '-mod=readonly', '-trimpath', '-buildvcs=false',
-      '-ldflags=-s -w', '-o', dest, './cmd/agy-dart'], {
+    const build = (pkg, output, ...flags) => execFileSync('go', ['build', '-mod=readonly', '-trimpath', '-buildvcs=false',
+      '-ldflags=-s -w', ...flags, '-o', output, './cmd/' + pkg], {
       env: { ...process.env, CGO_ENABLED: '0', GOOS: os, GOARCH: cpu, GOFLAGS: '', GOWORK: 'off' },
       stdio: 'inherit'
     })
+    // Keep the download self-contained without writing build artifacts into the checkout.
+    const tmp = mkdtempSync(join(tmpdir(), 'agy-shim-'))
+    try {
+      const shim = join(tmp, 'launcher')
+      const overlay = join(tmp, 'overlay.json')
+      build('agy-dart-shim', shim)
+      writeFileSync(overlay, JSON.stringify({ Replace: { 'internal/installer/shim.embed': shim } }))
+      build('agy-dart', dest, '-overlay=' + overlay)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
     if (local) verifyInstall(dest)
     record(name)
   }

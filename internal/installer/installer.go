@@ -3,6 +3,7 @@ package installer
 import (
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -151,17 +152,25 @@ func shimBinaryFileName() string {
 	return "agy-dart-shim"
 }
 
+// Release builds overlay the empty placeholder with the target's launcher.
+//
+//go:embed shim.embed
+var bundledShim string
+
 // The launcher belongs beside this host's executable. Only these two
 // commands are interchangeable when upgrading a managed MCP entry.
 func mcpBinaries(bin pathutil.Abs, opts Options) (files []Artifact, command, alternate string) {
 	files = []Artifact{Binary{Dst: bin, SrcPath: opts.SourceBinary}}
 	command = string(bin)
 	alternate = filepath.Join(filepath.Dir(command), shimBinaryFileName())
-	if src := resolveSourceShimBinary(opts); src != "" {
+	if bundledShim != "" {
+		files = append(files, File{Path: pathutil.Abs(alternate), Content: []byte(bundledShim), Mode: 0o755})
+	} else if src := resolveSourceShimBinary(opts); src != "" {
 		files = append(files, Binary{Dst: pathutil.Abs(alternate), SrcPath: src})
-		command, alternate = alternate, command
+	} else {
+		return files, command, alternate
 	}
-	return files, command, alternate
+	return files, alternate, command
 }
 
 func resolveSourceShimBinary(o Options) string {
