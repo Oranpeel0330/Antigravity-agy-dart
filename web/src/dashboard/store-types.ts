@@ -150,6 +150,7 @@ export interface DashboardState {
   versionInstalledMessage: string;
   versionUpdateError: string;
   versionBannerDismissed: boolean;
+  versionManualCheckCompleted: boolean;
   quotaRefreshing: boolean;
   quotaRefreshFailed: boolean;
   popoutState: 'idle' | 'opening' | 'opened' | 'focused' | 'failed';

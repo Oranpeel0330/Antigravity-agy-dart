@@ -136,10 +136,12 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
     'latestVersion' in verInfo &&
     Boolean(verInfo.latestVersion);
   const verError = verInfo && 'error' in verInfo ? verInfo.error : '';
+  const upToDateManual = state.versionManualCheckCompleted && verIsStatus && !updateAvailable;
 
   const showBanner =
     !state.versionBannerDismissed &&
     (Boolean(updateAvailable) ||
+      Boolean(upToDateManual) ||
       Boolean(verError) ||
       Boolean(state.versionInstalledMessage) ||
       Boolean(state.versionUpdateError));
@@ -591,7 +593,12 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
                         current: verInfo.currentVersion ?? state.version,
                         latest: verInfo.latestVersion ?? '',
                       })
-                    : t(locale, 'versionUpToDate', { version: state.version })}
+                    : t(locale, 'versionUpToDate', {
+                        version: (
+                          (verInfo && verInfo.ok && 'currentVersion' in verInfo && verInfo.currentVersion) ||
+                          state.version
+                        ).replace(/^v/i, ''),
+                      })}
           </span>
           <div class="card-actions">
             {updateAvailable && !state.versionInstalledMessage && (
