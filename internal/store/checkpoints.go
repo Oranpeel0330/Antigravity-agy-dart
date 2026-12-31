@@ -51,14 +51,8 @@ type UnresolvedFailure struct {
 	BatchCommands       []BatchCheckItem `json:"batchCommands,omitempty"`
 	FileScope           string           `json:"_fileScope,omitempty"`
 	ScopedBatch         bool             `json:"_scopedBatch,omitempty"`
-	batchIdentities     []checkid.Identity
-	At                  string `json:"at,omitempty"`
+	At                  string           `json:"at,omitempty"`
 }
-
-// LegacyRestoreFn enriches a legacy unresolved failure entry from verified transcript receipts.
-// For missing-detail batches, the returned identity slice supplies the proven member identities
-// for in-memory deduplication and resolution without persisting private markers to SQLite.
-type LegacyRestoreFn func(UnresolvedFailure) (UnresolvedFailure, []checkid.Identity)
 
 type VerificationSlot struct {
 	Command                   string              `json:"command"`
@@ -114,7 +108,6 @@ type Verification struct {
 	BatchTotalCount     int
 	MissingDetails      bool
 	MissingFailureCount int
-	RestoreLegacy       LegacyRestoreFn
 }
 
 type FileStat struct {
@@ -535,24 +528,6 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification, headC
 		return fmt.Errorf("decode verification history: %w", err)
 	}
 	existingFailures := verificationFailures(prior, kindName)
-	applyRestoreLegacy := func(items []UnresolvedFailure) []UnresolvedFailure {
-		if v.RestoreLegacy == nil || len(items) == 0 {
-			return items
-		}
-		out := make([]UnresolvedFailure, len(items))
-		for i, f := range items {
-			if f.MissingDetails {
-				restored, ids := v.RestoreLegacy(f)
-				restored.batchIdentities = ids
-				out[i] = restored
-			} else {
-				restored, _ := v.RestoreLegacy(f)
-				out[i] = restored
-			}
-		}
-		return out
-	}
-	existingFailures = applyRestoreLegacy(existingFailures)
 
 	var passIds []checkid.Identity
 	if !isTimeout {
@@ -801,7 +776,6 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification, headC
 	if !isTimeout && len(passIds) > 0 {
 		otherSlot, _ := unmarshalVerificationSlot(otherJSON.String, sid, false)
 		if otherFailures := verificationFailures(otherSlot, otherKind); len(otherFailures) > 0 {
-			otherFailures = applyRestoreLegacy(otherFailures)
 			remainingOther := filterUnresolved(otherFailures)
 			if len(remainingOther) < len(otherFailures) {
 				otherSlot.UnresolvedFailures = remainingOther
@@ -1274,20 +1248,5 @@ func toFailureRef(f UnresolvedFailure) checkid.FailureRef {
 		MissingFailureCount: f.MissingFailureCount,
 		BatchKeys:           f.BatchKeys,
 		BatchCommands:       cmds,
-		BatchIdentities:     f.batchIdentities,
 	}
-}
-
-// HasLegacyChecks reports whether any unresolved failure in cp requires historical transcript evidence.
-func HasLegacyChecks(cp SessionCheckpoint, forRetry bool) bool {
-	var refs []checkid.FailureRef
-	for _, slot := range []*VerificationSlot{cp.LastTest, cp.LastBuild} {
-		if slot == nil {
-			continue
-		}
-		for _, f := range slot.UnresolvedFailures {
-			refs = append(refs, toFailureRef(f))
-		}
-	}
-	return checkid.HasLegacyChecks(refs, forRetry)
 }

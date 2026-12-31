@@ -13,8 +13,6 @@ import (
 	"time"
 
 	"agy-dart/internal/filters"
-	"agy-dart/internal/handoff"
-	"agy-dart/internal/identity"
 	"agy-dart/internal/mcp"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/sandbox"
@@ -501,16 +499,6 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 	}
 
 	if !isPureSkipped || passedCount > 0 {
-		var restoreLegacy store.LegacyRestoreFn
-		if !isPureTimeout && d.Store != nil {
-			if db, dbErr := getDB(); dbErr == nil && db != nil {
-				if cp, cpErr := db.CheckpointRaw(sessID); cpErr == nil && store.HasLegacyChecks(cp, true) {
-					restoreLegacy = handoff.LegacyCheckEvidence(identity.ConvID(sessID), cp, handoff.LegacyCheckEvidenceOptions{
-						ForRetry: true,
-					})
-				}
-			}
-		}
 		if db, _ := getDB(); db != nil {
 			_, _ = db.RecordVerification(sessID, store.Verification{
 				Kind:            "test",
@@ -527,7 +515,6 @@ func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool)
 				PassedCommands:  passedCmds,
 				FailedCommands:  failedCmds,
 				BatchTotalCount: len(specs),
-				RestoreLegacy:   restoreLegacy,
 			})
 		}
 	}

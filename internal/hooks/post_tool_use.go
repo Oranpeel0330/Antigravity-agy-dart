@@ -9,9 +9,7 @@ import (
 	"strings"
 
 	"agy-dart/internal/checkid"
-	"agy-dart/internal/config"
 	"agy-dart/internal/edit"
-	"agy-dart/internal/handoff"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/lease"
 	"agy-dart/internal/pathutil"
@@ -370,24 +368,6 @@ func recordToolVerificationWithRuntime(rt *Runtime, db *store.DB, c Call, bare s
 	summary, _ = security.Redact(summary)
 	summary = utf8cap.Truncate(summary, 200)
 	failureExcerpt, _ = security.Redact(failureExcerpt)
-	var restoreLegacy store.LegacyRestoreFn
-	if !timedOut {
-		if cp, cpErr := db.CheckpointRaw(c.ID.Session); cpErr == nil && store.HasLegacyChecks(cp, true) {
-			var env config.Env
-			if rt != nil {
-				env = rt.Env
-			}
-			roots, includeDefault, lookupEnv := envBrainRootsAndDefault(env, inferBrainRootsFromTranscriptPath(c.Transcript, c.ID.Direct))
-			restoreLegacy = handoff.LegacyCheckEvidence(identity.ConvID(c.ID.Session), cp, handoff.LegacyCheckEvidenceOptions{
-				ForRetry:            true,
-				RetryCallID:         c.Tool.ToolUseID,
-				TranscriptPath:      c.Transcript,
-				BrainRoots:          roots,
-				IncludeDefaultRoots: includeDefault,
-				LookupEnv:           lookupEnv,
-			})
-		}
-	}
 	_, _ = db.RecordVerification(c.ID.Session, store.Verification{
 		Kind:                kind,
 		Command:             cmdStr,
@@ -406,7 +386,6 @@ func recordToolVerificationWithRuntime(rt *Runtime, db *store.DB, c Call, bare s
 		BatchTotalCount:     batchTotalCount,
 		MissingDetails:      missingDetails,
 		MissingFailureCount: missingFailureCount,
-		RestoreLegacy:       restoreLegacy,
 	})
 }
 

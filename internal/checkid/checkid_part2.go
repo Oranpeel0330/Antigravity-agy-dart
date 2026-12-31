@@ -514,20 +514,6 @@ func NeedsBatchEvidence(batchKeys []string, batchCommands []BatchCommandRef, sco
 	return false
 }
 
-// HasLegacyChecks reports whether any failure entry requires historical transcript evidence.
-func HasLegacyChecks(failures []FailureRef, forRetry bool) bool {
-	for _, item := range failures {
-		if item.MissingDetails {
-			if forRetry && NeedsBatchEvidence(item.BatchKeys, item.BatchCommands, item.ScopedBatch) {
-				return true
-			}
-		} else if NeedsSingleEvidence(item) {
-			return true
-		}
-	}
-	return false
-}
-
 // StoredFailureKey computes the deduplication key for a stored failure entry,
 // re-authenticating complete batch members even when ScopedBatch is true.
 func StoredFailureKey(f FailureRef, id Identity) string {

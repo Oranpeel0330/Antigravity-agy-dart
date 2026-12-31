@@ -12,7 +12,6 @@ import (
 
 	"agy-dart/internal/checkid"
 	"agy-dart/internal/config"
-	"agy-dart/internal/handoff"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/sqlite"
@@ -436,21 +435,6 @@ func TestV1227MixedDirectoryUpgrade568a186(t *testing.T) {
 		_ = assertSingleJSONLineZeroStderr(t, code, out, errStr)
 	}
 
-	t.Run("exact_retry_without_timestamps", func(t *testing.T) {
-		ws, brainRoot, dbPath, convID, env, base, commands, _ := makeFixture(t, "notime")
-		v1227WriteConvTranscript(t, brainRoot, convID, []map[string]any{
-			{"type": "PLANNER_RESPONSE", "step_index": 1, "tool_calls": []any{map[string]any{"id": "1", "name": "run_checks", "args": map[string]any{"cwd": ws, "commands": commands}}}},
-			{"type": "TOOL_RESULT", "step_index": 2, "tool_call_id": "1", "content": "Checks: 0/2 passed, 2 failed"},
-			{"type": "CHECKPOINT", "step_index": 3, "compacted": true},
-			{"type": "PLANNER_RESPONSE", "step_index": 4, "created_at": v1227ISO(base, 21), "tool_calls": []any{map[string]any{"id": "4", "name": "run_checks", "args": map[string]any{"cwd": ws, "commands": commands}}}},
-			{"type": "TOOL_RESULT", "step_index": 5, "tool_call_id": "4", "content": "Checks: 2/2 passed"},
-		})
-		retry(t, env, convID, ws, "4", commands, "Checks: 2/2 passed")
-		if got := v1227ReadCheckpoint(t, dbPath, convID).LastTest.UnresolvedCount; got != 0 {
-			t.Fatalf("expected exact retry without timestamps to resolve batch, got %d", got)
-		}
-	})
-
 	t.Run("ignores_settled_older_attempt_and_current_retry_self", func(t *testing.T) {
 		ws, brainRoot, dbPath, convID, env, _, _, _ := makeFixture(t, "self")
 		swapped := []map[string]any{
@@ -510,92 +494,12 @@ func TestV1227MixedDirectoryUpgrade568a186(t *testing.T) {
 	})
 }
 
-func TestV1227ClippedInlineLegacyRetryAndSourceIDAndSummaryRules(t *testing.T) {
+func TestV1227SourceIDAndSummaryRules(t *testing.T) {
 	ws := t.TempDir()
-	brainRoot := filepath.Join(ws, "brain")
 	dbPath := filepath.Join(ws, "ctx.db")
-	convID := "conv-v1227-inline-legacy"
-	base := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
-	env := config.MapEnv{
-		Vars: map[string]string{
-			"AGY_DART_DB_PATH":                          dbPath,
-			"AGY_DART_DISABLE_STALL_WATCHDOG":           "1",
-			"AGY_DART_TEST_BRAIN_ROOTS":                 brainRoot,
-			"AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS": "1",
-		},
-		HomeDir: ws,
-		CwdDir:  ws,
-	}
-
-	prefix := strings.Repeat("suite", 105)
-	verifyCmd := fmt.Sprintf(`node --test --test-name-pattern="common|%s|checkout_alpha" tests/pay.js`, prefix)
-	v1227SeedRawLastTest(t, dbPath, convID, ws, map[string]any{
-		"ruleId":   "apply_edits_verify",
-		"ok":       false,
-		"outcome":  "fail",
-		"name":     verifyCmd[:80],
-		"command":  verifyCmd[:512],
-		"checkKey": fmt.Sprintf("test:node-test:filter:common|%s|checkout_alpha|tests/pay.js", prefix),
-		"exitCode": 1,
-		"at":       v1227ISO(base, 20),
-		"unresolvedFailures": []any{map[string]any{
-			"kind":     "test",
-			"name":     verifyCmd[:80],
-			"command":  verifyCmd[:512],
-			"checkKey": fmt.Sprintf("test:node-test:filter:common|%s|checkout_alpha|tests/pay.js", prefix),
-			"exitCode": 1,
-			"at":       v1227ISO(base, 20),
-		}},
-	})
-	v1227WriteConvTranscript(t, brainRoot, convID, []map[string]any{
-		{"type": "PLANNER_RESPONSE", "step_index": 1, "created_at": v1227ISO(base, 19), "tool_calls": []any{map[string]any{"id": "edit", "name": "apply_edits", "args": map[string]any{"cwd": ws, "verify": verifyCmd}}}},
-		{"type": "TOOL_RESULT", "step_index": 2, "tool_call_id": "edit", "created_at": v1227ISO(base, 20.1), "content": "Verify [FAIL]: Error: payment"},
-		{"type": "CHECKPOINT", "step_index": 3, "compacted": true, "created_at": v1227ISO(base, 21)},
-	})
-
-	// Read-only RestoreLegacyCheckpoint enriches command without mutating SQLite.
-	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rawCP, _ := db.CheckpointRaw(identity.SessionID(convID))
-	_ = db.Close()
-	restored := handoff.RestoreLegacyCheckpoint(identity.ConvID(convID), rawCP, handoff.LegacyCheckEvidenceOptions{
-		CheckpointSessionID: convID,
-		BrainRoots:          []pathutil.Abs{pathutil.Abs(brainRoot)},
-	})
-	if restored.LastTest == nil || !strings.Contains(restored.LastTest.UnresolvedFailures[0].Command, "checkout_alpha") {
-		t.Fatalf("expected RestoreLegacyCheckpoint to restore checkout_alpha, got %+v", restored.LastTest)
-	}
-	if strings.Contains(v1227ReadCheckpoint(t, dbPath, convID).LastTest.UnresolvedFailures[0].Command, "checkout_alpha") {
-		t.Fatalf("RestoreLegacyCheckpoint must stay read-only and never mutate SQLite")
-	}
-
-	// Wrong case inline retry must fail to clear; exact retry clears.
-	wrong := strings.Replace(verifyCmd, "alpha", "ALPHA", 1)
-	runHookJSON(t, PostToolUse, map[string]any{
-		"conversationId": convID,
-		"cwd":            ws,
-		"tool_name":      "apply_edits",
-		"tool_input":     map[string]any{"cwd": ws, "verify": wrong},
-		"tool_response":  map[string]any{"output": "Verify [PASS]: OK"},
-	}, env)
-	if got := v1227ReadCheckpoint(t, dbPath, convID).LastTest.UnresolvedCount; got != 1 {
-		t.Fatalf("wrong-case inline retry must not clear legacy failure, got %d", got)
-	}
-	runHookJSON(t, PostToolUse, map[string]any{
-		"conversationId": convID,
-		"cwd":            ws,
-		"tool_name":      "apply_edits",
-		"tool_input":     map[string]any{"cwd": ws, "verify": verifyCmd},
-		"tool_response":  map[string]any{"output": "Verify [PASS]: OK"},
-	}, env)
-	if got := v1227ReadCheckpoint(t, dbPath, convID).LastTest.UnresolvedCount; got != 0 {
-		t.Fatalf("exact inline retry must clear legacy failure, got %d", got)
-	}
 
 	// G1-11 & G1-12: SourceID propagated, batch Summary cleared when per-check excerpt exists, nil ExitCode preserved.
-	db, err = store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -717,71 +621,7 @@ func TestV1227CommitsPreserveFailuresAndTimedOutBuildAcrossRestart(t *testing.T)
 	}
 }
 
-func TestV1227Byte120TrimmedPreviewAndDelayedHiddenFlagAndEarlierReceipt(t *testing.T) {
-	t.Run("byte_120_trimmed_batch_resolves_on_proven_retry", func(t *testing.T) {
-		ws := t.TempDir()
-		brainRoot := filepath.Join(ws, "brain")
-		dbPath := filepath.Join(ws, "ctx.db")
-		convID := "conv-v1227-trim120"
-		base := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
-		env := config.MapEnv{
-			Vars: map[string]string{
-				"AGY_DART_DB_PATH":                          dbPath,
-				"AGY_DART_DISABLE_STALL_WATCHDOG":           "1",
-				"AGY_DART_TEST_BRAIN_ROOTS":                 brainRoot,
-				"AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS": "1",
-			},
-			HomeDir: ws,
-			CwdDir:  ws,
-		}
-		start := "npx vitest run --config packages/" + strings.Repeat("x", 109-len("npx vitest run --config packages/")) + "/config.ts"
-		if len(start) != 119 {
-			t.Fatalf("expected 119-byte prefix, got %d", len(start))
-		}
-		cmds := []map[string]any{
-			{"name": "alpha", "command": start + " tests/alpha.js"},
-			{"name": "bravo", "command": start + " tests/bravo.js"},
-		}
-		batchKeys := []string{"test:vitest:tests/alpha.js", "test:vitest:tests/bravo.js"}
-		v1227SeedRawLastTest(t, dbPath, convID, ws, map[string]any{
-			"ruleId":   "run_checks",
-			"ok":       false,
-			"outcome":  "fail",
-			"command":  "alpha, bravo",
-			"checkKey": "run_checks:missing:" + strings.Join(batchKeys, ","),
-			"at":       v1227ISO(base, 20),
-			"unresolvedFailures": []any{map[string]any{
-				"kind":                "test",
-				"command":             "alpha, bravo",
-				"checkKey":            "run_checks:missing:" + strings.Join(batchKeys, ","),
-				"missingDetails":      true,
-				"missingFailureCount": 2,
-				"batchTotalCount":     2,
-				"batchKeys":           batchKeys,
-				"batchCommands": []map[string]any{
-					{"name": "alpha", "command": cmds[0]["command"].(string)[:120]},
-					{"name": "bravo", "command": cmds[1]["command"].(string)[:120]},
-				},
-				"at": v1227ISO(base, 20),
-			}},
-		})
-		v1227WriteConvTranscript(t, brainRoot, convID, []map[string]any{
-			{"type": "PLANNER_RESPONSE", "step_index": 1, "created_at": v1227ISO(base, 19), "tool_calls": []any{map[string]any{"id": "first", "name": "run_checks", "args": map[string]any{"cwd": ws, "commands": cmds}}}},
-			{"type": "TOOL_RESULT", "step_index": 2, "tool_call_id": "first", "created_at": v1227ISO(base, 19.95), "content": "Checks: 0/2 passed, 2 failed"},
-			{"type": "CHECKPOINT", "step_index": 3, "compacted": true, "created_at": v1227ISO(base, 21)},
-		})
-		runHookJSON(t, PostToolUse, map[string]any{
-			"conversationId": convID,
-			"cwd":            ws,
-			"tool_name":      "run_checks",
-			"tool_input":     map[string]any{"cwd": ws, "commands": cmds},
-			"tool_response":  map[string]any{"output": "Checks: 2/2 passed"},
-		}, env)
-		if got := v1227ReadCheckpoint(t, dbPath, convID).LastTest.UnresolvedCount; got != 0 {
-			t.Fatalf("proven byte-120 trimmed batch must resolve on exact retry, got %d", got)
-		}
-	})
-
+func TestV1227DelayedHiddenFlagAndEarlierReceiptSafetyControls(t *testing.T) {
 	t.Run("delayed_batch_cannot_borrow_hidden_dir_flag", func(t *testing.T) {
 		ws := t.TempDir()
 		brainRoot := filepath.Join(ws, "brain")
