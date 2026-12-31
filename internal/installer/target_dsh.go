@@ -338,25 +338,13 @@ func (dshTarget) desiredChecked(l Layout, o Options) ([]Artifact, error) {
 		return nil, err
 	}
 	binPath := pathutil.Abs(claudeRuntimeBin(l))
-	binStr := string(binPath)
-	shimSrc := resolveSourceShimBinary(o)
-	shimBinPath := runtimeShimBin(l)
-	mcpBinStr := binStr
-	if shimSrc != "" {
-		mcpBinStr = string(shimBinPath)
-	}
+	artifacts, mcpBinStr, alternate := mcpBinaries(binPath, o)
 	runtimeDir := string(l.Runtime)
 	patchFile := pathutil.Abs(filepath.Join(string(l.Home), ".dsh", "profiles", profile, "cordis.patch.yml"))
 
 	body := dshBlockBody(mcpBinStr, runtimeDir, o.MCPOnly)
 	expected := dshExpectedEntries(mcpBinStr, runtimeDir, o.MCPOnly, false)
 
-	artifacts := []Artifact{
-		Binary{Dst: binPath, SrcPath: o.SourceBinary},
-	}
-	if shimSrc != "" {
-		artifacts = append(artifacts, Binary{Dst: shimBinPath, SrcPath: shimSrc})
-	}
 	if !o.MCPOnly {
 		pluginJS, rerr := fs.ReadFile(agydart.Bundle(), "dsh/plugin.mjs")
 		if rerr != nil {
@@ -382,10 +370,13 @@ func (dshTarget) desiredChecked(l Layout, o Options) ([]Artifact, error) {
 			},
 			Verify: func(gotBody []byte) (bool, error) {
 				parsed, ok := ParseYAMLBlock(string(gotBody))
-				if !ok || !DeepEqualYAML(parsed, expected) {
-					return false, errors.New("conflicting agy-dart DSH patch block")
+				if ok && DeepEqualYAML(parsed, expected) {
+					return true, nil
 				}
-				return true, nil
+				if ok && DeepEqualYAML(parsed, dshExpectedEntries(alternate, runtimeDir, o.MCPOnly, false)) {
+					return false, nil
+				}
+				return false, errors.New("conflicting agy-dart DSH patch block")
 			},
 			Remove: removeDSHBlock,
 		},

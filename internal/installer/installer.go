@@ -55,13 +55,12 @@ type Options struct {
 }
 
 type Layout struct {
-	Home          pathutil.Abs
-	PluginRoot    pathutil.Abs
-	Runtime       pathutil.Abs
-	Bin           pathutil.Abs
-	ShimBin       pathutil.Abs
-	PluginBin     pathutil.Abs
-	PluginShimBin pathutil.Abs
+	Home       pathutil.Abs
+	PluginRoot pathutil.Abs
+	Runtime    pathutil.Abs
+	Bin        pathutil.Abs
+	ShimBin    pathutil.Abs
+	PluginBin  pathutil.Abs
 }
 
 type Target interface {
@@ -152,6 +151,19 @@ func shimBinaryFileName() string {
 	return "agy-dart-shim"
 }
 
+// The launcher belongs beside this host's executable. Only these two
+// commands are interchangeable when upgrading a managed MCP entry.
+func mcpBinaries(bin pathutil.Abs, opts Options) (files []Artifact, command, alternate string) {
+	files = []Artifact{Binary{Dst: bin, SrcPath: opts.SourceBinary}}
+	command = string(bin)
+	alternate = filepath.Join(filepath.Dir(command), shimBinaryFileName())
+	if src := resolveSourceShimBinary(opts); src != "" {
+		files = append(files, Binary{Dst: pathutil.Abs(alternate), SrcPath: src})
+		command, alternate = alternate, command
+	}
+	return files, command, alternate
+}
+
 func resolveSourceShimBinary(o Options) string {
 	if s := strings.TrimSpace(o.SourceShimBinary); s != "" {
 		if st, err := os.Stat(s); err == nil && !st.IsDir() {
@@ -234,16 +246,14 @@ func ResolveLayout(env config.Env, opts Options) (Layout, error) {
 	bin := pathutil.Abs(filepath.Join(string(rt), "bin", binaryFileName()))
 	shimBin := pathutil.Abs(filepath.Join(string(rt), "bin", shimBinaryFileName()))
 	pluginBin := pathutil.Abs(filepath.Join(string(pluginRoot), "bin", binaryFileName()))
-	pluginShimBin := pathutil.Abs(filepath.Join(string(pluginRoot), "bin", shimBinaryFileName()))
 
 	return Layout{
-		Home:          home,
-		PluginRoot:    pluginRoot,
-		Runtime:       rt,
-		Bin:           bin,
-		ShimBin:       shimBin,
-		PluginBin:     pluginBin,
-		PluginShimBin: pluginShimBin,
+		Home:       home,
+		PluginRoot: pluginRoot,
+		Runtime:    rt,
+		Bin:        bin,
+		ShimBin:    shimBin,
+		PluginBin:  pluginBin,
 	}, nil
 }
 
@@ -840,11 +850,6 @@ func SetMode(ctx context.Context, env config.Env, opts Options) (Result, error) 
 			if detected, ok := detectToolLoadingFromMCPConfig(l); ok {
 				opts.ToolLoading = detected
 			}
-			if opts.MCPTopology == "" {
-				if topo := detectMCPTopologyFromMCPConfig(l); topo != "" {
-					opts.MCPTopology = topo
-				}
-			}
 		}
 	}
 	res, err := Install(ctx, env, opts)
@@ -870,11 +875,6 @@ func SetToolLoading(ctx context.Context, env config.Env, opts Options) (Result, 
 				}
 			} else if detected, ok := detectEffectiveMode(env, l); ok {
 				opts.Mode = detected
-			}
-			if opts.MCPTopology == "" {
-				if topo := detectMCPTopologyFromMCPConfig(l); topo != "" {
-					opts.MCPTopology = topo
-				}
 			}
 		}
 	}

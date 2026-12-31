@@ -200,6 +200,7 @@ func TestMigrateAntigravityHosts(t *testing.T) {
 	if !strings.Contains(readMigration(t, filepath.Join(first, "plugin.json")), "1.22.17") {
 		t.Fatal("project or --no-sync-hosts modified secondary host")
 	}
+	seedMigration(t, filepath.Join(filepath.Dir(src), shimBinaryFileName()), "shim")
 	for i := 0; i < 2; i++ {
 		if result, err := Install(ctx, env, opts); err != nil {
 			t.Fatal(err)
@@ -209,6 +210,9 @@ func TestMigrateAntigravityHosts(t *testing.T) {
 		for _, p := range []string{first, second} {
 			if got := readMigration(t, filepath.Join(p, "hooks.json")); !strings.Contains(got, "hook pre-tool-use") {
 				t.Fatalf("hook not switched in %s", p)
+			}
+			if readMigration(t, filepath.Join(p, "bin", shimBinaryFileName())) != "shim" {
+				t.Fatal("missing local shim in", p)
 			}
 		}
 	}

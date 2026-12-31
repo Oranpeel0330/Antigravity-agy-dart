@@ -247,18 +247,7 @@ func (agyTarget) Desired(l Layout, o Options) []Artifact {
 		binStr = string(pluginBin)
 	}
 
-	shimSrc := resolveSourceShimBinary(o)
-	pluginShimBin := l.PluginShimBin
-	if pluginShimBin == "" {
-		pluginShimBin = pathutil.Abs(filepath.Join(string(l.PluginRoot), "bin", shimBinaryFileName()))
-	}
-	mcpBinStr := binStr
-	if shimSrc != "" {
-		mcpBinStr = filepath.ToSlash(string(pluginShimBin))
-		if runtime.GOOS == "windows" {
-			mcpBinStr = string(pluginShimBin)
-		}
-	}
+	artifacts, mcpBinStr, _ := mcpBinaries(pluginBin, o)
 
 	mode := o.Mode
 	if mode == "" {
@@ -278,12 +267,6 @@ func (agyTarget) Desired(l Layout, o Options) []Artifact {
 	}
 	sidecarBytes, _ := BuildAgySidecarJSON(binStr)
 
-	artifacts := []Artifact{
-		Binary{Dst: pluginBin, SrcPath: o.SourceBinary},
-	}
-	if shimSrc != "" {
-		artifacts = append(artifacts, Binary{Dst: pluginShimBin, SrcPath: shimSrc})
-	}
 	artifacts = append(artifacts,
 		File{
 			Path:    pathutil.Abs(filepath.Join(string(l.PluginRoot), "hooks.json")),

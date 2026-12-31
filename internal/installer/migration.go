@@ -69,6 +69,9 @@ func planInstall(l Layout, t Target, opts Options) (installPlan, error) {
 	if err := t.Precondition(l, opts, read); err != nil {
 		return plan, err
 	}
+	if t.Name() == TargetAgy && opts.MCPTopology == "" {
+		opts.MCPTopology = detectMCPTopologyFromMCPConfig(l)
+	}
 	desired, err := targetDesired(t, l, opts)
 	if err != nil {
 		return plan, err
@@ -90,7 +93,7 @@ func planInstall(l Layout, t Target, opts Options) (installPlan, error) {
 			if exe == "" {
 				continue
 			}
-			for _, prev := range claudeEntries(l, exe, true) {
+			for _, prev := range claudeEntries(l, exe, exe, "", true) {
 				if e.Path == prev.Path && slices.Equal(e.Pointer, prev.Pointer) {
 					e.previous = &prev
 					desired[i] = e
@@ -102,7 +105,8 @@ func planInstall(l Layout, t Target, opts Options) (installPlan, error) {
 	plan.changes, err = diffWithScope(desired, j, read, func(p pathutil.Abs) bool {
 		// DSH profiles share the same runtime and journal. Installing a second
 		// profile does not retire the first profile's patch or its native plugin.
-		return t.Name() != TargetDSH && pathInTargetScope(l, t.Name(), p)
+		// A different host may still launch the shared shim. The last uninstall removes it.
+		return t.Name() != TargetDSH && normFileKey(p) != normFileKey(l.ShimBin) && pathInTargetScope(l, t.Name(), p)
 	})
 	for i := range plan.changes {
 		ch := &plan.changes[i]

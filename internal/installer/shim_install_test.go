@@ -84,6 +84,16 @@ func TestInstallerDeploysShimAndSupportsUnifiedTopology(t *testing.T) {
 	if !ok || mode != "fast-eager" {
 		t.Fatalf("coexist.DetectToolLoadingFromMCPConfigs unified = (%q, %v), want (fast-eager, true)", mode, ok)
 	}
+	opts := Options{SourceBinary: srcBin}
+	if doc, err := Doctor(ctx, env, opts); err != nil || !doc.OK {
+		t.Errorf("doctor after unified install: %v %+v", err, doc.Targets)
+	}
+	if status, err := Status(ctx, env, opts); err != nil || len(status.Targets) != 1 || status.Targets[0].State != "installed" {
+		t.Errorf("status after unified install: %v %+v", err, status.Targets)
+	}
+	if res, err := Install(ctx, env, opts); err != nil || res.Changed != 0 {
+		t.Fatalf("reinstall changed unified setup: %v, %d changes", err, res.Changed)
+	}
 
 	// SetToolLoading preserves unified topology.
 	if _, err := SetToolLoading(ctx, env, Options{
@@ -106,5 +116,46 @@ func TestInstallerDeploysShimAndSupportsUnifiedTopology(t *testing.T) {
 	}
 	if _, err := os.Stat(installedShim); !os.IsNotExist(err) {
 		t.Fatalf("expected shim binary removed on uninstall, err=%v", err)
+	}
+}
+
+func TestSwitchManagedMCPBinary(t *testing.T) {
+	env, src := testEnvAndSourceBin(t)
+	ctx := context.Background()
+	opts := Options{Targets: []TargetName{TargetClaude, TargetCodex, TargetDSH}, SourceBinary: src}
+	l, _ := ResolveLayout(env, opts)
+	install := func() {
+		t.Helper()
+		if _, err := Install(ctx, env, opts); err != nil {
+			t.Fatal(err)
+		}
+		if doc, err := Doctor(ctx, env, opts); err != nil || !doc.OK {
+			t.Fatalf("doctor: %v %+v", err, doc.Targets)
+		}
+	}
+	install()
+	shim := filepath.Join(filepath.Dir(src), shimBinaryFileName())
+	seedMigration(t, shim, "shim")
+	// Rollback needs the original host file, including its managed block.
+	for _, host := range opts.Targets {
+		target, _ := targetByName(host)
+		plan, err := planInstall(l, target, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ch := range plan.changes {
+			if ch.Kind == ChangeUpdate && string(ch.Before) != readMigration(t, string(ch.Path)) {
+				t.Fatalf("%s: incomplete rollback data for %s", host, ch.Path)
+			}
+		}
+	}
+	install()
+	if err := os.Remove(shim); err != nil {
+		t.Fatal(err)
+	}
+	opts.Targets = []TargetName{TargetCodex}
+	install()
+	if readMigration(t, string(l.ShimBin)) != "shim" {
+		t.Fatal("Codex fallback removed the launcher shared by Claude and DSH")
 	}
 }
